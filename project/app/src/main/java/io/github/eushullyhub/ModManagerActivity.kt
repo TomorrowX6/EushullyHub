@@ -1,9 +1,6 @@
 package io.github.eushullyhub
 
-import android.app.Activity
 import android.app.AlertDialog
-import android.app.ProgressDialog
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -20,11 +17,11 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Lossless Chinese patch / MOD overlay manager modeled after AliceHub's ModManagerActivity.
+ * Lossless Chinese patch / MOD overlay manager styled after AliceHub's ModManagerActivity.
  * Automatically backs up overwritten files into `.eushullyhub_backup/` before applying a patch archive
- * (e.g. `0.6汉化.7z` or `战女神ZERO汉化补丁.rar`) and supports one-tap restoration.
+ * (e.g. `mai/` CN patch) and supports one-tap lossless restoration.
  */
-class ModManagerActivity : Activity() {
+class ModManagerActivity : ThemedActivity(), GameAccentHost {
     companion object {
         private const val REQ_PICK_PATCH = 4001
         private const val BACKUP_DIR_NAME = ".eushullyhub_backup"
@@ -33,6 +30,7 @@ class ModManagerActivity : Activity() {
     }
 
     private lateinit var gameId: String
+    private lateinit var descriptor: GameDescriptor
     private var gameRoot: File? = null
     private lateinit var listView: ListView
     private lateinit var titleView: TextView
@@ -42,37 +40,62 @@ class ModManagerActivity : Activity() {
     private lateinit var adapter: BackupAdapter
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettings.wrapContext(newBase))
-    }
+    override fun activeGameAccentColor(): Int =
+        if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        AppSettings.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_mod_manager)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         gameId = intent.getStringExtra(GameHubActivity.EXTRA_GAME_ID) ?: GameCatalog.ID_BG0
+        descriptor = GameCatalog.descriptorFor(this, gameId)
         gameRoot = GameList.findInstalledById(this, gameId)?.gameRoot
+        title = "${descriptor.localizedTitle(this)} · ${getString(R.string.mod_mgr_activity_title)}"
 
         listView = findViewById(R.id.mod_mgr_version_list)
         val header = LayoutInflater.from(this).inflate(R.layout.mod_manager_header, listView, false)
         listView.addHeaderView(header, null, false)
 
+        val accent = descriptor.accentColor
+        header.findViewById<View>(R.id.mod_mgr_header_card)?.background =
+            UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
+
         titleView = header.findViewById(R.id.mod_mgr_title)
         summaryView = header.findViewById(R.id.mod_mgr_summary)
         emptyView = header.findViewById(R.id.mod_mgr_empty_view)
 
-        header.findViewById<Button>(R.id.btn_mod_mgr_update).setOnClickListener { pickPatchArchive() }
-        header.findViewById<Button>(R.id.btn_mod_mgr_local).setOnClickListener { pickPatchArchive() }
-        header.findViewById<Button>(R.id.btn_mod_mgr_switch_game).setOnClickListener {
-            Toast.makeText(this, gameRoot?.absolutePath ?: "-", Toast.LENGTH_LONG).show()
+        val btnUpdate = header.findViewById<Button>(R.id.btn_mod_mgr_update)
+        val btnLocal = header.findViewById<Button>(R.id.btn_mod_mgr_local)
+        val btnDir = header.findViewById<Button>(R.id.btn_mod_mgr_switch_game)
+        val btnRestore = header.findViewById<Button>(R.id.btn_mod_mgr_restore)
+
+        btnUpdate.background = UiKit.accentButtonBackground(this, accent, 14f)
+        btnUpdate.setTextColor(UiKit.contrastOn(accent))
+        UiKit.styleTonalAccentButton(btnLocal, accent)
+        UiKit.styleTonalAccentButton(btnDir, accent)
+        UiKit.styleWhiteDangerButton(btnRestore)
+
+        btnUpdate.setOnClickListener { pickPatchArchive() }
+        btnLocal.setOnClickListener { pickPatchArchive() }
+        btnDir.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.save_manager_switch_dir)
+                .setMessage(gameRoot?.absolutePath ?: "-")
+                .setPositiveButton(R.string.ok, null)
+                .show()
+                .also { UiKit.tintAlertDialog(it, accent) }
         }
-        header.findViewById<Button>(R.id.btn_mod_mgr_restore).setOnClickListener { confirmRestore() }
+        btnRestore.setOnClickListener { confirmRestore() }
 
         adapter = BackupAdapter()
         listView.adapter = adapter
         refresh()
+    }
+
+    override fun onDestroy() {
+        ioExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -86,27 +109,31 @@ class ModManagerActivity : Activity() {
     private fun backupDir(): File? = gameRoot?.let { File(it, BACKUP_DIR_NAME) }
 
     private fun refresh() {
-        val desc = GameCatalog.findById(gameId)
-        titleView.text = desc?.localizedTitle(this) ?: gameId
+        titleView.text = descriptor.localizedTitle(this)
         val bdir = backupDir()
         backedUpFiles = if (bdir != null && bdir.isDirectory) {
             bdir.walkTopDown()
                 .filter { it.isFile && it.name != ADDED_MANIFEST }
                 .sortedBy { it.name }
                 .toList()
-        } else {
-            emptyList()
-        }
+        } else emptyList()
+
         val addedCount = readAddedManifest(bdir).size
         val hasMai = gameRoot?.let { GameList.detectMaiPatch(it) } == true
         val statusTag = if (hasMai) "mai/ 汉化已生效 · " else ""
-        summaryView.text = "${statusTag}${backedUpFiles.size} backed-up, $addedCount added · ${gameRoot?.absolutePath ?: ""}"
-        emptyView.text = if (hasMai) {
-            "已安装开放式 mai/ 汉化补丁（mai/word.mai + mai/sc/ + mai/img/），引擎启动时将自动加载简体中文脚本与界面图。点击上方“一键还原原文件”可无损卸载。"
+        summaryView.text = "${statusTag}${backedUpFiles.size} backed-up, $addedCount added\n${gameRoot?.absolutePath ?: ""}"
+
+        if (backedUpFiles.isEmpty()) {
+            val emptyText = if (hasMai) {
+                "已安装开放式 mai/ 汉化补丁（mai/word.mai + mai/sc/ + mai/img/），引擎启动时将自动加载简体中文脚本与界面图。点击上方“一键还原原文件”可无损卸载。"
+            } else {
+                getString(R.string.mod_mgr_empty)
+            }
+            UiKit.bindEmptyState(emptyView, R.drawable.ic_extension, emptyText)
+            emptyView.visibility = View.VISIBLE
         } else {
-            getString(R.string.mod_mgr_empty)
+            emptyView.visibility = View.GONE
         }
-        emptyView.visibility = if (backedUpFiles.isEmpty()) View.VISIBLE else View.GONE
         adapter.notifyDataSetChanged()
     }
 
@@ -115,11 +142,13 @@ class ModManagerActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
+        @Suppress("DEPRECATION")
         startActivityForResult(intent, REQ_PICK_PATCH)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_PICK_PATCH && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
@@ -127,15 +156,14 @@ class ModManagerActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun installPatchArchive(uri: Uri) {
         val root = gameRoot ?: return
-        val progress = ProgressDialog(this).apply {
-            setTitle(getString(R.string.mod_mgr_activity_title))
-            setMessage(getString(R.string.import_extracting))
-            setCancelable(false)
-            show()
-        }
+        val progress = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.mod_mgr_activity_title),
+            getString(R.string.import_extracting),
+            descriptor.accentColor
+        )
         ioExecutor.execute {
             val stage = File(AppStorage.cacheDir(this), "patch_${System.currentTimeMillis()}")
             try {
@@ -148,7 +176,6 @@ class ModManagerActivity : Activity() {
                     }
                     return@execute
                 }
-                // Unwrap single top-level wrapper folder if present
                 val payloadRoot = unwrapPatchDir(stage)
                 val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
                 var copied = 0
@@ -160,12 +187,8 @@ class ModManagerActivity : Activity() {
                 for (f in patchFiles) {
                     val low = f.name.lowercase()
                     if (low == "word.mai") hasMaiPatch = true
-                    if (low.endsWith(".bin") || low.endsWith(".agf") || low.endsWith(".alf") || low.endsWith(".aai")) {
-                        hasBinOrAgf = true
-                    }
-                    if (low.endsWith(".exe") || low.endsWith(".dll")) {
-                        hasWinHookOnly = true
-                    }
+                    if (low.endsWith(".bin") || low.endsWith(".agf") || low.endsWith(".alf") || low.endsWith(".aai")) hasBinOrAgf = true
+                    if (low.endsWith(".exe") || low.endsWith(".dll")) hasWinHookOnly = true
                 }
                 if (hasWinHookOnly && !hasBinOrAgf && !hasMaiPatch) {
                     stage.deleteRecursively()
@@ -176,16 +199,14 @@ class ModManagerActivity : Activity() {
                             .setMessage("该补丁包仅包含 Windows 加密加壳程序（.EXE/.DLL），无法在 Android 原生引擎中直接加载。\n\n请使用标准开放文件汉化补丁（如 mai/ 目录 + word.mai + sc/*.BIN + img/*.AGF）或解包后的 .BIN / .AGF 汉化包。")
                             .setPositiveButton(R.string.ok, null)
                             .show()
+                            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
                     }
                     return@execute
                 }
                 val addedSet = readAddedManifest(bdir).toMutableSet()
                 patchFiles.forEach { src ->
                     val low = src.name.lowercase()
-                    // For mai/ patches, skip unneeded Windows-only AGE_cn.exe / mai.dll binaries
-                    if (hasMaiPatch && (low.endsWith(".exe") || low.endsWith(".dll"))) {
-                        return@forEach
-                    }
+                    if (hasMaiPatch && (low.endsWith(".exe") || low.endsWith(".dll"))) return@forEach
                     val rel = src.relativeTo(payloadRoot).path
                     val dst = File(root, rel)
                     if (dst.exists()) {
@@ -208,7 +229,6 @@ class ModManagerActivity : Activity() {
                     File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
                 }
                 if (hasMaiPatch) {
-                    // mai/word.mai is auto-detected natively over CP932; keep encoding on Auto
                     File(root, CN_MARKER).delete()
                     AppSettings.setGameCodePage(this, gameId, 0)
                 } else if (looksLikeGbkPatch) {
@@ -219,11 +239,7 @@ class ModManagerActivity : Activity() {
                 runOnUiThread {
                     progress.dismiss()
                     refresh()
-                    val msg = if (hasMaiPatch) {
-                        "已应用 mai/ 简体中文汉化补丁（$copied 个文件）"
-                    } else {
-                        "Applied $copied files"
-                    }
+                    val msg = if (hasMaiPatch) "已应用 mai/ 简体中文汉化补丁（$copied 个文件）" else "Applied $copied files"
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
@@ -249,9 +265,7 @@ class ModManagerActivity : Activity() {
         if (bdir == null) return emptyList()
         val f = File(bdir, ADDED_MANIFEST)
         if (!f.isFile) return emptyList()
-        return runCatching {
-            f.readLines().map { it.trim() }.filter { it.isNotEmpty() }
-        }.getOrDefault(emptyList())
+        return runCatching { f.readLines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
     }
 
     private fun confirmRestore() {
@@ -278,17 +292,12 @@ class ModManagerActivity : Activity() {
                     val target = File(root, rel)
                     if (target.isFile) target.delete()
                 }
-                // Clean up empty mai/ subdirectories (or whole mai/ if added by patch)
-                val maiDir = root.listFiles()?.firstOrNull {
-                    it.isDirectory && it.name.equals("mai", ignoreCase = true)
-                }
+                val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
                 if (maiDir != null) {
                     maiDir.walkBottomUp().forEach { f ->
                         if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
                     }
-                    if (added.isEmpty() && hasMai) {
-                        maiDir.deleteRecursively()
-                    }
+                    if (added.isEmpty() && hasMai) maiDir.deleteRecursively()
                 }
                 bdir.deleteRecursively()
                 File(root, CN_MARKER).delete()
@@ -298,6 +307,7 @@ class ModManagerActivity : Activity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
     }
 
     private inner class BackupAdapter : BaseAdapter() {
@@ -313,9 +323,7 @@ class ModManagerActivity : Activity() {
             val rel = if (bdir != null) f.relativeTo(bdir).path else f.name
             view.findViewById<TextView>(R.id.title).text = rel
             view.findViewById<TextView>(R.id.meta).text = "${(f.length() + 1023) / 1024} KB (backup)"
-            val chip1 = view.findViewById<TextView>(R.id.chip1)
-            UiKit.applyChip(chip1, "BACKUP", UiKit.Tone.WARNING)
-            chip1.visibility = View.VISIBLE
+            UiKit.bindChips(view, listOf(UiKit.Chip("BACKUP", UiKit.Tone.WARNING)))
             return view
         }
     }

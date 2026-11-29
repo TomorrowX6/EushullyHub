@@ -1,13 +1,12 @@
 package io.github.eushullyhub
 
-import android.app.Activity
 import android.app.AlertDialog
-import android.app.ProgressDialog
-import android.content.Context
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -15,101 +14,122 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.File
-import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
-class GameHubActivity : Activity() {
+class GameHubActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_GAME_ID = "GAME_ID"
+        private const val STATE_HUB_GAME_ID = "STATE_HUB_GAME_ID"
         private const val REQ_IMPORT_LOCAL = 2001
     }
 
-    private lateinit var gameId: String
+    private var gameId: String = GameCatalog.ID_BG0
+    private lateinit var descriptor: GameDescriptor
     private var currentGame: InstalledGame? = null
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var progressDialog: Dialog? = null
+    private val trackedDialogs = mutableListOf<Dialog>()
+    private val sizeExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sizeRefreshStarted = false
 
-    private lateinit var heroCard: View
-    private lateinit var hubIcon: ImageView
-    private lateinit var hubTitle: TextView
-    private lateinit var hubStatus: TextView
-    private lateinit var hubLangBadge: TextView
-    private lateinit var encodingRow: View
-    private lateinit var encodingValue: TextView
-    private lateinit var btnSwitchEncoding: Button
-    private lateinit var btnPlay: Button
-    private lateinit var btnSelfTest: Button
-    private lateinit var btnLocalInstall: Button
-    private lateinit var btnModManager: Button
-    private lateinit var btnSaveManager: Button
-    private lateinit var btnModifier: Button
-    private lateinit var btnGamepad: Button
+    private val installListener: (InstallState) -> Unit = { st ->
+        renderInstallState(st)
+    }
 
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettings.wrapContext(newBase))
+    override fun activeGameAccentColor(): Int? =
+        if (::descriptor.isInitialized) descriptor.accentColor else null
+
+    private fun <T : Dialog> trackDialog(dlg: T): T {
+        if (dlg is AlertDialog && ::descriptor.isInitialized) {
+            UiKit.tintAlertDialog(dlg, descriptor.accentColor)
+        }
+        trackedDialogs.removeAll { !it.isShowing }
+        trackedDialogs.add(dlg)
+        return dlg
+    }
+
+    private fun dismissTrackedDialogs() {
+        for (dlg in trackedDialogs.toList()) {
+            if (dlg.isShowing) {
+                try { dlg.dismiss() } catch (_: Throwable) {}
+            }
+        }
+        trackedDialogs.clear()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        AppSettings.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_game_hub)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
-        gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: GameCatalog.ID_BG0
+        findViewById<View>(R.id.hub_install_card).clipToOutline = true
+        findViewById<View>(R.id.hub_tools_card).clipToOutline = true
 
-        heroCard = findViewById(R.id.hub_hero_card)
-        hubIcon = findViewById(R.id.hub_icon)
-        hubTitle = findViewById(R.id.hub_title)
-        hubStatus = findViewById(R.id.hub_status)
-        hubLangBadge = findViewById(R.id.hub_translation_badge)
-        encodingRow = findViewById(R.id.hub_boot_entry_row)
-        encodingValue = findViewById(R.id.hub_boot_entry_value)
-        btnSwitchEncoding = findViewById(R.id.btn_hub_switch_boot_entry)
-        btnPlay = findViewById(R.id.btn_hub_play)
-        btnSelfTest = findViewById(R.id.btn_hub_online_install)
-        btnLocalInstall = findViewById(R.id.btn_hub_local_install)
-        btnModManager = findViewById(R.id.btn_hub_mod_manager)
-        btnSaveManager = findViewById(R.id.btn_hub_save_manager)
-        btnModifier = findViewById(R.id.btn_hub_game_modifier)
-        btnGamepad = findViewById(R.id.btn_hub_gamepad_settings)
+        gameId = savedInstanceState?.getString(STATE_HUB_GAME_ID)?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() }
+            ?: GameCatalog.ID_BG0
 
-        btnPlay.setOnClickListener { launchGame() }
-        btnSwitchEncoding.setOnClickListener { showEncodingPicker() }
-        btnSelfTest.setOnClickListener {
-            if (OnlineInstaller.cdnUrlForGame(gameId) != null) {
-                confirmAndStartOnlineInstall()
-            } else {
-                startActivity(Intent(this, EushullyActivity::class.java).apply {
-                    putExtra(EushullyActivity.EXTRA_SELFTEST, true)
-                })
-            }
-        }
-        btnLocalInstall.setOnClickListener { launchLocalImportPicker() }
-        btnModManager.setOnClickListener {
-            val g = currentGame ?: return@setOnClickListener
-            if (!g.isInstalled) {
-                Toast.makeText(this, R.string.install_first, Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            startActivity(Intent(this, ModManagerActivity::class.java).apply {
-                putExtra(EXTRA_GAME_ID, g.descriptor.id)
-            })
-        }
-        btnSaveManager.setOnClickListener {
-            startActivity(Intent(this, SaveManagerActivity::class.java).apply {
-                putExtra(EXTRA_GAME_ID, gameId)
-            })
-        }
-        btnModifier.setOnClickListener { showModifierPreviewDialog() }
-        btnGamepad.setOnClickListener { toggleVirtualGamepad() }
+        findViewById<View>(R.id.btn_hub_switch_boot_entry).setOnClickListener { showEncodingPicker() }
+        findViewById<View>(R.id.btn_hub_play).setOnClickListener { onPrimaryPlayClicked() }
+        findViewById<View>(R.id.btn_hub_online_install).setOnClickListener { onOnlineInstallClicked() }
+        findViewById<View>(R.id.btn_hub_local_install).setOnClickListener { launchLocalImportPicker() }
+        findViewById<View>(R.id.btn_hub_mod_manager).setOnClickListener { openModManager() }
+        findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
+        findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
+        findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
 
+        handleRestoreDialogIntent(intent)
         refreshState()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_HUB_GAME_ID, gameId)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() }?.let { gameId = it }
+        handleRestoreDialogIntent(intent)
+        refreshState()
+        renderInstallState(InstallManager.state)
+    }
+
+    private fun handleRestoreDialogIntent(srcIntent: Intent?) {
+        if (srcIntent?.getBooleanExtra(InstallForegroundService.EXTRA_RESTORE_INSTALL_DIALOG, false) == true) {
+            srcIntent.removeExtra(InstallForegroundService.EXTRA_RESTORE_INSTALL_DIALOG)
+            if (InstallManager.isInstallingForGame(gameId)) {
+                InstallManager.restoreDialog()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == InstallForegroundService.REQ_POST_NOTIFICATIONS) {
+            InstallForegroundService.flushLatestNotification(this)
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        InstallManager.addListener(installListener)
         refreshState()
+        renderInstallState(InstallManager.state)
+        refreshOnlineSizeIfNeeded()
+    }
+
+    override fun onPause() {
+        InstallManager.removeListener(installListener)
+        dismissProgressDialog()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        dismissProgressDialog()
+        dismissTrackedDialogs()
+        sizeExecutor.shutdownNow()
+        super.onDestroy()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -117,9 +137,20 @@ class GameHubActivity : Activity() {
         return true
     }
 
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val installed = currentGame?.isInstalled == true
+        val deleteMenu = menu.findItem(R.id.menu_delete)
+        deleteMenu?.isVisible = installed
+        deleteMenu?.subMenu?.clearHeader()
+        menu.findItem(R.id.uninstall_game)?.isVisible = installed
+        menu.findItem(R.id.uninstall_mod)?.isVisible = installed
+        return super.onPrepareOptionsMenu(menu)
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
             android.R.id.home -> {
+                if (isTaskRoot) startActivity(Intent(this, LauncherActivity::class.java))
                 finish()
                 true
             }
@@ -128,12 +159,7 @@ class GameHubActivity : Activity() {
                 true
             }
             R.id.uninstall_mod -> {
-                val g = currentGame
-                if (g?.isInstalled == true) {
-                    startActivity(Intent(this, ModManagerActivity::class.java).apply {
-                        putExtra(EXTRA_GAME_ID, g.descriptor.id)
-                    })
-                }
+                openModManager()
                 true
             }
             else -> super.onOptionsItemSelected(item)
@@ -142,76 +168,317 @@ class GameHubActivity : Activity() {
 
     private fun refreshState() {
         val g = GameList.findInstalledById(this, gameId) ?: run {
-            val desc = GameCatalog.findById(gameId) ?: GameCatalog.GAMES.first()
+            val desc = GameCatalog.descriptorFor(this, gameId)
             InstalledGame(desc, null, null, false)
         }
         currentGame = g
-        val desc = g.descriptor
+        descriptor = g.descriptor
+        val desc = descriptor
 
-        actionBar?.title = desc.localizedTitle(this)
-        heroCard.background = UiKit.heroCardBackground(this, desc.accentColor)
-        UiKit.bindGameMonogram(hubIcon, desc, g.isInstalled)
-        hubTitle.text = desc.localizedTitle(this)
+        title = desc.localizedTitle(this)
+        invalidateOptionsMenu()
 
+        findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
+            this, desc.accentColor, R.dimen.ui_radius_card, clickable = false
+        )
+        UiKit.bindGameIcon(
+            frame = findViewById(R.id.hub_icon_frame),
+            iconView = findViewById(R.id.hub_icon),
+            desc = desc,
+            gameRoot = g.gameRoot,
+            installed = g.isInstalled,
+            radiusDp = 20f
+        )
+        findViewById<TextView>(R.id.hub_title).text = desc.localizedTitle(this)
+
+        val isInstallingHere = InstallManager.isInstallingForGame(desc.id)
+        val isRunning = g.isInstalled && AppSettings.getRunningGameId(this) == desc.id
+
+        val statusView = findViewById<TextView>(R.id.hub_status)
+        val (statusText, statusTone) = when {
+            isInstallingHere -> getString(R.string.game_status_installing) to UiKit.Tone.INFO
+            isRunning -> getString(R.string.game_status_running) to UiKit.Tone.SUCCESS
+            g.isInstalled -> getString(R.string.game_status_installed) to UiKit.Tone.SUCCESS
+            else -> getString(R.string.game_status_not_installed) to UiKit.Tone.NEUTRAL
+        }
+        statusView.text = statusText
+        UiKit.styleChip(statusView, statusTone, dot = true)
+
+        val transView = findViewById<TextView>(R.id.hub_translation_badge)
+        val (transLabel, transTone) = when {
+            g.isInstalled && g.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
+            g.isInstalled && g.effectiveCodePage(this) == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
+            g.isInstalled -> getString(R.string.badge_jp_sjis) to UiKit.Tone.WARNING
+            desc.hasOnlineChinesePack -> getString(R.string.game_translation_cn) to UiKit.Tone.PRIMARY
+            else -> desc.engineBuild to UiKit.Tone.NEUTRAL
+        }
+        transView.text = transLabel
+        UiKit.styleChip(transView, transTone, dot = false)
+        transView.visibility = View.VISIBLE
+
+        // Encoding selector row (shown when installed)
+        val encodingRow = findViewById<View>(R.id.hub_boot_entry_row)
+        val encodingValue = findViewById<TextView>(R.id.hub_boot_entry_value)
         if (g.isInstalled) {
-            UiKit.applyChip(hubStatus, "${getString(R.string.status_installed)} · ${desc.engineBuild}", UiKit.Tone.SUCCESS)
-            val cp = g.effectiveCodePage(this)
-            val (badgeText, badgeTone) = when {
-                g.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
-                cp == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
-                else -> getString(R.string.badge_jp_sjis) to UiKit.Tone.INFO
-            }
-            UiKit.applyChip(hubLangBadge, badgeText, badgeTone)
-            hubLangBadge.visibility = View.VISIBLE
             encodingRow.visibility = View.VISIBLE
+            val cp = g.effectiveCodePage(this)
             val prefCp = AppSettings.getGameCodePage(this, desc.id)
             encodingValue.text = when {
-                g.hasMaiPatch -> "mai/word.mai (${getString(R.string.badge_cn_mai)})"
+                g.hasMaiPatch -> "mai/word.mai · ${getString(R.string.badge_cn_mai)}"
                 prefCp == 936 -> getString(R.string.encoding_gbk)
                 prefCp == 932 -> getString(R.string.encoding_sjis)
                 else -> "${getString(R.string.encoding_auto)} (CP$cp)"
             }
+            UiKit.styleTonalAccentButton(findViewById(R.id.btn_hub_switch_boot_entry), desc.accentColor)
         } else {
-            UiKit.applyChip(hubStatus, "${getString(R.string.status_not_installed)} · ${desc.engineBuild}", UiKit.Tone.NEUTRAL)
-            hubLangBadge.visibility = View.GONE
             encodingRow.visibility = View.GONE
         }
 
-        btnPlay.isEnabled = g.isInstalled
-        btnPlay.text = if (g.isInstalled) getString(R.string.play_game) else getString(R.string.install_first)
-        btnPlay.setTextColor(if (g.isInstalled) Color.WHITE else getColor(R.color.ui_text_disabled))
-        btnPlay.background = UiKit.primaryButtonBackground(this, desc.accentColor, g.isInstalled)
-
-        val iconTint = desc.accentColor
-        val hasOnlineCdn = OnlineInstaller.cdnUrlForGame(desc.id) != null
-        btnSelfTest.text = if (hasOnlineCdn) {
-            getString(R.string.action_online_install)
+        // Primary CTA button (AliceHub centered icon + label + accent background)
+        val playBtn = findViewById<Button>(R.id.btn_hub_play)
+        playBtn.setTextColor(Color.WHITE)
+        if (g.isInstalled) {
+            playBtn.text = UiKit.iconLabel(
+                this, R.drawable.ic_play_arrow, Color.WHITE,
+                getString(if (isRunning) R.string.hub_btn_resume_game else R.string.hub_btn_start_game)
+            )
+            playBtn.background = UiKit.accentButtonBackground(this, desc.accentColor, 18f)
         } else {
-            getString(R.string.action_engine_selftest)
+            playBtn.text = UiKit.iconLabel(
+                this, R.drawable.ic_download, Color.WHITE,
+                getString(R.string.hub_btn_install_first)
+            )
+            playBtn.background = UiKit.accentButtonBackground(this, UiKit.withAlpha(desc.accentColor, 220), 18f)
         }
-        UiKit.applyActionRowIcon(btnSelfTest, if (hasOnlineCdn) R.drawable.ic_download else R.drawable.ic_play_arrow, iconTint)
-        UiKit.applyActionRowIcon(btnLocalInstall, R.drawable.ic_folder_open, iconTint)
-        UiKit.applyActionRowIcon(btnModManager, R.drawable.ic_download, iconTint)
-        UiKit.applyActionRowIcon(btnSaveManager, R.drawable.ic_settings, iconTint)
-        UiKit.applyActionRowIcon(btnModifier, R.drawable.ic_settings, iconTint)
-        UiKit.applyActionRowIcon(btnGamepad, R.drawable.ic_settings, iconTint)
 
-        val gpOn = AppSettings.virtualGamepadDefault(this)
-        btnGamepad.text = "${getString(R.string.settings_gamepad)} (${if (gpOn) "ON" else "OFF"})"
+        // Action rows styled with AliceHub's 38dp tonal icons + trailing chevrons
+        val rowAccent = UiKit.accentOnSurface(this, desc.accentColor)
+        val onlineBtn = findViewById<Button>(R.id.btn_hub_online_install)
+        val localBtn = findViewById<Button>(R.id.btn_hub_local_install)
+        val modBtn = findViewById<Button>(R.id.btn_hub_mod_manager)
+        val saveBtn = findViewById<Button>(R.id.btn_hub_save_manager)
+        val modifierBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
+        val gamepadBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
+
+        val showOnlineRow = desc.supportsOnlineBaseInstall && AppSettings.isOnlineInstallEnabled(this)
+        onlineBtn.visibility = if (showOnlineRow) View.VISIBLE else View.GONE
+        onlineBtn.text = onlineInstallLabel()
+
+        UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
+        UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
+        UiKit.styleActionRow(modBtn, R.drawable.ic_extension, rowAccent)
+        UiKit.styleActionRow(saveBtn, R.drawable.ic_save, rowAccent)
+        UiKit.styleActionRow(modifierBtn, R.drawable.ic_tune, rowAccent)
+        UiKit.styleActionRow(gamepadBtn, R.drawable.ic_gamepad, rowAccent)
     }
 
-    private fun launchGame() {
+    private fun onlineInstallLabel(): String {
+        val cdn = OnlineInstaller.cdnUrlForGame(gameId) ?: return getString(R.string.action_online_install)
+        val bytes = AppSettings.getCachedBaseGameSize(this, cdn)
+        return if (bytes > 0L) {
+            getString(R.string.action_online_install_with_size, OnlineInstaller.formatSize(bytes))
+        } else {
+            getString(R.string.action_online_install)
+        }
+    }
+
+    private fun refreshOnlineSizeIfNeeded() {
+        if (sizeRefreshStarted) return
+        val cdn = OnlineInstaller.cdnUrlForGame(gameId) ?: return
+        if (!AppSettings.isOnlineInstallEnabled(this)) return
+        sizeRefreshStarted = true
+        val appCtx = applicationContext
+        sizeExecutor.execute {
+            runCatching {
+                val manifest = OnlineInstaller.fetchManifest(cdn)
+                if (manifest.totalBytes > 0L) {
+                    AppSettings.setCachedBaseGameSize(appCtx, cdn, manifest.totalBytes)
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            findViewById<Button>(R.id.btn_hub_online_install)?.text = onlineInstallLabel()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onPrimaryPlayClicked() {
         val g = currentGame ?: return
+        if (g.isInstalled) {
+            launchGame(g)
+            return
+        }
+        if (InstallManager.isInstallingForGame(gameId)) {
+            InstallManager.restoreDialog()
+            return
+        }
+        val options = mutableListOf<Pair<String, () -> Unit>>()
+        if (descriptor.supportsOnlineBaseInstall) {
+            val label = if (AppSettings.isOnlineInstallEnabled(this)) {
+                onlineInstallLabel()
+            } else {
+                "${getString(R.string.action_online_install)} (${GamepadBridge.tr(this, "需同意条款", "規約同意が必要", "Requires terms")})"
+            }
+            options += label to { onOnlineInstallClicked() }
+        }
+        options += getString(R.string.action_local_install) to { launchLocalImportPicker() }
+
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.hub_btn_install_first)
+                .setItems(options.map { it.first }.toTypedArray()) { _, which ->
+                    options[which].second.invoke()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun launchGame(g: InstalledGame) {
         val root = g.gameRoot ?: return
         val saveDir = AppStorage.gameSaveDir(this, g.descriptor.id)
         val cp = g.effectiveCodePage(this)
-        val intent = Intent(this, EushullyActivity::class.java).apply {
+        AppSettings.setRunningGameId(this, g.descriptor.id)
+        startActivity(Intent(this, EushullyActivity::class.java).apply {
             putExtra(EushullyActivity.EXTRA_GAME_ID, g.descriptor.id)
             putExtra(EushullyActivity.EXTRA_GAME_ROOT, root.absolutePath)
             putExtra(EushullyActivity.EXTRA_SAVE_DIR, saveDir.absolutePath)
             putExtra(EushullyActivity.EXTRA_CODE_PAGE, cp)
+        })
+    }
+
+    private fun onOnlineInstallClicked() {
+        if (InstallManager.isInstalling()) {
+            if (InstallManager.isInstallingForGame(gameId)) {
+                InstallManager.restoreDialog()
+            } else {
+                Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
+            }
+            return
         }
-        startActivity(intent)
+        if (!AppSettings.isOnlineInstallEnabled(this)) {
+            trackDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.online_disclaimer_title)
+                    .setMessage(buildOnlineDisclaimerText())
+                    .setPositiveButton(R.string.online_disclaimer_agree) { _, _ ->
+                        AppSettings.setOnlineInstallEnabled(this, true)
+                        refreshState()
+                        confirmAndStartOnlineInstall()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+                    .applyOnlineDisclaimerTypography()
+            )
+            return
+        }
+        confirmAndStartOnlineInstall()
+    }
+
+    private fun confirmAndStartOnlineInstall() {
+        val cdn = OnlineInstaller.cdnUrlForGame(gameId) ?: return
+        val cachedBytes = AppSettings.getCachedBaseGameSize(this, cdn)
+        val msg = if (cachedBytes > 0L) {
+            getString(R.string.online_base_confirm_msg_size, descriptor.localizedTitle(this), OnlineInstaller.formatSize(cachedBytes))
+        } else {
+            getString(R.string.online_base_confirm_msg, descriptor.localizedTitle(this))
+        }
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.online_base_confirm_title)
+                .setMessage(msg)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+                    InstallManager.startOnlineInstall(this, gameId)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun renderInstallState(st: InstallState) {
+        when (st) {
+            is InstallState.Idle -> {
+                dismissProgressDialog()
+            }
+            is InstallState.Installing -> {
+                if (!st.backgrounded && (st.targetGameId == null || st.targetGameId == gameId)) {
+                    progressDialog = InstallManager.bindProgressDialog(this, progressDialog, st, descriptor.accentColor)
+                } else {
+                    dismissProgressDialog()
+                }
+                refreshState()
+            }
+            is InstallState.Succeeded -> {
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                refreshState()
+                Toast.makeText(this, st.message, Toast.LENGTH_LONG).show()
+            }
+            is InstallState.Cancelled -> {
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                refreshState()
+                Toast.makeText(
+                    this,
+                    if (st.paused) R.string.online_download_paused_toast else R.string.install_cancelled_toast,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is InstallState.Failed -> {
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                refreshState()
+                if (st.passwordProtected) {
+                    trackDialog(
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.action_local_install)
+                            .setMessage(st.errorMessage)
+                            .setPositiveButton(R.string.ok, null)
+                            .show()
+                    )
+                } else {
+                    Toast.makeText(this, getString(R.string.import_failed, st.errorMessage), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun dismissProgressDialog() {
+        progressDialog?.let { if (it.isShowing) try { it.dismiss() } catch (_: Throwable) {} }
+        progressDialog = null
+    }
+
+    private fun openModManager() {
+        val g = currentGame ?: return
+        if (!g.isInstalled) {
+            Toast.makeText(this, R.string.install_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(Intent(this, ModManagerActivity::class.java).apply {
+            putExtra(EXTRA_GAME_ID, g.descriptor.id)
+        })
+    }
+
+    private fun openSaveManager() {
+        startActivity(Intent(this, SaveManagerActivity::class.java).apply {
+            putExtra(EXTRA_GAME_ID, gameId)
+        })
+    }
+
+    private fun openGameModifier() {
+        startActivity(Intent(this, GameModifierActivity::class.java).apply {
+            putExtra(GameModifierActivity.EXTRA_GAME_ID, gameId)
+        })
+    }
+
+    private fun openGamepadSettings() {
+        startActivity(Intent(this, GamepadSettingsActivity::class.java).apply {
+            putExtra(GamepadSettingsActivity.EXTRA_GAME_ID, gameId)
+            putExtra(GamepadSettingsActivity.EXTRA_PROFILE_KEY, gameId)
+            putExtra(GamepadSettingsActivity.EXTRA_GAME_TITLE, descriptor.localizedTitle(this@GameHubActivity))
+        })
     }
 
     private fun showEncodingPicker() {
@@ -226,187 +493,61 @@ class GameHubActivity : Activity() {
             936 -> 2
             else -> 0
         }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.encoding_dialog_title)
-            .setSingleChoiceItems(options, current) { dialog, which ->
-                val cp = when (which) {
-                    1 -> 932
-                    2 -> 936
-                    else -> 0
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.encoding_dialog_title)
+                .setSingleChoiceItems(options, current) { dialog, which ->
+                    val cp = when (which) {
+                        1 -> 932
+                        2 -> 936
+                        else -> 0
+                    }
+                    AppSettings.setGameCodePage(this, g.descriptor.id, cp)
+                    dialog.dismiss()
+                    refreshState()
                 }
-                AppSettings.setGameCodePage(this, g.descriptor.id, cp)
-                dialog.dismiss()
-                refreshState()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun toggleVirtualGamepad() {
-        val next = !AppSettings.virtualGamepadDefault(this)
-        AppSettings.setVirtualGamepadDefault(this, next)
-        refreshState()
-    }
-
-    private fun showModifierPreviewDialog() {
-        val g = currentGame ?: return
-        val sb = StringBuilder()
-        if (g.descriptor.modifierPresets.isNotEmpty()) {
-            g.descriptor.modifierPresets.forEach { p ->
-                sb.append("• ${p.label(this)}  (0x${p.address.toString(16)})\n")
-            }
-            sb.append("\n")
-        }
-        sb.append("游戏运行后，点击右上角悬浮菜单按钮「MENU → 实时修改器」即可实时读写全局数值并调整 0.5x–8x 游戏倍速。")
-        AlertDialog.Builder(this)
-            .setTitle(R.string.action_game_modifier)
-            .setMessage(sb.toString())
-            .setPositiveButton(R.string.ok, null)
-            .show()
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
     }
 
     private fun confirmDeleteGame() {
         val g = currentGame ?: return
         if (!g.isInstalled) return
-        AlertDialog.Builder(this)
-            .setTitle(R.string.action_delete_base_game)
-            .setMessage("${g.descriptor.localizedTitle(this)}\n${g.gameRoot?.absolutePath}")
-            .setPositiveButton(R.string.confirm) { _, _ ->
-                GameList.deleteGame(this, g)
-                refreshState()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun confirmAndStartOnlineInstall() {
-        val desc = GameCatalog.findById(gameId) ?: return
-        val cdn = OnlineInstaller.cdnUrlForGame(gameId) ?: return
-        AlertDialog.Builder(this)
-            .setTitle(R.string.action_online_install)
-            .setMessage("${desc.localizedTitle(this)}\n\n将从 $cdn 下载完整游戏数据（含 2.0 资料片与 mai/ 简体中文汉化补丁，约 4.0 GB），支持断点续传与 SHA-256 校验。")
-            .setPositiveButton(R.string.confirm) { _, _ -> startOnlineInstall() }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun startOnlineInstall() {
-        val cancelled = AtomicBoolean(false)
-        val progress = ProgressDialog(this).apply {
-            setTitle(getString(R.string.action_online_install))
-            setMessage("正在获取文件清单…")
-            setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
-            max = 1000
-            setCancelable(false)
-            setButton(AlertDialog.BUTTON_NEGATIVE, getString(R.string.cancel)) { _, _ ->
-                cancelled.set(true)
-            }
-            show()
-        }
-        ioExecutor.execute {
-            try {
-                OnlineInstaller.installGame(this, gameId, cancelled) { p ->
-                    val permille = if (p.totalBytes > 0L) ((p.doneBytes * 1000L) / p.totalBytes).toInt().coerceIn(0, 1000) else 0
-                    val doneMb = p.doneBytes / (1024.0 * 1024.0)
-                    val totalMb = p.totalBytes / (1024.0 * 1024.0)
-                    val speedMb = p.speedBps / (1024.0 * 1024.0)
-                    val phaseLabel = when (p.phase) {
-                        "verify" -> "校验中"
-                        "extract" -> "解压中"
-                        "skip" -> "已校验跳过"
-                        else -> String.format(Locale.US, "%.1f MB/s", speedMb)
-                    }
-                    val msg = String.format(
-                        Locale.US,
-                        "[%d/%d] %s\n%.1f / %.1f MB · %s",
-                        p.fileIndex, p.fileCount, p.currentFile, doneMb, totalMb, phaseLabel
-                    )
-                    runOnUiThread {
-                        progress.progress = permille
-                        progress.setMessage(msg)
-                    }
-                }
-                runOnUiThread {
-                    progress.dismiss()
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.action_delete_base_game)
+                .setMessage(getString(R.string.delete_base_game_message, g.descriptor.localizedTitle(this)))
+                .setPositiveButton(R.string.confirm) { _, _ ->
+                    GameList.deleteGame(this, g)
                     refreshState()
-                    Toast.makeText(this, R.string.import_success, Toast.LENGTH_LONG).show()
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    progress.dismiss()
-                    val msg = if (cancelled.get()) {
-                        "已暂停下载，下次点击在线安装将自动断点续传"
-                    } else {
-                        getString(R.string.import_failed, e.message ?: "unknown")
-                    }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
     }
 
     private fun launchLocalImportPicker() {
+        if (InstallManager.isInstalling()) {
+            Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
+        @Suppress("DEPRECATION")
         startActivityForResult(intent, REQ_IMPORT_LOCAL)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_IMPORT_LOCAL && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            extractForThisGame(uri)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun extractForThisGame(uri: Uri) {
-        val progress = ProgressDialog(this).apply {
-            setTitle(getString(R.string.action_local_install))
-            setMessage(getString(R.string.import_extracting))
-            setCancelable(false)
-            show()
-        }
-        ioExecutor.execute {
-            val dest = File(AppStorage.gamesDir(this), gameId)
-            val tmp = File(AppStorage.gamesDir(this), "${gameId}_importing_${System.currentTimeMillis()}")
-            try {
-                val res = ArchiveExtractor.extractUriToDirectory(this, uri, tmp) { bytes, files ->
-                    runOnUiThread {
-                        progress.setMessage("${getString(R.string.import_extracting)} $files files (${bytes / (1024 * 1024)} MB)")
-                    }
-                }
-                if (res.passwordProtected) {
-                    tmp.deleteRecursively()
-                    runOnUiThread {
-                        progress.dismiss()
-                        AlertDialog.Builder(this)
-                            .setTitle(R.string.action_local_install)
-                            .setMessage(getString(R.string.import_encrypted_hint, AppStorage.gamesDir(this).absolutePath))
-                            .setPositiveButton(R.string.ok, null)
-                            .show()
-                    }
-                    return@execute
-                }
-                if (dest.exists()) dest.deleteRecursively()
-                tmp.renameTo(dest)
-                runOnUiThread {
-                    progress.dismiss()
-                    refreshState()
-                    Toast.makeText(this, R.string.import_success, Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                tmp.deleteRecursively()
-                runOnUiThread {
-                    progress.dismiss()
-                    Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
-                }
-            }
+            InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+            InstallManager.startLocalArchiveImport(this, uri, targetGameId = gameId)
         }
     }
 }

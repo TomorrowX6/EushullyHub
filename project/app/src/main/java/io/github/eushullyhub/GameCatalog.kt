@@ -1,18 +1,23 @@
 package io.github.eushullyhub
 
+import android.app.ActivityManager
 import android.content.Context
 import java.util.Locale
 
 data class ModifierPreset(
     val labelZh: String,
+    val labelJa: String,
     val labelEn: String,
     val address: Int,
     val scale: Int = 1,
     val quickValues: LongArray = longArrayOf(9999, 50000, 99999)
 ) {
     fun label(context: Context): String {
-        val lang = AppSettings.effectiveLocale(context).language
-        return if (lang == "zh") labelZh else labelEn
+        return when (AppSettings.resolveLocale(context).language) {
+            "zh" -> labelZh
+            "ja" -> labelJa
+            else -> labelEn
+        }
     }
 }
 
@@ -25,11 +30,15 @@ data class GameDescriptor(
     val catalogRevision: String,
     val catalogTitle: String,
     val accentColor: Int,
+    val iconFrameColor: Int,
     val monogram: String,
+    val releaseYear: Int = 2008,
+    val supportsOnlineBaseInstall: Boolean = false,
+    val hasOnlineChinesePack: Boolean = false,
     val modifierPresets: List<ModifierPreset> = emptyList()
 ) {
     fun localizedTitle(context: Context): String {
-        return when (AppSettings.effectiveLocale(context).language) {
+        return when (AppSettings.resolveLocale(context).language) {
             "zh" -> titleZh
             "ja" -> titleJa
             else -> titleEn
@@ -38,6 +47,7 @@ data class GameDescriptor(
 }
 
 object GameCatalog {
+    const val GITHUB_URL = "https://github.com/TomorrowX6/EushullyHub"
     const val ID_BG0 = "bg0"
 
     val GAMES: List<GameDescriptor> = listOf(
@@ -49,14 +59,18 @@ object GameCatalog {
             engineBuild = "AGE 4.15D",
             catalogRevision = "S4IC415",
             catalogTitle = "戦女神ZERO",
-            accentColor = 0xFF4A6CF7.toInt(),
+            accentColor = 0xFF3F5BE8.toInt(),
+            iconFrameColor = 0xFF19245A.toInt(),
             monogram = "战0",
+            releaseYear = 2008,
+            supportsOnlineBaseInstall = true,
+            hasOnlineChinesePack = true,
             modifierPresets = listOf(
-                ModifierPreset("赛利卡 最大HP (×100)", "Celica Max HP (x100)", 0x8B48F, 100, longArrayOf(50000, 200000, 999900)),
-                ModifierPreset("赛利卡 最大MP (×100)", "Celica Max MP (x100)", 0x8B557, 100, longArrayOf(50000, 200000, 999900)),
-                ModifierPreset("赛利卡 最大TP (×100)", "Celica Max TP (x100)", 0x8B61F, 100, longArrayOf(20000, 100000, 999900)),
-                ModifierPreset("赛利卡 攻击力 (×100)", "Celica ATK (x100)", 0x8B683, 100, longArrayOf(20000, 50000, 99999)),
-                ModifierPreset("赛利卡 防御力 (×100)", "Celica DEF (x100)", 0x8B6E7, 100, longArrayOf(20000, 50000, 99999))
+                ModifierPreset("赛利卡 最大HP (×100)", "セリカ 最大HP (×100)", "Celica Max HP (x100)", 0x8B48F, 100, longArrayOf(50000, 200000, 999900)),
+                ModifierPreset("赛利卡 最大MP (×100)", "セリカ 最大MP (×100)", "Celica Max MP (x100)", 0x8B557, 100, longArrayOf(50000, 200000, 999900)),
+                ModifierPreset("赛利卡 最大TP (×100)", "セリカ 最大TP (×100)", "Celica Max TP (x100)", 0x8B61F, 100, longArrayOf(20000, 100000, 999900)),
+                ModifierPreset("赛利卡 攻击力 (×100)", "セリカ 攻撃力 (×100)", "Celica ATK (x100)", 0x8B683, 100, longArrayOf(20000, 50000, 99999)),
+                ModifierPreset("赛利卡 防御力 (×100)", "セリカ 防御力 (×100)", "Celica DEF (x100)", 0x8B6E7, 100, longArrayOf(20000, 50000, 99999))
             )
         ),
         GameDescriptor(
@@ -68,7 +82,9 @@ object GameCatalog {
             catalogRevision = "S4IC424",
             catalogTitle = "戦女神VERITA",
             accentColor = 0xFFD9466E.toInt(),
-            monogram = "战V"
+            iconFrameColor = 0xFF56192C.toInt(),
+            monogram = "战V",
+            releaseYear = 2010
         ),
         GameDescriptor(
             id = "himegari",
@@ -78,8 +94,10 @@ object GameCatalog {
             engineBuild = "AGE 4.22D",
             catalogRevision = "S4IC422",
             catalogTitle = "姫狩りダンジョンマイスター",
-            accentColor = 0xFF9333EA.toInt(),
-            monogram = "姬狩"
+            accentColor = 0xFF8B3CE0.toInt(),
+            iconFrameColor = 0xFF39185D.toInt(),
+            monogram = "姬狩",
+            releaseYear = 2009
         ),
         GameDescriptor(
             id = "kamidori",
@@ -89,8 +107,10 @@ object GameCatalog {
             engineBuild = "AGE 4.33G",
             catalogRevision = "S4IC433",
             catalogTitle = "神採りアルケミーマイスター",
-            accentColor = 0xFF0EA5E9.toInt(),
-            monogram = "神采"
+            accentColor = 0xFF0284C7.toInt(),
+            iconFrameColor = 0xFF0C3B59.toInt(),
+            monogram = "神采",
+            releaseYear = 2011
         ),
         GameDescriptor(
             id = "arterial",
@@ -100,8 +120,10 @@ object GameCatalog {
             engineBuild = "AGE 4.38D",
             catalogRevision = "S4IC438",
             catalogTitle = "創刻のアテリアル",
-            accentColor = 0xFFF59E0B.toInt(),
-            monogram = "创刻"
+            accentColor = 0xFFD97706.toInt(),
+            iconFrameColor = 0xFF583008.toInt(),
+            monogram = "创刻",
+            releaseYear = 2012
         ),
         GameDescriptor(
             id = "koukaku",
@@ -111,8 +133,10 @@ object GameCatalog {
             engineBuild = "AGE 4.43B",
             catalogRevision = "S4IC443",
             catalogTitle = "魔導巧殻",
-            accentColor = 0xFF10B981.toInt(),
-            monogram = "魔导"
+            accentColor = 0xFF059669.toInt(),
+            iconFrameColor = 0xFF0B4130.toInt(),
+            monogram = "魔导",
+            releaseYear = 2013
         ),
         GameDescriptor(
             id = "ladea",
@@ -122,8 +146,10 @@ object GameCatalog {
             engineBuild = "AGE 4.45D",
             catalogRevision = "S4IC445",
             catalogTitle = "天秤のLa DEA。",
-            accentColor = 0xFF6366F1.toInt(),
-            monogram = "天秤"
+            accentColor = 0xFF4F46E5.toInt(),
+            iconFrameColor = 0xFF231F63.toInt(),
+            monogram = "天秤",
+            releaseYear = 2014
         ),
         GameDescriptor(
             id = "rhapsody",
@@ -133,8 +159,10 @@ object GameCatalog {
             engineBuild = "AGE 4.46E",
             catalogRevision = "S4IC446",
             catalogTitle = "神のラプソディ",
-            accentColor = 0xFFEC4899.toInt(),
-            monogram = "狂想"
+            accentColor = 0xFFDB2777.toInt(),
+            iconFrameColor = 0xFF5A1436.toInt(),
+            monogram = "狂想",
+            releaseYear = 2015
         ),
         GameDescriptor(
             id = "sankai",
@@ -144,14 +172,24 @@ object GameCatalog {
             engineBuild = "AGE 4.48I",
             catalogRevision = "S4IC448",
             catalogTitle = "珊海王の円環",
-            accentColor = 0xFF14B8A6.toInt(),
-            monogram = "珊海"
+            accentColor = 0xFF0D9488.toInt(),
+            iconFrameColor = 0xFF0D3E3A.toInt(),
+            monogram = "珊海",
+            releaseYear = 2016
         )
     )
 
     private val byId = GAMES.associateBy { it.id }
 
-    fun findById(id: String): GameDescriptor? = byId[id]
+    fun findById(id: String?): GameDescriptor? = if (id.isNullOrBlank()) null else byId[id]
+
+    fun descriptorFor(context: Context, id: String?): GameDescriptor {
+        findById(id)?.let { return it }
+        if (!id.isNullOrBlank()) {
+            GameList.findInstalledById(context, id)?.descriptor?.let { return it }
+        }
+        return GAMES.first()
+    }
 
     fun findByCatalog(revision: String, title: String): GameDescriptor? {
         val normRev = revision.trim().uppercase(Locale.ROOT)
@@ -160,8 +198,17 @@ object GameCatalog {
             it.catalogRevision.equals(normRev, ignoreCase = true) &&
                 normTitle.contains(it.catalogTitle, ignoreCase = true)
         }?.let { return it }
-        // Fallback by catalog revision (handles Chinese-patched SYS4INI.BIN titles cleanly!)
         val revMatches = GAMES.filter { it.catalogRevision.equals(normRev, ignoreCase = true) }
         return revMatches.singleOrNull()
+    }
+
+    fun isGameProcessRunning(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val target = "${context.packageName}:game"
+            am.runningAppProcesses?.any { it.processName == target } == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

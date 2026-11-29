@@ -1,27 +1,20 @@
 package io.github.eushullyhub
 
-import android.app.Activity
-import android.content.Context
 import android.os.Bundle
 import android.view.MenuItem
 import android.widget.TextView
 
-class LicensesActivity : Activity() {
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettings.wrapContext(newBase))
-    }
-
+class LicensesActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        AppSettings.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_licenses)
         actionBar?.setDisplayHomeAsUpEnabled(true)
-        actionBar?.title = getString(R.string.action_licenses)
+        title = getString(R.string.action_licenses)
 
         findViewById<TextView>(R.id.license_text).text = """
 EushullyHub
 Multi-platform native launcher for Eushully AGE (SYS4) games.
-UI framework & workflow inspired by TomorrowX6/AliceHub.
+UI design system, Material You palettes, and gamepad stack adapted from TomorrowX6/AliceHub.
 
 Third-Party Components:
 

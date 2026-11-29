@@ -1,26 +1,55 @@
 package io.github.eushullyhub
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ReplacementSpan
+import android.util.LruCache
 import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckedTextView
+import android.widget.CompoundButton
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
 
 /**
- * AliceHub-style framework UI helper kit (zero AndroidX / Material Components dependencies).
+ * Shared AliceHub look-and-feel helpers for EushullyHub screens.
+ * Uses pure Android framework widgets (no AndroidX / Material Components) so APKs stay fast and lean.
  */
+interface GameAccentHost {
+    fun activeGameAccentColor(): Int?
+}
+
 internal object UiKit {
 
     enum class Tone(val bgRes: Int, val fgRes: Int) {
@@ -31,6 +60,8 @@ internal object UiKit {
         DANGER(R.color.tone_danger_bg, R.color.tone_danger_fg),
         PRIMARY(R.color.tone_primary_bg, R.color.tone_primary_fg),
     }
+
+    class Chip(val label: CharSequence, val tone: Tone)
 
     fun dp(context: Context, value: Float): Float =
         value * context.resources.displayMetrics.density
@@ -51,119 +82,591 @@ internal object UiKit {
         }
     }
 
-    fun blendColors(base: Int, overlay: Int, overlayAlpha: Float): Int {
-        val a = overlayAlpha.coerceIn(0f, 1f)
-        val inv = 1f - a
-        val r = (Color.red(base) * inv + Color.red(overlay) * a).toInt()
-        val g = (Color.green(base) * inv + Color.green(overlay) * a).toInt()
-        val b = (Color.blue(base) * inv + Color.blue(overlay) * a).toInt()
-        return Color.rgb(r, g, b)
+    fun primaryColor(context: Context): Int = themeColor(context, R.attr.uiPrimary, R.color.ui_primary)
+    fun onPrimaryColor(context: Context): Int = themeColor(context, R.attr.uiOnPrimary, R.color.ui_on_primary)
+    fun bgColor(context: Context): Int = themeColor(context, R.attr.uiBg, R.color.ui_bg)
+    fun surfaceColor(context: Context): Int = themeColor(context, R.attr.uiSurface, R.color.ui_surface)
+    fun surfaceVariantColor(context: Context): Int = themeColor(context, R.attr.uiSurfaceVariant, R.color.ui_surface_variant)
+    fun surfaceDialogColor(context: Context): Int = themeColor(context, R.attr.uiSurfaceDialog, R.color.ui_surface_dialog)
+    fun btnTonalColor(context: Context): Int = themeColor(context, R.attr.uiBtnTonal, R.color.ui_btn_tonal)
+    fun primaryToneBgColor(context: Context): Int = themeColor(context, R.attr.tonePrimaryBg, R.color.tone_primary_bg)
+    fun primaryToneFgColor(context: Context): Int = themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
+
+    fun withAlpha(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
+
+    fun blend(from: Int, to: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        return Color.rgb(
+            (Color.red(from) * inv + Color.red(to) * ratio).toInt(),
+            (Color.green(from) * inv + Color.green(to) * ratio).toInt(),
+            (Color.blue(from) * inv + Color.blue(to) * ratio).toInt()
+        )
     }
 
-    fun cardBackground(context: Context, accentColor: Int, radiusDp: Float = 16f): Drawable {
-        val surface = themeColor(context, R.attr.uiSurface, R.color.ui_surface)
-        val tint = if (isNight(context)) 0.10f else 0.05f
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(context, radiusDp)
-            setColor(blendColors(surface, accentColor, tint))
-            setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
-        }
-        val mask = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(context, radiusDp)
-            setColor(Color.WHITE)
-        }
-        return RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.ui_ripple)), bg, mask)
+    fun accentOnSurface(context: Context, accent: Int): Int =
+        if (isNight(context)) blend(accent, Color.WHITE, 0.38f) else accent
+
+    fun contrastOn(color: Int): Int {
+        val luma = (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
+        return if (luma > 0.62f) 0xFF10141C.toInt() else Color.WHITE
     }
 
-    fun heroCardBackground(context: Context, accentColor: Int): Drawable {
-        val surface = themeColor(context, R.attr.uiSurface, R.color.ui_surface)
-        val topTint = if (isNight(context)) 0.18f else 0.10f
-        val bottomTint = if (isNight(context)) 0.06f else 0.02f
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                blendColors(surface, accentColor, topTint),
-                blendColors(surface, accentColor, bottomTint)
-            )
-        ).apply {
-            cornerRadius = dp(context, 18f)
-            setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
-        }
+    fun tintSwitch(sw: Switch, accent: Int) {
+        sw.showText = false
+        val ctx = sw.context
+        val onColor = accentOnSurface(ctx, accent)
+        val states = arrayOf(
+            intArrayOf(android.R.attr.state_checked),
+            intArrayOf(-android.R.attr.state_checked)
+        )
+        val offThumb = if (isNight(ctx)) 0xFF9CA3B4.toInt() else 0xFFECEEF3.toInt()
+        val offTrack = if (isNight(ctx)) 0xFF343946.toInt() else 0xFFB8BDC9.toInt()
+        sw.thumbTintList = ColorStateList(states, intArrayOf(onColor, offThumb))
+        sw.trackTintList = ColorStateList(states, intArrayOf(withAlpha(onColor, 0x66), offTrack))
     }
 
-    fun primaryButtonBackground(context: Context, accentColor: Int, enabled: Boolean = true): Drawable {
-        val radius = dp(context, 14f)
-        val fill = if (enabled) accentColor else context.getColor(R.color.ui_btn_disabled)
-        val shape = GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(fill)
-        }
-        val mask = GradientDrawable().apply {
-            cornerRadius = radius
-            setColor(Color.WHITE)
-        }
-        return RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.ui_ripple_on_color)), shape, mask)
+    fun tintSeekBar(sb: SeekBar, accent: Int) {
+        val ctx = sb.context
+        val onColor = accentOnSurface(ctx, accent)
+        sb.thumbTintList = ColorStateList.valueOf(onColor)
+        sb.progressTintList = ColorStateList.valueOf(onColor)
+        sb.progressBackgroundTintList = ColorStateList.valueOf(
+            withAlpha(onColor, if (isNight(ctx)) 0x3A else 0x26)
+        )
     }
 
-    fun applyChip(view: TextView, label: CharSequence, tone: Tone) {
-        val ctx = view.context
-        view.text = label
-        view.setTextColor(ctx.getColor(tone.fgRes))
-        view.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, 999f)
-            setColor(ctx.getColor(tone.bgRes))
+    fun tintAlertDialog(dialog: AlertDialog, accent: Int): AlertDialog {
+        val ctx = dialog.context
+        val onColor = accentOnSurface(ctx, accent)
+        val disabledColor = ctx.getColor(R.color.ui_text_disabled)
+        val uncheckedColor = ctx.getColor(R.color.ui_text_secondary)
+        val dangerColor = ctx.getColor(R.color.tone_danger_fg)
+
+        val btnColors = ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+            intArrayOf(disabledColor, onColor)
+        )
+        for (which in intArrayOf(
+            AlertDialog.BUTTON_POSITIVE,
+            AlertDialog.BUTTON_NEGATIVE,
+            AlertDialog.BUTTON_NEUTRAL
+        )) {
+            val btn = dialog.getButton(which) ?: continue
+            if (btn.currentTextColor != dangerColor) {
+                btn.setTextColor(btnColors)
+            }
         }
+
+        val checkTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), IntArray(0)),
+            intArrayOf(onColor, uncheckedColor)
+        )
+        val editTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), IntArray(0)),
+            intArrayOf(onColor, ctx.getColor(R.color.ui_text_tertiary))
+        )
+
+        fun tintViewTree(view: View) {
+            when (view) {
+                is CheckedTextView -> {
+                    view.checkMarkTintList = checkTint
+                    view.compoundDrawableTintList = checkTint
+                }
+                is Switch -> tintSwitch(view, accent)
+                is CompoundButton -> view.buttonTintList = checkTint
+                is SeekBar -> tintSeekBar(view, accent)
+                is ProgressBar -> {
+                    val tint = ColorStateList.valueOf(onColor)
+                    view.progressTintList = tint
+                    view.indeterminateTintList = tint
+                }
+                is EditText -> {
+                    view.backgroundTintList = editTint
+                    view.highlightColor = withAlpha(onColor, 0x4D)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        view.textCursorDrawable?.mutate()?.setTint(onColor)
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    tintViewTree(view.getChildAt(i))
+                }
+            }
+        }
+
+        dialog.listView?.let { lv ->
+            tintViewTree(lv)
+            lv.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                override fun onChildViewAdded(parent: View?, child: View?) {
+                    if (child != null) tintViewTree(child)
+                }
+
+                override fun onChildViewRemoved(parent: View?, child: View?) {}
+            })
+        }
+
+        dialog.findViewById<ViewGroup>(android.R.id.custom)?.let(::tintViewTree)
+        return dialog
     }
 
-    fun applyActionRowIcon(button: Button, iconRes: Int, tintColor: Int) {
+    fun styleTonalAccentButton(button: Button, accent: Int) {
         val ctx = button.context
-        val d = ctx.getDrawable(iconRes)?.mutate() ?: return
-        val size = dpInt(ctx, 20)
-        d.setBounds(0, 0, size, size)
-        d.setTint(tintColor)
-        val chevron = ctx.getDrawable(R.drawable.ic_chevron_right)?.mutate()
-        chevron?.setBounds(0, 0, size, size)
-        chevron?.setTint(ctx.getColor(R.color.ui_text_tertiary))
-        button.setCompoundDrawablesRelative(d, null, chevron, null)
-        button.compoundDrawablePadding = dpInt(ctx, 12)
+        val onColor = accentOnSurface(ctx, accent)
+        val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
+        val bgTint = blend(surfaceColor(ctx), accent, if (isNight(ctx)) 0.22f else 0.11f)
+        val bgStates = android.graphics.drawable.StateListDrawable().apply {
+            addState(
+                intArrayOf(-android.R.attr.state_enabled),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(ctx.getColor(R.color.ui_btn_disabled))
+                }
+            )
+            addState(
+                IntArray(0),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(bgTint)
+                }
+            )
+        }
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(ctx.getColor(R.color.ui_ripple)), bgStates, null
+        )
+        button.setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+                intArrayOf(ctx.getColor(R.color.ui_text_disabled), onColor)
+            )
+        )
     }
 
-    fun bindGameMonogram(imageView: ImageView, desc: GameDescriptor, installed: Boolean) {
-        val ctx = imageView.context
-        val size = dpInt(ctx, 80)
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val bgColor = if (installed) desc.accentColor else blendColors(0xFF475569.toInt(), desc.accentColor, 0.25f)
-        val darkColor = blendColors(bgColor, Color.BLACK, 0.35f)
-        val bg = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(bgColor, darkColor)
-        ).apply {
-            cornerRadius = dp(ctx, 16f)
-            setBounds(0, 0, size, size)
+    fun styleWhiteDangerButton(button: Button) {
+        val ctx = button.context
+        val night = isNight(ctx)
+        val radius = ctx.resources.getDimension(R.dimen.ui_radius_button)
+        val dangerFg = ctx.getColor(R.color.tone_danger_fg)
+        val surfaceBg = if (night) ctx.getColor(R.color.tone_danger_bg) else surfaceColor(ctx)
+        val borderColor = withAlpha(dangerFg, if (night) 0x55 else 0x44)
+        val bgStates = android.graphics.drawable.StateListDrawable().apply {
+            addState(
+                intArrayOf(-android.R.attr.state_enabled),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(ctx.getColor(R.color.ui_btn_disabled))
+                }
+            )
+            addState(
+                IntArray(0),
+                GradientDrawable().apply {
+                    cornerRadius = radius
+                    setColor(surfaceBg)
+                    setStroke(dpInt(ctx, 1).coerceAtLeast(1), borderColor)
+                }
+            )
         }
-        bg.draw(canvas)
+        button.background = RippleDrawable(
+            ColorStateList.valueOf(ctx.getColor(R.color.ui_ripple)), bgStates, null
+        )
+        button.setTextColor(
+            ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), IntArray(0)),
+                intArrayOf(ctx.getColor(R.color.ui_text_disabled), dangerFg)
+            )
+        )
+    }
 
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dp(ctx, 1.5f)
-            color = 0x33FFFFFF
+    fun styleAccentChip(view: TextView, accent: Int, dot: Boolean = false) {
+        val ctx = view.context
+        val fg = accentOnSurface(ctx, accent)
+        val bg = blend(surfaceColor(ctx), accent, if (isNight(ctx)) 0.30f else 0.15f)
+        view.setTextColor(fg)
+        view.background = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 100f)
+            setColor(bg)
         }
-        val r = dp(ctx, 16f)
-        canvas.drawRoundRect(RectF(1f, 1f, size - 1f, size - 1f), r, r, borderPaint)
+        if (dot) {
+            val dotDrawable = ctx.getDrawable(R.drawable.chip_dot)!!.mutate()
+            dotDrawable.setTint(fg)
+            view.setCompoundDrawablesRelativeWithIntrinsicBounds(dotDrawable, null, null, null)
+            view.compoundDrawablePadding = dpInt(ctx, 5)
+        } else {
+            view.setCompoundDrawablesRelative(null, null, null, null)
+        }
+    }
 
+    fun styleChip(view: TextView, tone: Tone, dot: Boolean = false) {
+        val ctx = view.context
+        val fg = if (tone == Tone.PRIMARY) primaryToneFgColor(ctx) else ctx.getColor(tone.fgRes)
+        val bg = if (tone == Tone.PRIMARY) primaryToneBgColor(ctx) else ctx.getColor(tone.bgRes)
+        view.setTextColor(fg)
+        view.background = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 100f)
+            setColor(bg)
+        }
+        if (dot) {
+            val dotDrawable = ctx.getDrawable(R.drawable.chip_dot)!!.mutate()
+            dotDrawable.setTint(fg)
+            view.setCompoundDrawablesRelativeWithIntrinsicBounds(dotDrawable, null, null, null)
+            view.compoundDrawablePadding = dpInt(ctx, 5)
+        } else {
+            view.setCompoundDrawablesRelative(null, null, null, null)
+        }
+    }
+
+    fun bindChips(row: View, chips: List<Chip>) {
+        val ids = intArrayOf(R.id.chip1, R.id.chip2, R.id.chip3)
+        for ((index, id) in ids.withIndex()) {
+            val view = row.findViewById<TextView>(id) ?: continue
+            val chip = chips.getOrNull(index)
+            if (chip == null) {
+                view.visibility = View.GONE
+            } else {
+                view.visibility = View.VISIBLE
+                view.text = chip.label
+                styleChip(view, chip.tone)
+            }
+        }
+    }
+
+    fun accentCard(context: Context, accent: Int, radiusRes: Int, clickable: Boolean): Drawable {
+        val radius = context.resources.getDimension(radiusRes)
+        val surface = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(surfaceColor(context))
+            setStroke(dpInt(context, 1), context.getColor(R.color.ui_outline))
+        }
+        val washAlpha = if (isNight(context)) 0x30 else 0x1C
+        val wash = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(withAlpha(accent, washAlpha), withAlpha(accent, 0), withAlpha(accent, 0))
+        ).apply { cornerRadius = radius }
+        val layers = LayerDrawable(arrayOf<Drawable>(surface, wash))
+        if (!clickable) return layers
+        return RippleDrawable(
+            ColorStateList.valueOf(context.getColor(R.color.ui_ripple)), layers, null
+        )
+    }
+
+    // --- Game Icon Rendering (Real PE .exe icon if installed, sleek Material emblem fallback) ---
+
+    private val iconBitmapCache = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun extractOrLoadGameExeIcon(context: Context, desc: GameDescriptor, gameRoot: File?): Bitmap? {
+        if (gameRoot == null || !gameRoot.isDirectory) return null
+        val cacheKey = "exe:${desc.id}:${gameRoot.absolutePath}"
+        synchronized(iconBitmapCache) {
+            iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+        }?.let { return it }
+
+        val cachedPng = File(AppStorage.iconCacheDir(context), "${desc.id}_${gameRoot.name.hashCode()}.png")
+        if (cachedPng.isFile && cachedPng.length() > 64L) {
+            val bmp = runCatching { BitmapFactory.decodeFile(cachedPng.absolutePath) }.getOrNull()
+            if (bmp != null) {
+                synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
+                return bmp
+            }
+        }
+
+        val exeFiles = gameRoot.listFiles()?.filter {
+            it.isFile && it.name.endsWith(".exe", ignoreCase = true)
+        }?.sortedWith(compareByDescending<File> {
+            val n = it.name.lowercase()
+            n.contains("age") || n.contains("zero") || n.contains("戦")
+        }.thenByDescending { it.length() }).orEmpty()
+
+        for (exe in exeFiles) {
+            val icoBytes = runCatching { PEResourceExtractor.create(exe)?.extractIcon() }.getOrNull() ?: continue
+            val bmp = runCatching { BitmapFactory.decodeByteArray(icoBytes, 0, icoBytes.size) }.getOrNull()
+            if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
+                runCatching {
+                    FileOutputStream(cachedPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+                }
+                synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
+                return bmp
+            }
+        }
+        return null
+    }
+
+    private fun renderMonogramEmblem(desc: GameDescriptor, installed: Boolean, sizePx: Int): Bitmap {
+        val key = "emblem:${desc.id}:$installed:$sizePx"
+        synchronized(iconBitmapCache) {
+            iconBitmapCache.get(key)?.takeIf { !it.isRecycled }
+        }?.let { return it }
+
+        val s = sizePx.coerceIn(96, 256)
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val topColor = if (installed) blend(desc.accentColor, Color.WHITE, 0.14f) else blend(desc.iconFrameColor, desc.accentColor, 0.35f)
+        val botColor = if (installed) blend(desc.accentColor, 0xFF0B0F1A.toInt(), 0.38f) else blend(desc.iconFrameColor, 0xFF0B0F1A.toInt(), 0.45f)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, s.toFloat(), s.toFloat(), topColor, botColor, Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, 0f, s.toFloat(), s.toFloat(), bgPaint)
+
+        // Subtle geometric diagonal sheen
+        val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(Color.WHITE, if (installed) 0x22 else 0x14)
+        }
+        val path = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(s * 0.72f, 0f)
+            lineTo(0f, s * 0.72f)
+            close()
+        }
+        c.drawPath(path, sheenPaint)
+
+        // Crisp monogram centered slightly above midpoint
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = if (installed) Color.WHITE else withAlpha(Color.WHITE, 0xCC)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = size * if (desc.monogram.length <= 2) 0.38f else 0.30f
+            textSize = s * (if (desc.monogram.length <= 2) 0.38f else 0.30f)
         }
         val fm = textPaint.fontMetrics
-        val baseline = size / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(desc.monogram, size / 2f, baseline, textPaint)
-        imageView.setImageBitmap(bmp)
+        val cy = s * 0.48f - (fm.ascent + fm.descent) * 0.5f
+        c.drawText(desc.monogram, s * 0.5f, cy, textPaint)
+
+        // Small bottom edition caption
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(Color.WHITE, if (installed) 0xB8 else 0x7A)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textAlign = Paint.Align.CENTER
+            textSize = s * 0.13f
+            letterSpacing = 0.08f
+        }
+        c.drawText("SYS4", s * 0.5f, s * 0.84f, subPaint)
+
+        synchronized(iconBitmapCache) { iconBitmapCache.put(key, bmp) }
+        return bmp
+    }
+
+    fun bindGameIcon(
+        frame: View,
+        iconView: ImageView,
+        desc: GameDescriptor,
+        gameRoot: File?,
+        installed: Boolean,
+        radiusDp: Float
+    ) {
+        val ctx = frame.context
+        val frameTag = "${desc.iconFrameColor}:$radiusDp"
+        if (frame.tag != frameTag) {
+            frame.background = GradientDrawable().apply {
+                cornerRadius = dp(ctx, radiusDp)
+                setColor(desc.iconFrameColor)
+            }
+            frame.clipToOutline = true
+            frame.tag = frameTag
+        }
+
+        val frameWidth = frame.layoutParams?.width?.takeIf { it > 0 } ?: dpInt(ctx, 64)
+        val exeBmp = if (installed) extractOrLoadGameExeIcon(ctx, desc, gameRoot) else null
+        if (exeBmp != null) {
+            val pad = frameWidth / 10
+            frame.setPadding(pad, pad, pad, pad)
+            iconView.scaleType = ImageView.ScaleType.FIT_CENTER
+            iconView.setImageBitmap(exeBmp)
+        } else {
+            frame.setPadding(0, 0, 0, 0)
+            iconView.scaleType = ImageView.ScaleType.CENTER_CROP
+            iconView.setImageBitmap(renderMonogramEmblem(desc, installed, frameWidth))
+        }
+    }
+
+    fun tonalIcon(context: Context, iconRes: Int, color: Int): Drawable {
+        val size = dpInt(context, 38)
+        val iconSize = dpInt(context, 20)
+        val plate = GradientDrawable().apply {
+            cornerRadius = dp(context, 12f)
+            setColor(withAlpha(color, if (isNight(context)) 0x30 else 0x1F))
+            setSize(size, size)
+        }
+        val icon = context.getDrawable(iconRes)!!.mutate()
+        icon.setTint(color)
+        return LayerDrawable(arrayOf(plate, icon)).apply {
+            setLayerSize(1, iconSize, iconSize)
+            setLayerGravity(1, Gravity.CENTER)
+        }
+    }
+
+    fun styleActionRow(button: Button, iconRes: Int, accent: Int) {
+        val ctx = button.context
+        val chevron = ctx.getDrawable(R.drawable.ic_chevron_right)!!.mutate()
+        chevron.setTint(ctx.getColor(R.color.ui_text_tertiary))
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            tonalIcon(ctx, iconRes, accent), null, chevron, null
+        )
+    }
+
+    fun accentButtonBackground(context: Context, color: Int, radiusDp: Float): Drawable {
+        val shape = GradientDrawable().apply {
+            cornerRadius = dp(context, radiusDp)
+            setColor(color)
+        }
+        return RippleDrawable(
+            ColorStateList.valueOf(context.getColor(R.color.ui_ripple_on_color)), shape, null
+        )
+    }
+
+    fun iconLabel(
+        context: Context,
+        iconRes: Int,
+        tint: Int,
+        label: CharSequence,
+        iconDp: Int = 22,
+        gapDp: Int = 6
+    ): CharSequence {
+        val size = dpInt(context, iconDp)
+        val icon = context.getDrawable(iconRes)!!.mutate()
+        icon.setTint(tint)
+        icon.setBounds(0, 0, size, size)
+        return SpannableStringBuilder()
+            .append(" ", CenteredIconSpan(icon, dpInt(context, gapDp)), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            .append(label)
+    }
+
+    fun dialogContent(context: Context, child: View): View =
+        FrameLayout(context).apply {
+            setPadding(dpInt(context, 20), dpInt(context, 8), dpInt(context, 20), 0)
+            addView(
+                child,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+    fun paletteSwatchDrawable(
+        context: Context,
+        primary: Int,
+        onPrimary: Int,
+        tonalBg: Int,
+        canvasBg: Int,
+        selected: Boolean
+    ): Drawable = object : Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val outlineColor = context.getColor(R.color.ui_outline)
+        private val ringWidth = dp(context, 2.2f)
+        private val ringGap = dp(context, 2.5f)
+        private val outlineWidth = dp(context, 1f).coerceAtLeast(1f)
+        private val arcRect = RectF()
+        private val checkPath = Path()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val outerR = minOf(b.width(), b.height()) / 2f
+            val innerR = (outerR - ringWidth - ringGap).coerceAtLeast(1f)
+
+            if (selected) {
+                strokePaint.color = primary
+                strokePaint.strokeWidth = ringWidth
+                canvas.drawCircle(cx, cy, outerR - ringWidth / 2f, strokePaint)
+            }
+
+            arcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+
+            fillPaint.color = primary
+            canvas.drawArc(arcRect, 180f, 180f, true, fillPaint)
+
+            fillPaint.color = tonalBg
+            canvas.drawArc(arcRect, 90f, 90f, true, fillPaint)
+
+            fillPaint.color = canvasBg
+            canvas.drawArc(arcRect, 0f, 90f, true, fillPaint)
+
+            strokePaint.color = outlineColor
+            strokePaint.strokeWidth = outlineWidth
+            canvas.drawCircle(cx, cy, innerR - outlineWidth / 2f, strokePaint)
+
+            if (selected) {
+                val badgeR = innerR * 0.44f
+                fillPaint.color = primary
+                canvas.drawCircle(cx, cy, badgeR, fillPaint)
+
+                checkPaint.color = onPrimary
+                checkPaint.strokeWidth = dp(context, 1.9f)
+                checkPath.reset()
+                checkPath.moveTo(cx - badgeR * 0.46f, cy + badgeR * 0.04f)
+                checkPath.lineTo(cx - badgeR * 0.12f, cy + badgeR * 0.36f)
+                checkPath.lineTo(cx + badgeR * 0.48f, cy - badgeR * 0.32f)
+                canvas.drawPath(checkPath, checkPaint)
+            }
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+            checkPaint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+            checkPaint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    fun bindEmptyState(view: TextView, iconRes: Int, text: CharSequence) {
+        val ctx = view.context
+        val size = dpInt(ctx, 36)
+        val icon = ctx.getDrawable(iconRes)!!.mutate()
+        icon.setTint(ctx.getColor(R.color.ui_text_tertiary))
+        icon.setBounds(0, 0, size, size)
+        view.setCompoundDrawables(null, icon, null, null)
+        view.compoundDrawablePadding = dpInt(ctx, 10)
+        view.gravity = Gravity.CENTER
+        view.text = text
+    }
+
+    private class CenteredIconSpan(
+        private val icon: Drawable,
+        private val gapPx: Int
+    ) : ReplacementSpan() {
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence?,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?
+        ): Int = icon.bounds.width() + gapPx
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence?,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint
+        ) {
+            val metrics = paint.fontMetricsInt
+            val centerY = y + (metrics.ascent + metrics.descent) / 2f
+            canvas.save()
+            canvas.translate(x, centerY - icon.bounds.height() / 2f)
+            icon.draw(canvas)
+            canvas.restore()
+        }
     }
 }

@@ -1,33 +1,336 @@
 package io.github.eushullyhub
 
+import android.Manifest
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import java.io.File
 import java.util.Locale
 
+enum class GameSortMode(val key: String) {
+    CATALOG("catalog"),
+    NAME("name"),
+    INSTALLED("installed"),
+    RELEASE_DATE("release_date");
+
+    companion object {
+        fun fromKey(raw: String?): GameSortMode =
+            values().firstOrNull { it.key == raw } ?: CATALOG
+    }
+}
+
 object AppSettings {
-    private const val PREFS = "eushullyhub_prefs"
-    private const val KEY_LANG = "app_language"         // "", "zh", "en", "ja"
-    private const val KEY_PALETTE = "color_palette"     // "indigo", "rose", "emerald", "amber", "slate"
-    private const val KEY_DEFAULT_CP = "default_cp"     // 0=auto, 932, 936
-    private const val KEY_USE_SHARED = "use_shared_dir"
-    private const val KEY_GAMEPAD = "virtual_gamepad_default"
+    private const val PREFS_NAME = "eushullyhub_settings"
+    private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_COLOR_PALETTE = "color_palette"
+    private const val KEY_LANGUAGE = "app_language"
+    private const val KEY_GAME_SORT = "game_sort"
+    private const val KEY_ONLINE_INSTALL = "online_install_enabled"
+    private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
+    private const val KEY_PUBLIC_STORAGE = "public_storage"
+    private const val KEY_AUTO_DETECT_ENCODING = "auto_detect_encoding"
+    private const val KEY_DOWNLOAD_CONCURRENCY = "download_concurrency"
+    private const val KEY_BASE_SIZE_PREFIX = "base_size_"
+    private const val KEY_DEFAULT_CP = "default_cp"
     private const val KEY_GAME_CP_PREFIX = "game_cp_"
+    private const val KEY_FLOATING_MODIFIER = "floating_modifier_enabled"
+    private const val KEY_CTRL_OVERLAY = "ctrl_overlay_enabled"
+    private const val KEY_SPEED_PREFIX = "game_speed_pct_"
+    private const val KEY_RUNNING_GAME_ID = "running_game_id"
+    private const val LANG_FILE_NAME = ".app_lang"
+    private const val THEME_FILE_NAME = ".app_theme"
+    private const val PALETTE_FILE_NAME = ".app_palette"
+
+    const val THEME_AUTO = 0
+    const val THEME_LIGHT = 1
+    const val THEME_DARK = 2
+
+    const val PALETTE_MONET = "monet"
+    const val PALETTE_INDIGO = "indigo"
+    const val PALETTE_SAKURA = "sakura"
+    const val PALETTE_OCEAN = "ocean"
+    const val PALETTE_FOREST = "forest"
+    const val PALETTE_AMBER = "amber"
+    const val PALETTE_VIOLET = "violet"
+
+    const val LANG_AUTO = ""
+    const val LANG_ZH = "zh"
+    const val LANG_JA = "ja"
+    const val LANG_EN = "en"
+
+    const val MIN_DOWNLOAD_CONCURRENCY = 1
+    const val MAX_DOWNLOAD_CONCURRENCY = 16
+    const val DEFAULT_DOWNLOAD_CONCURRENCY = 8
+
+    const val DEFAULT_GAME_SPEED_PCT = 100
+    const val MIN_GAME_SPEED_PCT = 50
+    const val MAX_GAME_SPEED_PCT = 800
+
+    const val DEFAULT_BG0_BYTES = 4_287_642_338L
+
+    private val initialSystemLocale: Locale = try {
+        Resources.getSystem()?.configuration?.locales?.takeIf { !it.isEmpty }?.get(0)
+            ?: Locale.getDefault()
+    } catch (_: Throwable) {
+        Locale.getDefault()
+    }
 
     private fun prefs(context: Context): SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getLanguage(context: Context): String = prefs(context).getString(KEY_LANG, "") ?: ""
-    fun setLanguage(context: Context, lang: String) = prefs(context).edit().putString(KEY_LANG, lang).apply()
+    // --- Theme (Day / Night / Auto) ---
 
-    fun getPalette(context: Context): String = prefs(context).getString(KEY_PALETTE, "indigo") ?: "indigo"
-    fun setPalette(context: Context, palette: String) = prefs(context).edit().putString(KEY_PALETTE, palette).apply()
+    fun getThemeMode(context: Context): Int {
+        try {
+            val f = File(context.filesDir, THEME_FILE_NAME)
+            if (f.isFile) {
+                val parsed = f.readText(Charsets.UTF_8).trim().toIntOrNull()
+                if (parsed != null) return parsed.coerceIn(THEME_AUTO, THEME_DARK)
+            }
+        } catch (_: Throwable) {
+        }
+        return prefs(context).getInt(KEY_THEME_MODE, THEME_AUTO).coerceIn(THEME_AUTO, THEME_DARK)
+    }
 
-    fun getDefaultCodePage(context: Context): Int = prefs(context).getInt(KEY_DEFAULT_CP, 0)
-    fun setDefaultCodePage(context: Context, cp: Int) = prefs(context).edit().putInt(KEY_DEFAULT_CP, cp).apply()
+    fun setThemeMode(context: Context, mode: Int) {
+        val valid = mode.coerceIn(THEME_AUTO, THEME_DARK)
+        prefs(context).edit().putInt(KEY_THEME_MODE, valid).apply()
+        try {
+            File(context.filesDir, THEME_FILE_NAME).writeText(valid.toString(), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+        applyPlatformNightMode(context, valid)
+    }
+
+    fun applyPlatformNightMode(context: Context, mode: Int = getThemeMode(context)) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                val mgr = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                val nightMode = when (mode) {
+                    THEME_LIGHT -> UiModeManager.MODE_NIGHT_NO
+                    THEME_DARK -> UiModeManager.MODE_NIGHT_YES
+                    else -> UiModeManager.MODE_NIGHT_AUTO
+                }
+                mgr?.setApplicationNightMode(nightMode)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun systemNightBits(): Int =
+        Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+
+    // --- Color Palette (Material You Monet + 6 curated palettes) ---
+
+    fun isMonetSupported(): Boolean = Build.VERSION.SDK_INT >= 31
+
+    fun defaultColorPalette(): String = if (isMonetSupported()) PALETTE_MONET else PALETTE_INDIGO
+
+    fun availableColorPalettes(): List<String> = buildList {
+        if (isMonetSupported()) add(PALETTE_MONET)
+        add(PALETTE_INDIGO)
+        add(PALETTE_SAKURA)
+        add(PALETTE_OCEAN)
+        add(PALETTE_FOREST)
+        add(PALETTE_AMBER)
+        add(PALETTE_VIOLET)
+    }
+
+    private fun normalizeColorPalette(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        PALETTE_MONET -> if (isMonetSupported()) PALETTE_MONET else PALETTE_INDIGO
+        PALETTE_INDIGO -> PALETTE_INDIGO
+        PALETTE_SAKURA -> PALETTE_SAKURA
+        PALETTE_OCEAN -> PALETTE_OCEAN
+        PALETTE_FOREST -> PALETTE_FOREST
+        PALETTE_AMBER -> PALETTE_AMBER
+        PALETTE_VIOLET -> PALETTE_VIOLET
+        else -> defaultColorPalette()
+    }
+
+    fun getColorPalette(context: Context): String {
+        try {
+            val f = File(context.filesDir, PALETTE_FILE_NAME)
+            if (f.isFile) {
+                return normalizeColorPalette(f.readText(Charsets.UTF_8))
+            }
+        } catch (_: Throwable) {
+        }
+        return normalizeColorPalette(prefs(context).getString(KEY_COLOR_PALETTE, null))
+    }
+
+    fun setColorPalette(context: Context, palette: String) {
+        val valid = normalizeColorPalette(palette)
+        prefs(context).edit().putString(KEY_COLOR_PALETTE, valid).apply()
+        try {
+            File(context.filesDir, PALETTE_FILE_NAME).writeText(valid, Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun resolveThemeRes(context: Context, palette: String = getColorPalette(context)): Int =
+        when (normalizeColorPalette(palette)) {
+            PALETTE_MONET -> R.style.Theme_Launcher_Palette_Monet
+            PALETTE_SAKURA -> R.style.Theme_Launcher_Palette_Sakura
+            PALETTE_OCEAN -> R.style.Theme_Launcher_Palette_Ocean
+            PALETTE_FOREST -> R.style.Theme_Launcher_Palette_Forest
+            PALETTE_AMBER -> R.style.Theme_Launcher_Palette_Amber
+            PALETTE_VIOLET -> R.style.Theme_Launcher_Palette_Violet
+            else -> R.style.Theme_Launcher
+        }
+
+    // --- Language ---
+
+    private fun normalizeLang(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        LANG_ZH -> LANG_ZH
+        LANG_JA -> LANG_JA
+        LANG_EN -> LANG_EN
+        else -> LANG_AUTO
+    }
+
+    fun getLanguageMode(context: Context): String {
+        try {
+            val f = File(context.filesDir, LANG_FILE_NAME)
+            if (f.isFile) return normalizeLang(f.readText(Charsets.UTF_8))
+        } catch (_: Throwable) {
+        }
+        return normalizeLang(prefs(context).getString(KEY_LANGUAGE, LANG_AUTO))
+    }
+
+    fun setLanguageMode(context: Context, lang: String) {
+        val valid = normalizeLang(lang)
+        prefs(context).edit().putString(KEY_LANGUAGE, valid).apply()
+        try {
+            File(context.filesDir, LANG_FILE_NAME).writeText(valid, Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+        Locale.setDefault(resolveLocaleForMode(valid))
+    }
+
+    fun systemLocale(): Locale =
+        Resources.getSystem().configuration.locales.takeIf { !it.isEmpty }?.get(0)
+            ?: initialSystemLocale
+
+    private fun resolveLocaleForMode(mode: String): Locale = when (mode) {
+        LANG_ZH -> Locale.SIMPLIFIED_CHINESE
+        LANG_JA -> Locale.JAPANESE
+        LANG_EN -> Locale.ENGLISH
+        else -> systemLocale()
+    }
+
+    fun resolveLocale(context: Context): Locale =
+        resolveLocaleForMode(getLanguageMode(context))
+
+    fun effectiveLocale(context: Context): Locale = resolveLocale(context)
+
+    fun wrapThemeContext(base: Context): Context {
+        val mode = getThemeMode(base)
+        val desiredNightBits = when (mode) {
+            THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
+            else -> systemNightBits()
+        }
+        val desiredLocale = resolveLocale(base)
+        Locale.setDefault(desiredLocale)
+
+        val currentCfg = base.resources.configuration
+        val currentBits = currentCfg.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val currentLocale = currentCfg.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
+
+        val nightMatches = desiredNightBits == Configuration.UI_MODE_NIGHT_UNDEFINED || currentBits == desiredNightBits
+        val localeMatches = currentLocale.language == desiredLocale.language &&
+            (desiredLocale.country.isEmpty() || currentLocale.country == desiredLocale.country)
+
+        if (nightMatches && localeMatches) return base
+
+        val overrideCfg = Configuration(currentCfg)
+        if (!nightMatches) {
+            overrideCfg.uiMode = (overrideCfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or desiredNightBits
+        }
+        if (!localeMatches) {
+            overrideCfg.setLocale(desiredLocale)
+            overrideCfg.setLayoutDirection(desiredLocale)
+        }
+        return base.createConfigurationContext(overrideCfg)
+    }
+
+    // --- Sorting, Onboarding, Storage, Online Install ---
+
+    fun getGameSortMode(context: Context): GameSortMode =
+        GameSortMode.fromKey(prefs(context).getString(KEY_GAME_SORT, null))
+
+    fun setGameSortMode(context: Context, mode: GameSortMode) {
+        prefs(context).edit().putString(KEY_GAME_SORT, mode.key).apply()
+    }
+
+    fun isOnboardingComplete(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ONBOARDING_COMPLETE, false)
+
+    fun completeOnboarding(context: Context, onlineInstallEnabled: Boolean) {
+        prefs(context).edit()
+            .putBoolean(KEY_ONLINE_INSTALL, onlineInstallEnabled)
+            .putBoolean(KEY_ONBOARDING_COMPLETE, true)
+            .apply()
+    }
+
+    fun prefersPublicStorage(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PUBLIC_STORAGE, false)
+
+    fun setPublicStorage(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
+    }
+
+    fun isOnlineInstallEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ONLINE_INSTALL, false)
+
+    fun setOnlineInstallEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ONLINE_INSTALL, enabled).apply()
+    }
+
+    fun isAutoDetectEncodingEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_DETECT_ENCODING, true)
+
+    fun setAutoDetectEncodingEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_DETECT_ENCODING, enabled).apply()
+    }
+
+    fun normalizeDownloadConcurrency(raw: Int): Int =
+        raw.coerceIn(MIN_DOWNLOAD_CONCURRENCY, MAX_DOWNLOAD_CONCURRENCY)
+
+    fun getDownloadConcurrency(context: Context): Int =
+        normalizeDownloadConcurrency(prefs(context).getInt(KEY_DOWNLOAD_CONCURRENCY, DEFAULT_DOWNLOAD_CONCURRENCY))
+
+    fun setDownloadConcurrency(context: Context, concurrency: Int) {
+        prefs(context).edit().putInt(KEY_DOWNLOAD_CONCURRENCY, normalizeDownloadConcurrency(concurrency)).apply()
+    }
+
+    fun defaultBaseGameSizeForUrl(cdnBaseUrl: String): Long {
+        val clean = cdnBaseUrl.trimEnd('/')
+        return if (clean == "${OnlineInstaller.CDN_ROOT}/bg0") DEFAULT_BG0_BYTES else -1L
+    }
+
+    fun getCachedBaseGameSize(context: Context, cdnBaseUrl: String): Long {
+        val clean = cdnBaseUrl.trimEnd('/')
+        val saved = prefs(context).getLong(KEY_BASE_SIZE_PREFIX + clean, -1L)
+        return if (saved > 0L) saved else defaultBaseGameSizeForUrl(clean)
+    }
+
+    fun setCachedBaseGameSize(context: Context, cdnBaseUrl: String, totalBytes: Long) {
+        if (totalBytes <= 0L) return
+        val clean = cdnBaseUrl.trimEnd('/')
+        prefs(context).edit().putLong(KEY_BASE_SIZE_PREFIX + clean, totalBytes).apply()
+    }
+
+    // --- Script Encoding ---
+
+    fun getDefaultCodePage(context: Context): Int =
+        if (isAutoDetectEncodingEnabled(context)) 0 else prefs(context).getInt(KEY_DEFAULT_CP, 932)
 
     fun getGameCodePage(context: Context, gameId: String): Int =
         prefs(context).getInt(KEY_GAME_CP_PREFIX + gameId, getDefaultCodePage(context))
@@ -35,64 +338,144 @@ object AppSettings {
     fun setGameCodePage(context: Context, gameId: String, cp: Int) =
         prefs(context).edit().putInt(KEY_GAME_CP_PREFIX + gameId, cp).apply()
 
-    fun useSharedStorage(context: Context): Boolean = prefs(context).getBoolean(KEY_USE_SHARED, false)
-    fun setUseSharedStorage(context: Context, shared: Boolean) = prefs(context).edit().putBoolean(KEY_USE_SHARED, shared).apply()
+    // --- In-Game Modifier / Speed / Overlay ---
 
-    fun virtualGamepadDefault(context: Context): Boolean = prefs(context).getBoolean(KEY_GAMEPAD, false)
-    fun setVirtualGamepadDefault(context: Context, enabled: Boolean) = prefs(context).edit().putBoolean(KEY_GAMEPAD, enabled).apply()
+    fun isFloatingModifierEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FLOATING_MODIFIER, true)
 
-    fun effectiveLocale(context: Context): Locale {
-        val code = getLanguage(context)
-        if (code.isBlank()) return Locale.getDefault()
-        return when (code) {
-            "zh" -> Locale.SIMPLIFIED_CHINESE
-            "ja" -> Locale.JAPANESE
-            else -> Locale.ENGLISH
+    fun setFloatingModifierEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FLOATING_MODIFIER, enabled).apply()
+    }
+
+    fun isCtrlOverlayEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CTRL_OVERLAY, true)
+
+    fun setCtrlOverlayEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CTRL_OVERLAY, enabled).apply()
+    }
+
+    fun clampGameSpeedPercent(pct: Int): Int =
+        pct.coerceIn(MIN_GAME_SPEED_PCT, MAX_GAME_SPEED_PCT)
+
+    fun getGameSpeedPercent(context: Context, gameId: String?): Int {
+        val key = KEY_SPEED_PREFIX + (gameId?.ifBlank { "default" } ?: "default")
+        return clampGameSpeedPercent(prefs(context).getInt(key, DEFAULT_GAME_SPEED_PCT))
+    }
+
+    fun setGameSpeedPercent(context: Context, gameId: String?, pct: Int) {
+        val key = KEY_SPEED_PREFIX + (gameId?.ifBlank { "default" } ?: "default")
+        prefs(context).edit().putInt(key, clampGameSpeedPercent(pct)).apply()
+    }
+
+    fun formatGameSpeed(pct: Int, compact: Boolean = false): String {
+        val clamped = clampGameSpeedPercent(pct)
+        return if (clamped % 100 == 0) {
+            if (compact) "${clamped / 100}x" else "${clamped / 100}.0x"
+        } else {
+            val v = clamped / 100.0
+            String.format(Locale.US, "%.1fx", v)
         }
     }
 
-    fun wrapContext(base: Context): Context {
-        val code = getLanguage(base)
-        if (code.isBlank()) return base
-        val locale = effectiveLocale(base)
-        Locale.setDefault(locale)
-        val cfg = Configuration(base.resources.configuration)
-        cfg.setLocale(locale)
-        return base.createConfigurationContext(cfg)
+    fun setRunningGameId(context: Context, gameId: String?) {
+        val ed = prefs(context).edit()
+        if (gameId.isNullOrBlank()) ed.remove(KEY_RUNNING_GAME_ID) else ed.putString(KEY_RUNNING_GAME_ID, gameId)
+        ed.apply()
     }
 
-    fun applyTheme(activity: Activity) {
-        val styleRes = when (getPalette(activity)) {
-            "monet" -> R.style.Theme_Launcher_Palette_Monet
-            "sakura" -> R.style.Theme_Launcher_Palette_Sakura
-            "ocean" -> R.style.Theme_Launcher_Palette_Ocean
-            "forest" -> R.style.Theme_Launcher_Palette_Forest
-            "amber" -> R.style.Theme_Launcher_Palette_Amber
-            "violet" -> R.style.Theme_Launcher_Palette_Violet
-            else -> R.style.Theme_Launcher
+    fun getRunningGameId(context: Context): String? {
+        if (!GameCatalog.isGameProcessRunning(context)) return null
+        return prefs(context).getString(KEY_RUNNING_GAME_ID, null)?.takeIf { it.isNotBlank() }
+    }
+}
+
+open class ThemedActivity : Activity() {
+    private var appliedThemeMode: Int = AppSettings.THEME_AUTO
+    private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
+    private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
+    private var appliedLanguageMode: String = AppSettings.LANG_AUTO
+    private var appliedEffectiveLang: String = ""
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppSettings.wrapThemeContext(newBase))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        appliedThemeMode = AppSettings.getThemeMode(this)
+        appliedNightBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        appliedColorPalette = AppSettings.getColorPalette(this)
+        appliedLanguageMode = AppSettings.getLanguageMode(this)
+        appliedEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
+        setTheme(AppSettings.resolveThemeRes(this, appliedColorPalette))
+        super.onCreate(savedInstanceState)
+        try {
+            val info = packageManager.getActivityInfo(componentName, 0)
+            if (info.labelRes != 0) {
+                title = getString(info.labelRes)
+            }
+        } catch (_: Throwable) {
         }
-        activity.setTheme(styleRes)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val currentMode = AppSettings.getThemeMode(this)
+        val expectedBits = when (currentMode) {
+            AppSettings.THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            AppSettings.THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
+            else -> AppSettings.systemNightBits()
+        }
+        val currentPalette = AppSettings.getColorPalette(this)
+        val currentLangMode = AppSettings.getLanguageMode(this)
+        val currentEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
+
+        if (currentMode != appliedThemeMode ||
+            (expectedBits != Configuration.UI_MODE_NIGHT_UNDEFINED && expectedBits != appliedNightBits) ||
+            currentPalette != appliedColorPalette ||
+            currentLangMode != appliedLanguageMode ||
+            currentEffectiveLang != appliedEffectiveLang
+        ) {
+            recreate()
+        }
     }
 }
 
 object AppStorage {
-    fun rootDir(context: Context): File {
-        if (AppSettings.useSharedStorage(context)) {
-            val ext = Environment.getExternalStorageDirectory()
-            if (ext != null && ext.canWrite()) {
-                val dir = File(ext, "EushullyHub")
-                dir.mkdirs()
-                return dir
-            }
+    fun hasPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            Environment.isExternalStorageManager()
+        } else {
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    fun publicRoot(context: Context): File? {
+        if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return null
+        val ext = Environment.getExternalStorageDirectory() ?: return null
+        val dir = File(ext, "EushullyHub")
+        return if (dir.exists() || dir.mkdirs()) dir else null
+    }
+
+    fun privateRoot(context: Context): File {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         base.mkdirs()
         return base
+    }
+
+    fun rootDir(context: Context): File = publicRoot(context) ?: privateRoot(context)
+
+    fun gameRoots(context: Context): List<File> {
+        val roots = LinkedHashSet<File>()
+        publicRoot(context)?.let { roots.add(File(it, "games")) }
+        roots.add(File(privateRoot(context), "games"))
+        return roots.toList()
     }
 
     fun gamesDir(context: Context): File = File(rootDir(context), "games").apply { mkdirs() }
     fun savesRootDir(context: Context): File = File(rootDir(context), "saves").apply { mkdirs() }
     fun gameSaveDir(context: Context, gameId: String): File = File(savesRootDir(context), gameId).apply { mkdirs() }
     fun cacheDir(context: Context): File = File(context.cacheDir, "eushully_tmp").apply { mkdirs() }
+    fun iconCacheDir(context: Context): File = File(context.cacheDir, "game_icons").apply { mkdirs() }
     fun fontsDir(context: Context): File = File(rootDir(context), "fonts").apply { mkdirs() }
 }

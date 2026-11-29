@@ -1,8 +1,6 @@
 package io.github.eushullyhub
 
-import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -25,13 +23,14 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-class SaveManagerActivity : Activity() {
+class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     companion object {
         private const val REQ_EXPORT_ZIP = 3001
         private const val REQ_IMPORT_ZIP = 3002
     }
 
     private lateinit var gameId: String
+    private lateinit var descriptor: GameDescriptor
     private lateinit var saveDir: File
     private lateinit var listView: ListView
     private lateinit var emptyView: TextView
@@ -41,59 +40,94 @@ class SaveManagerActivity : Activity() {
     private lateinit var adapter: SaveFileAdapter
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettings.wrapContext(newBase))
-    }
+    override fun activeGameAccentColor(): Int =
+        if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        AppSettings.applyTheme(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_save_manager)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         gameId = intent.getStringExtra(GameHubActivity.EXTRA_GAME_ID) ?: GameCatalog.ID_BG0
+        descriptor = GameCatalog.descriptorFor(this, gameId)
         saveDir = AppStorage.gameSaveDir(this, gameId)
+        title = "${descriptor.localizedTitle(this)} · ${getString(R.string.action_save_manager)}"
 
         listView = findViewById(R.id.save_file_list)
         val header = LayoutInflater.from(this).inflate(R.layout.save_manager_header, listView, false)
         listView.addHeaderView(header, null, false)
 
+        val accent = descriptor.accentColor
+        header.findViewById<View>(R.id.save_header_card)?.background =
+            UiKit.accentCard(this, accent, R.dimen.ui_radius_card, clickable = false)
+
         targetTitle = header.findViewById(R.id.save_target_title)
         targetSummary = header.findViewById(R.id.save_target_summary)
         emptyView = header.findViewById(R.id.save_empty_view)
 
-        header.findViewById<Button>(R.id.btn_import_saves).setOnClickListener {
+        val btnImport = header.findViewById<Button>(R.id.btn_import_saves)
+        val btnExport = header.findViewById<Button>(R.id.btn_export_saves)
+        val btnPath = header.findViewById<Button>(R.id.btn_switch_game)
+        val btnClear = header.findViewById<Button>(R.id.btn_clear_saves)
+
+        UiKit.styleTonalAccentButton(btnImport, accent)
+        UiKit.styleTonalAccentButton(btnExport, accent)
+        UiKit.styleTonalAccentButton(btnPath, accent)
+        UiKit.styleWhiteDangerButton(btnClear)
+
+        btnImport.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "application/zip"
             }
+            @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_IMPORT_ZIP)
         }
-        header.findViewById<Button>(R.id.btn_export_saves).setOnClickListener {
+        btnExport.setOnClickListener {
+            if (files.isEmpty()) {
+                Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "application/zip"
                 putExtra(Intent.EXTRA_TITLE, "${gameId}_saves_pc.zip")
             }
+            @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_EXPORT_ZIP)
         }
-        header.findViewById<Button>(R.id.btn_switch_game).setOnClickListener {
-            Toast.makeText(this, saveDir.absolutePath, Toast.LENGTH_LONG).show()
+        btnPath.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.save_manager_switch_dir)
+                .setMessage(saveDir.absolutePath)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+                .also { UiKit.tintAlertDialog(it, accent) }
         }
-        header.findViewById<Button>(R.id.btn_clear_saves).setOnClickListener {
+        btnClear.setOnClickListener {
+            if (files.isEmpty()) {
+                Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             AlertDialog.Builder(this)
                 .setTitle(R.string.save_manager_clear)
-                .setMessage(saveDir.absolutePath)
+                .setMessage("${files.size} files\n${saveDir.absolutePath}")
                 .setPositiveButton(R.string.confirm) { _, _ ->
                     saveDir.listFiles()?.forEach { it.deleteRecursively() }
                     refresh()
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
+                .also { UiKit.tintAlertDialog(it, accent) }
         }
 
         adapter = SaveFileAdapter()
         listView.adapter = adapter
+        listView.setOnItemClickListener { _, _, pos, _ ->
+            val idx = pos - listView.headerViewsCount
+            val f = files.getOrNull(idx) ?: return@setOnItemClickListener
+            showSaveFileMenu(f)
+        }
         refresh()
     }
 
@@ -106,12 +140,31 @@ class SaveManagerActivity : Activity() {
     }
 
     private fun refresh() {
-        val desc = GameCatalog.findById(gameId)
-        targetTitle.text = desc?.localizedTitle(this) ?: gameId
+        targetTitle.text = descriptor.localizedTitle(this)
         files = collectFiles(saveDir)
-        targetSummary.text = "${files.size} files · ${saveDir.absolutePath}"
-        emptyView.visibility = if (files.isEmpty()) View.VISIBLE else View.GONE
+        val totalBytes = files.sumOf { it.length() }
+        targetSummary.text = "${files.size} files · ${OnlineInstaller.formatSize(totalBytes)}\n${saveDir.absolutePath}"
+        if (files.isEmpty()) {
+            UiKit.bindEmptyState(emptyView, R.drawable.ic_save, getString(R.string.save_manager_empty))
+            emptyView.visibility = View.VISIBLE
+        } else {
+            emptyView.visibility = View.GONE
+        }
         adapter.notifyDataSetChanged()
+    }
+
+    private fun showSaveFileMenu(f: File) {
+        val rel = f.relativeTo(saveDir).path
+        AlertDialog.Builder(this)
+            .setTitle(rel)
+            .setMessage("${OnlineInstaller.formatSize(f.length())} · ${dateFmt.format(Date(f.lastModified()))}")
+            .setPositiveButton(R.string.ok, null)
+            .setNegativeButton(GamepadBridge.tr(this, "删除", "削除", "Delete")) { _, _ ->
+                f.delete()
+                refresh()
+            }
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
     }
 
     private fun collectFiles(dir: File): List<File> {
@@ -122,6 +175,7 @@ class SaveManagerActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
         if (resultCode != RESULT_OK) return
@@ -134,9 +188,10 @@ class SaveManagerActivity : Activity() {
     private fun exportZip(uri: Uri) {
         try {
             val base = saveDir.canonicalFile
+            val snapshot = collectFiles(saveDir)
             contentResolver.openOutputStream(uri)?.use { os ->
                 ZipOutputStream(os).use { zos ->
-                    collectFiles(saveDir).forEach { f ->
+                    snapshot.forEach { f ->
                         val rel = f.canonicalFile.relativeTo(base).path.replace('\\', '/')
                         zos.putNextEntry(ZipEntry(rel))
                         FileInputStream(f).use { it.copyTo(zos) }
@@ -144,7 +199,7 @@ class SaveManagerActivity : Activity() {
                     }
                 }
             }
-            Toast.makeText(this, "Exported ${files.size} files", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Exported ${snapshot.size} files", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -185,13 +240,11 @@ class SaveManagerActivity : Activity() {
             view.findViewById<TextView>(R.id.title).text = rel
             view.findViewById<TextView>(R.id.meta).text =
                 "${(f.length() + 1023) / 1024} KB · ${dateFmt.format(Date(f.lastModified()))}"
-            val chip1 = view.findViewById<TextView>(R.id.chip1)
             val ext = f.extension.uppercase(Locale.ROOT)
-            if (ext.isNotEmpty()) {
-                UiKit.applyChip(chip1, ext, UiKit.Tone.INFO)
-                chip1.visibility = View.VISIBLE
-            } else {
-                chip1.visibility = View.GONE
+            val chips = if (ext.isNotEmpty()) listOf(UiKit.Chip(ext, UiKit.Tone.PRIMARY)) else emptyList()
+            UiKit.bindChips(view, chips)
+            if (chips.isNotEmpty()) {
+                view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
             }
             return view
         }

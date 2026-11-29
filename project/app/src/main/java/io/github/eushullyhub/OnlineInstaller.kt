@@ -14,7 +14,12 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 
 data class OnlineManifestEntry(
@@ -42,9 +47,13 @@ data class OnlineInstallProgress(
     val phase: String
 )
 
+class InstallPausedException : IOException("Paused")
+class InstallCancelledException : IOException("Cancelled")
+
 /**
  * AliceHub-compatible Cloudflare R2 online game installer for EushullyHub.
  * Downloads manifest.json from https://eushully.000.moe/<game>/manifest.json,
+ * downloads files concurrently (honoring AppSettings.getDownloadConcurrency),
  * resumes partial downloads via HTTP Range, verifies SHA-256 of every file,
  * and safely extracts zip bundles (e.g. official_patch.zip + mai_cn_patch.zip).
  */
@@ -56,6 +65,29 @@ object OnlineInstaller {
     fun cdnUrlForGame(gameId: String): String? = when (gameId.lowercase(Locale.ROOT)) {
         GameCatalog.ID_BG0 -> "$CDN_ROOT/bg0"
         else -> null
+    }
+
+    fun formatSize(bytes: Long): String {
+        if (bytes < 0L) return ""
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+            bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+            bytes >= kb -> String.format(Locale.US, "%.1f KB", bytes / kb)
+            else -> "$bytes B"
+        }
+    }
+
+    fun formatSpeed(bps: Long): String {
+        if (bps <= 0L) return "0 KB/s"
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        return when {
+            bps >= mb -> String.format(Locale.US, "%.1f MB/s", bps / mb)
+            else -> String.format(Locale.US, "%.0f KB/s", bps / kb)
+        }
     }
 
     fun fetchManifest(cdnBaseUrl: String): OnlineManifest {
@@ -114,119 +146,133 @@ object OnlineInstaller {
     fun installGame(
         context: Context,
         gameId: String,
+        paused: AtomicBoolean,
         cancelled: AtomicBoolean,
         onProgress: (OnlineInstallProgress) -> Unit
     ): File {
         val cdnBase = cdnUrlForGame(gameId)
             ?: throw IOException("Online install is not available for $gameId yet")
         val manifest = fetchManifest(cdnBase)
+        AppSettings.setCachedBaseGameSize(context, cdnBase, manifest.totalBytes)
+
         val gamesDir = AppStorage.gamesDir(context)
         gamesDir.mkdirs()
 
-        // Ensure free space for download + extraction
+        val staging = File(gamesDir, ".staging_${manifest.baseName}")
+        val existingStagedBytes = if (staging.isDirectory) {
+            staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } else 0L
+
         val stat = StatFs(gamesDir.absolutePath)
-        val needed = manifest.totalBytes + 256L * 1024L * 1024L
+        val needed = (manifest.totalBytes - existingStagedBytes).coerceAtLeast(0L) + 256L * 1024L * 1024L
         if (stat.availableBytes < needed) {
-            val needGb = String.format(Locale.US, "%.2f", needed / (1024.0 * 1024.0 * 1024.0))
-            val availGb = String.format(Locale.US, "%.2f", stat.availableBytes / (1024.0 * 1024.0 * 1024.0))
-            throw IOException("存储空间不足：需要约 ${needGb} GB，当前可用 ${availGb} GB")
+            throw IOException(
+                "存储空间不足：还需约 ${formatSize(needed)}，当前可用 ${formatSize(stat.availableBytes)}"
+            )
         }
 
-        val staging = File(gamesDir, ".staging_${manifest.baseName}")
         staging.mkdirs()
 
-        var completedBytes = 0L
-        val totalBytes = manifest.totalBytes
-
-        for ((idx, entry) in manifest.files.withIndex()) {
-            if (cancelled.get()) throw IOException("Cancelled")
-            val target = safeChild(staging, entry.path)
-            val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
-
-            // Skip already completed & verified files on resume
-            if (entry.extract && extractMarker.isFile) {
-                completedBytes += entry.size
-                onProgress(OnlineInstallProgress(entry.path, idx + 1, manifest.files.size, completedBytes, totalBytes, 0L, "skip"))
-                continue
-            }
-            if (!entry.extract && target.isFile && target.length() == entry.size) {
-                onProgress(OnlineInstallProgress(entry.path, idx + 1, manifest.files.size, completedBytes, totalBytes, 0L, "verify"))
-                if (sha256Hex(target) == entry.sha256) {
-                    completedBytes += entry.size
-                    continue
-                }
-            }
-
-            val partFile = File(target.parentFile, "${target.name}.part")
-            target.parentFile?.mkdirs()
-            val encodedKey = entry.key.split("/").joinToString("/") {
-                URLEncoder.encode(it, "UTF-8").replace("+", "%20")
-            }
-            val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
-
-            downloadWithResume(
-                url = fileUrl,
-                partFile = partFile,
-                expectedSize = entry.size,
-                cancelled = cancelled
-            ) { fileDone, speedBps ->
-                onProgress(
-                    OnlineInstallProgress(
-                        currentFile = entry.path,
-                        fileIndex = idx + 1,
-                        fileCount = manifest.files.size,
-                        doneBytes = (completedBytes + fileDone).coerceAtMost(totalBytes),
-                        totalBytes = totalBytes,
-                        speedBps = speedBps,
-                        phase = "download"
-                    )
-                )
-            }
-
-            if (cancelled.get()) throw IOException("Cancelled")
-            onProgress(
-                OnlineInstallProgress(
-                    currentFile = entry.path,
-                    fileIndex = idx + 1,
-                    fileCount = manifest.files.size,
-                    doneBytes = (completedBytes + entry.size).coerceAtMost(totalBytes),
-                    totalBytes = totalBytes,
-                    speedBps = 0L,
-                    phase = "verify"
-                )
-            )
-            val actualSha = sha256Hex(partFile)
-            if (actualSha != entry.sha256) {
-                partFile.delete()
-                throw IOException("SHA-256 mismatch for ${entry.path}")
-            }
-
-            if (entry.extract) {
-                onProgress(
-                    OnlineInstallProgress(
-                        currentFile = entry.path,
-                        fileIndex = idx + 1,
-                        fileCount = manifest.files.size,
-                        doneBytes = (completedBytes + entry.size).coerceAtMost(totalBytes),
-                        totalBytes = totalBytes,
-                        speedBps = 0L,
-                        phase = "extract"
-                    )
-                )
-                extractZipSafe(partFile, staging, cancelled)
-                partFile.delete()
-                extractMarker.writeText("ok\n")
-            } else {
-                if (target.exists()) target.delete()
-                if (!partFile.renameTo(target)) {
-                    partFile.copyTo(target, overwrite = true)
-                    partFile.delete()
-                }
-            }
-            completedBytes += entry.size
+        fun checkAbort() {
+            if (cancelled.get()) throw InstallCancelledException()
+            if (paused.get()) throw InstallPausedException()
         }
 
-        // Remove temporary extract markers
+        val totalBytes = manifest.totalBytes
+        val fileCount = manifest.files.size
+        val completedFiles = AtomicInteger(0)
+        val fileBytesMap = ConcurrentHashMap<String, Long>()
+        val windowStartMs = AtomicLong(SystemClock.elapsedRealtime())
+        val windowBytes = AtomicLong(0L)
+        val lastSpeedBps = AtomicLong(0L)
+        val lastReportMs = AtomicLong(0L)
+        val reportLock = Any()
+
+        fun reportProgress(currentFile: String, phase: String, deltaBytes: Long = 0L, force: Boolean = false) {
+            if (deltaBytes > 0L) windowBytes.addAndGet(deltaBytes)
+            val now = SystemClock.elapsedRealtime()
+            synchronized(reportLock) {
+                if (!force && now - lastReportMs.get() < 250L) return
+                lastReportMs.set(now)
+                val dt = now - windowStartMs.get()
+                if (dt >= 750L) {
+                    val wb = windowBytes.getAndSet(0L)
+                    lastSpeedBps.set((wb * 1000L) / dt.coerceAtLeast(1L))
+                    windowStartMs.set(now)
+                }
+                val sum = fileBytesMap.values.sum().coerceAtMost(totalBytes)
+                val idx = completedFiles.get().coerceIn(0, fileCount).let { if (it < fileCount) it + 1 else fileCount }
+                onProgress(
+                    OnlineInstallProgress(
+                        currentFile = currentFile,
+                        fileIndex = idx,
+                        fileCount = fileCount,
+                        doneBytes = sum,
+                        totalBytes = totalBytes,
+                        speedBps = if (phase == "download") lastSpeedBps.get() else 0L,
+                        phase = phase
+                    )
+                )
+            }
+        }
+
+        val concurrency = AppSettings.getDownloadConcurrency(context)
+            .coerceIn(1, manifest.files.size.coerceAtLeast(1))
+        val pool = Executors.newFixedThreadPool(concurrency)
+        val failure = AtomicReference<Throwable?>(null)
+        val stopWorkers = AtomicBoolean(false)
+
+        try {
+            val futures = manifest.files.map { entry ->
+                pool.submit {
+                    try {
+                        if (stopWorkers.get()) return@submit
+                        checkAbort()
+                        processEntry(
+                            cdnBase = cdnBase,
+                            staging = staging,
+                            entry = entry,
+                            checkAbort = {
+                                if (stopWorkers.get()) throw InstallCancelledException()
+                                checkAbort()
+                            },
+                            onFileProgress = { bytesInFile, delta, phase ->
+                                fileBytesMap[entry.path] = bytesInFile.coerceAtMost(entry.size)
+                                reportProgress(entry.path, phase, delta, force = phase != "download")
+                            }
+                        )
+                        fileBytesMap[entry.path] = entry.size
+                        completedFiles.incrementAndGet()
+                        reportProgress(entry.path, "download", force = true)
+                    } catch (t: Throwable) {
+                        failure.compareAndSet(null, t)
+                        stopWorkers.set(true)
+                    }
+                }
+            }
+            for (f in futures) {
+                try {
+                    f.get()
+                } catch (_: Throwable) {
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+
+        failure.get()?.let { err ->
+            if (cancelled.get()) {
+                staging.deleteRecursively()
+                throw InstallCancelledException()
+            }
+            if (paused.get() || err is InstallPausedException) {
+                throw InstallPausedException()
+            }
+            throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
+        }
+
+        checkAbort()
+
         staging.listFiles()?.forEach { f ->
             if (f.isFile && f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) {
                 f.delete()
@@ -241,16 +287,75 @@ object OnlineInstaller {
         return finalDir
     }
 
+    private fun processEntry(
+        cdnBase: String,
+        staging: File,
+        entry: OnlineManifestEntry,
+        checkAbort: () -> Unit,
+        onFileProgress: (bytesInFile: Long, deltaBytes: Long, phase: String) -> Unit
+    ) {
+        val target = safeChild(staging, entry.path)
+        val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
+
+        if (entry.extract && extractMarker.isFile) {
+            onFileProgress(entry.size, 0L, "skip")
+            return
+        }
+        if (!entry.extract && target.isFile && target.length() == entry.size) {
+            onFileProgress(entry.size, 0L, "verify")
+            if (sha256Hex(target) == entry.sha256) {
+                return
+            }
+        }
+
+        val partFile = File(target.parentFile, "${target.name}.part")
+        target.parentFile?.mkdirs()
+        val encodedKey = entry.key.split("/").joinToString("/") {
+            URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+        }
+        val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
+
+        downloadWithResume(
+            url = fileUrl,
+            partFile = partFile,
+            expectedSize = entry.size,
+            checkAbort = checkAbort
+        ) { done, delta ->
+            onFileProgress(done, delta, "download")
+        }
+
+        checkAbort()
+        onFileProgress(entry.size, 0L, "verify")
+        val actualSha = sha256Hex(partFile)
+        if (actualSha != entry.sha256) {
+            partFile.delete()
+            throw IOException("SHA-256 mismatch for ${entry.path}")
+        }
+
+        if (entry.extract) {
+            onFileProgress(entry.size, 0L, "extract")
+            extractZipSafe(partFile, staging, checkAbort)
+            partFile.delete()
+            extractMarker.writeText("ok\n")
+        } else {
+            if (target.exists()) target.delete()
+            if (!partFile.renameTo(target)) {
+                partFile.copyTo(target, overwrite = true)
+                partFile.delete()
+            }
+        }
+    }
+
     private fun downloadWithResume(
         url: String,
         partFile: File,
         expectedSize: Long,
-        cancelled: AtomicBoolean,
-        onBytes: (doneInFile: Long, speedBps: Long) -> Unit
+        checkAbort: () -> Unit,
+        onBytes: (doneInFile: Long, deltaBytes: Long) -> Unit
     ) {
         var lastErr: Exception? = null
         for (attempt in 0 until 4) {
-            if (cancelled.get()) throw IOException("Cancelled")
+            checkAbort()
             var existing = if (partFile.isFile) partFile.length() else 0L
             if (existing > expectedSize) {
                 partFile.delete()
@@ -259,6 +364,9 @@ object OnlineInstaller {
             if (existing == expectedSize && expectedSize > 0L) {
                 onBytes(expectedSize, 0L)
                 return
+            }
+            if (existing > 0L) {
+                onBytes(existing, 0L)
             }
 
             var conn: HttpURLConnection? = null
@@ -282,25 +390,16 @@ object OnlineInstaller {
                     else -> throw IOException("HTTP $code for $url")
                 }
 
-                val startWall = SystemClock.elapsedRealtime()
-                val startWritten = written
-                var lastReport = 0L
                 val buf = ByteArray(128 * 1024)
                 BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
                     FileOutputStream(partFile, append).use { output ->
                         while (true) {
-                            if (cancelled.get()) throw IOException("Cancelled")
+                            checkAbort()
                             val n = input.read(buf)
                             if (n < 0) break
                             output.write(buf, 0, n)
                             written += n
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastReport >= 250L) {
-                                val dtMs = (now - startWall).coerceAtLeast(1L)
-                                val bps = ((written - startWritten) * 1000L) / dtMs
-                                onBytes(written, bps)
-                                lastReport = now
-                            }
+                            onBytes(written, n.toLong())
                         }
                         output.flush()
                     }
@@ -310,8 +409,12 @@ object OnlineInstaller {
                 }
                 onBytes(written, 0L)
                 return
+            } catch (e: InstallPausedException) {
+                throw e
+            } catch (e: InstallCancelledException) {
+                throw e
             } catch (e: Exception) {
-                if (cancelled.get()) throw IOException("Cancelled")
+                checkAbort()
                 lastErr = e
                 if (attempt < 3) Thread.sleep(1500L * (attempt + 1))
             } finally {
@@ -321,12 +424,12 @@ object OnlineInstaller {
         throw IOException("Download failed for $url: ${lastErr?.message}", lastErr)
     }
 
-    private fun extractZipSafe(zipFile: File, destDir: File, cancelled: AtomicBoolean) {
+    private fun extractZipSafe(zipFile: File, destDir: File, checkAbort: () -> Unit) {
         val canonRoot = destDir.canonicalPath + File.separator
         val buf = ByteArray(64 * 1024)
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 64 * 1024)).use { zis ->
             while (true) {
-                if (cancelled.get()) throw IOException("Cancelled")
+                checkAbort()
                 val entry = zis.nextEntry ?: break
                 val name = entry.name.replace('\\', '/').trimStart('/')
                 if (name.isEmpty() || name.contains("..")) {
@@ -343,6 +446,7 @@ object OnlineInstaller {
                     outFile.parentFile?.mkdirs()
                     FileOutputStream(outFile).use { fos ->
                         while (true) {
+                            checkAbort()
                             val n = zis.read(buf)
                             if (n < 0) break
                             fos.write(buf, 0, n)

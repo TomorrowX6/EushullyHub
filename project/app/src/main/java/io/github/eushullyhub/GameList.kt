@@ -23,7 +23,6 @@ data class InstalledGame(
     fun effectiveCodePage(context: Context): Int {
         val pref = AppSettings.getGameCodePage(context, descriptor.id)
         if (pref == 932 || pref == 936) return pref
-        // mai/word.mai patches keep Shift-JIS byte boundaries (CP932) and auto-load word.mai in EngineSession.
         if (hasMaiPatch) return 932
         return if (hasChinesePatchHint) 936 else 932
     }
@@ -83,36 +82,41 @@ object GameList {
         return null
     }
 
-    fun scanAll(context: Context): List<InstalledGame> {
-        val gamesDir = AppStorage.gamesDir(context)
+    fun scanAll(context: Context, sortMode: GameSortMode = AppSettings.getGameSortMode(context)): List<InstalledGame> {
         val detectedById = mutableMapOf<String, Pair<File, Sys4HeaderInfo>>()
         val customEntries = mutableListOf<InstalledGame>()
+        val seenCustomIds = HashSet<String>()
 
-        // Scan each top-level folder under games/
-        gamesDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { folder ->
-            val found = findSys4GameRoot(folder, maxDepth = 3) ?: return@forEach
-            val (root, header) = found
-            val desc = GameCatalog.findByCatalog(header.revision, header.title)
-                ?: GameCatalog.findById(folder.name)
-            if (desc != null) {
-                detectedById.putIfAbsent(desc.id, root to header)
-            } else {
-                val customDesc = GameDescriptor(
-                    id = "custom_" + folder.name.lowercase().replace(Regex("[^a-z0-9_]"), "_"),
-                    titleZh = header.title.ifBlank { folder.name },
-                    titleJa = header.title.ifBlank { folder.name },
-                    titleEn = header.title.ifBlank { folder.name },
-                    engineBuild = header.revision,
-                    catalogRevision = header.revision,
-                    catalogTitle = header.title,
-                    accentColor = 0xFF64748B.toInt(),
-                    monogram = "AGE"
-                )
-                customEntries += InstalledGame(
-                    customDesc, root, header,
-                    detectChinesePatchHint(root),
-                    detectMaiPatch(root)
-                )
+        for (gamesDir in AppStorage.gameRoots(context)) {
+            gamesDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.sortedBy { it.name }?.forEach { folder ->
+                val found = findSys4GameRoot(folder, maxDepth = 3) ?: return@forEach
+                val (root, header) = found
+                val desc = GameCatalog.findByCatalog(header.revision, header.title)
+                    ?: GameCatalog.findById(folder.name)
+                if (desc != null) {
+                    detectedById.putIfAbsent(desc.id, root to header)
+                } else {
+                    val customId = "custom_" + folder.name.lowercase().replace(Regex("[^a-z0-9_]"), "_")
+                    if (seenCustomIds.add(customId)) {
+                        val customDesc = GameDescriptor(
+                            id = customId,
+                            titleZh = header.title.ifBlank { folder.name },
+                            titleJa = header.title.ifBlank { folder.name },
+                            titleEn = header.title.ifBlank { folder.name },
+                            engineBuild = header.revision,
+                            catalogRevision = header.revision,
+                            catalogTitle = header.title,
+                            accentColor = 0xFF64748B.toInt(),
+                            iconFrameColor = 0xFF283244.toInt(),
+                            monogram = "AGE"
+                        )
+                        customEntries += InstalledGame(
+                            customDesc, root, header,
+                            detectChinesePatchHint(root),
+                            detectMaiPatch(root)
+                        )
+                    }
+                }
             }
         }
 
@@ -127,24 +131,47 @@ object GameList {
             )
         }
 
-        // Installed games first (preserving catalog order so 战女神ZERO is top!), then not-installed catalog entries
-        return (builtIn + customEntries).sortedWith(
-            compareByDescending<InstalledGame> { it.isInstalled }
-                .thenBy { GameCatalog.GAMES.indexOf(it.descriptor).let { idx -> if (idx < 0) 999 else idx } }
-        )
+        val all = builtIn + customEntries
+        return when (sortMode) {
+            GameSortMode.NAME -> all.sortedWith(
+                compareBy<InstalledGame> { it.descriptor.localizedTitle(context).lowercase() }
+            )
+            GameSortMode.RELEASE_DATE -> all.sortedWith(
+                compareByDescending<InstalledGame> { it.descriptor.releaseYear }
+                    .thenBy { catalogIndex(it) }
+            )
+            GameSortMode.INSTALLED -> all.sortedWith(
+                compareByDescending<InstalledGame> { it.isInstalled }
+                    .thenBy { catalogIndex(it) }
+            )
+            GameSortMode.CATALOG -> all.sortedWith(
+                compareByDescending<InstalledGame> { it.isInstalled }
+                    .thenBy { catalogIndex(it) }
+            )
+        }
+    }
+
+    private fun catalogIndex(game: InstalledGame): Int {
+        val idx = GameCatalog.GAMES.indexOfFirst { it.id == game.descriptor.id }
+        return if (idx < 0) 999 else idx
     }
 
     fun findInstalledById(context: Context, id: String): InstalledGame? =
-        scanAll(context).firstOrNull { it.descriptor.id == id }
+        scanAll(context, GameSortMode.CATALOG).firstOrNull { it.descriptor.id == id }
 
     fun deleteGame(context: Context, game: InstalledGame): Boolean {
         val root = game.gameRoot ?: return false
-        val gamesDir = AppStorage.gamesDir(context).canonicalFile
-        var target = root.canonicalFile
-        while (target.parentFile != null && target.parentFile != gamesDir) {
-            target = target.parentFile!!
+        for (gamesDir in AppStorage.gameRoots(context)) {
+            val canonGames = gamesDir.canonicalFile
+            var target = root.canonicalFile
+            while (target.parentFile != null && target.parentFile != canonGames) {
+                target = target.parentFile!!
+            }
+            if (target.parentFile == canonGames) {
+                return target.deleteRecursively()
+            }
         }
-        return if (target.parentFile == gamesDir) target.deleteRecursively() else root.deleteRecursively()
+        return root.deleteRecursively()
     }
 
     private fun findFileIgnoreCase(dir: File, name: String): File? =

@@ -1,11 +1,9 @@
 package io.github.eushullyhub
 
-import android.app.Activity
 import android.app.AlertDialog
-import android.app.ProgressDialog
-import android.content.Context
+import android.app.Dialog
 import android.content.Intent
-import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -14,6 +12,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.ImageButton
@@ -21,62 +21,70 @@ import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.File
-import java.util.concurrent.Executors
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 
-class LauncherActivity : Activity() {
+class LauncherActivity : ThemedActivity() {
     companion object {
         private const val REQ_IMPORT_ARCHIVE = 1001
-        private const val REQ_SETTINGS = 1002
+        private const val REQ_ONBOARDING = 1002
+        private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
+        private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
+        private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
     }
 
     private lateinit var listView: ListView
     private lateinit var searchBar: View
     private lateinit var searchInput: EditText
     private lateinit var searchEmpty: TextView
+    private lateinit var activeInstallBanner: TextView
     private lateinit var fabImport: ImageButton
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
     private var allGames: List<InstalledGame> = emptyList()
     private var filteredGames: List<InstalledGame> = emptyList()
-    private var currentPalette: String = ""
-    private var currentLang: String = ""
     private lateinit var adapter: GameCardAdapter
+    private var progressDialog: Dialog? = null
+    private var onboardingLaunched = false
+    private var searchBackCallback: Any? = null
 
-    override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettings.wrapContext(newBase))
+    private val installListener: (InstallState) -> Unit = { st ->
+        renderInstallState(st)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        currentPalette = AppSettings.getPalette(this)
-        currentLang = AppSettings.getLanguage(this)
-        AppSettings.applyTheme(this)
         super.onCreate(savedInstanceState)
+        AppSettings.applyPlatformNightMode(this)
         setContentView(R.layout.launcher)
+        title = getString(R.string.select_game_title)
 
-        actionBar?.title = getString(R.string.app_name)
-        actionBar?.subtitle = getString(R.string.app_subtitle)
+        onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
 
         listView = findViewById(R.id.list)
         searchBar = findViewById(R.id.search_bar_container)
         searchInput = findViewById(R.id.search_input)
         searchEmpty = findViewById(R.id.search_empty_view)
+        activeInstallBanner = findViewById(R.id.active_install_banner)
         fabImport = findViewById(R.id.fab_import_game)
+
+        UiKit.bindEmptyState(searchEmpty, R.drawable.ic_search, getString(R.string.search_empty))
 
         adapter = GameCardAdapter()
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, position, _ ->
             val item = filteredGames.getOrNull(position) ?: return@setOnItemClickListener
-            val intent = Intent(this, GameHubActivity::class.java).apply {
+            startActivity(Intent(this, GameHubActivity::class.java).apply {
                 putExtra(GameHubActivity.EXTRA_GAME_ID, item.descriptor.id)
-            }
-            startActivity(intent)
+            })
         }
 
+        activeInstallBanner.setOnClickListener { onActiveInstallBannerClick() }
+
         findViewById<ImageButton>(R.id.btn_search_clear).setOnClickListener {
-            searchInput.setText("")
-            searchBar.visibility = View.GONE
-            applyFilter("")
+            if (searchInput.text.isNotEmpty()) {
+                searchInput.setText("")
+            } else {
+                closeSearchBar()
+            }
         }
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -85,18 +93,54 @@ class LauncherActivity : Activity() {
             }
             override fun afterTextChanged(s: Editable?) {}
         })
+        searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideSoftKeyboard()
+                true
+            } else false
+        }
 
         fabImport.setOnClickListener { showImportDialog() }
+
+        if (savedInstanceState?.getBoolean(STATE_SEARCH_VISIBLE) == true) {
+            searchBar.visibility = View.VISIBLE
+            searchInput.setText(savedInstanceState.getString(STATE_SEARCH_QUERY).orEmpty())
+            registerSearchBackCallback()
+        }
+
+        if (!AppSettings.isOnboardingComplete(this) && !onboardingLaunched) {
+            onboardingLaunched = true
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(this, OnboardingActivity::class.java), REQ_ONBOARDING)
+        }
+
         reloadGames()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_ONBOARDING_LAUNCHED, onboardingLaunched)
+        outState.putBoolean(STATE_SEARCH_VISIBLE, ::searchBar.isInitialized && searchBar.visibility == View.VISIBLE)
+        outState.putString(STATE_SEARCH_QUERY, if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty() else "")
     }
 
     override fun onResume() {
         super.onResume()
-        if (currentPalette != AppSettings.getPalette(this) || currentLang != AppSettings.getLanguage(this)) {
-            recreate()
-            return
-        }
+        InstallManager.addListener(installListener)
         reloadGames()
+        renderInstallState(InstallManager.state)
+    }
+
+    override fun onPause() {
+        InstallManager.removeListener(installListener)
+        dismissProgressDialog()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        unregisterSearchBackCallback()
+        dismissProgressDialog()
+        super.onDestroy()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -108,19 +152,64 @@ class LauncherActivity : Activity() {
         return when (item.itemId) {
             R.id.action_search -> {
                 if (searchBar.visibility == View.VISIBLE) {
-                    searchInput.setText("")
-                    searchBar.visibility = View.GONE
+                    closeSearchBar()
                 } else {
-                    searchBar.visibility = View.VISIBLE
-                    searchInput.requestFocus()
+                    openSearchBar()
                 }
                 true
             }
             R.id.action_settings -> {
-                startActivityForResult(Intent(this, SettingsActivity::class.java), REQ_SETTINGS)
+                startActivity(Intent(this, SettingsActivity::class.java))
                 true
             }
             else -> super.onOptionsItemSelected(item)
+        }
+    }
+
+    private fun openSearchBar() {
+        searchBar.visibility = View.VISIBLE
+        searchInput.requestFocus()
+        registerSearchBackCallback()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun closeSearchBar() {
+        searchInput.setText("")
+        searchBar.visibility = View.GONE
+        hideSoftKeyboard()
+        unregisterSearchBackCallback()
+        applyFilter("")
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+    }
+
+    private fun registerSearchBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && searchBackCallback == null) {
+            val cb = OnBackInvokedCallback { closeSearchBar() }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+            searchBackCallback = cb
+        }
+    }
+
+    private fun unregisterSearchBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val cb = searchBackCallback as? OnBackInvokedCallback ?: return
+            try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) } catch (_: Throwable) {}
+            searchBackCallback = null
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (searchBar.visibility == View.VISIBLE) {
+            closeSearchBar()
+        } else {
+            super.onBackPressed()
         }
     }
 
@@ -138,19 +227,94 @@ class LauncherActivity : Activity() {
                 g.descriptor.titleZh.lowercase().contains(q) ||
                     g.descriptor.titleJa.lowercase().contains(q) ||
                     g.descriptor.titleEn.lowercase().contains(q) ||
-                    g.descriptor.id.lowercase().contains(q)
+                    g.descriptor.id.lowercase().contains(q) ||
+                    g.descriptor.engineBuild.lowercase().contains(q)
             }
         }
-        searchEmpty.visibility = if (filteredGames.isEmpty()) View.VISIBLE else View.GONE
-        searchEmpty.text = getString(R.string.search_empty)
+        val showEmpty = filteredGames.isEmpty()
+        searchEmpty.visibility = if (showEmpty) View.VISIBLE else View.GONE
+        listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
         adapter.notifyDataSetChanged()
+    }
+
+    private fun renderInstallState(st: InstallState) {
+        when (st) {
+            is InstallState.Idle -> {
+                activeInstallBanner.visibility = View.GONE
+                dismissProgressDialog()
+            }
+            is InstallState.Installing -> {
+                if (st.backgrounded) {
+                    dismissProgressDialog()
+                    val pctText = st.permille?.let { " · ${it / 10}%" } ?: ""
+                    activeInstallBanner.text = "${getString(R.string.active_install_banner_text)}$pctText"
+                    activeInstallBanner.visibility = View.VISIBLE
+                } else {
+                    activeInstallBanner.visibility = View.GONE
+                    val accent = st.targetGameId?.let { GameCatalog.findById(it)?.accentColor } ?: UiKit.primaryColor(this)
+                    progressDialog = InstallManager.bindProgressDialog(this, progressDialog, st, accent)
+                }
+                adapter.notifyDataSetChanged()
+            }
+            is InstallState.Succeeded -> {
+                activeInstallBanner.visibility = View.GONE
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                reloadGames()
+                Toast.makeText(this, st.message, Toast.LENGTH_LONG).show()
+            }
+            is InstallState.Cancelled -> {
+                activeInstallBanner.visibility = View.GONE
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                adapter.notifyDataSetChanged()
+                Toast.makeText(
+                    this,
+                    if (st.paused) R.string.online_download_paused_toast else R.string.install_cancelled_toast,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is InstallState.Failed -> {
+                activeInstallBanner.visibility = View.GONE
+                dismissProgressDialog()
+                InstallManager.consumeTerminalState()
+                adapter.notifyDataSetChanged()
+                if (st.passwordProtected) {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.import_dialog_title)
+                        .setMessage(st.errorMessage)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                        .also { UiKit.tintAlertDialog(it, UiKit.primaryColor(this)) }
+                } else {
+                    Toast.makeText(this, getString(R.string.import_failed, st.errorMessage), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun onActiveInstallBannerClick() {
+        val targetId = InstallManager.activeGameId()
+        if (!targetId.isNullOrBlank()) {
+            startActivity(Intent(this, GameHubActivity::class.java).apply {
+                putExtra(GameHubActivity.EXTRA_GAME_ID, targetId)
+                putExtra(InstallForegroundService.EXTRA_RESTORE_INSTALL_DIALOG, true)
+            })
+        } else {
+            InstallManager.restoreDialog()
+        }
+    }
+
+    private fun dismissProgressDialog() {
+        progressDialog?.let { if (it.isShowing) try { it.dismiss() } catch (_: Throwable) {} }
+        progressDialog = null
     }
 
     private fun showImportDialog() {
         val gamesPath = AppStorage.gamesDir(this).absolutePath
         val items = arrayOf(
             getString(R.string.import_option_archive),
-            getString(R.string.import_option_folder) + "\n($gamesPath)",
+            "${getString(R.string.import_option_folder)}\n($gamesPath)",
             getString(R.string.action_engine_selftest)
         )
         AlertDialog.Builder(this)
@@ -164,15 +328,15 @@ class LauncherActivity : Activity() {
                         Toast.makeText(this, "${getString(R.string.status_installed)}: $installedCount", Toast.LENGTH_SHORT).show()
                     }
                     2 -> {
-                        val intent = Intent(this, EushullyActivity::class.java).apply {
+                        startActivity(Intent(this, EushullyActivity::class.java).apply {
                             putExtra(EushullyActivity.EXTRA_SELFTEST, true)
-                        }
-                        startActivity(intent)
+                        })
                     }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+            .also { UiKit.tintAlertDialog(it, UiKit.primaryColor(this)) }
     }
 
     private fun launchArchivePicker() {
@@ -180,71 +344,33 @@ class LauncherActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
         }
+        @Suppress("DEPRECATION")
         startActivityForResult(intent, REQ_IMPORT_ARCHIVE)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_ONBOARDING) {
+            reloadGames()
+            return
+        }
         if (requestCode == REQ_IMPORT_ARCHIVE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            extractArchiveToGames(uri)
+            InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+            InstallManager.startLocalArchiveImport(this, uri, targetGameId = null)
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun extractArchiveToGames(uri: Uri) {
-        val progress = ProgressDialog(this).apply {
-            setTitle(getString(R.string.import_dialog_title))
-            setMessage(getString(R.string.import_extracting))
-            setCancelable(false)
-            show()
-        }
-        ioExecutor.execute {
-            val staging = File(AppStorage.gamesDir(this), "import_${System.currentTimeMillis()}")
-            try {
-                val res = ArchiveExtractor.extractUriToDirectory(this, uri, staging) { bytes, files ->
-                    val mb = bytes / (1024 * 1024)
-                    runOnUiThread {
-                        progress.setMessage("${getString(R.string.import_extracting)} $files files (${mb} MB)")
-                    }
-                }
-                if (res.passwordProtected) {
-                    staging.deleteRecursively()
-                    runOnUiThread {
-                        progress.dismiss()
-                        AlertDialog.Builder(this)
-                            .setTitle(R.string.import_dialog_title)
-                            .setMessage(getString(R.string.import_encrypted_hint, AppStorage.gamesDir(this).absolutePath))
-                            .setPositiveButton(R.string.ok, null)
-                            .show()
-                    }
-                    return@execute
-                }
-                val found = GameList.findSys4GameRoot(staging, 3)
-                if (found != null) {
-                    val (_, header) = found
-                    val desc = GameCatalog.findByCatalog(header.revision, header.title)
-                    if (desc != null) {
-                        val canonical = File(AppStorage.gamesDir(this), desc.id)
-                        if (canonical.exists()) canonical.deleteRecursively()
-                        staging.renameTo(canonical)
-                    }
-                }
-                runOnUiThread {
-                    progress.dismiss()
-                    reloadGames()
-                    Toast.makeText(this, R.string.import_success, Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                staging.deleteRecursively()
-                runOnUiThread {
-                    progress.dismiss()
-                    Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
+    private class RowViewHolder(
+        val card: View,
+        val iconFrame: View,
+        val icon: ImageView,
+        val title: TextView,
+        val badge: TextView,
+        val translationBadge: TextView
+    )
 
     private inner class GameCardAdapter : BaseAdapter() {
         override fun getCount(): Int = filteredGames.size
@@ -252,35 +378,64 @@ class LauncherActivity : Activity() {
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(this@LauncherActivity)
-                .inflate(R.layout.launcher_item, parent, false)
+            val view: View
+            val holder: RowViewHolder
+            if (convertView == null) {
+                view = LayoutInflater.from(this@LauncherActivity)
+                    .inflate(R.layout.launcher_item, parent, false)
+                holder = RowViewHolder(
+                    card = view.findViewById(R.id.card_container),
+                    iconFrame = view.findViewById(R.id.icon_frame),
+                    icon = view.findViewById(R.id.icon),
+                    title = view.findViewById(R.id.title),
+                    badge = view.findViewById(R.id.status_badge),
+                    translationBadge = view.findViewById(R.id.translation_badge)
+                )
+                view.tag = holder
+            } else {
+                view = convertView
+                holder = view.tag as RowViewHolder
+            }
+
             val game = getItem(position)
             val desc = game.descriptor
+            val runningId = AppSettings.getRunningGameId(this@LauncherActivity)
+            val isInstalling = InstallManager.isInstallingForGame(desc.id)
+            val isRunning = game.isInstalled && runningId == desc.id
 
-            val card = view.findViewById<View>(R.id.card_container)
-            val icon = view.findViewById<ImageView>(R.id.icon)
-            val title = view.findViewById<TextView>(R.id.title)
-            val statusBadge = view.findViewById<TextView>(R.id.status_badge)
-            val langBadge = view.findViewById<TextView>(R.id.translation_badge)
+            holder.card.background = UiKit.accentCard(
+                this@LauncherActivity, desc.accentColor, R.dimen.ui_radius_card, clickable = true
+            )
+            UiKit.bindGameIcon(
+                frame = holder.iconFrame,
+                iconView = holder.icon,
+                desc = desc,
+                gameRoot = game.gameRoot,
+                installed = game.isInstalled,
+                radiusDp = 16f
+            )
+            holder.title.text = desc.localizedTitle(this@LauncherActivity)
 
-            card.background = UiKit.cardBackground(this@LauncherActivity, desc.accentColor)
-            UiKit.bindGameMonogram(icon, desc, game.isInstalled)
-            title.text = desc.localizedTitle(this@LauncherActivity)
-
-            if (game.isInstalled) {
-                UiKit.applyChip(statusBadge, "${getString(R.string.status_installed)} · ${desc.engineBuild}", UiKit.Tone.SUCCESS)
-                val cp = game.effectiveCodePage(this@LauncherActivity)
-                val (badgeText, badgeTone) = when {
-                    game.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
-                    cp == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
-                    else -> getString(R.string.badge_jp_sjis) to UiKit.Tone.INFO
-                }
-                UiKit.applyChip(langBadge, badgeText, badgeTone)
-                langBadge.visibility = View.VISIBLE
-            } else {
-                UiKit.applyChip(statusBadge, "${getString(R.string.status_not_installed)} · ${desc.engineBuild}", UiKit.Tone.NEUTRAL)
-                langBadge.visibility = View.GONE
+            val (statusLabel, statusTone) = when {
+                isInstalling -> getString(R.string.game_status_installing) to UiKit.Tone.INFO
+                isRunning -> getString(R.string.game_status_running) to UiKit.Tone.SUCCESS
+                game.isInstalled -> getString(R.string.game_status_installed) to UiKit.Tone.SUCCESS
+                else -> getString(R.string.game_status_not_installed) to UiKit.Tone.NEUTRAL
             }
+            holder.badge.text = statusLabel
+            UiKit.styleChip(holder.badge, statusTone, dot = true)
+
+            val (transLabel, transTone) = when {
+                game.isInstalled && game.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
+                game.isInstalled && game.effectiveCodePage(this@LauncherActivity) == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
+                game.isInstalled -> getString(R.string.game_translation_raw) to UiKit.Tone.WARNING
+                desc.hasOnlineChinesePack -> getString(R.string.game_translation_cn) to UiKit.Tone.PRIMARY
+                else -> desc.engineBuild to UiKit.Tone.NEUTRAL
+            }
+            holder.translationBadge.text = transLabel
+            UiKit.styleChip(holder.translationBadge, transTone, dot = false)
+            holder.translationBadge.visibility = View.VISIBLE
+
             return view
         }
     }
