@@ -1,0 +1,657 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Ome.Engine.Devices;
+using Ome.Engine.Diagnostics;
+using Ome.Engine.Hosting;
+using Ome.Engine.Model;
+using Ome.Engine.Natives;
+using Ome.Engine.Persistence;
+using Ome.Engine.Profiles;
+using Ome.Engine.Sys4;
+using Ome.Engine.Text;
+using Ome.Engine.Vm;
+
+namespace Ome.NativeHost;
+
+[JsonSerializable(typeof(ProbeResultDto))]
+internal sealed partial class NativeHostJsonContext : JsonSerializerContext;
+
+internal sealed record ProbeResultDto(
+    string ProfileId,
+    string DisplayTitle,
+    string EngineBuild,
+    string EngineAbiId,
+    string CatalogRevision,
+    string CatalogTitle,
+    int CanvasWidth,
+    int CanvasHeight,
+    bool IdentityMatched);
+
+/// <summary>
+/// Full headless/SDL-backed AGE engine session wrapping OpenMaidEngine's VM, natives, and ReferenceRenderer.
+/// </summary>
+internal sealed unsafe class EngineSession : IDisposable
+{
+    private const int EngineThreadStackBytes = 8 << 20;
+
+    private readonly OmeHostCallbacks _cbs;
+    private readonly FrameClock _clock = FrameClock.StartRealTime();
+    private readonly CallbackAudioDevice _audioDevice;
+    private readonly CallbackGlyphRasterizer _glyphRasterizer;
+    private readonly CallbackFrontEndDevices _frontEnd;
+
+    private readonly Sys4LogicalCanvas _canvas;
+    private readonly ReferenceRenderer _renderer;
+    private readonly GCHandle _pixelBufferHandle;
+
+    private readonly SavesAndSettings _saves;
+    private readonly ShellServices _shell;
+    private readonly Audio _audio;
+    private readonly Graphics _graphics;
+    private readonly Movies _movies;
+    private readonly TextManager _text;
+    private readonly InputAndWaits _waits;
+    private readonly VirtualMachine _vm;
+    private readonly PageLocatorState _locator;
+
+    private readonly Thread _engineThread;
+    private readonly bool _selftest;
+    private volatile bool _done;
+    private volatile Exception? _vmFailure;
+    private string _lastError = "";
+    private bool _disposed;
+
+    public int CanvasWidth => _canvas.Width;
+    public int CanvasHeight => _canvas.Height;
+    public string GameTitle { get; }
+    public string ProfileId { get; }
+
+    public static string ProbeGameJson(string gameRoot)
+    {
+        string sys4Ini = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(sys4Ini);
+        SelectedGameProfile selected = ResolveProfileWithFallback(null, detected);
+        Sys4AssetCatalog catalog = Sys4AssetCatalog.Load(sys4Ini);
+        var dto = new ProbeResultDto(
+            selected.Profile.Id,
+            selected.Profile.DisplayTitle,
+            selected.Profile.EngineBuildId,
+            selected.Profile.EngineAbiId,
+            detected.CatalogRevision,
+            detected.Title,
+            catalog.LogicalCanvas.Width,
+            catalog.LogicalCanvas.Height,
+            selected.IdentityMatched);
+        return JsonSerializer.Serialize(dto, NativeHostJsonContext.Default.ProbeResultDto);
+    }
+
+    public EngineSession(OmeCreateConfig cfg, OmeHostCallbacks cbs)
+    {
+        _cbs = cbs;
+        _selftest = cfg.Selftest != 0;
+        _audioDevice = new CallbackAudioDevice(cbs);
+        _glyphRasterizer = new CallbackGlyphRasterizer(cbs, Log);
+        _frontEnd = new CallbackFrontEndDevices(cbs, Log);
+
+        int codePage = cfg.CodePage == 936 ? 936 : 932;
+        Sys4TextEncoding.SetActiveCodePage(codePage);
+        Log(0, $"[eushully] active text codepage = CP{Sys4TextEncoding.ActiveCodePage}");
+
+        float initialSpeed = float.IsFinite(cfg.InitialSpeed) && cfg.InitialSpeed > 0f
+            ? Math.Clamp(cfg.InitialSpeed, 0.05f, 8.0f)
+            : 1.0f;
+        _clock.Speed = initialSpeed;
+
+        string? fontDirsRaw = NativeUtf8.Read(cfg.FontDirs);
+        InstalledFontIndex installedFonts = ScanFonts(fontDirsRaw);
+
+        if (_selftest)
+        {
+            GameProfileManifest profile = GameProfileRegistry.BuiltIn.Find("bg0")
+                ?? GameProfileRegistry.BuiltIn.Profiles[0];
+            EngineBuild engineBuild = EngineBuilds.ForProfile(profile);
+            OpcodeTable table = OpcodeTableJson.LoadEmbedded(engineBuild.AbiId);
+
+            GameTitle = $"{profile.DisplayTitle} (SelfTest)";
+            ProfileId = profile.Id;
+            _canvas = new Sys4LogicalCanvas(Sys4LogicalCanvas.DefaultWidth, Sys4LogicalCanvas.DefaultHeight);
+            _renderer = new ReferenceRenderer(_canvas);
+            _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+
+            var sharedProfile = new SharedProfile();
+            var mixerSettings = new AudioMixerSettings();
+            _saves = new SavesAndSettings(sharedProfile, store: null, settings: null, noSaveDat: true);
+            _shell = new ShellServices(settings: null, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
+            var skipAndAuto = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(
+                CancelMessageSkipOnClick: 0, CoexistMessageSkip: false,
+                FastForwardOpMicroseconds: SkipAndAutoSettings.NativeFastForwardOpMicroseconds,
+                FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
+            _audio = new Audio(_audioDevice, NoAudioAssets.Instance, _clock, skipAndAuto, mixerSettings,
+                               settings: null, timeline: null, rules: engineBuild.Rules.Audio);
+            var tick = new EngineTick(_audio, timeline: null);
+            _graphics = new Graphics(resources: null, _clock, _canvas, timeline: null, print: m => Log(0, m));
+            _movies = Movies.Headless(_graphics);
+            _locator = PageLocatorState.Open("SELFTEST", null, out _);
+
+            _text = new TextManager(
+                _graphics, skipAndAuto, _clock,
+                new TextDevices(
+                    _glyphRasterizer, engineBuild.Rules.Text.GlyphCoverage,
+                    GameplayCacheCapacity: 2048,
+                    Presented: null,
+                    PresentedCacheCapacity: 2048,
+                    FontFamilies: () => FontFamilyCatalog.Build(
+                        new OpenTypeFontFamilySource(installedFonts), false, []),
+                    FontMetrics: _glyphRasterizer),
+                engineBuild.Rules.Text.Ruby.For(Sys4StartupSettings.Empty, null),
+                blankExtentMode: false,
+                settings: null, locator: _locator, timeline: null,
+                lineEnd: engineBuild.Rules.Text.LineEnd.For(Sys4StartupSettings.Empty),
+                extendedGlyphFace: engineBuild.Rules.Text.ExtendedGlyphFace,
+                aspectCalibration: engineBuild.Rules.Text.AspectCalibration,
+                publisherGrowsGlyphCells: engineBuild.Rules.Text.PublisherGrowsGlyphCells,
+                publisherMovesAliasedEffectGlyphs: engineBuild.Rules.Text.PublisherMovesAliasedEffectGlyphs,
+                layoutPublishersGrowOnce: engineBuild.Rules.Text.LayoutPublishersGrowOnce,
+                dashStrip: engineBuild.Rules.Text.DashStrip,
+                liveTextRedraw: engineBuild.Rules.Text.LiveTextRedraw,
+                liveTextRedrawFirstLayout: engineBuild.Rules.Text.LiveTextRedrawFirstLayout,
+                liveTextRedrawClearsEmptyLayouts: engineBuild.Rules.Text.LiveTextRedrawClearsEmptyLayouts,
+                fontSizes: engineBuild.Rules.Text.FontSizes);
+
+            _waits = new InputAndWaits(skipAndAuto, _audio, tick, _graphics, _movies, _shell, _text, _clock,
+                                       _locator, timeline: null, synchronizeExplicitPresentation: false,
+                                       settings: null, cursors: null, cursor: _frontEnd);
+
+            // Render a test text banner onto a visible surface so SDL2 displays real FreeType glyphs in selftest!
+            _graphics.CreateSurface(0, _canvas.Width, _canvas.Height);
+            _graphics.FillSurfaceRect(new SurfaceRectFill(0, 0, 0, _canvas.Width, _canvas.Height, 0x161b26, 255));
+            var style = AdvTextStyle.Default with
+            {
+                PrimaryFontSize = 28,
+                TextColor = 0xf4f6fb,
+                EffectColor = 0x0b0e14,
+                FontFace = ImmediateSurfaceTextRenderer.DefaultFontFace,
+            };
+            _text.DrawStringToSurface(0, 48, 80, "EushullyHub NativeAOT + SDL2 引擎自检通过", style);
+            _text.DrawStringToSurface(0, 48, 130, "戦女神ZERO (AGE 4.15D / SYS4415) Ready", style);
+            _text.DrawStringToSurface(0, 48, 180, $"Opcodes loaded: {table.Count} | CodePage: CP{Sys4TextEncoding.ActiveCodePage}", style);
+            _graphics.State.BindDraw(1, 0, 0, 0, _canvas.Width, _canvas.Height, 0, 0);
+            _graphics.RequestPresentation();
+
+            var (script, provider) = BuildSelfTestScene(table);
+            var vmOpts = new VmOptions(EmitCap: 10000, MaxSteps: 200_000)
+            {
+                ProfileId = profile.Id,
+            };
+            _vm = new VirtualMachine(script, table, _waits, vmOpts, provider,
+                saves: _saves, shell: _shell, build: engineBuild, skipAndAuto: skipAndAuto,
+                audio: _audio, tick: tick, graphics: _graphics, movies: _movies, text: _text);
+
+            _engineThread = StartEngineThread();
+            return;
+        }
+
+        string gameRoot = NativeUtf8.Read(cfg.GameRoot)
+            ?? throw new ArgumentException("game_root is required when selftest=0");
+        string saveDir = NativeUtf8.Read(cfg.SaveDir)
+            ?? Path.Combine(gameRoot, "EushullyHubSaves");
+        string? explicitGameId = NativeUtf8.Read(cfg.GameId);
+        if (string.IsNullOrWhiteSpace(explicitGameId)) explicitGameId = null;
+
+        Directory.CreateDirectory(saveDir);
+
+        string sys4IniPath = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detectedIdentity = GameCatalogIdentity.ReadSys4IniHeader(sys4IniPath);
+        SelectedGameProfile selectedProfile = ResolveProfileWithFallback(explicitGameId, detectedIdentity);
+        EngineBuild build = EngineBuilds.ForProfile(selectedProfile.Profile);
+        OpcodeTable opcodeTable = OpcodeTableJson.LoadEmbedded(build.AbiId);
+        Sys4AssetCatalog catalog = Sys4AssetCatalog.Load(sys4IniPath);
+
+        // Auto-detect open-file mai/ Chinese translation patch (mai/word.mai + mai/sc/ + mai/img/).
+        var looseRoots = new List<string>();
+        string? maiDir = FindDirectoryCaseInsensitive(gameRoot, "mai");
+        if (maiDir != null)
+        {
+            string? maiScDir = FindDirectoryCaseInsensitive(maiDir, "sc");
+            string? maiImgDir = FindDirectoryCaseInsensitive(maiDir, "img");
+            if (maiScDir != null) looseRoots.Add(maiScDir);
+            if (maiImgDir != null) looseRoots.Add(maiImgDir);
+
+            string? wordMaiPath = FindFileCaseInsensitive(maiDir, "word.mai");
+            if (wordMaiPath != null)
+            {
+                byte[] wordMaiBytes = File.ReadAllBytes(wordMaiPath);
+                if (wordMaiBytes.Length >= 0x10000)
+                {
+                    int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes);
+                    codePage = 932;
+                    Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; loose roots={looseRoots.Count})");
+                }
+                else
+                {
+                    Log(1, $"[eushully] ignoring truncated mai/word.mai ({wordMaiBytes.Length} bytes)");
+                }
+            }
+            else if (looseRoots.Count > 0)
+            {
+                Log(0, $"[eushully] mounted mai/ loose roots ({looseRoots.Count}) without word.mai");
+            }
+        }
+        // Also mount gameRoot as lowest-priority loose root so official Eushully loose .BIN/.AGF updates
+        // take precedence over .ALF archives while staying below mai/ overrides.
+        looseRoots.Add(gameRoot);
+
+        GameTitle = selectedProfile.Profile.DisplayTitle;
+        ProfileId = selectedProfile.Profile.Id;
+        Log(0, $"[profile] id={selectedProfile.Profile.Id} title=\"{GameTitle}\" build={build.Id} abi={build.AbiId} " +
+               $"catalog={detectedIdentity.Display} opcodes={opcodeTable.Count}");
+
+        ResolvedGamePersistence persistence = ResolvedGamePersistence.Resolve(
+            selectedProfile, build.Rules.Saves, catalog.StartupSettings, saveDir, saveDir);
+
+        _canvas = catalog.LogicalCanvas;
+        _renderer = new ReferenceRenderer(_canvas);
+        _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+
+        var shared = new SharedProfile();
+        var audioMixerSettings = new AudioMixerSettings();
+        INativeDatStore? nativeSaveStore = null;
+        Sys4RegIniStore? settingsStore = null;
+
+        // Even if a Chinese patch altered SYS4INI's title (IdentityMatched == false), still enable saves cleanly
+        // when the profile's own persistence policy allows writes!
+        if (selectedProfile.Profile.Persistence.WritesEnabled)
+        {
+            nativeSaveStore = persistence.CreateNativeDatStore()
+                ?? new DirectoryNativeDatStore(persistence.NativePaths.SaveDirectory, persistence.NativeIdentity);
+            foreach (SharedProfileLoadFailure failure in shared.LoadRecovering(nativeSaveStore))
+            {
+                Log(1, $"[persistence] {failure.File} unreadable, starting empty: {failure.Error.Message}");
+            }
+            try
+            {
+                settingsStore = Sys4RegIniStore.ForPath(
+                    catalog.StartupSettings, persistence.NativePaths.Sys4RegIniPath, build.Rules.Settings);
+                audioMixerSettings = settingsStore.Load();
+                shared.ReadMessageSkipEnabled = settingsStore.LoadReadTextSkip();
+            }
+            catch (Exception ex)
+            {
+                Log(1, $"[settings] load failed, using defaults: {ex.Message}");
+            }
+            audioMixerSettings.Changed += snapshot =>
+            {
+                try { settingsStore?.Save(snapshot); }
+                catch (Exception ex) { Log(1, $"[settings] save failed: {ex.Message}"); }
+            };
+        }
+
+        _saves = new SavesAndSettings(shared, nativeSaveStore, settingsStore, noSaveDat: false);
+        _shell = new ShellServices(settingsStore, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
+
+        IAssetStore rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        shared.ConfigureCatalogUnlockSlots(
+            catalog.RawSlots.Count,
+            catalog.AppendPacks.Select(pair => new KeyValuePair<int, int>(pair.Key, pair.Value.RawSlots.Count)));
+        IAssetStore trackedStore = new CatalogTrackingAssetStore(
+            rawAssetStore, entry => shared.MarkCatalogResourceOpened(entry.PackedId));
+
+        var scripts = new Sys4ScriptProvider(opcodeTable, catalog, trackedStore);
+        string bootName = selectedProfile.Profile.NaturalBootScript;
+        Script bootScript = scripts.RequireByName(bootName);
+        var resources = new ResourceMap(scripts.Catalog, trackedStore, msg => Log(1, msg), allowBmpAsAgf: false);
+
+        GameFont? gameFont = GameFont.Load(catalog, trackedStore, msg => Log(1, msg));
+        if (gameFont != null)
+        {
+            try
+            {
+                gameFont.AddTo(_glyphRasterizer);
+                Log(0, $"[text] registered catalog font {gameFont.FaceName} ({gameFont.FileName})");
+            }
+            catch (Exception ex)
+            {
+                Log(1, $"[text] catalog font warning: {ex.Message}");
+            }
+        }
+
+        var skipAndAutoNative = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(
+            CancelMessageSkipOnClick: catalog.StartupSettings.CancelMessageSkipOnClick,
+            CoexistMessageSkip: catalog.StartupSettings.CoexistMessageSkip,
+            FastForwardOpMicroseconds: SkipAndAutoSettings.NativeFastForwardOpMicroseconds,
+            FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
+        if (settingsStore != null) skipAndAutoNative.ReadSettings(settingsStore);
+
+        _audio = new Audio(_audioDevice, new ResourceAudioAssets(resources, m => Log(0, m)),
+                           _clock, skipAndAutoNative, audioMixerSettings, settingsStore,
+                           timeline: null, rules: build.Rules.Audio);
+        var engineTick = new EngineTick(_audio, timeline: null);
+        _graphics = new Graphics(resources, _clock, _canvas, timeline: null, print: m => Log(0, m))
+        {
+            SpriteAlphaTest = build.Rules.Gfx.SpriteAlphaTest,
+            GuardsFrameSurface = build.Rules.Gfx.GuardsFrameSurface,
+            CameraHandsEffectsTheView = build.Rules.Gfx.CameraHandsEffectsTheView,
+            PixelShaderLevel = Graphics.PixelShaderLevelFor(settingsStore?.LoadInt("display", "PixelShader", -1) ?? -1),
+            TextureBits = settingsStore?.LoadInt("display", "TextureBit", 32) ?? 32,
+        };
+        _movies = new Movies(_graphics, new ResourceMovieAssets(resources), decoders: null, sound: null,
+                             catalog.StartupSettings.DependMovieSound, timeline: null, print: m => Log(0, m));
+        _locator = PageLocatorState.Open(Path.GetFileNameWithoutExtension(bootName), null, out _);
+
+        _text = new TextManager(
+            _graphics, skipAndAutoNative, _clock,
+            new TextDevices(
+                _glyphRasterizer, build.Rules.Text.GlyphCoverage,
+                GameplayCacheCapacity: 2048,
+                Presented: null,
+                PresentedCacheCapacity: 2048,
+                FontFamilies: () => FontFamilyCatalog.Build(
+                    new OpenTypeFontFamilySource(installedFonts),
+                    catalog.StartupSettings.UseProportionalFont,
+                    catalog.StartupSettings.ValidFontCheckers),
+                FontMetrics: _glyphRasterizer),
+            build.Rules.Text.Ruby.For(catalog.StartupSettings, settingsStore?.RubyShiftMode),
+            blankExtentMode: catalog.StartupSettings.BlankExtentMode == 1,
+            settings: settingsStore, locator: _locator, timeline: null,
+            lineEnd: build.Rules.Text.LineEnd.For(catalog.StartupSettings),
+            extendedGlyphFace: build.Rules.Text.ExtendedGlyphFace,
+            aspectCalibration: build.Rules.Text.AspectCalibration,
+            publisherGrowsGlyphCells: build.Rules.Text.PublisherGrowsGlyphCells,
+            publisherMovesAliasedEffectGlyphs: build.Rules.Text.PublisherMovesAliasedEffectGlyphs,
+            layoutPublishersGrowOnce: build.Rules.Text.LayoutPublishersGrowOnce,
+            dashStrip: build.Rules.Text.DashStrip,
+            liveTextRedraw: build.Rules.Text.LiveTextRedraw,
+            liveTextRedrawFirstLayout: build.Rules.Text.LiveTextRedrawFirstLayout,
+            liveTextRedrawClearsEmptyLayouts: build.Rules.Text.LiveTextRedrawClearsEmptyLayouts,
+            fontSizes: build.Rules.Text.FontSizes);
+
+        _waits = new InputAndWaits(
+            skipAndAutoNative, _audio, engineTick, _graphics, _movies, _shell, _text, _clock, _locator,
+            timeline: null, synchronizeExplicitPresentation: true,
+            settings: settingsStore, cursors: resources, cursor: _frontEnd)
+        {
+            SleepScale = 1.0,
+            ClickOnUp = catalog.StartupSettings.ClickOnUp,
+            WheelAdvanceBits = build.Rules.Input.WheelAdvanceBits,
+            EffectSkipBits = build.Rules.Input.EffectSkipBits,
+            WheelKeyDownAction = catalog.StartupSettings.WheelKeyDownAction,
+        };
+
+        var vmOptions = new VmOptions(
+            EmitCap: int.MaxValue,
+            MaxSteps: long.MaxValue,
+            IgnoreExitRequests: false,
+            CreateObject: catalog.StartupSettings.CreateObject,
+            AutoFreeTex: catalog.StartupSettings.AutoFreeTex,
+            WheelKeyUpAction: catalog.StartupSettings.WheelKeyUpAction,
+            WheelKeyDownAction: catalog.StartupSettings.WheelKeyDownAction,
+            HWheelKeyUpAction: catalog.StartupSettings.HWheelKeyUpAction,
+            HWheelKeyDownAction: catalog.StartupSettings.HWheelKeyDownAction,
+            TransferMusicVolume: catalog.StartupSettings.TransferMusicVolume,
+            NativeStringCodePage: codePage)
+        {
+            ProfileId = selectedProfile.Profile.Id,
+            ProbeMode = false,
+        };
+
+        _vm = new VirtualMachine(
+            bootScript, opcodeTable, _waits, vmOptions, scripts,
+            saves: _saves, shell: _shell, build: build,
+            skipAndAuto: skipAndAutoNative, audio: _audio, tick: engineTick,
+            graphics: _graphics, movies: _movies, text: _text);
+
+        _engineThread = StartEngineThread();
+    }
+
+    private Thread StartEngineThread()
+    {
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                _waits.RunEngine(() => _vm.Run());
+            }
+            catch (Exception ex)
+            {
+                _vmFailure = ex;
+                _lastError = ex.ToString();
+                Log(2, $"[vm] exception: {ex}");
+            }
+            finally
+            {
+                _done = true;
+            }
+        }, EngineThreadStackBytes)
+        {
+            Name = "ome-engine",
+            IsBackground = true,
+        };
+        thread.Start();
+        return thread;
+    }
+
+    public int StepFrame(int timeoutMs, out byte* outPixels, out int outW, out int outH)
+    {
+        outPixels = null;
+        outW = _canvas.Width;
+        outH = _canvas.Height;
+
+        _movies.ServiceFrame(0);
+        FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
+        if (frame != null)
+        {
+            _renderer.Draw(frame);
+            outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
+            outW = _renderer.Width;
+            outH = _renderer.Height;
+            return 1;
+        }
+
+        if (_done)
+        {
+            if (_vmFailure != null)
+            {
+                _lastError = _vmFailure.Message;
+                return -2;
+            }
+            if (_vm.CompatibilityFailure is { } compat)
+            {
+                _lastError = compat.ToString();
+                return -2;
+            }
+            return -1;
+        }
+        return 0;
+    }
+
+    public void PointerMoved(int x, int y) => _waits.PointerMoved(x, y);
+    public void MouseButton(int button, bool pressed, int x, int y) => _waits.MouseButton(button, pressed, x, y);
+    public void MouseWheel(int delta) => _waits.MouseWheel(delta);
+    public void MouseHorizontalWheel(int delta) => _waits.MouseHorizontalWheel(delta);
+    public void Key(int vk, bool pressed) => _waits.Key(vk, pressed);
+    public void JoystickButton(int btn, bool pressed) => _waits.JoystickButton(btn, pressed);
+    public void JoystickPov(int pov) => _waits.JoystickPov(pov);
+    public void JoystickAxis(int axis, float value) => _waits.JoystickAxis(axis, value);
+
+    public void SetSpeed(float speed)
+    {
+        if (float.IsFinite(speed) && speed > 0f)
+            _clock.Speed = Math.Clamp(speed, 0.05, 8.0);
+    }
+
+    public float GetSpeed() => (float)_clock.Speed;
+
+    public void SetCtrlSkip(bool held) => _waits.Key(0x11, held);
+
+    public void RequestReturnToTitle() => _waits.InterruptForRootReload();
+
+    public void RequestRedraw()
+    {
+        _waits.TryInvoke(() => { _graphics.RequestPresentation(); return true; }, 50, out _);
+    }
+
+    public bool IsWaiting => _waits.IsWaiting;
+    public long Steps => _vm.Steps;
+    public string LastError => _lastError;
+
+    public bool TryReadGlobalInt(int addr, out long value)
+    {
+        if (_waits.TryInvoke(() => _vm.Memory.Integer(addr), 200, out long result))
+        {
+            value = result;
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    public bool TryWriteGlobalInt(int addr, long value)
+    {
+        return _waits.TryInvoke(() => { _vm.Memory.SetInteger(addr, value); return true; }, 200, out _);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _vm.RequestStop();
+        _waits.Stop();
+        bool stopped = _engineThread.Join(TimeSpan.FromSeconds(5));
+        if (!stopped)
+        {
+            Log(2, "[vm] engine thread did not exit within 5s");
+        }
+
+        if (!_selftest && stopped)
+        {
+            try
+            {
+                _saves.FlushMessageSettingsOnShutdown(_text, _vm.SkipAndAuto);
+                var flush = _saves.FlushSharedProfileOnShutdown();
+                Log(0, $"[persistence] shutdown flush: {flush.Outcome}");
+            }
+            catch (Exception ex)
+            {
+                Log(1, $"[persistence] shutdown flush warning: {ex.Message}");
+            }
+        }
+
+        _movies.Shutdown();
+        _locator.Dispose();
+        if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
+    }
+
+    private void Log(int level, string msg)
+    {
+        if (_cbs.LogMsg == null) return;
+        byte[] bytes = Encoding.UTF8.GetBytes(msg + "\0");
+        fixed (byte* p = bytes)
+        {
+            _cbs.LogMsg(level, p);
+        }
+    }
+
+    private static string FindSys4Ini(string gameRoot)
+    {
+        return FindFileCaseInsensitive(gameRoot, "SYS4INI.BIN")
+            ?? throw new FileNotFoundException($"SYS4INI.BIN not found in {gameRoot}");
+    }
+
+    private static string? FindFileCaseInsensitive(string dir, string fileName)
+    {
+        if (!Directory.Exists(dir)) return null;
+        string direct = Path.Combine(dir, fileName);
+        if (File.Exists(direct)) return direct;
+        foreach (string entry in Directory.EnumerateFiles(dir))
+        {
+            if (Path.GetFileName(entry).Equals(fileName, StringComparison.OrdinalIgnoreCase))
+                return entry;
+        }
+        return null;
+    }
+
+    private static string? FindDirectoryCaseInsensitive(string parent, string dirName)
+    {
+        if (!Directory.Exists(parent)) return null;
+        string direct = Path.Combine(parent, dirName);
+        if (Directory.Exists(direct)) return direct;
+        foreach (string entry in Directory.EnumerateDirectories(parent))
+        {
+            if (Path.GetFileName(entry).Equals(dirName, StringComparison.OrdinalIgnoreCase))
+                return entry;
+        }
+        return null;
+    }
+
+    private static SelectedGameProfile ResolveProfileWithFallback(string? explicitId, GameCatalogIdentity detected)
+    {
+        string[] args = explicitId != null ? ["--game", explicitId] : [];
+        try
+        {
+            return GameProfileSelection.Resolve(args, detected);
+        }
+        catch (ArgumentException) when (explicitId == null)
+        {
+            // Fallback for Chinese-patched SYS4INI.BIN where title bytes were translated: match by catalogRevision (e.g. S4IC415 -> bg0)!
+            var revMatches = GameProfileRegistry.BuiltIn.Profiles
+                .Where(p => p.CatalogIdentities.Any(c =>
+                    c.CatalogRevision.Equals(detected.CatalogRevision, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+            if (revMatches.Length == 1)
+            {
+                return new SelectedGameProfile(
+                    revMatches[0], detected, GameProfileSelectionSource.Automatic,
+                    IdentityMatched: true, ProbeMode: false);
+            }
+            throw;
+        }
+    }
+
+    private InstalledFontIndex ScanFonts(string? fontDirsRaw)
+    {
+        var files = new List<string>();
+        if (!string.IsNullOrWhiteSpace(fontDirsRaw))
+        {
+            foreach (string dir in fontDirsRaw.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (string f in Directory.EnumerateFiles(dir))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (ext is ".ttf" or ".otf" or ".ttc") files.Add(f);
+                    }
+                }
+                catch { /* ignore unreadable dirs */ }
+            }
+        }
+        if (files.Count == 0) return InstalledFontIndex.Empty;
+        return InstalledFontIndex.Scan(files, m => Log(1, $"[font-scan] {m}"));
+    }
+
+    private static (Script, IScriptProvider) BuildSelfTestScene(OpcodeTable table)
+    {
+        // Minimal synthetic SYS4415 script: sets a global integer, waits for input, then exits.
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "SELFTEST.BIN",
+            [
+                (0x55, [new Operand(3, 100), new Operand(0, 42)]),   // global[100] = 42
+                (0x72, [new Operand(0, 0)]),                         // wait for input
+                (0x2, []),                                           // exit
+            ],
+            []);
+        return (script, new SingleScriptProvider(script));
+    }
+
+    private sealed class SingleScriptProvider(Script script) : IScriptProvider
+    {
+        public Script? GetById(long packedId) => packedId == 0 ? script : null;
+        public Script? GetByName(string name)
+            => name.Equals(script.Name, StringComparison.OrdinalIgnoreCase) ? script : null;
+    }
+}

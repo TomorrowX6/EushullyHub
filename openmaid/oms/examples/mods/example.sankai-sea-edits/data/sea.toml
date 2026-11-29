@@ -1,0 +1,12 @@
+# A world's part is applied at sankai.world.loaded, each time SETWORLD builds world 1's tables: a new game, a move to
+# the world, and a load of a game played there. ZOINIT writes only the world in play's zones, so the name is in the
+# cell while world 1 is the one built. The map shows a zone's name when the cursor is on it (地域名).
+[world.1.zone.75]
+name = "[MOD] 水の谷３"                 # 水の谷３
+
+# A battle field's part is applied at sankai.field.loaded, each time FIELD, BRIEF or MAP writes field 79's settings:
+# the battle, its briefing, and the sea map. A field's settings are one record, setting.0. FIELD plays the field's bgm
+# as the battle starts, and 0 lets it choose 17 or 18; a duel and a battle against a special fleet bring their own
+# music instead (docs/modding/games/sankai.md, "Data edits").
+[battle_field.79.setting.0]
+bgm = 20                                # 0

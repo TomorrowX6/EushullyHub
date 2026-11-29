@@ -1,0 +1,91 @@
+apply plugin: 'com.android.application'
+apply plugin: 'kotlin-android'
+
+def readGitCommit = { boolean shortHash ->
+    try {
+        def args = shortHash ? ['git', 'rev-parse', '--short', 'HEAD'] : ['git', 'rev-parse', 'HEAD']
+        def proc = args.execute(null, rootProject.projectDir)
+        proc.waitFor()
+        def out = proc.in.text.trim()
+        return out ==~ /[0-9a-f]{4,40}/ ? out : 'dev'
+    } catch (Exception ignored) {
+        return 'dev'
+    }
+}
+
+android {
+    namespace "io.github.eushullyhub"
+    compileSdkVersion 34
+    buildFeatures {
+        buildConfig true
+    }
+    defaultConfig {
+        applicationId 'io.github.eushullyhub'
+        minSdkVersion 26
+        targetSdkVersion 34
+        ndk { abiFilters 'arm64-v8a' }
+        def ciRunNumber = (project.findProperty('APP_VERSION_CODE')
+                ?: System.getenv('APP_VERSION_CODE')
+                ?: System.getenv('GITHUB_RUN_NUMBER'))?.toString()?.trim()
+        versionCode (ciRunNumber ? (100 + ciRunNumber.toInteger()) : 1)
+        def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
+                ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
+        versionName (configuredVersionName ? configuredVersionName : "0.1.0-" + readGitCommit(true))
+        buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
+    }
+
+    def releaseKeystoreFile = rootProject.file('keystore.jks')
+    def releaseStorePassword = (project.findProperty('KEYSTORE_PASSWORD') ?: System.getenv('KEYSTORE_PASSWORD'))?.toString()?.trim()
+    def releaseKeyAlias = (project.findProperty('KEY_ALIAS') ?: System.getenv('KEY_ALIAS'))?.toString()?.trim()
+    def releaseKeyPassword = (project.findProperty('KEY_PASSWORD') ?: System.getenv('KEY_PASSWORD'))?.toString()?.trim()
+    def hasReleaseSigning = releaseKeystoreFile.isFile() &&
+            releaseStorePassword &&
+            releaseKeyAlias &&
+            releaseKeyPassword
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                v1SigningEnabled true
+                v2SigningEnabled true
+                v3SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+    lint {
+        abortOnError false
+    }
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+dependencies {
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
+}

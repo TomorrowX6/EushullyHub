@@ -1,0 +1,690 @@
+# Kamidori's entity declarations: what the project site publishes of the game's data (game data export spec §5).
+# Hand-edited; tools/entities_build.py checks it against vm-map/globals-kamidori.toml (its tables, their
+# [table.refs], its globals), vm-map/patch-points-kamidori.toml and the profile's saved prefix, and writes
+# build/games/kamidori/entities.json for the exporter.
+#
+# Scripts are named without the `$n$` prefix of an update or append and without `.BIN`. Fields are named as the record
+# map names them, a column by its name after a dot. A field left out of a kind is still in the modder data.
+#
+# The story flags and scene numbers that gate a record (a quest's appear flags, a recipe's unlock flags, a glossary
+# entry's scenes) are left out: their numbers mean nothing to a reader, so they are modder data only (the user,
+# 2026-11-22). A group shows published rows of cells of one width as one table, a row for each element.
+#
+# A note explains a detail to a reader in a line (the user, 2026-11-22): it says only what the registry's value domain
+# and usage establish for the field's global, in plain words, and only where the label and value leave a reader
+# guessing. What a value means is the registry's (its globals' value facets: words, the game's names, scale, offset and
+# unit), not a note's; a label names a field whose own name reads as the game stores it.
+#
+# A field is published when it means something to a player (the usability review, 2026-11-22): sort keys, catalog
+# switches, variant and group ids, routines, spawn places and weights are the game's machinery, left to the modder data.
+#
+# Qualifiers tell apart the entities of a kind that share a name (the review's finding 7): a unit's versions by class
+# title, then level range; a stage by labyrinth and floor; an objective by chapter. The site adds only those that
+# differ within the group, and the id where none does (22 pairs of townsfolk units differ in nothing published).
+# `referenced_as` says how a reference reads on its target's page (finding 8): the heading of the list of entities
+# whose field names it, and the fields shown beside each (a drop's chance, a stage's labyrinth and floor).
+
+[export]
+# The tables as the game plays with them: INIT2's exit, after every layer (spec §14, answer 2).
+boot = { script = "INIT2", read_at = "kamidori.boot.data_ready" }
+# The scripts whose stored values may be published: INIT2 itself (it stores table literals), the *INIT and *INIT2
+# table scripts and their `$n$` updates, and AUTORUN, which the appends run.
+builders = ["INIT2", "*INIT", "*INIT2", "AUTORUN"]
+# Never builders, whatever matches them: the CG gallery, the H-scene replays and the event-CG substitution.
+excluded_builders = ["CGINIT", "SPINIT", "EVINIT"]
+# The information screens whose shown text is data (spec §5.7, §14 answer 6): item and skill descriptions, the
+# glossary, character profiles, chapter objectives.
+text_scripts = ["ITMES", "SKMES", "VIMES", "CIMES", "FAMES"]
+# The pictures the site shows blurred until a click (the user, 2026-11-21): nudity, by catalog name. Found by looking
+# at every picture the declarations publish: the eleven clothing-damaged battle pictures (`CB…AAB`) and three of the
+# base battle art. Suggestive but covered art (CB551AAA, CB311AAA, CB016AAA) is not on the list.
+explicit_pictures = ["CB*AAB", "CB052AAA", "CB504AAA", "CB505AAA"]
+# The site's English for 無属, element 0, is Omni (the user, 2026-11-23): the English patch names the element " --", as
+# its status screens show it, but says "Omni" in every description of a weapon or skill that deals it.
+text_overrides = { en = { "無属" = "Omni" } }
+
+[[kind]]
+id = "item"
+table = "item"
+about = "Every item: its category, rank and price, the stats, resistances and conditions it changes, the skill it grants, and its use as furniture or in the garden."
+exists = "name"
+title = "name"
+text = ["short_description"]
+fields = [
+    "category", "rank", "price", "attack_element", "min_range", "max_range", "stat_modifiers",
+    "critical_rate_bonus", "affinity_level_deltas", "condition_level_deltas", "equipped_condition_levels",
+    "granted_skill_id", "resource_recovery_amounts", "cursed_flag", "sex_restriction_mask", "character_whitelist",
+    "growth_enabled", "garden_product_item_id", "garden_production_period",
+    "furniture_area", "furniture_width", "furniture_height",
+    "furniture_sales_count_bonus", "furniture_purchase_desire_bonus", "furniture_visit_rate_bonus",
+    "furniture_high_price_bonus", "furniture_equipment_bonus", "furniture_information_bonus",
+    "furniture_mutation_bonus", "furniture_knowledge_bonus", "furniture_staff_count_bonus", "furniture_garden_bonus",
+]
+filters = ["category", "rank", "attack_element"]
+qualifiers = ["category"]
+pictures = { icon = "icon_asset_id", furniture = "furniture_sprite_asset_id" }
+
+[kind.notes]
+attack_element = "The element its attack deals. Omni (無属) is the one no unit resists or is weak to: it always deals full damage."
+price = "Buy is what a shop charges for it, sell what a vendor pays for it, and retail the base price it sells for in the player's own shop."
+affinity_level_deltas = "How it changes each element's resistance while equipped. The game names a change by the grade that many steps past the middle one, as it names a unit's resistance."
+condition_level_deltas = "The level it changes each condition by: -5 clears the condition, and a positive number inflicts it or raises it."
+equipped_condition_levels = "The level of each condition its wearer has while it is equipped."
+resource_recovery_amounts = "The HP, SP and FS it restores; 999 restores them in full."
+cursed_flag = "A cursed item cannot be unequipped."
+character_whitelist = "The characters allowed to equip or use it, up to five."
+growth_enabled = "The item gains growth experience as it is used."
+furniture_area = "The room it goes in."
+sex_restriction_mask = "Only characters of these sexes may use it."
+
+[kind.labels]
+affinity_level_deltas = "Element resistance"
+cursed_flag = "Cursed"
+growth_enabled = "Grows with use"
+sex_restriction_mask = "Usable by"
+character_whitelist = "Characters"
+garden_production_period = "Garden points per product"
+
+[kind.referenced_as]
+granted_skill_id = "Granted by items"
+character_whitelist = "Restricted items it may use"
+attack_element = "Items that attack with it"
+# A row of cells by element (columns_ref): each element whose cell is not 0 lists the item.
+affinity_level_deltas = "Items that change its resistance"
+garden_product_item_id = { heading = "Produced in the garden by", details = ["garden_production_period"] }
+# A row of cells by condition (columns_ref): each condition whose cell is not 0 lists the item (site plan §13, C2).
+condition_level_deltas = "Changed by items"
+equipped_condition_levels = "Given while equipped"
+
+[[kind.description]]
+name = "description"
+script = { field = "handler_script_id" }        # ITMES or a `$n$ITMES`, as SHOP calls it
+seed = { current_item_id = "key" }
+
+[[kind]]
+id = "unit"
+table = "unit"
+about = "Every character and monster: stats and growth, element resistances, starting equipment and skills, what it drops, and the areas it lives in."
+exists = "full_name"
+title = "full_name"
+text = ["display_name", "initial_class_title", "bestiary_description"]
+fields = [
+    "race", "sex", "boss_class", "bestiary_listed", "starting_level", "level_cap", "stats",
+    "stat_growth", "initial_stat_caps", "element_resistance", "equippable_category_mask", "initial_weapon_level",
+    "default_attack_item_id", "initial_equipment", "default_costume_item_id", "skill", "party_cost",
+    "initial_affinity_tenths", "experience_reward", "bestiary_knowledge_gain", "drop_item", "drop_chance",
+    "habitat_area",
+]
+filters = ["race", "sex", "boss_class"]
+qualifiers = ["initial_class_title", "starting_level", "level_cap"]
+# A boss is marked wherever a unit is linked (the site's second design review, P13): a stage's enemies mark theirs.
+marks = { boss_class = "Boss" }
+
+[[kind.group]]
+name = "stat_table"
+fields = ["stats", "stat_growth", "initial_stat_caps"]
+
+[[kind.group]]
+name = "drops"
+fields = ["drop_item", "drop_chance"]
+
+[kind.notes]
+stat_table = "Stats are its base values at its starting level, growth what it gains each level, and the caps a playable character's own ceilings (0 uses the game's common cap)."
+element_resistance = "Each element's resistance, as the game names its steps."
+equippable_category_mask = "The kinds of item it can equip."
+drops = "Each item it can drop and its chance; a chance of 5% or less counts as a rare drop."
+habitat_area = "The world areas the bestiary lists as where it lives."
+boss_class = "A boss has the boss marker, its battle music by its class, and is spared the conditions that cannot affect bosses; a stage won by defeating its bosses waits for every boss but those not needed to win."
+
+[kind.labels]
+bestiary_listed = "In the bestiary"
+initial_affinity_tenths = "Initial affinity"
+equippable_category_mask = "Equips"
+display_name = "Short name"
+boss_class = "Boss"
+
+[kind.referenced_as]
+race = "Units of this race"
+skill = "Units that have it"
+drop_item = { heading = "Dropped by", details = ["drop_chance"] }
+default_attack_item_id = "Default attack of"
+default_costume_item_id = "Default costume of"
+initial_equipment = "Initial equipment of"
+habitat_area = "Units that live here"
+"title_change.skill_slot_replacements" = { heading = "Gained with a title", details = ["title_change.title"] }
+
+# The user's choice (spec §5.4): the face, the bestiary sprite and the battle sprites. The registry names the columns
+# from file prefixes. Milestone 1 looked at each column's pictures (2026-11-21): face is the party list's face plate
+# with the name (47 units); sprite the map's four-frame walking sheet; battle_1 the battle art (AAA); battle_2 and
+# battle_3 are AAA too, except for 28 units whose AAB variant is the clothing-damaged art, which is explicit (see
+# [export] explicit_pictures); battle_face a close-up face (AB).
+[kind.pictures]
+face = "graphic.face_CA_AA"
+sprite = "graphic.map_sprite_compact_CP_AA"
+battle_1 = "graphic.battle_sprite_1_CB_AAA"
+battle_2 = "graphic.battle_sprite_2_CB_AAA_or_AAB"
+battle_3 = "graphic.battle_sprite_3_CB_AAA_or_AAB"
+battle_face = "graphic.battle_sprite_CB_AB"
+
+[[kind]]
+id = "skill"
+table = "skill"
+about = "Every skill: its category and equip cost, its range and element, the conditions it inflicts, and the stats and resources it changes."
+exists = "name"
+title = "name"
+text = ["short_description"]
+fields = [
+    "category", "equip_cost", "bundled_skill_ids", "min_range_encoded", "max_range_encoded",
+    "required_weapon_category_mask", "area_cooldown_turns", "attack_element_encoded", "condition_levels", "combat_stat_deltas", "critical_rate_bonus",
+    "resource_deltas", "proc_chance_percent",
+]
+filters = ["category"]
+qualifiers = ["short_description"]
+pictures = { icon = "icon_asset_id" }
+
+[kind.notes]
+required_weapon_category_mask = "The skill is offered only to a unit whose weapon is one of these."
+attack_element_encoded = "The element it attacks with; a skill without one takes its weapon's. Omni (無属) is the one no unit resists or is weak to: it always deals full damage."
+condition_levels = "The level of each condition it inflicts."
+resource_deltas = "HP (the amount healed, on a healing skill), SP (a negative number is its cost) and FS."
+
+[kind.labels]
+min_range_encoded = "Min range"
+max_range_encoded = "Max range"
+attack_element_encoded = "Attack element"
+required_weapon_category_mask = "Weapons"
+proc_chance_percent = "Proc chance"
+
+[kind.referenced_as]
+bundled_skill_ids = "Part of"
+condition_levels = "Inflicted by skills"
+attack_element_encoded = "Skills that attack with it"
+
+[[kind.description]]
+name = "description"
+script = { field = "handler_script_id" }        # SKMES or a `$n$SKMES`, as INFO6 calls it
+seed = { current_skill_id = "key" }
+
+# Game data export milestone 2 (plan §4.1): more of the boot's tables.
+
+[[kind]]
+id = "quest"
+table = "quest"
+about = "Journal quests and reward notices: what each asks, its difficulty and deadline, its rewards, and the quest that must come first."
+exists = "name"
+# The 20 仮 placeholders, which no flag ever posts: their first appear flag is 10000.
+skip = { "appear_required_flags.required_flag_1" = 10000 }
+title = "name"
+text = ["description_lines", "requester_name", "category_label"]
+fields = [
+    "difficulty_stars", "deadline_days", "reward_money", "reputation_reward", "reward_item_ids",
+    "reward_item_quantities", "prerequisite_quest_id",
+]
+filters = ["difficulty_stars"]
+qualifiers = ["requester_name"]
+pictures = { journal_icon = "journal_icon_asset_id" }
+
+[[kind.group]]
+name = "reward_items"
+fields = ["reward_item_ids", "reward_item_quantities"]
+
+[kind.notes]
+deadline_days = "The days allowed to finish it."
+
+[kind.labels]
+reward_item_ids = "Item"
+reward_item_quantities = "Quantity"
+category_label = "Category"
+
+[kind.referenced_as]
+reward_item_ids = { heading = "Rewarded by quests", details = ["reward_item_quantities"] }
+
+# INFO2@0x1171 draws lines 0 to 4 as one block, 5 and 6 under 達成条件 and 7 and 8 under 失敗条件
+# (quest_description_lines in the registry). The English package fills lines 0 to 4 as one paragraph.
+[kind.text_blocks.description_lines]
+overview = [0, 4]
+clear_condition = [5, 6]
+failure_condition = [7, 8]
+
+[[kind]]
+id = "recipe"
+table = "recipe"
+about = "Alchemy recipes: the item each makes, its ingredients, what unlocks it, and the chance it makes something else."
+exists = "output_item_id"
+# A recipe has no name of its own: the game lists it by the item it makes.
+title = "output_item_id"
+text = ["unlock_text"]
+fields = [
+    "output_item_id", "ingredient_item_ids", "ingredient_quantities", "evaluation_reward", "mutation_chance",
+    "mutation_item_id", "quest_marker", "unlock_craftsman_rank", "unlock_synthesis_rank",
+    "unlock_shop_level", "unlock_workshop_level", "unlock_quarters_level", "unlock_knowledge",
+    "unlock_sense", "unlock_grown_item_id", "unlock_prerequisite_recipe_id",
+]
+filters = ["unlock_craftsman_rank", "unlock_synthesis_rank"]
+
+[[kind.group]]
+name = "ingredients"
+fields = ["ingredient_item_ids", "ingredient_quantities"]
+
+[kind.notes]
+evaluation_reward = "Evaluation points: in full for the first craft, and a tenth of them for each craft after."
+mutation_chance = "The chance that a craft mutates into the mutation item, before the studio's multiplier."
+quest_marker = "The invention a quest asks for."
+unlock_craftsman_rank = "The craftsman rank needed to learn it."
+unlock_synthesis_rank = "The synthesis rank needed to learn it."
+unlock_grown_item_id = "Equipment that must be fully grown first."
+
+[kind.labels]
+quest_marker = "Quest invention"
+ingredient_item_ids = "Item"
+ingredient_quantities = "Quantity"
+
+[kind.referenced_as]
+output_item_id = "Made by recipe"
+ingredient_item_ids = { heading = "Ingredient in", details = ["ingredient_quantities"] }
+mutation_item_id = { heading = "Crafts that may mutate into it", details = ["mutation_chance"] }
+unlock_grown_item_id = "Growing it fully unlocks"
+unlock_prerequisite_recipe_id = "Must be learned before"
+
+[[kind]]
+id = "condition"
+table = "condition"
+about = "The conditions a unit can have in battle, each with five levels: what each level changes, how long it lasts, and what resists it."
+exists = "level_names.level_1"
+# A condition is named by its levels (猛毒1 to 猛毒5); the first names it.
+title = "level_names.level_1"
+text = ["level_names"]
+fields = [
+    "susceptibility_group", "immunity_skill_id", "can_affect_bosses", "cleared_by_recover", "duration_turns",
+    "stat_deltas", "critical_rate_delta", "resource_deltas",
+]
+filters = ["susceptibility_group"]
+
+# A row for each of the five levels: its turns, its nine stat changes and its three resource changes.
+[[kind.group]]
+name = "levels"
+fields = ["duration_turns", "stat_deltas", "resource_deltas"]
+
+# The status icon: icon_id numbers a 15-pixel cell of SO009's sheet, ten to a row from (0, 941) in steps of 16, as
+# DRAWCHSTATE@0x1aa to 0x205 cuts it (checked against each condition's name, 2026-11-22). Death and the three drains
+# have icon 0, which is none.
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO009.AGF"
+first = 1
+columns = 10
+origin = [0, 941]
+step = [16, 16]
+size = [15, 15]
+
+[kind.notes]
+susceptibility_group = "The group of a race's condition chances it is rolled against: each race's page gives its chance for each group, 0 meaning immune."
+levels = "Each level's turns, its stat changes, and its HP, SP and FS changes each turn: a drain's are the percent it steals, poison's and acid's are losses."
+critical_rate_delta = "The change at level 5; a lower level gives its share (level / 5)."
+
+[kind.labels]
+susceptibility_group = "Resisted as"
+can_affect_bosses = "Affects bosses"
+cleared_by_recover = "Cleared by recovery"
+
+[kind.referenced_as]
+immunity_skill_id = "Gives immunity to"
+
+[[kind]]
+id = "stage"
+table = "stage_catalog"
+about = "Every stage of every labyrinth: its floor and recommended level, the enemies on it, its objectives' rewards, and what opens it."
+exists = "name"
+title = "name"
+# The select screen's backdrop (select_background_asset_id) is not published: it is a whole background.
+fields = [
+    "labyrinth_id", "floor_number", "recommended_level", "boss_flag", "event_entry_flag",
+    "prerequisite_labyrinth_id", "prerequisite_floor_number", "required_party_unit_ids", "objective_money_rewards",
+    "objective_item_rewards", "objective_evaluation_rewards", "objective_bonus_point_rewards",
+]
+filters = ["labyrinth_id", "boss_flag"]
+qualifiers = ["labyrinth_id", "floor_number"]
+
+# A row for each goal of the stage, labelled by the goal's text as the stage's loader writes it (reward.condition_text
+# below; the user, 2026-11-22).
+[[kind.group]]
+name = "objective_rewards"
+fields = ["objective_money_rewards", "objective_item_rewards", "objective_evaluation_rewards",
+          "objective_bonus_point_rewards"]
+labels = "reward.condition_text"
+
+[kind.notes]
+labyrinth_id = "The world area whose stage list has it."
+boss_flag = "A boss stage's name is set between ◆ marks."
+event_entry_flag = "Choosing it plays an event instead of a battle map."
+prerequisite_labyrinth_id = "With the prerequisite floor, the stage that must be cleared first."
+required_party_unit_ids = "Units that must be in the sortie: the first five before its first clear, the other five once it is cleared or on a boss stage."
+objective_rewards = "What each goal of the stage gives, by the goal as the game words it."
+
+[kind.labels]
+labyrinth_id = "Labyrinth"
+floor_number = "Floor"
+prerequisite_floor_number = "Prerequisite floor"
+boss_flag = "Boss stage"
+event_entry_flag = "Event stage"
+object = "Dig site"
+
+[kind.referenced_as]
+labyrinth_id = { heading = "Stages", details = ["floor_number"] }
+prerequisite_labyrinth_id = { heading = "Stages unlocked by a floor here", details = ["prerequisite_floor_number"] }
+objective_item_rewards = { heading = "Stage reward", details = ["labyrinth_id", "floor_number"] }
+required_party_unit_ids = { heading = "Must join the sortie on", details = ["labyrinth_id", "floor_number"] }
+"enemy.unit_id" = { heading = "Enemy on stages", details = ["labyrinth_id", "floor_number", "enemy.min_level",
+                    "enemy.max_level"], parts = { ally = "Ally on stages" } }
+"object.dig_table.item_ids" = { heading = "Dug on stages", details = ["labyrinth_id", "floor_number", "object.type_id"] }
+
+# The dig tables have no kind (the user, 2026-11-22): a table is reached only through a floor's dig points, so a stage's
+# page lists its dig sites with their tables' items (the stage loader's object table, above).
+
+# The world areas (the user, 2026-11-22): the places of the world map, which a stage's labyrinth and a unit's habitat
+# name. Their map position is modder data.
+[[kind]]
+id = "world_area"
+table = "world_area"
+about = "The places on the world map, labyrinths, towns and facilities, and the days entering each takes."
+exists = "name"
+title = "name"
+fields = ["area_type", "travel_days"]
+filters = ["area_type"]
+pictures = { picture = "picture_asset_id" }
+
+[kind.notes]
+area_type = "A labyrinth lists the stages to enter."
+travel_days = "The days that pass in travelling there; once 30 days have passed, the party must return home."
+
+[[kind]]
+id = "character_profile"
+table = "character_profile"
+about = "The character profiles of the game's information menu: each one's epithet, race and sex, portrait and biography."
+exists = "name"
+title = "name"
+text = ["epithet", "race_text", "sex_text"]
+fields = ["unit_id"]
+qualifiers = ["epithet"]
+referenced_as = { unit_id = "Character profile" }
+labels = { race_text = "Race", sex_text = "Sex" }
+# The portrait is the standing art the profile screen shows (CS…AAA); the user chose to publish it (plan §4.1).
+pictures = { portrait = "portrait_asset_id" }
+
+[[kind.description]]
+name = "biography"
+script = { field = "biography_script_id" }      # CIMES, as INFO7 calls it
+seed = { character_profile_selected_id = "key" }
+
+[[kind]]
+id = "objective"
+table = "objective"
+about = "The chapter objectives the game shows, each with its message."
+exists = "text"
+title = "text"
+text = ["chapter_label"]
+qualifiers = ["chapter_label"]
+
+[[kind.description]]
+name = "message"
+script = { field = "message_script_id" }        # FAMES, as INFO1 calls it
+seed = { current_objective_id = "key" }
+
+[[kind]]
+id = "glossary_entry"
+table = "glossary_entry"
+about = "The glossary of the game's information menu, each entry with its explanation."
+exists = "name"
+title = "name"
+
+[[kind.description]]
+name = "explanation"
+script = { field = "message_script_id" }        # VIMES, as INFO8 calls it
+seed = { current_vocabulary_id = "key" }
+
+# The field's other tables (2026-11-23; the user: Kamidori's cards, terrain, map objects and elements, as Himegari's are
+# published).
+
+[[kind]]
+id = "element"
+table = "element"
+# Element 0, 無属 (Omni), is the one no unit resists or is weak to (docs/kamidori-data-tables.md, Combat pipeline).
+# A weapon's or an innate attack's 0 names it, and a skill's 1; see the registry's item and skill refs.
+about = "The elements: the items and skills that attack with each, the equipment that changes its resistance, and its terrain. No unit resists Omni or is weak to it."
+exists = "name"
+title = "name"
+
+# The element's icon, as the status screen draws a terrain's: cell 646 + 21 x element, 645, of slot 0x40, 20 by 20
+# (STATUS@0x1f9c to 0x1fb1), which SETMAPTEX@0x23 fills with SO009.AGF (0x3430) and no colour key; SHOP and ARENA draw
+# from the same row. Its eight icons are the elements' 0 to 7.
+[kind.pictures.icon]
+sheet = "SO009.AGF"
+first = 0
+last = 7
+columns = 8
+origin = [646, 645]
+step = [21, 21]
+size = [20, 20]
+
+# The races: AFINIT's names and condition chances (the registry's race table). A condition's group picks the column
+# of its target's race that CALCILL rolls against (CALCILL@0x90); ADDILLSUB skips a group whose chance is 0.
+[[kind]]
+id = "race"
+table = "race"
+about = "The races a unit belongs to: the units of each, and the chance of each group of conditions to take hold on it, 0 meaning immune."
+exists = "name"
+title = "name"
+fields = ["condition_chance_percent"]
+
+[kind.notes]
+condition_chance_percent = "The percent chance a condition of each group takes hold on a unit of this race when inflicted, 0 making it immune. The groups hold: Curse; Death and Fear; Charm and Confuse; Shock and Poison; the drains; Chill, Acid and Burn; the regens, buffs and the rest."
+
+[kind.labels]
+condition_chance_percent = "Condition chance"
+
+[[kind]]
+id = "terrain"
+table = "terrain"
+about = "The ground a floor's tiles are: what it costs to cross, the skills a unit needs to enter it, and its element."
+exists = "name"
+title = "name"
+fields = ["visibility_class", "element_id", "move_cost", "required_skill_ids"]
+filters = ["visibility_class"]
+# Each ground comes as a known and an unexplored terrain of one name, and 平地 five times.
+qualifiers = ["visibility_class"]
+
+[kind.notes]
+visibility_class = "A known tile is shown when the floor is entered, an unexplored one as the floor is explored, and a hidden one can be crossed only once it is revealed or by a unit with 探索."
+element_id = "A unit with the element's guardian skill (地の守護者 for 地脈 to 闇の守護者 for 暗黒) or with 魔神特性 gains that skill's stat changes standing on it."
+move_cost = "The movement points it takes to enter a tile; 1 for a unit with 飛行 or 転移."
+required_skill_ids = "A unit needs one of these to enter it; 進行不可 is a skill no unit has."
+
+[kind.labels]
+visibility_class = "On the map"
+element_id = "Element"
+move_cost = "Move cost"
+required_skill_ids = "Needs one of"
+
+[kind.referenced_as]
+element_id = "Terrain of this element"
+required_skill_ids = "Lets a unit enter"
+
+[[kind]]
+id = "map_object"
+table = "object_type"
+about = "The objects a floor's map can hold: bases, gates, chests, doors, traps, dig points and event points, with who may use each."
+exists = "name"
+title = "name"
+text = ["description"]
+fields = [
+    "use_limit", "use_count_resets_on_entry", "player_only", "required_skill_id", "immunity_skill_ids", "allowed_unit_ids",
+    "turn_resource_deltas", "battle_stat_deltas",
+]
+# The type's sheet holds its frames side by side, and a row down for each state where it has states. SETMAPTEX loads
+# it with no colour key (SETMAPTEX@0x1a1), and DRAWOBJ draws the frame as wide and as high as the type's fields from
+# the sheet's left edge, the state's row down (DRAWOBJ@0xb4 to 0x15a): the first frame is its top left corner. A shown
+# object is drawn with its glow mode (DRAWOBJ@0x16b to 0x1cf), which is 1, the additive glow, for the healing feathers.
+pictures = { sprite = { field = "sprite_asset_id", frame = ["sprite_width", "sprite_height"], blend = "available_glow_mode" } }
+
+[kind.notes]
+use_limit = "How many times one of them acts before it stays as it is."
+use_count_resets_on_entry = "Its uses start again each time the floor is entered."
+player_only = "Only the player's units may use it."
+required_skill_id = "It acts only for a unit with this skill: 開錠 opens a chest or a door, and 飛行結界 stops a unit with 飛行."
+immunity_skill_ids = "A unit with one of these is spared what it does."
+allowed_unit_ids = "Only these units trigger it."
+turn_resource_deltas = "What a unit standing on it gains or loses each turn."
+battle_stat_deltas = "What a unit standing on it gains in battle."
+
+[kind.labels]
+use_limit = "Uses"
+use_count_resets_on_entry = "Uses again on entry"
+player_only = "Player's units only"
+required_skill_id = "Needs skill"
+immunity_skill_ids = "Spared by skills"
+allowed_unit_ids = "Triggered only by"
+turn_resource_deltas = "HP, SP and FS each turn"
+battle_stat_deltas = "Battle stat changes"
+
+[kind.referenced_as]
+required_skill_id = "Needed for map objects"
+immunity_skill_ids = "Spares a unit from map objects"
+allowed_unit_ids = "Map objects only it triggers"
+
+[[kind]]
+id = "card"
+table = "card"
+about = "The cards a floor's card points deal: an item, money, recovery, a trap or a warp."
+exists = "name"
+title = "name"
+text = ["result_message"]
+fields = [
+    "type_id", "awarded_item_id", "minimum_money", "maximum_money", "minimum_resource_recovery",
+    "maximum_resource_recovery", "minimum_resource_damage", "maximum_resource_damage", "condition_levels",
+]
+filters = ["type_id"]
+# A card's visual_asset_id is a movie, the animation FIELD plays when the card is dealt, so the kind has no picture.
+# The item cards share a few names (アイテムのカード, 素材のカード); the item tells them apart.
+qualifiers = ["awarded_item_id"]
+
+[[kind.group]]
+name = "resources"
+fields = ["minimum_resource_recovery", "maximum_resource_recovery", "minimum_resource_damage", "maximum_resource_damage"]
+
+[kind.notes]
+type_id = "A card applies all of its effects, and a warp card moves the unit. The three 精気のカード have no effect, and no floor deals them."
+resources = "What the unit that takes it recovers or loses: a number from the least to the most."
+condition_levels = "The level of each condition it inflicts."
+
+[kind.labels]
+result_message = "Message"
+type_id = "Effect"
+awarded_item_id = "Gives"
+minimum_money = "Money, least"
+maximum_money = "Money, most"
+minimum_resource_recovery = "Recovery, least"
+maximum_resource_recovery = "Recovery, most"
+minimum_resource_damage = "Damage, least"
+maximum_resource_damage = "Damage, most"
+condition_levels = "Conditions"
+
+[kind.referenced_as]
+awarded_item_id = "Given by cards"
+condition_levels = "Inflicted by cards"
+
+# The stage loaders (export plan §4.2): FIELD runs a stage's loaders (STINIT and its layers' $n$STINIT) just before
+# kamidori.stage.after_loader. party_on_field 1 skips the arrival block, whose scenes can leave FIELD first
+# (FIELD@0x1ef to 0x304); the 38 event-entry stages have no map.
+[[loader]]
+scope = "stage"
+keys = "stage"
+skip = { event_entry_flag = 1 }
+script = "FIELD"
+seed = { current_stage_id = "key", field_map_continue_mode = 0, party_on_field = 1 }
+read_at = "kamidori.stage.after_loader"
+
+[loader.tables.enemy]
+exists = "unit_id"
+fields = ["unit_id", "min_level", "max_level", "difficulty_mask", "first_visit_only"]
+labels = { unit_id = "Unit", difficulty_mask = "Difficulty" }
+notes = { difficulty_mask = "The difficulties the slot is placed on at a floor's start; with none, it is not placed then." }
+
+# The slots on the player's side (the user, 2026-11-22: allies get their own table). A faction other than the
+# player's is hostile when stage_faction_alliance[faction] is 0 or differs from slot 1's, the player's group
+# (FIELD@0xab69, COMMITBTL, CALCSUPPORT; the registry's stage_faction_alliance), so a slot whose faction's group is not 0
+# and is the player's is not; FIELD@0xc45 makes the same test when it places a slot. Only the stage loaders write the
+# alliance: 14 of STINIT's stages give faction 3 the player's group (2026-11-22).
+[[loader.tables.enemy.parts]]
+name = "ally"
+field = "faction_id"
+global = "stage_faction_alliance"
+same_as = 1
+note = "Units whose faction the stage puts in the player's alliance, so they are not the player's enemies."
+
+# A stage's dig sites (the user, 2026-11-22: dig tables merged "into stage data"): its map objects of type 32 (採取) and
+# 33 (発掘), each with the items of the dig table it gathers from, (type - 32) * 100 + primary_param, which SELSTAGE
+# lists on the stage select screen (SELSTAGE@0x17f1). The rolls are left out: a slot's story flags decide which slots
+# take part, so a threshold is no chance a reader could use (DIG@0x12f).
+[loader.tables.object]
+exists = "type_id"
+where = { type_id = [32, 33] }
+joins = { dig_table = "type_id" }
+fields = ["type_id", "dig_table.item_ids", "secondary_param", "tile_x", "tile_y", "difficulty_mask"]
+labels = { type_id = "Point", "dig_table.item_ids" = "Items", secondary_param = "Materials a use", tile_x = "X", tile_y = "Y", difficulty_mask = "Difficulty" }
+notes = { "dig_table.item_ids" = "What its dig table can give; the story so far decides which of them a use rolls from.", secondary_param = "How many materials one use of the point rolls for.", difficulty_mask = "The difficulties the point is placed on." }
+
+# The goals the stage's rewards are for, which label the stage's objective_rewards rows. STINIT leaves the first
+# goal's text empty: AIM@0x5b4 and STAGECLEAR@0x8be draw a fixed text in its place, which a literal gives.
+[loader.tables.reward]
+exists = "condition_text"
+text = ["condition_text"]
+literals = [{ record = 0, field = "condition_text", script = "AIM", offset = 0x5b4 }]
+
+# The title changes (the user, 2026-11-22): CCINIT's rules (and each append's), as CALCCC adds them up. A run for each
+# rule column of a character: every other column marked applied, this one marked event-unlocked and not applied, the
+# character at level 99, so that only that column's rule can fire, whether a level or an event gives it (no rule has
+# both, and no two share a character and column, 2026-11-22). What it gives is read before CALCCC applies it. A
+# variant unit (unit_canonical_character_id) has no rules of its own, so no rows. No scope: no data file edits what a
+# class change gives (the registry's class_change table).
+[[loader]]
+keys = "unit"
+key_range = [1, 99]
+steps = 20
+script = "CALCCC"
+seed = [
+    { global = "current_character_id", value = "key" },
+    { global = "character_levels", index = ["key"], value = 99 },
+    { global = "character_class_change_state", index = ["key", "*"], value = 1 },
+    { global = "character_class_change_state", index = ["key", "step"], value = 2 },
+]
+read_at = "kamidori.class_change.rules_run"
+# CALCCC zeroes the block before the rules add to it, so a delta no rule touches is CALCCC's zero.
+builders = ["CALCCC"]
+
+[loader.tables.title_change]
+table = "class_change"
+exists = "title_level"
+text = ["title"]
+fields = ["title_level", "party_cost_delta", "party_capacity_delta", "stat_deltas", "stat_cap_deltas",
+          "resistance_deltas", "skill_slot_replacements"]
+notes = { title_level = "The level the title comes at." }
+
+# The script relations (spec §6.7, export plan §4.5): where a scene sets a script's arguments to constants and calls it.
+# ADDITEM gives or takes an item by the sign of its count (docs/kamidori-data-tables.md, Giving and taking).
+[[script_relation]]
+id = "given_in"
+negative = "taken_in"
+call = "ADDITEM"
+kind = "item"
+key = "current_item_id"
+count = "current_item_count_change"
+exclude = ["DEBUG*"]
+
+# UNITECH joins the units of its lists (Joining the party). Every caller joins one unit, entry 0, which `where` checks.
+[[script_relation]]
+id = "joins_in"
+call = "UNITECH"
+kind = "unit"
+key = "joining_unit_ids"
+where = { joining_unit_count = 1 }
+exclude = ["DEBUG*"]

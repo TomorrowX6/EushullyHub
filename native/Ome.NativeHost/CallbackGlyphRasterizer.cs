@@ -1,0 +1,217 @@
+using System.Text;
+using Ome.Engine.Sys4;
+using Ome.Engine.Text;
+
+namespace Ome.NativeHost;
+
+/// <summary>
+/// Portable FreeType2-backed glyph mask rasterizer implementing OpenMaidEngine's full text device contracts
+/// (IIdentifiedGlyphMaskRasterizer, IGameFontRasterizer, ILanguageFontRasterizer, IFontMetricsProbe).
+/// Applies GdiGlyphRealization and VerticalGlyphs in C# so AGE text layout, ruby, shadows, and outlines match native.
+/// </summary>
+internal sealed unsafe class CallbackGlyphRasterizer :
+    IIdentifiedGlyphMaskRasterizer, IGameFontRasterizer, ILanguageFontRasterizer, IFontMetricsProbe
+{
+    private readonly OmeHostCallbacks _cbs;
+    private readonly Action<int, string> _log;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, (int FontId, OpenTypeFace? Face)> _gameFonts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly byte[] _scratchCov = new byte[256 * 256];
+    private Func<string, IReadOnlyList<string>?>? _languageFonts;
+
+    public GlyphRasterizerBackendInfo BackendInfo { get; } = new(
+        "portable-freetype2-sdl",
+        "FreeType2 CJK/JP portable rasterizer",
+        GlyphRasterPolicy.PortableUnicode,
+        NativePixelExact: false,
+        "FreeType2 coverage (0..16) + GdiGlyphRealization metrics");
+
+    public CallbackGlyphRasterizer(OmeHostCallbacks cbs, Action<int, string> log)
+    {
+        _cbs = cbs;
+        _log = log;
+    }
+
+    public void AddGameFont(string faceName, byte[] fontFile)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(faceName);
+        ArgumentNullException.ThrowIfNull(fontFile);
+        OpenTypeFace? face = null;
+        try
+        {
+            face = OpenTypeFace.ReadData(fontFile, $"catalog font {faceName}")[0];
+        }
+        catch (Exception error)
+        {
+            _log(1, $"[text] game font {faceName} OpenType parse warning: {error.Message}");
+        }
+
+        int fontId = -1;
+        if (_cbs.FontRegisterMemory != null)
+        {
+            byte[] faceUtf8 = Encoding.UTF8.GetBytes(faceName + "\0");
+            fixed (byte* pName = faceUtf8)
+            fixed (byte* pData = fontFile)
+            {
+                fontId = _cbs.FontRegisterMemory(pName, pData, fontFile.Length);
+            }
+        }
+        lock (_gate)
+        {
+            _gameFonts[faceName] = (fontId, face);
+        }
+    }
+
+    public void UseLanguageFonts(Func<string, IReadOnlyList<string>?>? fontsFor)
+    {
+        lock (_gate)
+        {
+            _languageFonts = fontsFor;
+        }
+    }
+
+    public GlyphMask Rasterize(GlyphRasterRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
+        {
+            if (request.Vertical)
+            {
+                var horiz = Realize(request with { Vertical = false });
+                return VerticalGlyphs.FromHorizontal(horiz.Mask, request);
+            }
+            return Realize(request).Mask;
+        }
+    }
+
+    public FontProbeMetrics Measure(string faceName, int pixelHeight, int width, int weight, ushort code)
+        => MeasureCore(faceName, pixelHeight, width, weight, code);
+
+    public FontProbeMetrics MeasureReference(int pixelHeight, int width, int weight, ushort code)
+        => MeasureCore(AspectFontRealization.ReferenceFace, pixelHeight, width, weight, code);
+
+    public EnumeratedFontFamily? Replacement(string faceName) => null;
+
+    private FontProbeMetrics MeasureCore(string faceName, int pixelHeight, int width, int weight, ushort code)
+    {
+        byte[] bytes = code <= 0xff ? [(byte)code] : [(byte)(code >> 8), (byte)code];
+        string text = Sys4TextEncoding.Replacing.GetString(bytes);
+        int scalar = text.Length > 0 ? char.ConvertToUtf32(text, 0) : ' ';
+        var req = new GlyphRasterRequest(faceName, pixelHeight, width, weight, scalar, code,
+                                         GlyphRasterPolicy.PortableUnicode, antialias: true);
+        lock (_gate)
+        {
+            var (mask, face, simulated) = Realize(req);
+            int glyph = face?.GlyphIndex(req.UnicodeScalar) ?? 0;
+            return GdiGlyphRealization.Measure(mask, face, req, simulated, glyph);
+        }
+    }
+
+    private (GlyphMask Mask, OpenTypeFace? Face, bool SimulatedBold) Realize(GlyphRasterRequest request)
+    {
+        var (natural, face) = RasterizeNatural(request);
+        bool simulated = request.Weight >= 700;
+        return (GdiGlyphRealization.Draw(natural, face, request, simulated), face, simulated);
+    }
+
+    private (GlyphMask Mask, OpenTypeFace? Face) RasterizeNatural(GlyphRasterRequest request)
+    {
+        bool raw = Sys4TextEncoding.TryGetRawCode(request.UnicodeScalar, out int rawCode);
+        if (raw || request.UnicodeScalar is < 0x20 or 0x7f)
+        {
+            int cellW = (raw && rawCode > 0xff) ? request.PixelHeight : Math.Max(1, request.PixelHeight / 2);
+            int ascent = (int)Math.Round(request.PixelHeight * 0.85);
+            return (new GlyphMask(0, 0, 0, 0, 0, cellW, 0, cellW, request.PixelHeight,
+                                  ReadOnlySpan<byte>.Empty, ascent, monochrome: !request.Antialias), null);
+        }
+
+        int fontId = SelectFontId(request.FontFace, out OpenTypeFace? otFace);
+        if (_cbs.FontRasterize == null)
+        {
+            int adv = request.UnicodeScalar >= 0x80 ? request.PixelHeight : Math.Max(1, request.PixelHeight / 2);
+            return (new GlyphMask(0, 0, 0, 0, 0, adv, 0, adv, request.PixelHeight,
+                                  ReadOnlySpan<byte>.Empty, (int)Math.Round(request.PixelHeight * 0.85),
+                                  monochrome: !request.Antialias), otFace);
+        }
+
+        byte[] faceUtf8 = Encoding.UTF8.GetBytes(request.FontFace + "\0");
+        int w = 0, h = 0, ox = 0, oy = 0, advX = 0, asc = 0, desc = 0;
+        int ok;
+        fixed (byte* pFace = faceUtf8)
+        fixed (byte* pCov = _scratchCov)
+        {
+            ok = _cbs.FontRasterize(
+                fontId, pFace, request.PixelHeight, request.Weight,
+                request.UnicodeScalar, request.Antialias ? 1 : 0,
+                &w, &h, &ox, &oy, &advX, &asc, &desc,
+                pCov, _scratchCov.Length);
+        }
+
+        if (ok == 0 || w < 0 || h < 0 || (long)w * h > _scratchCov.Length)
+        {
+            int fallbackAdv = request.UnicodeScalar >= 0x80 ? request.PixelHeight : Math.Max(1, request.PixelHeight / 2);
+            return (new GlyphMask(0, 0, 0, 0, 0, fallbackAdv, 0, fallbackAdv, request.PixelHeight,
+                                  ReadOnlySpan<byte>.Empty, (int)Math.Round(request.PixelHeight * 0.85),
+                                  monochrome: !request.Antialias), otFace);
+        }
+
+        int len = w * h;
+        byte[] cov = len == 0 ? [] : _scratchCov.AsSpan(0, len).ToArray();
+        if (!request.Antialias)
+        {
+            for (int i = 0; i < cov.Length; i++) cov[i] = cov[i] >= 8 ? (byte)16 : (byte)0;
+        }
+        else
+        {
+            for (int i = 0; i < cov.Length; i++) if (cov[i] > 16) cov[i] = 16;
+        }
+
+        (cov, w, h, ox, oy) = Trim(cov, w, h, ox, oy);
+        int cellHeight = Math.Max(request.PixelHeight, asc + desc);
+        if (asc <= 0) asc = (int)Math.Round(request.PixelHeight * 0.85);
+        int cellWidth = Math.Max(w, advX);
+        return (new GlyphMask(w, h, w, ox, oy, advX, 0, cellWidth, cellHeight,
+                              cov, asc, monochrome: !request.Antialias), otFace);
+    }
+
+    private int SelectFontId(string faceName, out OpenTypeFace? face)
+    {
+        if (_gameFonts.TryGetValue(faceName, out var entry) && entry.FontId >= 4)
+        {
+            face = entry.Face;
+            return entry.FontId;
+        }
+        face = null;
+        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage == 936;
+        bool isSerif = faceName.Contains("明朝", StringComparison.OrdinalIgnoreCase)
+            || faceName.Contains("Mincho", StringComparison.OrdinalIgnoreCase)
+            || faceName.Contains("Serif", StringComparison.OrdinalIgnoreCase)
+            || faceName.Contains("宋体", StringComparison.OrdinalIgnoreCase);
+        if (preferSc)
+            return isSerif ? 3 : 2; // 2 = SC sans/gothic, 3 = SC serif/mincho
+        return isSerif ? 1 : 0; // 0 = JP sans/gothic, 1 = JP serif/mincho
+    }
+
+    private static (byte[] Coverage, int Width, int Height, int OriginX, int OriginY) Trim(
+        byte[] coverage, int width, int height, int originX, int originY)
+    {
+        int left = width, right = -1, top = height, bottom = -1;
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            if (coverage[y * width + x] == 0) continue;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        }
+        if (right < left) return ([], 0, 0, 0, 0);
+        if (left == 0 && top == 0 && right == width - 1 && bottom == height - 1)
+            return (coverage, width, height, originX, originY);
+        int newW = right - left + 1, newH = bottom - top + 1;
+        byte[] trimmed = new byte[newW * newH];
+        for (int y = 0; y < newH; y++)
+            Buffer.BlockCopy(coverage, (top + y) * width + left, trimmed, y * newW, newW);
+        return (trimmed, newW, newH, originX + left, originY - top);
+    }
+}

@@ -1,0 +1,32 @@
+omp = 3
+id = "example.rhapsody-event-log"
+name = "Event log (神のラプソディ)"
+version = "1.0.0"
+description = "Logs every event 神のラプソディ's base mod raises, with its fields, to diagnostics/lua.log and to a list the console reads, and gives the party one 薙ぎ払い (skill 901) at each rhapsody.data.ready through the base mod's helper."
+
+[game]
+profile = "rhapsody"
+target = "extended"
+
+[lua]
+api = 1
+
+[[requires]]
+id = "rhapsody-base"
+version = ">=1.0, <2"
+
+[[hooks]]
+event = "rhapsody.data.layered"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "rhapsody.data.ready"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "rhapsody.stage.loaded"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "rhapsody.stage.close"
+handler = "event_log.lua:on_event"

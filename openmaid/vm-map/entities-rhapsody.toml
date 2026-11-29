@@ -1,0 +1,489 @@
+# 神のラプソディ's entity declarations: what the project site publishes of the game's data (game data export spec §5).
+# Hand-edited; tools/entities_build.py checks it against vm-map/globals-rhapsody.toml (its tables, their [table.refs],
+# its globals), vm-map/patch-points-rhapsody.toml and the profile's saved prefix, and writes
+# build/games/rhapsody/entities.json for the exporter. The tables are described in docs/rhapsody-data-tables.md.
+#
+# The conventions are Kamidori's (vm-map/entities-kamidori.toml), as La DEA's and the other games' are: scripts named
+# without the `$n$` prefix and `.BIN`; the story flags and scenes that gate a record left to the modder data; a field
+# published when it means something to a player, so sort keys, routines, voices, animations, sound and sprite
+# machinery stay modder data; what a value means left to the registry's value facets (words, the game's names, scale);
+# and a note only where the label and value leave a reader guessing. A field whose meaning the data document does not
+# state, or states only as inferred, is not published.
+#
+# SKINIT is one table for the weapons, special attacks, magic, shields, passives, supports, field actions, healing
+# items and enemy skills (the game's medals), and it is one kind here, as Verita's ITINIT is: the exporter links every
+# reference to a table to that table's first kind. Its kind, type, element and enemy flag are its filters instead.
+#
+# Left out of the kinds that are published, and why:
+# - What a character's hex points (character_hex_points) pay for is inferred, and its base character, link,
+#   owner, voice setting, routine and voices are machinery.
+# - A skill's ZOC pattern has no value facet either (its description names the ZOC); its area kinds 3 to 6 and area
+#   modes are not decoded, nor its shield's open sides in words (a bit mask with no facet); its forms and their
+#   pictures are a costume's machinery.
+# - A stage's victory and defeat conditions (stage_conditions) are a unit, an object kind and story flags by number;
+#   the briefing's lines (AIINIT, below) say them in words. Its map, music, weather, overlays, light, facing, start
+#   cell and entry line are the field's machinery.
+# - A quest's hex: the world places published are the zones (below), and the quest's stage names its zone. Its target
+#   is a unit, a skill or an object kind by its kind, which no reference can follow, and its flags are story flags.
+# - A map object's class is decoded in part (1 the chests, 2 the things taken, 4 not read), and its frames and sounds
+#   are machinery.
+#
+# What is not a kind here, and why:
+# - The hexes of ZOINIT: all but 21 have no name, and those 21 repeat their zone's (hex 281 禮拜の御蔭, and the
+#   first append's へタレスの迷宮 and 温泉マップ hexes). The world_place kind is the 35 zones, the places with a world map
+#   picture, which every stage names.
+# - The battle's lists (AFINIT): the elements, gods, races and ZOC patterns are lists, not a record table; an element's
+#   or a race's name is a name of the game's list, given by the registry's value facets. The world map's grid (AMINIT)
+#   is where the zones lie.
+# - The lands (LAINIT): a name and a minimap colour; what a land's class and effect do is not read. The battle maps
+#   (MPINIT) and their deployments (USINIT) are written on demand for the stage in play alone.
+# - The town's sites (SIINIT): the town screen's pictures and their places; no script reads their names. The shops'
+#   offers (SHINIT) are written on demand when SHOP opens.
+# - The 人物 book's forms (CFINIT) are not a kind of their own: the profile table holds their names and pictures, which
+#   the character_profile kind publishes. Their galleries and backdrops are not published.
+# - The voice settings (CVINIT), the battle routines (RTINIT), the battle animations and effects (BTANINIT2,
+#   BTANINIT), the growth rows of the characters that level with their owner (GRINIT, on demand) and the battle's
+#   units: machinery and battle state.
+# - The stage briefing (AIINIT) holds the briefing of the stage in play alone, written on demand into fixed cells, so
+#   it has no records.
+# - The scenes (SCINIT) and their dispatch (SCJUMP), the CG gallery (CGINIT), the scene replays (SPINIT), the music
+#   room (MUINIT), the extras and their room's guides (EXINIT, EUINIT), the tutorials (TUINIT), the information
+#   screen's battle topics (BIINIT, help pages drawn as pictures) and the scenes' picture swaps by costume (CSINIT,
+#   CAINIT).
+
+[export]
+# The tables as the game plays with them: INIT2's exit, after the base tables and the appends' `$1$AUTORUN` and
+# `$2$AUTORUN` and their layers (docs/rhapsody-data-tables.md, "Boot"). Every boot table's arrays lie above the saved
+# prefix (G[0xb3e48], GS[0x35a]), so none is a save's.
+boot = { script = "INIT2", read_at = "rhapsody.boot.data_ready" }
+# The scripts whose stored values may be published: INIT2 itself, the *INIT and *INIT2 table scripts (BTANINIT2) and
+# their `$1$` and `$2$` layers, and AUTORUN, which each append runs.
+builders = ["INIT2", "*INIT", "*INIT2", "AUTORUN"]
+# Never builders, whatever matches them: the CG gallery (CGINIT) and the scene replays (SPINIT).
+excluded_builders = ["CGINIT", "SPINIT"]
+# No text scripts: every description the information screens show is a table's string array (the characters', skills',
+# quests', glossary's, profiles', fates' and map objects' lines), read here as text fields.
+# The pictures the site shows blurred until a click: nudity, by catalog name. Found by looking at every picture the
+# declarations publish: on 2026-11-28 1604 pictures (290 character icons CB…AC and the first append's 裸鎧 icons
+# CB…NC, 49 faces CF…, 35 battle portraits CB…AA, 132 profile forms VIC… and CS0016…, the 41 first forms the
+# characters borrow among them, 844 skill medals SK…, 34 zone pictures ZI…, 208 map objects MO… and 12 boards BK…),
+# and the same day the second append's 25 (the icons $2$CB2701AC to $2$CB2704AC, ten medals, ten map objects $2$MO901
+# … $2$MO917 and the zone picture $2$ZI051). Listed where a nipple or a bare bottom shows, or the figure is naked:
+# - profiles: the naked forms (裸) of ミストリア (VIC0003DA), ネコル (VIC0011CA), フォルニスゲイン (VIC0012BD), リーシェ
+#   (VIC0013CA), パトラ (VIC0014CA), ツムギ (VIC0017CA), グラリッサ (VIC0018CA), プリチェノ (VIC0020DA, VIC0020EA),
+#   ノエリア (VIC0022DA), アガーテ (VIC0024CA), エルガミセラ (VIC0025DA), フォルザスレイン (VIC0026CA), コリドーラ
+#   (VIC0027CA), リヲ (VIC0029CA), ルトリーチェ (VIC0030CA), スピリ (VIC0032BA), カレマ (CS0016BAA), シャルディオ
+#   (VIC0042JA), リィン (VIC0045BA), フェルマ (VIC0047CA), ラルグレイア (VIC0052BA) and カーリアン (the first append's
+#   $1$VIC0061BA), and ラヴィリエ's 裸Ａ and 裸Ｂ (VIC0002HA, VIC0002HB) and her topless 下着Ｃ and 下着Ｄ (VIC0002GA,
+#   VIC0002GB);
+# - battle portrait: 歪融の鬼女 (CB0085AA);
+# - character icons: the first append's 裸鎧 forms of ネコル, ツムギ, グラリッサ, プリチェノ, ノエリア, フォルザスレイン and
+#   シャルディオ ($1$CB0011NC … $1$CB0042NC), its angels マルティエル, ザフィエル, エンジェル and アークエンジェル
+#   ($1$CB1450AC … $1$CB1453AC), the fire spirit CB1040AC, and the harpies CB0470AC to CB0472AC (bare breasts in too
+#   few pixels to tell);
+# - skill medals with the same figures: the first append's 裸鎧 medals ($1$SK2451 … $1$SK2464, all but エルバラード's
+#   SK2450), its towel and angel medals ($1$SK3702 … $1$SK3712), the fire spirit's SK3124 and the harpies' SK3043 to
+#   SK3045;
+# - the second append's ＢｕｇＢｕｇ２５０号, a magazine whose cover shows a bare-breasted figure: its icon
+#   ($2$CB2701AC), its map object ($2$MO917) and its medals ($2$SK2443, $2$SK3641, $2$SK3642, $2$SK3722).
+# Revealing but covered art is not on the list: ラヴィリエ's and ミストリア's underwear (VIC0002FA, VIC0002FB,
+# VIC0003CA), カーリアン's bikini ($1$VIC0061AA, $1$CB0061AA), フォルニスゲイン's 通常Ｃ (VIC0012AD), リヲ's straps (VIC0029BA,
+# CB0029AA), グラリッサ's crossed arms (VIC0018AA, CB0018AA), the fire spirit CB1041AC, the succubi CB1610AC to
+# CB1612AC, CB1660AC and CB1661AC, and the shell girl CB3251AC and SK3324. Nor are a man's bare chest (エルバラード's
+# 下着 and タオル forms VIC0001FA to VIC0001FC and $1$VIC0001GA, and SK2450) or the featureless bodies of the water
+# spirits (CB1000AC to CB1003AC), the ghoul CB2240AC and the shadow figures ($1$CB0357AC to $1$CB0359AC, $1$SK3701,
+# $1$SK3713 to $1$SK3716). The zone pictures, the map objects but $2$MO917 and the boards (book covers) are drawings
+# of places and things, and so are the second append's other issues, plain covers ($2$CB2702AC, $2$CB2703AC and their
+# medals).
+explicit_pictures = [
+    "VIC0003DA", "VIC0011CA", "VIC0012BD", "VIC0013CA", "VIC0014CA", "VIC0017CA", "VIC0018CA", "VIC0020DA",
+    "VIC0020EA", "VIC0022DA", "VIC0024CA", "VIC0025DA", "VIC0026CA", "VIC0027CA", "VIC0029CA", "VIC0030CA",
+    "VIC0032BA", "CS0016BAA", "VIC0042JA", "VIC0045BA", "VIC0047CA", "VIC0052BA", "VIC0061BA", "VIC0002HA",
+    "VIC0002HB", "VIC0002GA", "VIC0002GB",
+    "CB0085AA",
+    "CB0011NC", "CB0017NC", "CB0018NC", "CB0020NC", "CB0022NC", "CB0026NC", "CB0042NC", "CB1450AC", "CB1451AC",
+    "CB1452AC", "CB1453AC", "CB1040AC", "CB0470AC", "CB0471AC", "CB0472AC",
+    "SK2451", "SK2452", "SK2453", "SK2458", "SK2459", "SK2460", "SK2461", "SK2464", "SK3702", "SK3703", "SK3704",
+    "SK3705", "SK3706", "SK3707", "SK3708", "SK3709", "SK3710", "SK3711", "SK3712", "SK3124", "SK3043", "SK3044",
+    "SK3045",
+    "CB2701AC", "MO917", "SK2443", "SK3641", "SK3642", "SK3722",
+]
+
+[[kind]]
+id = "character"
+table = "character"
+about = "Every character and enemy: sex, race, faith, element, base level, stats and terrain aptitudes, skill slots and skills, and what an enemy gives when defeated."
+# All 352 records have a full name: the story's people and the enemies. A story character met as an enemy has an id
+# of its own (ゼルガイン 355 and 356 beside 41), and 21 people have no unit of their own, so no level, stats or
+# description (ニック 4, カレマ 33, 31, 41 to 53 and 99 to 108).
+exists = "full_name"
+title = "full_name"
+text = ["name", "description"]
+fields = [
+    "sex", "race", "faith", "element", "unit_book", "large_unit", "base_level", "stats", "terrain_aptitudes",
+    "slot_kind_counts.0", "slot_kind_counts.1", "slot_kind_counts.2", "innate_skills", "defeat_medal", "kill_rewards",
+]
+filters = ["race", "sex", "element"]
+# An enemy and its forms share a name; most differ by level.
+qualifiers = ["base_level"]
+
+[kind.labels]
+name = "Short name"
+description = "Description"
+faith = "Faith"
+unit_book = "In the unit book"
+large_unit = "Large unit"
+base_level = "Base level"
+stats = "Stats"
+terrain_aptitudes = "Terrain aptitudes"
+"slot_kind_counts.0" = "Slots for items and field actions"
+"slot_kind_counts.1" = "Slots for passives"
+"slot_kind_counts.2" = "Slots for triggered skills"
+innate_skills = "Skills"
+defeat_medal = "Gives when defeated"
+kill_rewards = "Board points given"
+
+[kind.notes]
+name = "The name as the lists and screens draw it; the training and board screens draw the full name."
+large_unit = "It also covers the six hexes around its own."
+base_level = "A party character's level is this plus the lines it has completed on its boards."
+stats = "Its base values. A unit adds its passive skills' changes, and a party character its open board cells' gains."
+terrain_aptitudes = "0 to 2 on each kind of ground: 0 cannot enter it, and a step onto it costs 3 less the aptitude."
+"slot_kind_counts.0" = "A party character's skill slots of each kind beside the first, which takes a weapon; special attacks and magic fit any slot."
+innate_skills = "A party character's go into its skill slots when it first joins."
+kill_rewards = "The points of each kind of board cell (attack, magic, hit, evasion) its killer gains, to open cells with."
+
+[kind.referenced_as]
+innate_skills = "Characters with it"
+defeat_medal = "Given by defeating"
+
+# A character's pictures, by their readers (docs/rhapsody-data-tables.md, CNINIT; what each shows was looked at on
+# 2026-11-28): the small figure ORGANIZE, SHOP and FIELD draw (pictures.2, CB…AC, every character and enemy), the
+# round face BRIEF and SELSTAGE draw (brief_picture, CF…A, 49 of 1..85), the large picture FIELD draws
+# (pictures.0, CB…AA, 35), and the 人物 book's first form of its profile. The map sprites (CP…) are sheets of
+# frames with no frame size in the record, the other CB columns are crops and banners of these, and the training
+# picture (CS…, the 27 party characters) is much the profile's first form.
+[kind.pictures]
+icon = "pictures.2"
+face = "brief_picture"
+portrait = "pictures.0"
+profile = { from = "character_profile", by = "line_characters.0", picture = "form_1" }
+
+[[kind]]
+id = "skill"
+table = "skill"
+about = "Every skill: weapons, special attacks, magic, shields, triggered and passive skills, supports, items, field actions and enemy skills."
+exists = "name"
+# The two system commands, 情報確認 and 移動確認, have no entry in the skill book.
+skip = { in_book = 0 }
+title = "name"
+text = ["description_lines"]
+fields = [
+    "kind", "subkind", "action", "enemy", "rarity", "cost", "divine_power_cost", "uses_per_battle", "min_range",
+    "max_range", "reach_up", "reach_down", "moving_melee", "knockback", "element", "terrain_element", "race",
+    "exclusive_character", "character", "unique", "heal_amount", "shield_reduction", "hp_regen", "evasion_regen",
+    "terrain_adaptations", "stat_modifiers",
+]
+filters = ["kind", "subkind", "element", "enemy"]
+# A party character's skill and an enemy's copy of it share a name (ディー＝フラシュエット 11 and 3713). Eight enemy
+# skills repeat another's values whole (神槍ルナグレイプ 3144 and 3707), and nothing published tells them apart.
+qualifiers = ["enemy"]
+pictures = { icon = "icon" }
+
+[kind.labels]
+description_lines = "Description"
+subkind = "Type"
+enemy = "Enemy skill"
+rarity = "Rarity (stars)"
+cost = "Equip cost"
+divine_power_cost = "Divine power (神力) cost"
+uses_per_battle = "Uses a battle"
+min_range = "Least range"
+max_range = "Most range"
+reach_up = "Reach above"
+reach_down = "Reach below"
+moving_melee = "Melee on the move"
+knockback = "Pushes back"
+terrain_element = "Needs ground of element"
+race = "Supports race"
+exclusive_character = "Only for"
+unique = "One held at most"
+heal_amount = "Heals"
+shield_reduction = "Damage blocked"
+hp_regen = "HP a turn"
+evasion_regen = "Evasion a turn"
+terrain_adaptations = "Terrain aptitudes"
+stat_modifiers = "Stat changes"
+
+[kind.notes]
+cost = "A character's equipped skills may cost at most its level in all."
+divine_power_cost = "Paid from its side's divine power, less the user's reduction."
+uses_per_battle = "For a shield, how many attacks it blocks."
+reach_up = "How much higher than the user a target may stand; reach below is how much lower."
+moving_melee = "Its targets are found from every cell the user can move to."
+knockback = "Each unit hit is pushed one cell away from the attacker, unless it resists or holds 不動, or that cell is higher, taken, blocked or a ground it cannot enter."
+element = "With none, the attack takes the user's element."
+terrain_element = "It can be used only on a cell whose ground has this element."
+race = "The race of the ally a race support (援護) stands by."
+exclusive_character = "Only this character may hold it."
+character = "A support's partner, a summon's character, or the form 竜化 and 竜化解除 turn into."
+unique = "Only one can be held; other skills stack up to 99."
+heal_amount = "Healing magic adds the user's magic to it."
+shield_reduction = "Taken off the damage of an attack the shield blocks."
+terrain_adaptations = "Added to its holder's terrain aptitudes, which stay within 0 and 2."
+stat_modifiers = "A passive's are added to its holder's stats; an attack's hit, attack and magic add to that attack."
+
+[kind.referenced_as]
+exclusive_character = "Skills only for it"
+character = "Skills that name it"
+
+[[kind]]
+id = "quest"
+table = "quest"
+about = "The quests posted on the world map: the stage each is done in, how it is achieved, and the skill it rewards."
+exists = "title"
+# The screens show a quest by its description, a line that names its stage (適性試験区域Ａの勝利条件を達成); its title
+# is a short form many quests share (初回クリア on 104).
+title = "description"
+text = ["title"]
+fields = ["stage", "kind", "count", "reward_skill", "reward_count"]
+filters = ["kind"]
+# The three first-clear quests of 神楼の源泉・最奥 (622 to 624) differ by their reward alone.
+qualifiers = ["reward_skill"]
+
+[kind.labels]
+title = "Short title"
+kind = "Achieved by"
+count = "Count needed"
+reward_skill = "Reward"
+reward_count = "Reward count"
+
+[kind.notes]
+kind = "Its progress counts only while its stage is played. A quest achieved by story events needs flags of the story."
+count = "How many units must be defeated, skills obtained or objects dealt with; a clear or a story goal counts none."
+
+[kind.referenced_as]
+stage = { heading = "Quests", details = ["kind"] }
+reward_skill = { heading = "Quest reward", details = ["stage"] }
+
+[[kind]]
+id = "stage"
+table = "stage"
+about = "The battles in the world map's zones: each one's level, the stage it follows, the characters it needs, its turn limit and first-clear points."
+exists = "name"
+title = "name"
+fields = [
+    "zone", "level", "prerequisite", "characters", "revealed", "leave_any_time", "turn_limits.0",
+    "turn_limit_wins.0", "turn_limits.1", "first_clear_bonuses",
+]
+filters = ["zone"]
+# 炎昌の祠 (217, 218) differs by level; 金色の舞台's three (304 to 306) by the characters they need alone.
+qualifiers = ["level"]
+
+[kind.labels]
+prerequisite = "Follows"
+characters = "Characters needed"
+revealed = "Map starts revealed"
+leave_any_time = "Can be left before a clear"
+"turn_limits.0" = "Turn limit"
+"turn_limit_wins.0" = "Reaching the limit wins"
+"turn_limits.1" = "Turn limit on a replay"
+first_clear_bonuses = "First-clear board points"
+
+[kind.notes]
+prerequisite = "It is offered only once this stage is cleared."
+characters = "The stage is ready only once each of them has joined, and the briefing shows their faces. A replay needs none."
+"turn_limits.0" = "The turn the battle ends at: lost, unless reaching the limit wins. A replay is won at its limit."
+first_clear_bonuses = "The points of each kind of board cell (attack, magic, hit, evasion) every joined character with boards gains on the first clear."
+
+[kind.referenced_as]
+zone = { heading = "Stages", details = ["level"] }
+prerequisite = "Stages that follow it"
+characters = { heading = "Needed on stages", details = ["zone"] }
+
+[[kind]]
+id = "world_place"
+table = "world_place"
+about = "The zones of the world map, each with its picture there; a zone's stages are fought in it."
+# The zones: kind 1, and each has a world map picture, without which ALLMAP opens none.
+exists = "picture"
+title = "name"
+# Its world map picture (ZI…); its name picture (ZN…) is the name drawn on a banner.
+pictures = { picture = "picture" }
+
+[[kind]]
+id = "glossary_entry"
+table = "glossary"
+about = "The glossary of the information book: the world's terms, gods, races, places and notes, and what each means."
+exists = "title"
+# The title carries its category in brackets: 【用語】, 【神名】, 【種族】, 【地名】 or 【情報】.
+title = "title"
+text = ["lines"]
+
+[kind.labels]
+lines = "Page"
+
+[[kind]]
+id = "character_profile"
+table = "profile"
+about = "The profiles of the 人物 book: each one's race, faith and description, and the forms the book shows with their pictures."
+exists = "name"
+title = "name"
+text = ["lines", "form_names"]
+fields = ["line_characters.0"]
+# Each form's picture, form n being the book's n-th (form_names lists them from column 1, with no gaps): up to 13.
+pictures = { form_1 = "form_pictures.1", form_2 = "form_pictures.2", form_3 = "form_pictures.3", form_4 = "form_pictures.4", form_5 = "form_pictures.5", form_6 = "form_pictures.6", form_7 = "form_pictures.7", form_8 = "form_pictures.8", form_9 = "form_pictures.9", form_10 = "form_pictures.10", form_11 = "form_pictures.11", form_12 = "form_pictures.12", form_13 = "form_pictures.13" }
+
+# Line 0 is the race (種族：…), line 1 the faith (信仰：…), line 2 is empty, and lines 3 to 7 the description.
+[kind.text_blocks.lines]
+race = [0, 0]
+faith = [1, 1]
+description = [3, 7]
+
+[kind.labels]
+lines = "Profile"
+form_names = "Forms"
+"line_characters.0" = "Character"
+
+[kind.notes]
+"line_characters.0" = "The book opens the profile once this character has spoken."
+form_names = "The forms the book shows, in order: Form 1 is the first's picture."
+
+[kind.referenced_as]
+"line_characters.0" = "Character profile"
+
+[[kind]]
+id = "fate"
+table = "fate"
+about = "The fates (運命) of the fate book: the story's events, by chapter."
+exists = "text"
+title = "text"
+text = ["chapter"]
+
+[kind.labels]
+chapter = "Chapter"
+
+[[kind]]
+id = "map_object"
+table = "object_kind"
+about = "The objects a stage's map can hold: divine power stones, treasure, chests, bushes, rocks, doors and the rest, with the field action that deals with each."
+exists = "name"
+# The start points (スタート地点① …) write only a name, and the status panel shows no other kind without an info panel.
+skip = { has_info = 0 }
+title = "name"
+text = ["description"]
+fields = ["skill", "passable", "blocks_attacks"]
+# The kind's sheet holds its frames one under another: FIELD draws frame k at y = height × k, as wide and as high as
+# the kind's fields (FIELD@0xdf9b..0xe00b), so the first frame is its top left corner.
+pictures = { sprite = { field = "picture", frame = ["width", "frame_height"] } }
+
+[kind.labels]
+skill = "Dealt with by"
+blocks_attacks = "Blocks attacks"
+
+[kind.notes]
+skill = "The field action a unit uses on it, which its status panel names."
+passable = "A unit may move through it: 神力石, 財宝 and 帰還の門 let one pass, 岩 and 鉄扉 do not."
+blocks_attacks = "An attack's range ends at it."
+
+[kind.referenced_as]
+skill = "Deals with map objects"
+
+# The boards (BOINIT) a party character opens cells of with the points battles give (docs/rhapsody-data-tables.md,
+# "BOINIT", "CCINIT"). No string names a board: ENROLL draws its picture, a book whose cover reads 継授の譜 and the board's
+# number in Roman numerals (I to XI, the first append's XII), so the site names one by its id. Ids 1 to 12 have a
+# picture (looked at on 2026-11-28: none is explicit); id 0 holds only the starting training caps, and the scripts skip
+# a board without one.
+[[kind]]
+id = "board"
+table = "board"
+about = "The boards, the books 継授の譜 I to XII, whose cells party characters open with battle points: the quests that open their locks, and the caps they raise."
+exists = "picture"
+fields = ["lock_quests", "training_cap_gains"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+lock_quests = "Quests that open its locks"
+training_cap_gains = "Training caps raised when complete"
+
+[kind.notes]
+lock_quests = "A locked cell opens only once the lock's quest is achieved; a lock with no quest is open from the start."
+training_cap_gains = "Once every cell of the board is open, these are added to how far HP, attack and magic can be trained."
+
+[kind.referenced_as]
+lock_quests = "Opens a board's lock"
+
+# A character's boards (CCINIT), keyed 30 x character + board: 26 characters with boards 1 to 11, the first append's
+# board 12 for each and character 61's twelve (the second append adds none). Its grid of cells is ERINIT's, which loads
+# the pair in board_grid_character and board_grid_number, as SETUN, UNITECH and ENROLL copy them from the record
+# (SETUN@0x246, @0x256): the loader below seeds them so and walks ERINIT's chain, the base's ERINIT and the appends'
+# (`$2$ERINIT` is empty).
+[[kind]]
+id = "character_board"
+table = "character_board"
+about = "Each party character's boards: the HP each completed line gives, the skills its two diagonals give, and its grid of attack, magic, hit and evasion cells."
+exists = "character"
+title = "character"
+fields = ["character", "board", "hp_gain", "diagonal_skills"]
+filters = ["character", "board"]
+# A character has up to twelve boards, told apart by the board.
+qualifiers = ["board"]
+
+[kind.labels]
+hp_gain = "Max HP per completed line"
+diagonal_skills = "Skills its diagonals give"
+
+[kind.notes]
+hp_gain = "Each completed row or column also gives the character a level."
+diagonal_skills = "Each is given once when its diagonal of five cells is complete."
+
+[kind.referenced_as]
+character = { heading = "Boards", details = ["board"] }
+board = { heading = "Characters with it", details = ["hp_gain"] }
+diagonal_skills = { heading = "Given by a board", details = ["board"] }
+"cell.lock" = "Opens locked cells on"
+
+[[loader]]
+keys = "character_board"
+chain = "erinit_chain_script_ids"
+seed = { board_grid_character = { field = "character" }, board_grid_number = { field = "board" } }
+
+[loader.tables.cell]
+table = "board_cell"
+exists = "kind"
+fields = ["kind", "lock"]
+
+[loader.tables.cell.labels]
+kind = "Cell"
+lock = "Lock"
+
+# A cell's lock L is opened by the quest in slot L of its board's lock quests: ENROLL reads the lock's state at
+# G[0xa31a5 + 5 x board + L - 1], the slot whose quest marks it (docs/rhapsody-data-tables.md, BOINIT). In the export
+# every locked cell's slot holds a quest, and the boards with fewer quests have no cell of the empty slots' locks.
+[loader.tables.cell.picks]
+lock = { through = "board", field = "lock_quests", first = 1 }
+
+[loader.tables.cell.notes]
+kind = "Opening a cell spends a point of its kind and adds 1 to that stat. A cell's number is 5 × row + column, from 0 at the top left."
+lock = "Which of the board's three locks holds the cell shut until that lock's quest is achieved."
+
+# The script relations (spec §6.7, export plan §4.5): where a script sets a helper's arguments to constants and calls it.
+# UNITECH joins the character in current_character (docs/rhapsody-data-tables.md, CNINIT's "A join copies the start
+# once" and the saved characters' table): INITGAME joins エルバラード so, and the scenes the others.
+[[script_relation]]
+id = "joins_in"
+call = "UNITECH"
+kind = "character"
+key = "current_character"
+exclude = ["DEBUG*"]
+
+# GETMEDAL shows a skill given and runs ADDMEDAL with current_skill and skill_count_change (GETMEDAL@0xc12): the
+# scenes give skills so, with constants. FIELD, ENROLL and ALLMAP call it with a skill they compute, which stays
+# unresolved; the shops, the boards and SETUN call ADDMEDAL itself with values of their own lists.
+[[script_relation]]
+id = "given_in"
+call = "GETMEDAL"
+kind = "skill"
+key = "current_skill"
+count = "skill_count_change"
+exclude = ["DEBUG*"]

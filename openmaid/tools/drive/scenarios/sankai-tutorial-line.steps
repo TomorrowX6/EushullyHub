@@ -1,0 +1,24 @@
+# 珊海王の円環's tutorial with oms/examples/mods/example.sankai-tutorial-line: the title, Game Start, GAMESTART's 開始
+# (the first scenario, チュートリアル編, selected at first) and SC0700's first page, which is the mod's line. Native AGE
+# takes the exported patch in its own scratch copy:
+#   Ome.Cli omp export --game sankai --output-dir build/games/sankai/tutorial-export --mod oms/examples/mods/example.sankai-tutorial-line
+#   py -3.11 -X utf8 tools/native_scratch.py --game sankai --name tutorial --replace --overlay build/games/sankai/tutorial-export/SC0700.BIN
+#   py -3.11 -X utf8 tools/drive.py --game sankai native start --exe build/games/sankai/native-scratch-tutorial/AGE.EXE
+#   py -3.11 -X utf8 tools/drive.py --game sankai port start --mod oms/examples/mods/example.sankai-tutorial-line
+#   py -3.11 -X utf8 tools/drive.py --game sankai <target> run tools/drive/scenarios/sankai-tutorial-line.steps
+# The route is sankai-opening.steps'. Both targets show the line at SC0700@0x155e and the game's first page after it
+# at SC0700@0x178a (0x1737 unpatched).
+
+rand-seed 13
+wait-state script=TITLE timeout=150
+settle timeout=30
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+click start.begin
+wait-state top=SC0700@0x155e timeout=120  # the mod's line
+settle timeout=30
+shot sankai-tutorial-line-page1
+advance
+expect top=SC0700@0x178a                  # the game's first page
+shot sankai-tutorial-line-page2

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EushullyHub</string>
+    <string name="app_subtitle">Eushully AGE (SYS4) Native Launcher</string>
+
+    <string name="action_search">Search</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_import_other_game">Import Game</string>
+    <string name="action_local_install">Import Local Archive / Folder</string>
+    <string name="action_online_install">Online Install (CN Pack)</string>
+    <string name="action_engine_selftest">Engine Self-Test</string>
+    <string name="action_save_manager">Save Manager</string>
+    <string name="action_game_modifier">Live Modifier &amp; Speed</string>
+    <string name="action_delete_base_game">Delete Game</string>
+    <string name="action_uninstall_mod">Restore Patched Files</string>
+    <string name="action_licenses">Open Source Licenses</string>
+    <string name="action_github">GitHub Repository</string>
+    <string name="action_qq_group">Community</string>
+
+    <string name="play_game">Play</string>
+    <string name="install_first">Import Game First</string>
+    <string name="status_installed">Installed</string>
+    <string name="status_not_installed">Not Installed</string>
+    <string name="badge_cn_mai">CN · mai</string>
+    <string name="badge_cn_gbk">CN · GBK</string>
+    <string name="badge_jp_sjis">JP · Shift-JIS</string>
+
+    <string name="search_games_hint">Search Eushully games…</string>
+    <string name="search_close">Clear search</string>
+    <string name="search_empty">No matching games found</string>
+
+    <string name="hub_switch_instance">Switch</string>
+    <string name="hub_boot_entry">Text Encoding</string>
+    <string name="uncensored_patch_title">Patch</string>
+
+    <string name="active_install_banner_text">Extracting game archive…</string>
+    <string name="install_btn_background">Background</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="confirm">Confirm</string>
+
+    <string name="mod_mgr_activity_title">Patches &amp; MOD Manager</string>
+    <string name="mod_mgr_btn_install_latest">Install Local Patch (.zip / .rar / .7z)</string>
+    <string name="mod_mgr_restore_backup">Restore Original Backups</string>
+    <string name="mod_mgr_empty">No patches applied yet. Tap above to install a Chinese translation patch (e.g. 0.6汉化.7z) or MOD archive. Overwritten files are backed up automatically.</string>
+
+    <string name="save_manager_import">Import Save ZIP</string>
+    <string name="save_manager_export">Export Save ZIP</string>
+    <string name="save_manager_clear">Clear Saves</string>
+    <string name="save_manager_switch_dir">Open Path</string>
+    <string name="save_manager_empty">No save files yet. Saves are stored in Windows AGE-compatible format (SAVE.DAT / RT.DAT / S4SD).</string>
+
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_storage">Storage &amp; Engine</string>
+    <string name="settings_section_controls">Controls</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_color_palette">Color Palette</string>
+    <string name="settings_game_sort">Default Text Encoding</string>
+    <string name="settings_gamepad">Virtual Gamepad</string>
+    <string name="storage_location">Storage Directory</string>
+    <string name="settings_online_install">Show Engine Self-Test</string>
+    <string name="settings_download_concurrency">Concurrency</string>
+    <string name="settings_clear_cache">Clear Temp Cache</string>
+    <string name="settings_check_for_updates">Check Engine ABI</string>
+
+    <string name="import_no_space">Not enough free storage space.</string>
+    <string name="import_dialog_title">Import Game</string>
+    <string name="import_option_archive">Import Archive (.zip / .rar / .7z / .iso)</string>
+    <string name="import_option_folder">Scan Existing Folder in Storage</string>
+    <string name="import_extracting">Extracting…</string>
+    <string name="import_success">Import complete!</string>
+    <string name="import_failed">Import failed: %1$s</string>
+    <string name="import_encrypted_hint">This archive is password-protected. Please extract it first on PC or with ZArchiver, then place the folder into %1$s and tap Scan.</string>
+
+    <string name="encoding_dialog_title">Script Text Encoding</string>
+    <string name="encoding_auto">Auto-detect (GBK if CN patch found, else Shift-JIS)</string>
+    <string name="encoding_sjis">Japanese (CP932 / Shift-JIS)</string>
+    <string name="encoding_gbk">Chinese Patch (CP936 / GBK)</string>
+
+    <string name="ingame_menu_title">EushullyHub Menu</string>
+    <string name="ingame_speed">Game Speed</string>
+    <string name="ingame_ctrl_skip">Ctrl Fast-Forward</string>
+    <string name="ingame_right_click">Right-Click Menu</string>
+    <string name="ingame_gamepad">Virtual Gamepad</string>
+    <string name="ingame_modifier">Live Modifier</string>
+    <string name="ingame_return_title">Return to Title</string>
+    <string name="ingame_exit">Save &amp; Exit</string>
+    <string name="ingame_loading">Starting Eushully AGE engine…</string>
+</resources>

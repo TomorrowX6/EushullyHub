@@ -1,0 +1,17 @@
+omp = 4
+id = "example.sankai-sea-edits"
+name = "Sea edits (珊海王の円環)"
+version = "1.0.0"
+description = "A data file with a world's part and a battle field's part: in world 1 (ルノーシュ地方) the zone 水の谷３ (zone 75) is named [MOD] 水の谷３ each time the game builds the world, and the field 深海魚の中 (field 79) plays BGM 20 for its own 0 each time the game writes the field."
+
+[game]
+profile = "sankai"
+target = "extended"
+
+[[requires]]
+id = "sankai-base"
+version = ">=1.0, <2"
+
+[[data]]
+kind = "sankai.tables"
+file = "sea.toml"

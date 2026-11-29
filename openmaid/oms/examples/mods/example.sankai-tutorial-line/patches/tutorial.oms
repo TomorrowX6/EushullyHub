@@ -1,0 +1,10 @@
+oms 1
+// A line before the first page of 珊海王の円環's tutorial (SC0700), the scenario GAMESTART selects first. A page of
+// this game starts at the instruction that tests the game mode (G[0x0] == 4, the story mode), before it resets the
+// text layouts: 0x150e is that instruction of the first page, after the scene has shown the message window.
+patch "SC0700.BIN" fingerprint "sha256:44b58d56323a4363a4d14973a2c76aa90b95c47afd192c597c098ebb297da65f"
+use sankai.adv
+
+before site 0x150e {
+    "[OMS] A mod inserted this line before the tutorial's first page."
+}

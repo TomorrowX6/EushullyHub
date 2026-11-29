@@ -1,0 +1,24 @@
+# 神のラプソディ's opening with oms/examples/mods/example.rhapsody-prologue-line: the title, Game Start, GAMESTART's
+# ゲーム開始 and SC0000's first page, which is the mod's line. Native AGE takes the exported patch in its own scratch
+# copy:
+#   Ome.Cli omp export --game rhapsody --output-dir build/games/rhapsody/prologue-export --mod oms/examples/mods/example.rhapsody-prologue-line
+#   py -3.11 -X utf8 tools/native_scratch.py --game rhapsody --name prologue --replace --overlay build/games/rhapsody/prologue-export/SC0000.BIN
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody native start --exe build/games/rhapsody/native-scratch-prologue/AGE.EXE
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody port start --mod oms/examples/mods/example.rhapsody-prologue-line
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody <target> run tools/drive/scenarios/rhapsody-prologue-line.steps
+# The route is rhapsody-save-load.steps'. Both targets show the line at SC0000@0xe57 and the game's first page after
+# it at SC0000@0xfe2 (0xf9e unpatched).
+
+rand-seed 13
+wait-state script=TITLE timeout=120
+settle timeout=20
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+click start.begin
+wait-state top=SC0000@0xe57 timeout=120  # the mod's line
+settle timeout=30
+shot rhapsody-prologue-line-page1
+advance
+expect top=SC0000@0xfe2                  # the game's first page
+shot rhapsody-prologue-line-page2

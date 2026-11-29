@@ -1,0 +1,32 @@
+# 珊海王の円環's opening: the title, Game Start, GAMESTART's first scenario (チュートリアル編, selected at first), 開始,
+# and the first pages of SC0700 up to its choice (チュートリアルを始めますか？). It is the scenario of the game's P2 gate
+# (docs/adding-a-game.md, step 6). Native AGE passes it since 2026-11-28.
+#   py -3.11 -X utf8 tools/drive.py --game sankai native|port start
+#   py -3.11 -X utf8 tools/drive.py --game sankai native|port run tools/drive/scenarios/sankai-opening.steps
+#   py -3.11 -X utf8 tools/drive.py --game sankai native|port stop
+# The choice idles in BUNKI's sleep 0x1 loop, whose sleep reads 0x2ac natively and 0x2af on the port
+# (tools-reference.md, "VM position"), so the scenario checks it with script=.
+# The seed is set so that an op 0x60 draw would be the same on both targets.
+
+rand-seed 13
+wait-state script=TITLE timeout=150
+settle timeout=30
+shot sankai-opening-title
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+shot sankai-opening-scenarios
+click start.begin
+wait-state top=SC0700@0x1737 timeout=120   # page 1: アナスタシア「おかえりなさいませ、ご主人様。…」
+settle timeout=30
+shot sankai-opening-page1
+advance 1
+expect top=SC0700@0x19e9                   # page 2
+advance 1
+expect top=SC0700@0x1c9b                   # page 3
+advance 1
+expect top=SC0700@0x1f4d                   # page 4
+shot sankai-opening-page4
+advance 1
+expect script=BUNKI                        # the choice: チュートリアルを始める / タイトルに戻る
+shot sankai-opening-choice

@@ -1,0 +1,96 @@
+<Project>
+  <!-- A Debug build with Optimize=true (drive.py port start, option optimize) shares its output folder with ordinary
+       Debug builds, because Godot's editor binary loads only .godot/mono/temp/bin/Debug. MSBuild's incremental compile
+       hashes DefineConstants but not Optimize, so this define makes a change of Optimize recompile in either direction
+       instead of leaving the other mode's assemblies in place. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(Optimize)' == 'true'">
+    <DefineConstants>$(DefineConstants);OME_OPTIMIZED_DEBUG</DefineConstants>
+  </PropertyGroup>
+
+  <!-- The engine ships compiled with NativeAOT (docs/platform-portability.md, "Fewer files in a package"). In the
+       projects it ships, which turn the trim and AOT analyzers on, their warnings are errors: a call that needs
+       reflection or code generated at run time works under the JIT and the tests, and fails only in a release. -->
+  <PropertyGroup Condition="'$(IsAotCompatible)' == 'true' or '$(EnableAotAnalyzer)' == 'true'">
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2050;IL2057;IL2058;IL2059;IL2060;IL2062;IL2063;IL2065;IL2067;IL2068;IL2069;IL2070;IL2072;IL2075;IL2077;IL2080;IL2087;IL2090;IL2091;IL2111;IL3000;IL3001;IL3002;IL3050;IL3051</WarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- The programs a release ships, the engine (godot/OME.csproj), the launcher
+       (launcher/Ome.Launcher/Ome.Launcher.csproj) and the tool (engine/Ome.Tool/Ome.Tool.csproj), opt into what
+       follows with OmeProgram=true (launcher plan §9.1). -->
+
+  <!-- The version each program shows, the engine in ﾍﾙﾌﾟ > ﾊﾞｰｼﾞｮﾝ情報 and the launcher in About
+       (Ome.Engine.Frontend.Shell.EngineIdentity): git describe of the checkout, "+" when it has uncommitted changes,
+       unless the build passes -p:OmeVersion=... A build without git or a repository stores none, which both show as
+       "unknown". The commit is stamped beside it as OmeCommit (git rev-parse, or -p:OmeCommit=...), since a tagged
+       commit describes as its tag alone: OME-Tool's version names both (modding from a release plan §3.2). -->
+  <Target Name="OmeVersion" BeforeTargets="GetAssemblyAttributes" Condition="'$(OmeProgram)' == 'true'">
+    <Exec Condition="'$(OmeVersion)' == ''" Command="git describe --tags --match &quot;v[0-9]*&quot; --dirty=+ --always"
+          WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true" EchoOff="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_OmeDescribed" />
+      <Output TaskParameter="ExitCode" PropertyName="_OmeDescribeExit" />
+    </Exec>
+    <Exec Condition="'$(OmeCommit)' == ''" Command="git rev-parse --short=12 HEAD"
+          WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" IgnoreExitCode="true"
+          IgnoreStandardErrorWarningFormat="true" EchoOff="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_OmeRevision" />
+      <Output TaskParameter="ExitCode" PropertyName="_OmeRevisionExit" />
+    </Exec>
+    <PropertyGroup>
+      <OmeVersion Condition="'$(OmeVersion)' == '' and '$(_OmeDescribeExit)' == '0'">$(_OmeDescribed)</OmeVersion>
+      <OmeCommit Condition="'$(OmeCommit)' == '' and '$(_OmeRevisionExit)' == '0'">$(_OmeRevision)</OmeCommit>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(OmeVersion)' != ''">
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>OmeVersion</_Parameter1>
+        <_Parameter2>$(OmeVersion)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+    <ItemGroup Condition="'$(OmeCommit)' != ''">
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>OmeCommit</_Parameter1>
+        <_Parameter2>$(OmeCommit)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+
+  <!-- A self-contained publish ships NuGet packages' files: the .NET runtime pack, Tomlyn, Avalonia's and
+       others. Each of those packages' own license and notice files (LICENSE*, THIRD-PARTY-NOTICES*,
+       NOTICE* at the package root) is published as <PackageId>-<file name>, in OmePackageNoticeFolder when the program
+       names one, else beside the program's files (THIRD_PARTY_NOTICES.md, ".NET"; the packagers require the runtime
+       pack's). A single file leaves them out of its bundle. -->
+  <Target Name="PublishPackageNotices" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(OmeProgram)' == 'true' and '$(SelfContained)' == 'true'">
+    <PropertyGroup>
+      <_OmeNoticePrefix Condition="'$(OmePackageNoticeFolder)' != ''">$([MSBuild]::EnsureTrailingSlash('$(OmePackageNoticeFolder)'))</_OmeNoticePrefix>
+    </PropertyGroup>
+    <ItemGroup>
+      <_OmeShippedPackage Include="%(ResolvedFileToPublish.NuGetPackageId)"
+                          Condition="'%(ResolvedFileToPublish.NuGetPackageId)' != ''">
+        <NuGetPackageId>%(ResolvedFileToPublish.NuGetPackageId)</NuGetPackageId>
+        <NuGetPackageVersion>%(ResolvedFileToPublish.NuGetPackageVersion)</NuGetPackageVersion>
+      </_OmeShippedPackage>
+    </ItemGroup>
+    <GetPackageDirectory Items="@(_OmeShippedPackage)" PackageFolders="@(AssetsFilePackageFolder)">
+      <Output TaskParameter="Output" ItemName="_OmeShippedPackageDirectory" />
+    </GetPackageDirectory>
+    <!-- A NativeAOT publish compiles the .NET runtime pack into its library and leaves the pack's files out of the list
+         above. Its notices still apply, and the AOT compiler's packages carry the same third-party notices under the
+         same MIT license. -->
+    <ItemGroup Condition="'$(PublishAot)' == 'true'">
+      <_OmeShippedPackageDirectory Include="@(ResolvedRuntimePack)" NuGetPackageId="%(ResolvedRuntimePack.Identity)"
+                                   Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+    </ItemGroup>
+    <ItemGroup>
+      <_OmePackageNotice Include="%(_OmeShippedPackageDirectory.PackageDirectory)/LICENSE*;%(_OmeShippedPackageDirectory.PackageDirectory)/THIRD-PARTY-NOTICES*;%(_OmeShippedPackageDirectory.PackageDirectory)/NOTICE*"
+                         Condition="'%(_OmeShippedPackageDirectory.PackageDirectory)' != ''">
+        <PackageId>%(_OmeShippedPackageDirectory.NuGetPackageId)</PackageId>
+      </_OmePackageNotice>
+      <ResolvedFileToPublish Include="@(_OmePackageNotice)"
+                             RelativePath="$(_OmeNoticePrefix)%(_OmePackageNotice.PackageId)-%(_OmePackageNotice.Filename)%(_OmePackageNotice.Extension)"
+                             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+</Project>

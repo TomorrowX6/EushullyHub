@@ -1,0 +1,40 @@
+omp = 3
+id = "example.sankai-event-log"
+name = "Event log (珊海王の円環)"
+version = "1.0.0"
+description = "Logs every event 珊海王の円環's base mod raises, with its fields, to diagnostics/lua.log and to a list the console reads, and gives the first side's force one 水神の鉾 (item 101) when a battle closes, through the base mod's helper."
+
+[game]
+profile = "sankai"
+target = "extended"
+
+[lua]
+api = 1
+
+[[requires]]
+id = "sankai-base"
+version = ">=1.0, <2"
+
+[[hooks]]
+event = "sankai.data.layered"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "sankai.data.ready"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "sankai.world.loaded"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "sankai.field.loaded"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "sankai.battle.close"
+handler = "event_log.lua:on_event"
+
+[[hooks]]
+event = "sankai.experience.award"
+handler = "event_log.lua:on_event"

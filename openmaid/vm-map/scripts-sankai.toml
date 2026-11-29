@@ -1,0 +1,2009 @@
+# What 珊海王の円環's scripts do, in words (game data export spec §8.2): hand-written notes that
+# tools/reference_bundle.py merges with the committed script index, docs/script-index-sankai.json, into the
+# reference bundle's games/sankai/scripts.json. The format is vm-map/scripts-kamidori.toml's. Every note here comes
+# from docs/sankai-data-tables.md, or from the patch points of vm-map/patch-points-sankai.toml its source names.
+#
+# The install has three appends, whose $1$, $2$ and $3$ layers get the base script's note on the site (the bundle's
+# `layer_of`). A layer has its own note below only where it does something else; an empty layer's note says it is
+# empty.
+
+# ---- the boot
+
+[[script]]
+name = "SYSTEM4"
+summary = """Boots and runs the game. On each root run it stops the voices and sets up the text layouts, runs \
+LOADCONFIG and LOADCHARM where the shared profile has options_stored set and otherwise INITCONFIG and INITCHARM (and \
+then sets options_stored), and CHECKCONFIG; it fills sound_channels and joystick_buttons, sets the input actions, \
+runs INIT2 and sets up the message font. On a load the engine copies the saved prefix back and runs it from its entry \
+up to op 0xae, so INIT2 runs with the save's cells in place and the options come back from the shared profile. On the \
+first root run it plays LOGO; then, on every run, INIT and TITLE. After the title it runs one mode a pass, from \
+system_mode: 1 a scene, 2 FIELD, 3 MAP, 4 NOVEL and 5 DEAL. Before a mode it plays the duels SETDUEL listed \
+(duel_list), each in three passes (its opening scene, its battle, its result scene), or else takes the next scene of \
+scene_queue; the scene pass runs MAP first where the scene's on-map flag differs from the one before, runs SETCHARM \
+and the scene's script (current_scene_script_id), and marks the scene in scene_seen_flags unless a run switch \
+(scene_run_mode, debug_map_active, debug_field_active, extras_room_active) is set."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; Scenes and extras; The mode loop and the scene pass; Duels and the on-demand tables; DLINIT)"
+
+[[script]]
+name = "INITCONFIG"
+summary = """The options' defaults: it runs its five parts, INITCONFIG1 to INITCONFIG5 (the last a bare exit), and \
+each stores its cells in the shared profile: autosave_off, choice_cursor_follow, save_comment_kept, \
+tutorial_repeat_off, battle_switches, battle_fps, system_effects_off, effects_off_bits, confirm_save_load, \
+confirm_commands, speaker_full_name_option, the four fonts, text_edge_on, speaker_colour_bits, the message window's \
+alphas and colour, novel_background_alpha, voice_continues_past_page, the voice and background-sound switches, and \
+the 1000-cell voice_mute_switches, voice_volumes and voice_name_colors. SYSTEM4 runs it once for a shared profile and \
+LOADCONFIG reads the cells back afterwards; CONFIG1's full reset runs it with INITREGMES, INITREGSOUND and \
+INITREGINPUT."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG1"
+summary = """The first part of the options' defaults, which INITCONFIG runs and CONFIG1's reset button for tab 0 runs \
+again: among its cells autosave_off at 0, stored in the shared profile."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG2"
+summary = """The second part of the options' defaults, which INITCONFIG runs and CONFIG1's reset button for tab 1 \
+runs again with INITREGMES: among its cells speaker_full_name_option at 0, stored in the shared profile, and \
+G[0x3f17], which it does not store (not decoded)."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; People; The ADV page's speaker cells)"
+
+[[script]]
+name = "INITCONFIG3"
+summary = """The third part of the options' defaults: voice_continues_past_page at 1 and male_voice_off, \
+background_sound_off and background_voice_off at 0, each stored in the shared profile. INITCONFIG runs it, and \
+CONFIG1's reset button for tab 2 runs it again with INITREGSOUND."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG4"
+summary = """The fourth part of the options' defaults: it clears the 1000 voice_mute_switches, sets the 1000 \
+voice_volumes to 10000 and copies each CVINIT setting's default colour (voice_setting_name_colors) into \
+voice_name_colors, −1 where it is 0, storing them in the shared profile. INITCONFIG runs it, and CONFIG2 runs it to \
+reset the voice page."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; People; CVINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "INITCONFIG5"
+summary = """The fifth part of the options' defaults: a bare exit. CONFIG1's reset button for tab 4 runs it with \
+INITREGINPUT."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "LOADCONFIG"
+summary = """Loads the options INITCONFIG stored back from the shared profile, the four fonts and the three 1000-cell \
+voice arrays included. SYSTEM4 runs it on each root run once options_stored is set, so on a load too: there the \
+profile's options win over the save's."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG; What is saved)"
+
+[[script]]
+name = "CHECKCONFIG"
+summary = """Puts ＭＳ 明朝 or ＭＳ ゴシック back for a saved font that is not installed, and sets the text's colours and \
+render mode: with text_edge_on set, render mode 3 and offset 1; without it, mode 1, offset 0 and the effect colour \
+equal to the text colour. Bit 0 of speaker_colour_bits puts the speaker's voice_name_colors (by \
+voice_setting_in_play) into the effect colour, bit 1 into the text colour."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INITREGMES"
+summary = """Sets the engine's message settings, not globals: a glyph delay of 25, auto times of 1500 and 2500, \
+pitches of 150 and 150 and option 0. The boot runs no INITREG script: CONFIG1's reset button for tab 1 and its full \
+reset do."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITREGSOUND"
+summary = """Sets the engine's sound settings, not globals: the volumes 5000, 5000, 5000 and 10000 and audio routes 1 \
+to 3 on. It loops the page's sound G[0x4fb9] on channel 9, or releases the channel while background_sound_off is set, \
+applies background_voice_off, tests bit 0 of male_voice_off, and reads voice_mute_switches and voice_volumes of the \
+speaker's setting (voice_setting_in_play) for op 0x2ff. CONFIG1's reset button for tab 2 and its full reset run it."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITREGINPUT"
+summary = """Sets the engine's input setting, not a global: op 0x307 with 1. CONFIG1's reset button for tab 4 and its \
+full reset run it."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCHARM"
+summary = """Copies 1, 2, 5, 4, 7, 10, 13, 16 and 0 into charm_settings and stores them in the shared profile. \
+SYSTEM4 runs it once for a shared profile and CHARMEDIT to reset them; LOADCHARM loads them back, and SETCHARM and \
+DRAWCHARM read them. What the cells do is not decoded."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "LOADCHARM"
+summary = """Loads charm_settings back from the shared profile. SYSTEM4 runs it on each root run once options_stored \
+is set."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "SETCHARM"
+summary = """Run by the scene pass before each scene's script; it reads charm_settings. Not decoded."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "CHARMEDIT"
+summary = """Changes charm_settings, and runs INITCHARM to reset them. Not decoded further."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INIT"
+summary = """Runs on every root run, before TITLE: it sets current_world and player_force to 1, cell 1 of the forces \
+in play (G[0x30be81]) to 1, and G[0x3f1f] to G[0x3f27], MENU's cells (not decoded), to 1; a save keeps them all. At a \
+fresh boot INIT2 has run before it, while current_world was still 0."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INIT and INITGAME); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_restore)"
+
+[[script]]
+name = "INITGAME"
+summary = """A new game's set-up, which GAMESTART and TITLE run: SETWORLD in mode 0, a new world for current_world, \
+which sets its forces up; the decks and fleets of forces 1 to 99 that are in play or the player's (the first three \
+cards of each faction's deck marked learned in force_learned_magics and put in the deck, except for faction 11); \
+SETFORCE for each force with rings (force_ring_counts) when STINIT's G[0x42a3f3] is set for current_scenario; \
+G[0x1feefb] set to player_force and map_turn to 0; and the map view centred on the player's position, clamped by the \
+world's world_map_tile_columns and world_map_tile_rows."""
+source = "docs/sankai-data-tables.md (Boot; INIT and INITGAME; Factions, legion sets and the battle field; FBINIT; The world; Building a world)"
+
+[[script]]
+name = "INIT2"
+summary = """Builds the game's data on every boot and on every load (SYSTEM4 runs it before the restore's op 0xae, \
+with the save's cells already back on a load). It writes its constants (scene_graphic_element_numbers, a quad's \
+vertices, two sets of gauge positions, two lists of names: 陸, 海, 空 and the seven resources, and Ⅰ to Ⅴ), calls the 41 \
+base tables (SCINIT first, BTANINIT2 last), puts the base game's scripts in slot 0 of the hook chains, and fills the \
+CG gallery's tab pictures, the replay and music rooms' page pictures, world_geometry_script_ids (WORLD01 to WORLD06 \
+and WORLD11 to WORLD16), the SO038 list and the battle routines' group. Op 0x143 then runs $1$AUTORUN, $2$AUTORUN and \
+$3$AUTORUN. After it INIT2 gives voice_name_colors CVINIT's colour where the shared profile has none, rebuilds the \
+world in play with SETWORLD in mode 1 (at a fresh boot current_world is 0 and SETWORLD returns at once; on a load it \
+rebuilds the saved world's tables), on a load inside a scene over the sea map (scene_over_map) redraws the map under \
+it with SETMAPTEX, SETADJOIN and DRAWZONEPOLY, and sets G[0x34f103]."""
+source = "docs/sankai-data-tables.md (How the data gets into memory; Boot; INIT2; Hook chains; Building a world); vm-map/patch-points-sankai.toml (sankai.boot.data_layered, sankai.boot.data_ready, sankai.world.after_loaders_restore)"
+
+[[script]]
+name = "$1$AUTORUN"
+summary = """The first append's driver, which op 0x143 at INIT2's end runs: it calls its 41 $1$ table layers in \
+INIT2's order with no test (19 of them write nothing), puts its scripts and pictures in slot 1 of the hook chains and \
+lists (among them $1$SO057 on the title, $1$SO038, $1$WORLD01 and $1$WORLD21, and the CG gallery's tab 21), sets \
+G[0x7d1841] to $1$SO058, which SETMAPTEX and FIELD load as a texture, and sets its bit of installed_appends_mask \
+(bit-set with 1). The append adds world 21 and scenario 21, character 41 魔神アムドシアス, ten classes, faction 46, a ship \
+type, magic 81 and ruin floors among its records."""
+source = "docs/sankai-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains; People; Skills, items, magic and the battle; Factions, legion sets and the battle field; The world)"
+
+[[script]]
+name = "$2$AUTORUN"
+summary = """The second append's driver, which op 0x143 runs after $1$AUTORUN: it calls its 41 $2$ table layers in \
+INIT2's order with no test (29 of them write nothing), puts its scripts and pictures in slot 2 of the hook chains and \
+lists ($2$SO057 on the title, $2$SO038, $2$WORLD01; slot 2 has no SETSSBONUS, MAGICACT or ruse script), and sets its \
+bit of installed_appends_mask (bit-set with 2). The append adds character 42 ＢｕｇＢｕｇ商人, shop 3, nine classes, faction \
+48, a ship type and magics 82 and 83 among its records, and no world."""
+source = "docs/sankai-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains; People; Skills, items, magic and the battle; Duels and the on-demand tables; SHINIT; The world; Building a world)"
+
+[[script]]
+name = "$3$AUTORUN"
+summary = """The third append's driver, which op 0x143 runs after $2$AUTORUN: it calls its 41 $3$ table layers in \
+INIT2's order with no test (24 of them write nothing), puts its scripts and pictures in slot 3 of the hook chains and \
+lists ($3$SO057 on the title, $3$SO038, $3$WORLD26 to $3$WORLD29), and sets its bit of installed_appends_mask \
+(bit-set with 3). The append adds worlds and scenarios 26 to 29, characters 40 and 43 on, 24 classes, 21 ship types, \
+27 factions, 127 legion sets, skills 24 to 34, magics 84 to 90 and shop 4 among its records."""
+source = "docs/sankai-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains; People; Skills, items, magic and the battle; Factions, legion sets and the battle field; The world; SHINIT)"
+
+[[script]]
+name = "CONFIG"
+summary = """Opens the options and keeps the open tab (config_open_tab). It also builds the ADV page's name plate \
+into adv_speaker_name, with its length: the speaker's full name (character_full_names) while bit 0 of \
+speaker_full_name_option is set and the name form is 0, else the name form (character_name_forms), else ？？？？; and it \
+sets the text colour from voice_name_colors under bit 1 of speaker_colour_bits."""
+source = "docs/sankai-data-tables.md (Scenes and extras; OPINIT1 and OPINIT2; People; CNINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "CONFIG1"
+summary = """The options screen: it lists OPINIT1's items whose tab matches the open tab, sorted by \
+option_page_orders and the items' sort codes, maps each item to its option cell (INITCONFIG's), and stores a change. \
+Its reset buttons run INITCONFIG1 (tab 0), INITCONFIG2 and INITREGMES (tab 1), INITCONFIG3 and INITREGSOUND (tab 2), \
+INITCONFIG5 and INITREGINPUT (tab 4), and, for the full reset, INITCONFIG and all three INITREG scripts. Some items \
+are the engine's own settings: the window mode, the auto mode, the audio routes and the sliders of pages 6, 7 and \
+10."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "CONFIG2"
+summary = """The 設定 voice page: it lists the CVINIT voice settings that have a picture, in voice_setting_sort_keys \
+order, and shows a setting's name and picture once its character is heard (speaker_heard_flags) and its epithet \
+before, with the voice actor; it plays the sample voice after op 0x2ff with voice_volumes, and runs INITCONFIG4 to \
+reset."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; People; CVINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "CONFIGCV"
+summary = """A character's options, OPINIT1's page 31: its name colour (voice_name_colors), which it resets to \
+CVINIT's default together with voice_volumes at 10000, and its voice volume."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; Scenes and extras; OPINIT1 and OPINIT2; People; CVINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "TITLE"
+summary = """The title: it draws each set slot of title_append_pictures (the appends' $1$SO057, $2$SO057 and \
+$3$SO057), runs INITGAME (TITLE@0x6b6), clears scene_over_map, writes current_scene_script_id and sets shop_in_play. \
+Its debug entries set scene_run_mode: 1 for a debug scene jump (the script from the shared profile), −1 for DEBUGADV \
+and DEBUGADV2."""
+source = "docs/sankai-data-tables.md (Boot; INIT and INITGAME; Hook chains; Scenes and extras; The mode loop and the scene pass; Duels and the on-demand tables; SHINIT)"
+
+[[script]]
+name = "GAMESTART"
+summary = """Starts a new game: it tests installed_appends_mask, lists the scenarios that have a starting world and \
+whose conditions hold (some read from the shared profile's scene_seen_flags) into scenario_menu_ids and \
+scenario_menu_count, with STINIT's three menu pictures and voices, and sets current_scenario from the choice and \
+current_world from its scenario_start_worlds. It clears the forces in play for 100 forces, sets player_force and \
+marks it the player's (G[0x30be80]), loads from the shared profile the resources, the stock of the items marked to \
+carry over (item_carry_over_flags) and the learned magics a cleared game stored, teaches the magics of the items it \
+gives, sets flag 8001, plays the leader's voice with its pictures, then runs INITGAME and sets \
+current_scene_script_id. The game offers seven scenarios, the first the tutorial."""
+source = "docs/sankai-data-tables.md (Boot; INIT and INITGAME; The appends' drivers; Skills, items, magic and the battle; ITINIT; What is saved; Factions, legion sets and the battle field; FBINIT; The world; STINIT; DCINIT)"
+
+[[script]]
+name = "GAMECLEAR"
+summary = """At a game's clear it stores in the shared profile the cleared force's resources (force_resources), its \
+stock of all 1000 items (force_item_stocks) and its learned magics (force_learned_magics), which GAMESTART loads \
+back; it tests installed_appends_mask and reads STINIT's scenario cells."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ITINIT; What is saved; The world; STINIT)"
+
+[[script]]
+name = "DEBUGMAP"
+summary = """The debug menu's 全体マップ: it sets debug_map_active (DEAL and MAP then skip the SCJUMP walk, nothing is \
+marked seen, and INFO opens every book entry), lists the worlds by walking the WRINIT chain for each world 0 to 9, \
+sets current_world back and walks the chain again for it, and acts on the world chosen: CHANGEWORLD for another \
+world, SETWORLD for world 3. It sets current_scenario to player_force + 1 and runs SETDOCK for a ship."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass; People; VIINIT; The world; Building a world; STINIT; DCINIT); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_debug_map)"
+
+[[script]]
+name = "DEBUGFIELD"
+summary = """The debug menu's 戦闘１: it sets debug_field_active (nothing played is marked seen), walks the ZOINIT and \
+MOINIT chains again for current_world, written over SETWORLD's records, sets class_argument and sets up a battle on \
+field 79 (field_id)."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass; People; CLINIT; The battle field; Building a world); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_debug_field)"
+
+[[script]]
+name = "DEBUGFIELD2"
+summary = """A debug battle: it sets debug_field_active, so nothing played is marked seen, and field_id to 56 \
+(0x38)."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass; The battle field)"
+
+[[script]]
+name = "DEBUGADV"
+summary = """A debug scene script, which TITLE runs with scene_run_mode −1, so the scene pass keeps \
+current_scene_script_id and marks nothing seen."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "DEBUGADV2"
+summary = """A second debug scene script, which TITLE runs with scene_run_mode −1, as DEBUGADV."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "SAVE"
+summary = """The save and load screen: it asks before saving and loading by the bits of confirm_save_load and before \
+deleting, clears an overwritten slot's caption while save_comment_kept is 0 (and stores it in the shared profile), \
+puts the picture of the CG on screen (CGINIT's third picture) in a slot's thumbnail, shows the scenario's picture \
+(scenario_pictures) and tests installed_appends_mask."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG; The appends' drivers; Scenes and extras; CGINIT; What is saved; The world; STINIT)"
+
+[[script]]
+name = "BUNKI"
+summary = """A choice menu: while bit 0 of choice_cursor_follow is set it puts the cursor on its first row."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "SBUNKI"
+summary = """A choice menu, as BUNKI: while bit 0 of choice_cursor_follow is set it puts the cursor on its first \
+row."""
+source = "docs/sankai-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "NOVEL"
+summary = """Game mode 4: it calls the scene script current_scene_script_id and marks the scene in scene_seen_flags; \
+in this mode SYSTEM4 draws the window with novel_background_alpha."""
+source = "docs/sankai-data-tables.md (Boot; The boot order; INITCONFIG; Scenes and extras; The mode loop and the scene pass; The played and seen flags)"
+
+[[script]]
+name = "HISTORY"
+summary = """The text history: beside a line it draws the speaker's character_history_pictures (column 0 for a line \
+in name form 0, column 1 for another form), and the speaker's full name or name form."""
+source = "docs/sankai-data-tables.md (People; CNINIT)"
+
+# ---- scenes and extras
+
+[[script]]
+name = "SCINIT"
+summary = """The scenes, keyed by scene number (602 of them, 0 to 5734: 570 in the base, 16 from $1$SCINIT, 720 to \
+5725, and 16 from $3$SCINIT, 730 to 5734; $2$SCINIT is empty): the script that plays each (scene_script_ids, a packed \
+script id, an append's with its selector in the top byte; the scene pass copies it into current_scene_script_id), the \
+SCJUMP context whose rules offer it (scene_offer_contexts: 0xxx context 1, 1xxx 2, 2xxx 3, 3xxx 4, 4xxx 5, 5xxx 6, \
+and six 2xxx scenes 9), and whether it plays over the sea map (scene_on_map_flags, which MAP and the pass read). One \
+scene script plays several numbers. 86 base scenes are written twice, the second write standing; no layer changes a \
+scene a layer before it wrote."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCINIT; The mode loop and the scene pass)"
+
+[[script]]
+name = "SCJUMP"
+summary = """The scene dispatch, slot 0 of scjump_chain_script_ids, whose slots 1 to 3 hold $1$SCJUMP, $2$SCJUMP and \
+$3$SCJUMP. MAP (31 walks, contexts 1 to 6, 8 and 9) and DEAL (context 7, the shops) set scjump_context_id, run \
+SETADVFLAG and, unless debug_map_active is set, walk the chain. It dispatches on the context to a block of rules: \
+every rule whose tests hold queues its scene in scene_queue, in rule order, the first that holds emptying what an \
+earlier walk left, and a rule of group 1 to 4 only while its group has taken no scene (scjump_group_taken). The base \
+has 604 rules, which test player_force most, then the battle's forces, G[0x1feefb], current_world and \
+current_scenario; 535 of them require played cell 7103, the extra mode's, not to be set. $1$SCJUMP adds 26 rules, \
+$3$SCJUMP 120, and $2$SCJUMP holds only the dispatch. SYSTEM4 then plays the queue."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCJUMP; The played and seen flags; Boot; Hook chains)"
+[script.arguments]
+scjump_context_id = "which rule list to walk: 1 to 6, 8 and 9 MAP's, 7 DEAL's (the shops)"
+scjump_queue_reset = "0x7fffffff from SETADVFLAG until the first rule that holds empties the queue"
+
+[[script]]
+name = "SETADVFLAG"
+summary = """Run before each walk of the SCJUMP chain, by MAP and DEAL: it walks the ready chain (READY and its \
+layers), then sets scjump_queue_reset to 0x7fffffff and scene_queue_count to 0 and clears the 10000 cells of \
+scjump_group_taken."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCJUMP; Boot; Hook chains; Duels and the on-demand tables; READY)"
+
+[[script]]
+name = "SC0000"
+summary = """The prologue's script: the scene pass plays it for scenes 0 to 6 and for any scene whose \
+scene_script_ids cell is 0. It has the scenes' common shape: it branches on current_scene_id, and each branch sets \
+the scene's played flag (scene_played_flags) and opens with a ▼Gnnnn comment that names the scene (▼G0000 プロローグ, the \
+one scene with a kind, 週送りＡＤＶイベント); it also sets scene_seen_flags itself and tests installed_appends_mask. It holds \
+the ADV page's template: a line sets the speaker (adv_speaker_id), the name form and the face (scene_face_picture), \
+walks the two scene chains G[0x7d18c2] and G[0x7d18e2] that no script fills, shows the face and the name plate, \
+writes the history and the speaker's heard flag (speaker_heard_flags, unless a debug switch is set), works out \
+voice_setting_in_play from character_base_characters and character_voice_settings or else the speaker's sex, and \
+mutes or plays the line's voice."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The mode loop and the scene pass; SCINIT; The played and seen flags; Boot; The appends' drivers; Hook chains; People; The ADV page's speaker cells)"
+
+[[script]]
+name = "SC0710"
+summary = """The extra mode's scenes (▼G0711 エクストラモード珊海王編 …): at their start they set played cell 7103 (G[0x2f78]), \
+which is no scene's own and which 535 SCJUMP rules require clear, so the story's scenes are not offered in an extra \
+mode. It also writes current_scene_script_id."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The played and seen flags; SCJUMP; The mode loop and the scene pass)"
+
+[[script]]
+name = "$1$SC0720"
+summary = """The first append's extra-mode scenes ($1$SCINIT's, from 720): like SC0710 they set played cell 7103 at \
+their start, so the story's scenes are not offered."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCINIT; The played and seen flags)"
+
+[[script]]
+name = "$3$SC0730"
+summary = """The third append's extra-mode scenes ($3$SCINIT's, from 730): like SC0710 they set played cell 7103 at \
+their start, so the story's scenes are not offered."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCINIT; The played and seen flags)"
+
+[[script]]
+name = "ROOM"
+summary = """The extras room: it sets extras_room_active, so nothing played there is marked seen, runs SETMEMOIR and \
+draws cg_seen_percent."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The extras room; The mode loop and the scene pass; CGINIT)"
+
+[[script]]
+name = "SETMEMOIR"
+summary = """Builds the three rooms' lists from the engine's record of shown resources, since no flag bank holds a \
+CG, a replay or a track: the CG gallery's grid by tab, page and slot (cg_gallery_grid), its counts and \
+cg_seen_percent, walking ids 1 to 2999; replay_seen_flags, the replay counts and replay_seen_percent; and \
+music_unlocked_tracks, the music counts and music_unlocked_percent. ROOM runs it."""
+source = "docs/sankai-data-tables.md (Scenes and extras; The extras room; CGINIT; SPINIT; MUINIT)"
+
+[[script]]
+name = "CGINIT"
+summary = """The CG gallery's entries, ids 1 to 1120 (1108 in the base, 12 from $1$CGINIT on tab 21; $2$CGINIT and \
+$3$CGINIT are empty): each entry's CG, thumbnail and save picture (cg_gallery_pictures; the third is the picture SAVE \
+and SC0010 put in a slot's thumbnail while that CG is on screen), its tab, page and place (cg_gallery_tabs, \
+cg_gallery_pages, cg_gallery_slots), and CGVIEWER's offsets for two entries. INIT2 sets the tabs' pictures."""
+source = "docs/sankai-data-tables.md (Scenes and extras; CGINIT; Boot; INIT2)"
+
+[[script]]
+name = "CGMODE"
+summary = """The CG gallery: it shows SETMEMOIR's grid by tab and page with the tabs' pictures (cg_tab_sheets) and \
+cg_seen_percent, and keeps the open tab and page (cg_open_tab and the cell after it)."""
+source = "docs/sankai-data-tables.md (Scenes and extras; CGINIT)"
+
+[[script]]
+name = "CGVIEWER"
+summary = """Shows one CG gallery entry, with cg_view_offset_x and cg_view_offset_y by the entry's id; it keeps the \
+open tab and page with CGMODE."""
+source = "docs/sankai-data-tables.md (Scenes and extras; CGINIT)"
+
+[[script]]
+name = "SPINIT"
+summary = """The replay room's entries, keyed 9 × page + slot (48, base only: pages 0 to 5, and the movies OP.MPG and \
+ED.MPG on page 30): what each plays (replay_entries, a replay script or a movie) and how (replay_kinds: 1 as a movie, \
+2 as a scene, run with scene_run_mode −1 for its set-up and 0 for the call). INIT2 sets the pages' pictures."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SPINIT; Boot; INIT2)"
+
+[[script]]
+name = "HMODE"
+summary = """The replay room: it offers a page for each set replay_page_sheets picture and a slot only when its \
+replay_seen_flags cell is set, and plays the entry: a movie for kind 1, or the replay script for kind 2, with \
+scene_run_mode −1 for its set-up and 0 for the call; it marks scene_seen_flags."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SPINIT; The mode loop and the scene pass; The played and seen flags)"
+
+[[script]]
+name = "MUINIT"
+summary = """The music room's 31 tracks, base only: what the engine's catalog must have marked shown to unlock each \
+(music_unlock_resources: the track's BGMnnn.OGG, or OP.BIN for track 2 and ED.BIN for track 31), the BGM number MMODE \
+plays (music_bgm_numbers) and the title (music_titles, which no script reads)."""
+source = "docs/sankai-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "MMODE"
+summary = """The music room: it lists SETMEMOIR's music_unlocked_tracks on the pages music_page_sheets gives and \
+plays a track's music_bgm_numbers."""
+source = "docs/sankai-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "OP"
+summary = """The opening's script: the music room's track 2 unlocks once the engine's catalog has marked it shown."""
+source = "docs/sankai-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "ED"
+summary = """The ending song's script: the music room's track 31 unlocks once the engine's catalog has marked it \
+shown."""
+source = "docs/sankai-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "OPINIT1"
+summary = """The options screen's items, keyed 100 × page + item (57 items on pages 1 to 4, 6 to 13 and 31, base \
+only): the tab each shows on (option_item_tabs, 1 to 5), its order, its name and two help lines; and, keyed 200 × \
+page + item, the control (option_item_controls: an ON/OFF switch, a slider, the master volume, a volume, a font \
+choice or a choice of two), the slider's picture row, maximum and step. CONFIG1 and CONFIGCV list them; what each \
+item changes is INITCONFIG's cell."""
+source = "docs/sankai-data-tables.md (Scenes and extras; OPINIT1 and OPINIT2; Boot; INITCONFIG)"
+
+[[script]]
+name = "OPINIT2"
+summary = """The option pages' order (option_page_orders): 10 × page for pages 1 to 13, except page 7, 91, which puts \
+it after page 9. CONFIG1 sorts its items by it."""
+source = "docs/sankai-data-tables.md (Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "TUINIT"
+summary = """The tutorials' text boxes, ids 1 to 45, base only: the x and y (tutorial_box_x, tutorial_box_y) at which \
+TUTORIAL lays text layout 9 out, 452 × 102. The text is TUMES's, on demand."""
+source = "docs/sankai-data-tables.md (Scenes and extras; TUINIT)"
+
+[[script]]
+name = "TUTORIAL"
+summary = """Shows a tutorial: a screen sets tutorial_current and runs it (MAP at many sites, FIELD, BRIEF, DOCK, \
+LEGEDIT, MAGICEDIT, RUSE, SHOP). It shows nothing when the tutorial's tutorial_shown_flags cell is set; while \
+tutorial_repeat_off is 1 and STINIT's G[0x42a3d5] is set for the scenario, it first loads that flag from the shared \
+profile, so a tutorial shown in another game is skipped too. It lays the text box out at TUINIT's position, walks the \
+TUMES chain page by page while tutorial_page_marks is 0 (a last page's bit 1 stops it paging forward), and at the end \
+sets the shown flag and stores it in the shared profile."""
+source = "docs/sankai-data-tables.md (Scenes and extras; TUINIT; Boot; INITCONFIG; Duels and the on-demand tables; TUMES)"
+[script.arguments]
+tutorial_current = "the tutorial to show, a TUINIT id 1 to 45"
+
+[[script]]
+name = "TUMES"
+summary = """The tutorials' pages, slot 0 of tumes_chain_script_ids (the three $n$TUMES are empty stubs, so the \
+appends add no page): it branches on tutorial_current, 1 to 45, then on tutorial_page, up to 15 pages, and each of \
+its 178 pages draws its pictures and text, plays voices and sets bit 0 of tutorial_page_marks; a tutorial's last page \
+also sets bit 1. It reads character_sexes and voice_continues_past_page."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; TUMES; The demand chains; Scenes and extras; TUINIT; Boot; INITCONFIG; People; CHINIT)"
+[script.arguments]
+tutorial_current = "the tutorial, 1 to 45"
+tutorial_page = "the page TUTORIAL is on"
+
+[[script]]
+name = "TIINIT"
+summary = """The tips, ids 1 to 64, base only, which INFOTU lists: a sort key, a picture (TI001 to TI062; tip 64 \
+reuses TI001), a title with its section (【全体】 ゲームの流れ …) and six lines."""
+source = "docs/sankai-data-tables.md (Scenes and extras; TIINIT)"
+
+[[script]]
+name = "INFOTU"
+summary = """The tips book: it sorts TIINIT's tips by tip_sort_keys and shows a tip's picture, title and six lines."""
+source = "docs/sankai-data-tables.md (Scenes and extras; TIINIT)"
+
+# ---- characters, classes, voices, the books, personalities, ships and map events
+
+[[script]]
+name = "CHINIT"
+summary = """The characters, ids 1 to 921 (197 ids, 161 named): the short name the strategy screens show \
+(character_names), the sort key and the sex (character_sexes: 1 male, 2 female, 3 neither). 1 to 61 are the story \
+people (1 アリツ, 2 ソーニャ, 3 アニエス …), 50 to 126 mostly nameless, and from 220 the monster and troop kinds. $1$ adds \
+character 41 魔神アムドシアス among its 8 names, $2$ 42 ＢｕｇＢｕｇ商人 and 914 to 916 (written three times, the last set standing), \
+and $3$ characters 40 and 43 on. A speaker with no voice setting speaks with setting 1, 2 or 3 by the sex; SETUN \
+copies the class character's sex into the unit."""
+source = "docs/sankai-data-tables.md (People; CHINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "CNINIT"
+summary = """The speakers, keyed by character id (78 records, ids 1 to 126; $1$ adds 41, $2$ 42, $3$ 40 and 43 to \
+48): the full name (character_full_names, on the name plate in name form 0 while bit 0 of speaker_full_name_option is \
+set), six name forms (character_name_forms, form 0 the short name), two pictures for the text history, and the \
+character whose voice the speaker has (character_base_characters: its own id for most, the person for another \
+appearance), through which the ADV page takes the voice setting."""
+source = "docs/sankai-data-tables.md (People; CNINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "CVINIT"
+summary = """The voice settings 0 to 24 (0 ナレーション, 1 一般男性, 2 一般女性, 3 一般その他, 4 アリツ … 23, and $1$CVINIT's 24 アムドシアス): \
+the default name colour (voice_setting_name_colors, which INITCONFIG4 copies into voice_name_colors), the setting's \
+character, the voice page's order, sample voice, two pictures and labels (the name, the epithet shown before the \
+character is heard, the voice actor), the generic settings' descriptions; and, keyed by character id, the character's \
+voice setting (character_voice_settings)."""
+source = "docs/sankai-data-tables.md (People; CVINIT; The ADV page's speaker cells; Boot; INITCONFIG)"
+
+[[script]]
+name = "VIINIT"
+summary = """The glossary INFOVO shows (90 entries, ids 1 to 107; $1$ adds 4): the 海洋侯's 13 requests, then terms \
+(二つの回廊の終わり, 三神戦争 …, the rings), each with an order, a title, a picture, six lines and six scene-seen conditions per \
+line (glossary_line_conditions: a line shows when its first condition is 0 or one of its scenes is seen in the shared \
+profile; line 0's open the entry, which INFO decides)."""
+source = "docs/sankai-data-tables.md (People; VIINIT)"
+
+[[script]]
+name = "CIINIT"
+summary = """The 人物 book's profiles, keyed by character id 1 to 61 (35; $1$ adds 41): order, name, seven lines, a \
+character per line (only line 0's is read: the profile opens once that character is heard, speaker_heard_flags) and \
+three scene-seen conditions per line, line 0's deciding whether it opens. INFOCH shows them and INFO decides which \
+are open."""
+source = "docs/sankai-data-tables.md (People; CIINIT)"
+
+[[script]]
+name = "CFINIT"
+summary = """The characters' forms, 20 cells a character (35 characters; $1$ adds 41's), forms 1 to 7: the form's \
+name, three scene-seen conditions, the book picture and its y offset, the figure picture FIGVIEWER shows, and up to \
+25 gallery pictures. INFOCH draws them."""
+source = "docs/sankai-data-tables.md (People; CFINIT)"
+
+[[script]]
+name = "INFO"
+summary = """The books' front page. Each time it runs it rebuilds the open glossary entries (VIINIT's line 0 \
+conditions) and the open profiles (CIINIT's heard character and line 0 conditions) and counts them, counts the \
+classes in the book with class_seen_flags, loads the items' item_seen_flags from the shared profile, and counts and \
+marks seen the ruses, devices, skills and magics that have a book entry. debug_map_active opens every entry."""
+source = "docs/sankai-data-tables.md (People; VIINIT; CIINIT; CLINIT; Skills, items, magic and the battle; SKINIT; DVINIT; ITINIT; MAINIT; RSINIT)"
+
+[[script]]
+name = "INFOVO"
+summary = """The glossary: it lists VIINIT's entries in glossary_sort_keys order, ？？？？ for a closed one, and shows an \
+entry's picture and each line whose conditions hold."""
+source = "docs/sankai-data-tables.md (People; VIINIT)"
+
+[[script]]
+name = "INFOCH"
+summary = """The 人物 book: it lists CIINIT's open profiles in profile_sort_keys order and shows a profile's lines \
+whose conditions hold, and CFINIT's forms 1 to 7 with their pictures and galleries (？？？？ for a closed form); it sets \
+figure_viewer_character and figure_viewer_form for FIGVIEWER."""
+source = "docs/sankai-data-tables.md (People; Where the arrays lie; CIINIT; CFINIT)"
+
+[[script]]
+name = "FIGVIEWER"
+summary = """Shows a character form's figure picture (character_form_figures) as texture 0xc9."""
+source = "docs/sankai-data-tables.md (People; Where the arrays lie; CFINIT)"
+[script.arguments]
+figure_viewer_character = "the character, a CFINIT id"
+figure_viewer_form = "the form, 1 to 7"
+
+[[script]]
+name = "CLINIT"
+summary = """The classes, numbered 10 × CHINIT character + k (225: 182 in the base, 10 from $1$, 9 from $2$, 24 from \
+$3$; ids 11 to 9998): name, sort key, the class's character, the class change (the class it comes from, the level and \
+an id the force must hold), the level range (class_min_levels, class_base_levels, class_max_levels), nine base stats \
+and their growth per level, which SETUN turns into a unit's HP and stats, the most troops, the attack type, domain \
+and race (named by AFINIT's and INIT2's lists), the personality (MNINIT), the class skill (SKINIT) and the levels at \
+which it rises, six portraits, four battle pictures and the voices by situation, and fields not decoded. LEGEDIT \
+offers a class only while the player's force holds its class_offer_requirements id."""
+source = "docs/sankai-data-tables.md (People; CLINIT)"
+
+[[script]]
+name = "SETCC"
+summary = """Lists the class changes for a class (G[0x50e18e]): up to four classes whose from-class is it and whose \
+level and held-id needs hold, into G[0x50e191] and bits of G[0x50e195]."""
+source = "docs/sankai-data-tables.md (People; CLINIT)"
+
+[[script]]
+name = "DRAWUNITINFO"
+summary = """Draws a unit's panel: the class's name, attack type, domain (陸, 海, 空), a two-digit number, race, \
+personality, troops against the most troops, the HP and three stats, and the skill's name and level (Ⅰ to Ⅴ, or なし), \
+clamping the level within the class's range."""
+source = "docs/sankai-data-tables.md (People; CLINIT; MNINIT; Skills, items, magic and the battle; AFINIT; SKINIT)"
+
+[[script]]
+name = "MNINIT"
+summary = """The personalities (14, base only: 1 好戦, 2 普通, 3 気弱 … 7, 13 to 18 and 99 激怒), a class's \
+class_personalities: the name, a row from which FIELD gives a unit its RTINIT routine by its side's battle_gambits \
+(personality_side_values), a gauge threshold, the HP percentage below which UNRTN runs the unit's retreat \
+(personality_retreat_thresholds) and values SETPREY reads. FIELD copies a unit's into field_personality_argument."""
+source = "docs/sankai-data-tables.md (People; MNINIT; Skills, items, magic and the battle; RTINIT)"
+
+[[script]]
+name = "SBINIT"
+summary = """The ship types (85, ids 1 to 96; $1$ and $2$ add one each, $3$ 21): name, sort key (0 means no ship), a \
+starting ship level, eight stats (by DOCK's labels 支配力上限, 移動, 軍団数, 予備部隊数, 砲撃, 充填, 収奪, 耐久), the facilities it comes \
+with and their levels, seven resource amounts RESULT copies, pictures, the battle map FIELD takes the field from, and \
+fields not decoded. SETSHIP copies a ship's type into its saved cells."""
+source = "docs/sankai-data-tables.md (People; SBINIT; Duels and the on-demand tables; DCINIT)"
+
+[[script]]
+name = "CAINIT"
+summary = """The world map's turn events (74, ids 1 to 806; $1$ adds 31 『珍獣の手助け』): a title and three message lines, \
+an order, conditions (the player's force, a fleet with a class, the chance, how many times and how often, the first \
+turn, required and forbidding story flags), effects (支配力, resources, an item through ADDITEM, a class that joins \
+through ADDUN, a story flag), and a picture with its animation and a sound. MAP's turn fires the first event in order \
+whose conditions all hold, then raises its saved count and sets its last turn; DRAWMESBOX shows its message."""
+source = "docs/sankai-data-tables.md (People; CAINIT)"
+
+[[script]]
+name = "DRAWMESBOX"
+summary = """Shows a world map event's message: map_event_titles and its three map_event_messages lines."""
+source = "docs/sankai-data-tables.md (People; CAINIT)"
+[script.arguments]
+map_event_argument = "the CAINIT event MAP's turn fired"
+
+# ---- skills, items, magic and the battle
+
+[[script]]
+name = "AFINIT"
+summary = """No records: it writes the three attack types' names (近接, 間接, 魔術), the 15 races' names (人間, 亜人, 鬼族 …), an \
+attack-type percent grid no script reads, and FOINIT's two formation grids: the matchup (110 on nine pairs, which \
+FIELD compares between the sides) and each formation's stat percents, which FIELD adds to its units. Its three layers \
+are a bare exit."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; AFINIT; FOINIT)"
+
+[[script]]
+name = "SKINIT"
+summary = """The unit skills (34: 1 to 23 in the base, 24 to 34 from $3$SKINIT): a name, a line per level 1 to 5, the \
+book's flag and order, a kind no script reads, the value at each level (skill_level_values), and the SETSSBONUS chain \
+slot that applies the skill (skill_bonus_slots: 0 for the base's, 3, $3$SETSSBONUS, for $3$'s). A class has one \
+skill, which SETUN gives the unit with its level; a skill works on the whole side (韋駄天の掛け声 raises every allied unit's \
+move speed by 5 % a level)."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; SKINIT; Duels and the on-demand tables; SETSSBONUS)"
+
+[[script]]
+name = "DVINIT"
+summary = """The ship devices 1 to 18, base only: a name, a line per level 1 to 3, the book's flag and the order \
+(device_orders), which DOCK, INFODV, MAP and MATTER sort by. SETSHIP raises the devices' levels (force_device_levels) \
+from DCINIT's investments, up to 3, for a device with an order; 覇気, 工匠室 and 儀式 are read where they act (CALCEST, \
+ADDLEGSTOCK, AFTERMATH)."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; DVINIT; Duels and the on-demand tables; DCINIT)"
+
+[[script]]
+name = "ITINIT"
+summary = """The items (171, ids 1 to 1707; $1$ adds 249 to 256 and 1701 to 1707, $2$ 35 to 37, $3$ 261 to 265): the \
+six rings and other unique items, equipment and orbs (宝珠), ruse cards and materials, each with a name, a description, \
+a book flag, a carry-over flag (item_carry_over_flags, by which GAMESTART loads a cleared game's stock), an order, a \
+kind (item_kinds: ADDITEM turns kind 5, the materials, into resources and stocks the rest), a material's grade and \
+resource yields, the magic an item teaches (item_magics) and a picture."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ITINIT)"
+
+[[script]]
+name = "ADDITEM"
+summary = """Gives a force an item: nothing for kind 0, a material's resources for kind 5 (item_resource_yields times \
+the count into force_resources, kept within 0 to 999999), otherwise the stock (force_item_stocks, kept within 0 to \
+999), kinds 1 and 2 also setting cell 9000 + item of scene_played_flags. A ring or item 25 is unique: it recounts the \
+force's force_ring_counts and takes the item from every other force. For a force the player controls it marks the \
+item seen (item_seen_flags) and stores the flag in the shared profile."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ITINIT; What is saved)"
+[script.arguments]
+item_in_work = "the item, an ITINIT id"
+item_count_in_work = "how many"
+item_force_in_work = "the force that gets it"
+
+[[script]]
+name = "MAINIT"
+summary = """The magics (64: 54 in the base, $1$MAINIT 81, $2$MAINIT 82 and 83, $3$MAINIT 84 to 90): name and \
+description, the append that adds it (magic_appends), book flag and order, kind (1 攻撃, 2 回復, 3 補助, 4 移動, 5 the \
+summons), the side it acts on, how it is aimed (charge, drag, line), its area and size, its cost against the side's \
+pool, a value, effect and duration per stage 1 to 5, the battle animation EXECMAGIC plays (magic_battle_animations, a \
+BTANINIT2 id), and pictures. A force learns a magic (force_learned_magics) and a battle casts it as a card of the \
+side's deck."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; MAINIT; Factions, legion sets and the battle field; FBINIT)"
+
+[[script]]
+name = "MAGICACT"
+summary = """The per-magic actions after a cast's animation, slot 0 of magicact_chain_script_ids ($1$MAGICACT in slot \
+1 has no case; $3$MAGICACT in slot 3 has 84 and 86, which set bit 0 or bit 1 of battle_unit_status_flags on each unit \
+the magic acts on). EXECMAGIC walks it after DRAWEFFECT. It switches on magic_in_play: 1 and 68 move the target unit \
+to the dragged point (the teleport), 2 sets the field's drift (field_drift_x, field_drift_y) from the drag, and 8, \
+16, 73, 17, 18 and 20 walk the units whose battle_unit_magics holds the magic (17 with MNINIT's routines); it also \
+sets wall polyline 9. A magic with no case has only EXECMAGIC's and FIELD's common work."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; MAGICACT; The battle units; Factions, legion sets and the battle field; FIINIT; FMINIT)"
+[script.arguments]
+magic_in_play = "the magic cast, a MAINIT id"
+magic_target_unit = "the unit the cast works on"
+
+[[script]]
+name = "EXECMAGIC"
+summary = """Runs one cast in battle: magic_in_play at the stage magic_stage_in_play for the side magic_side_in_play, \
+ending at once for a magic of kind 0. It picks the units in the magic's area (near the dragged point for a drag, \
+around a unit for a homing area), shows the cut-in (the magic's own pictures, or the caster's faction's pictures and \
+position) with the leader's voice, puts the magic's animation in battle_animation_in_play and runs DRAWEFFECT, then \
+walks the MAGICACT chain."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; MAINIT; MAGICACT; Factions, legion sets and the battle field; FBINIT)"
+[script.arguments]
+magic_in_play = "the magic, a MAINIT id"
+magic_stage_in_play = "the stage, 1 to 5"
+magic_side_in_play = "the side casting it"
+
+[[script]]
+name = "RSINIT"
+summary = """The ruses (23, base only: 1 to 11, 21, 22, 26, 27, 31, 32, 36, 37, 41, 42, 46, 47): a name, four \
+description lines, a book flag, what the ruse picks (bits), a zone percent, the turns it lasts, its cost in the seven \
+resources, its card (an ITINIT item 401 to 447) and the card's picture, flags it needs (never written), and the \
+animation MAP plays (picture, frame size, sheet, frame count, length, offsets, sound). RUSE lists them; RUSEACT and \
+MAP carry them out."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; RSINIT; The world; RUSESEEK and RUSEACT)"
+
+[[script]]
+name = "FOINIT"
+summary = """The formations: six named ones, 1 to 6 (基本陣形, 突撃陣形, 包囲陣形 …), and formation 0, which each append's layer \
+writes alike with the slots of 6 強襲陣形 and no name. For each side's six slots it gives the column and row FIELD places \
+the unit at, its facing and its idle motion. AFINIT writes the matchup and stat grids that lie among its arrays."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; FOINIT; AFINIT; Boot; The appends' drivers)"
+
+[[script]]
+name = "ELINIT"
+summary = """The encounters (31: 1 to 13, 21 to 30 and 41 to 47 in the base, 51 from $3$ELINIT): a chance that an \
+EBINIT special fleet breaks into a battle. SENSEEVIL keeps the first that holds; FIELD then brings its fleet in as \
+unit 21 when its time has run, at its entry point and facing."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ELINIT)"
+
+[[script]]
+name = "SENSEEVIL"
+summary = """Picks a battle's encounter as FIELD starts it: it walks ELINIT's ids 1 to 99 and keeps the first whose \
+special fleet is not yet won (special_fleet_states), whose world and zone match (current_world, current_zone), whose \
+chance holds (or the player's force has turns of ruse 10 危険種呼寄せ left) and whose force bit is set, in \
+encounter_in_play, which a save keeps."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ELINIT; RSINIT; What is saved)"
+
+[[script]]
+name = "EBINIT"
+summary = """The special fleets (42: 1 to 4 and 6 to 35 in the base, 36 from $1$, 37 to 43 from $3$): the fleet's \
+unit, an LBINIT set whose first class FIELD takes, the item won (special_fleet_reward_items), the music of a battle \
+it is in, and where it appears. ELINIT picks one into special_fleet_in_play; AFTERMATH gives the player's force its \
+item, and the magic the item teaches, once: when bits 0 and 1 of its special_fleet_states (which COMMITPARTY sets) \
+are set and bit 2 is not, then it sets bit 2."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; EBINIT; ELINIT; What is saved)"
+
+[[script]]
+name = "ESINIT"
+summary = """The battle results (17, base only: 軍団戦勝利, 甲板戦勝利, 砲撃戦勝利 …): a name, the order CALCEST takes them in, and \
+the points each scores by battle kind (軍団戦, 甲板戦, 砲撃戦, 遺跡戦) and by the winning or losing side. CALCEST adds them up at \
+a battle's end; RESULT draws them."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ESINIT)"
+
+[[script]]
+name = "CALCEST"
+summary = """Scores each side at a battle's end from ESINIT: an entry counts when its point for the side's column \
+(the battle kind, battle_mode or 3 for a ruin floor, and whether the side won) is nonzero and its condition holds \
+(覇気Ⅰ to Ⅲ need the side's force to have device 4 覇気 at that level), into battle_result_side_points, the entries, \
+battle_result_totals and the counts. RESULT draws them and MAP reads the total."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ESINIT; DVINIT)"
+[script.arguments]
+battle_mode = "the battle's kind, 0 to 2"
+battle_winner = "the winning side, which picks the column"
+
+[[script]]
+name = "RTINIT"
+summary = """The battle routines 1 to 9, 100 steps each (32 steps, base only): each step's order and rule. UNRTN \
+sorts a unit's routine's steps by the order and runs each rule's RTN_U script (rule 1 RTN_U001 … rule 92 RTN_U092; \
+rule 31 has none), then acts on the step unless the rule set bit 16 of routine_step_result; every routine ends with \
+rule 1. A unit's routine comes from MNINIT by its side's gambit. The world map's routines read no RTINIT array."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; RTINIT)"
+
+[[script]]
+name = "UNRTN"
+summary = """Runs a battle unit's routine for FIELD: first, when the side's gambit (battle_gambits) is 0 and the \
+unit's HP has fallen below its personality's retreat percentage (personality_retreat_thresholds), RTN_U091; then it \
+sorts the routine's 100 steps by RTINIT's order, runs each step's rule script (a step with rule 0 is skipped) and \
+acts on the step unless the rule set bit 16 of routine_step_result."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; RTINIT; People; MNINIT)"
+[script.arguments]
+battle_unit_in_work = "the battle unit, 1 to 39"
+
+[[script]]
+name = "BTANINIT2"
+summary = """The battle animations (63: 59 in the base, 11 to 441; $1$ 501, $2$ 601 and 602, $3$ 701): for each of \
+seven effect slots a BTANINIT effect and its start in ms, and the animation's length. MAINIT names a magic's; \
+DRAWEFFECT plays it."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; BTANINIT2)"
+
+[[script]]
+name = "BTANINIT"
+summary = """Writes one battle effect into an effect slot: for battle_effect_in_play, into battle_effect_slot_in_play \
+(0 to 6), the picture, draw mode, frame size, sheet, frame count, length, offsets, scale change and sound with its \
+delay. It is slot 0 of btaninit_chain_script_ids, which DRAWEFFECT walks for each slot until the slot's picture is \
+set; the base has 75 effects (11 to 441), $1$BTANINIT 501 and 502, $2$BTANINIT 601 and 602, and $3$BTANINIT 701."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; BTANINIT; Boot; Hook chains)"
+[script.arguments]
+battle_effect_in_play = "the effect, a BTANINIT2 effect id"
+battle_effect_slot_in_play = "the effect slot to fill, 0 to 6"
+
+[[script]]
+name = "DRAWEFFECT"
+summary = """Plays a battle animation (BTANINIT2): it clears the seven effect slots, fills each from the BTANINIT \
+chain, and draws slots 0 and 1 at the screen's centre, 2 and 3 at the point EXECMAGIC sets, 4 and 5 on each unit the \
+cast marked and 6 on each marked 2 or more (slot 6 only when a mark is 3 or more), each from its start, with its \
+sound; the animation's length is 0 while bit 2 of effects_off_bits is set."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; BTANINIT2; BTANINIT)"
+[script.arguments]
+battle_animation_in_play = "the animation, a BTANINIT2 id"
+
+[[script]]
+name = "SETUN"
+summary = """Builds a battle unit from its class (CLINIT): each stat as the base plus (level − the class's base \
+level) × the growth / 100, the HP from the troops and the most troops, the class character's sex, and the class skill \
+(battle_unit_skills) with its level counted from the class's thresholds (battle_unit_skill_levels); a special fleet's \
+unit takes EBINIT's id. FIELD then places it from the formation."""
+source = "docs/sankai-data-tables.md (People; CLINIT; CHINIT; Skills, items, magic and the battle; SKINIT; EBINIT; The battle units)"
+[script.arguments]
+battle_unit_in_work = "the battle unit slot to fill"
+
+[[script]]
+name = "COMMITPARTY"
+summary = """Sets each battle unit's experience gain (battle_unit_experience_gains), at most 500, for a unit whose \
+flags have 0x10000, halved under flag 0x2 and three quarters under 0x4; it adds each committed unit's \
+class_party_costs value into a total, and sets bits 0 and 1 of a special fleet's special_fleet_states."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; After the battle; What is saved; People; CLINIT); vm-map/patch-points-sankai.toml (sankai.battle.aftermath)"
+
+[[script]]
+name = "RESULT"
+summary = """Shows a battle's result: each unit's experience gain, the ESINIT results' names and the sides' totals \
+(CALCEST), the faction's pictures by the winner and the class's voice; it copies the ship type's resource amounts \
+(ship_type_resource_amounts). FIELD runs it before AFTERMATH; it calls AFTERMATH too."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ESINIT; After the battle; People; CLINIT; SBINIT; Factions, legion sets and the battle field; FBINIT); vm-map/patch-points-sankai.toml (sankai.battle.aftermath)"
+
+[[script]]
+name = "AFTERMATH"
+summary = """A battle's end, after RESULT. For each unit of the first side's legions whose battle flags have bit 16 \
+set it adds the experience COMMITPARTY gave it to legion_unit_experience, each 100 making a level \
+(legion_unit_levels) up to the class's class_max_levels, where the experience goes to 0; after a battle of a mode \
+above 0 it clears a cell of each of the player's legions; and when the first side won (battle_winner 0) it gives a \
+special fleet's item and the magic it teaches, once, and a cleared ruin floor's item (ruin_floor_reward_items) \
+through ADDITEM. It also reads the level of device 15 儀式."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; After the battle; EBINIT; DVINIT; The world; DUINIT); vm-map/patch-points-sankai.toml (sankai.battle.aftermath, sankai.experience.before_add)"
+[script.arguments]
+battle_winner = "the winning side: 0 the first, 1 the second, 2 neither"
+
+# ---- factions, legion sets and the battle field
+
+[[script]]
+name = "FBINIT"
+summary = """The factions (勢力), keyed by faction id 0 to 103 (100: 70 in the base, 46 and 103 from $1$, 48 from $2$, \
+27 from $3$; 0 その他, 1 水の谷海賊団, 2 ダモン海賊団 …): name, sort key, leader (a character id), starting rank and turns per rank, \
+the units' base level and turns per level, AI policy, colour, the flagship's ship kind, seven starting resources, ten \
+legion sets (LBINIT), starting items, a five-card deck (MAINIT), the magic cut-in's position and draw mode, whether \
+its legions are kept together and whether the AI passes it over, 15 pictures and 21 voices. SETFORCE copies the \
+starting fields into a force when SETWORLD sets it up, so they reach new games only; the rest are read where they are \
+used."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; FBINIT; What is saved)"
+
+[[script]]
+name = "LBINIT"
+summary = """The legion sets (軍団セット), ids 1 to 1247 (581: 439 in the base, 12 from $1$, 3 from $2$, 127 from $3$): a \
+marker, id × 10, by which SETLEG finds the set, the CLINIT class of each of six slots and the force rank that opens \
+each, the formation (FOINIT) and an AI role. SETLEG builds a legion from it; set 980 has a class but no marker, so \
+SETLEG never finds it."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; LBINIT)"
+
+[[script]]
+name = "SETFORCE"
+summary = """Sets up a force (G[0x7923ca], mode G[0x7923d0]) from its faction, force_factions. Mode 0 copies the rank \
+(force_ranks), the AI policy (force_ai_policies), the flagship (force_flagships: the ship slot of the faction's \
+flagship kind), the resources and, through ADDITEM, the starting items; when the rank is above 0 it walks the FRINIT \
+chain for the force (force_chain_force), taking an AI force's recovery allowances and the legion sets from it; then \
+it gives each legion set a free legion (consecutive slots under faction_grouped_legions) and runs SETLEG in mode 1. \
+Mode 1 clears the force's cells; mode 2 runs SETSHIP mode 2 on its ships and SETLEG mode 2 on its legions, then \
+clears."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; FBINIT; Duels and the on-demand tables; FRINIT)"
+
+[[script]]
+name = "SETLEG"
+summary = """Builds a legion (G[0x34340e], mode G[0x7923d0]) from its set (legion_sets) in mode 1: the formation \
+(legion_formations), and for each slot whose rank the force has reached, the class (a class with no sort key is an \
+error, one with domain 0 becomes 11), CLINIT's most troops, and the level: the larger of the faction's unit level and \
+the class's lowest, plus the force's FRINIT level bonus and map_turn over the faction's level period, kept within the \
+class's range. It then runs SETUN for the units."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; LBINIT; FBINIT)"
+
+[[script]]
+name = "ADDUN"
+summary = """Adds a unit of a class to a force: SHOP's units come in with the CLINIT class (G[0x7923ca]) and the \
+level (G[0x7923cb]), and ADDUN resolves the class through class_from_classes; with level 0 it walks the FRINIT chain \
+for the force and starts the unit at the faction's unit level, plus the force's FRINIT level bonus and map_turn over \
+the faction's level period. CAINIT's joining classes come in through it too."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; SHINIT; FRINIT; Factions, legion sets and the battle field; FBINIT; People; CAINIT)"
+
+[[script]]
+name = "FIINIT"
+summary = """A battle field's settings for field_id: each branch tests the field and writes all 21 cells: the name \
+(field_name), the BGM (0 for the default), speed percents by unit kind, a drift, the ground and its overlay, and a \
+scrolling overlay and a weather that no field sets. 217 branches: 209 in the base (fields 1 to 331), 351 to 353 from \
+$1$, 191, 192 and 371 to 373 from $3$; $2$FIINIT is an empty stub. FIELD, BRIEF and MAP walk the chain for the field \
+in play."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; The battle field; FIINIT); vm-map/patch-points-sankai.toml (sankai.field.after_loaders_battle, sankai.field.after_loaders_briefing, sankai.field.after_loaders_map)"
+[script.arguments]
+field_id = "the battle field in play (FieldNo)"
+
+[[script]]
+name = "FMINIT"
+summary = """A battle field's geometry for field_id: the wall polylines units are pushed back from, two exit areas \
+and the sides each lets out, up to ten OBINIT objects and their positions, and the 17 × 18 cell grid (1 where a unit \
+cannot stand). 233 branches: 225 in the base (0 to 331, field 0 writing only the grid), 3 from $1$, 5 from $3$; \
+$2$FMINIT is an empty stub. FIELD, BRIEF and MAP walk the chain for the field in play."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; The battle field; FMINIT); vm-map/patch-points-sankai.toml (sankai.field.after_loaders_battle, sankai.field.after_loaders_briefing, sankai.field.after_loaders_map)"
+[script.arguments]
+field_id = "the battle field in play (FieldNo)"
+
+[[script]]
+name = "FIELD"
+summary = """Game mode 2, the real-time battle. It starts with battle_winner at −1, clears the legions' battle cells, \
+sets field_id (a duel's field, 199 for battle mode 2, the ship's field or the sea area's) and walks the FIINIT and \
+FMINIT chains, takes the music (the field's, a duel's or a special fleet's), builds the two sides (a duel's factions, \
+legion sets and formations; the enemy's deck from FBINIT), places the units by their formations with AFINIT's matchup \
+and stat percents, gives each its routine from MNINIT, applies the skills through the SETSSBONUS chain, runs \
+SENSEEVIL and brings an encounter's special fleet in, runs the units' routines (UNRTN) and the casts (EXECMAGIC), and \
+moves the units by the field's speed percents, drift, walls and exit areas. Once a side has won it sets battle_winner \
+and runs RESULT and AFTERMATH."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; The battle units; After the battle; ELINIT; EBINIT; SKINIT; Factions, legion sets and the battle field; The battle field; FIINIT; FMINIT; Duels and the on-demand tables; DLINIT; SETSSBONUS); vm-map/patch-points-sankai.toml (sankai.field.after_loaders_battle, sankai.battle.aftermath)"
+
+[[script]]
+name = "BRIEF"
+summary = """The battle's briefing: it sets field_id (a ruin floor's, the ship's, the sea area's or the zone's), \
+walks the FIINIT and FMINIT chains and copies the cell grid into its preview with the cells around objects marked, \
+sets a ruin floor's enemy legion up from DUINIT (legion 0xc7, through SETLEG), copies a legion's formation into the \
+second side's and lets it be changed, and draws the factions' and the ruin's pictures; it runs TUTORIAL."""
+source = "docs/sankai-data-tables.md (Factions, legion sets and the battle field; The battle field; LBINIT; FMINIT; The world; DUINIT; RUINIT); vm-map/patch-points-sankai.toml (sankai.field.after_loaders_briefing)"
+
+# ---- the world: scenarios, the sea map, its places, ruins and the world's events
+
+[[script]]
+name = "SETWORLD"
+summary = """Builds the world in play, current_world: mode 0 a new world (INITGAME, CHANGEWORLD, DEBUGMAP), mode 1 a \
+rebuild (INIT2 at every boot and load), both returning at once while current_world is 0 or less, as at a fresh boot; \
+mode 2 clears (DEBUGMAP only). It clears the world's arrays, runs slot by slot the world geometry script \
+(world_geometry_script_ids) and the WRINIT chain, then SETZONE, SETMOOR (mode 0, which also opens the blockades whose \
+conditions hold, or mode 3 for a rebuild) and SETADJOIN. A new world then clears the saved per-world cells (the \
+blockades, obstacles, reinforcements, ruin states and the battle's cells), runs SETHARVEST and SETRUIN, places \
+MOINIT's starting fleets (SETSHIP mode 1), gives each force it places the faction of its own number and runs \
+SETFORCE, places ZOINIT's starting legions (SETLEG), and runs SETREIN and SETREEF. A rebuild sets up no force, legion \
+or ship: they are the save's."""
+source = "docs/sankai-data-tables.md (The world; Building a world; ZOINIT; MOINIT; What is saved; Factions, legion sets and the battle field); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_new, sankai.world.after_loaders_restore)"
+[script.arguments]
+current_world = "the world to build, a WRINIT branch"
+
+[[script]]
+name = "CHANGEWORLD"
+summary = """Moves to another world: it sets current_world from world_destination and the sea area in play \
+(current_sea_area) from world_destination_area, and runs SETWORLD in mode 0, building that world anew. MAP sets the \
+two when the player agrees to its 「…に移動しますか？」."""
+source = "docs/sankai-data-tables.md (The world; Building a world; MOINIT; What is saved); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_prompt)"
+[script.arguments]
+world_destination = "the world to move to, from the sea area's way out (sea_area_world_exits)"
+world_destination_area = "the sea area of arrival"
+
+[[script]]
+name = "SETZONE"
+summary = """Builds the world's zones for SETWORLD: in mode 0 it clears the ZOINIT arrays and walks the ZOINIT \
+chain."""
+source = "docs/sankai-data-tables.md (The world; Building a world; ZOINIT)"
+
+[[script]]
+name = "SETMOOR"
+summary = """The sea areas' and blockades' helper (a mode in G[0x7923d0], an id in G[0x7923ca], the result in \
+G[0x605b9e]): modes 0 and 3 clear the MOINIT arrays and walk the MOINIT chain for SETWORLD, mode 0 then checking \
+every blockade and opening the area of each that passes (blockade_open_flags); mode 1 checks one blockade: its area \
+still shut, its world the one in play, its other conditions holding. MAP runs mode 1 on its own."""
+source = "docs/sankai-data-tables.md (The world; Building a world; MOINIT; BLINIT)"
+
+[[script]]
+name = "SETREEF"
+summary = """The timed sea obstacles' helper: mode 0 checks every RFINIT id and starts those that pass, 1 checks one \
+start, 2 starts one (setting the area's sea_area_obstacle_kinds to the kind), 3 checks one end and 4 ends one (back \
+to 0). It keeps per id sea_obstacle_active, sea_obstacle_counts, sea_obstacle_start_turns and sea_obstacle_end_turns. \
+MAP runs modes 1 to 4 and plays the coming and going."""
+source = "docs/sankai-data-tables.md (The world; RFINIT; What is saved); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_new)"
+
+[[script]]
+name = "SETRUIN"
+summary = """The ruins' helper, by bits of G[0x7923d0]: none set checks every unplaced ruin and places those that \
+pass (clearing ruin_zones first), bit 0 checks one, bit 2 places one, and bit 1 lets the check pass a ruin with a \
+zone. A ruin needs its position from WORLDxx, its side's bit (player_force), the zone, turn, rings and flags RUINIT \
+gives; placing finds the zone whose polygon holds the position, keeps it in ruin_zones and sets bit 0 of ruin_states. \
+SETWORLD runs it for a new world, MAP to check and place a ruin."""
+source = "docs/sankai-data-tables.md (The world; RUINIT; Building a world; What is saved)"
+
+[[script]]
+name = "SETREIN"
+summary = """The reinforcements' helper: mode 0 (a new world) checks every REINIT id and lands those that pass, 1 \
+checks one, 2 lands one, 3 checks one's end, 4 ends one, and 5 checks one as mode 0 does. A sea reinforcement needs \
+its area to be of the world and open, a land one its zone or the first zone of its group with no legion; it lands a \
+fleet with its ship and side (SETSHIP) or a legion with its set and level. It keeps per id reinforcement_active, \
+reinforcement_counts, reinforcement_start_turns and reinforcement_last_turns. MAP runs modes 1 to 4."""
+source = "docs/sankai-data-tables.md (The world; REINIT; What is saved; People; SBINIT)"
+
+[[script]]
+name = "SETHARVEST"
+summary = """Counts the zones per group (zone_groups) and copies ZOINIT's G[0x6082d2] into the saved G[0x1f945b] by \
+zone; SETWORLD runs it, in modes 0 and 1, for a new world. Not read further."""
+source = "docs/sankai-data-tables.md (The world; Building a world; ZOINIT; What is saved; What is not decoded)"
+
+[[script]]
+name = "SETADJOIN"
+summary = """Run after the world's chains by SETWORLD, and by INIT2 with SETMAPTEX and DRAWZONEPOLY to redraw the sea \
+map under a scene on a load; it reads the zones' and sea areas' order keys. Not read further."""
+source = "docs/sankai-data-tables.md (The world; Building a world; ZOINIT; Boot; INIT2)"
+
+[[script]]
+name = "STINIT"
+summary = """The scenarios (15: 1 to 10 in the base, 21 from $1$, 26 to 29 from $3$; $2$STINIT writes none): a \
+picture SAVE shows, the start menu's three pictures and two voices, the starting world (scenario_start_worlds: \
+scenario 1 world 3, 2 to 7 world 1, 8 world 6, 9 world 15, 10 world 16, and 21 and 26 to 29 the world of their own \
+number), shared-profile unlock cells (never written), and cells GAMESTART, GAMECLEAR, TUTORIAL, MAP, BRIEF, FIELD and \
+SHOP read that are not decoded. GAMESTART lists them and sets current_scenario."""
+source = "docs/sankai-data-tables.md (The world; STINIT)"
+
+[[script]]
+name = "WRINIT"
+summary = """The world in play's settings, one record for current_world (13 branches: worlds 1 to 6, 15 and 16, \
+$1$WRINIT's 21 and $3$WRINIT's 26 to 29; $2$WRINIT is an empty stub), every branch writing every cell: the name \
+(world_map_name), the map's columns and rows of tiles and its tile pictures, two atlas pictures, and cells not \
+decoded. SETWORLD walks the chain for a new world and a rebuild; MAP walks it for another world's name and then for \
+the world in play again, and DEBUGMAP for each world it lists."""
+source = "docs/sankai-data-tables.md (The world; Building a world; WRINIT); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_new, sankai.world.after_loaders_restore, sankai.world.after_loaders_prompt, sankai.world.after_loaders_debug_map)"
+[script.arguments]
+current_world = "the world whose settings to write"
+
+[[script]]
+name = "ZOINIT"
+summary = """The world's zones (land, towns and islands) for current_world: 792 over 13 worlds, $1$ZOINIT world 21's \
+and $3$ZOINIT worlds 26 to 29's ($2$ZOINIT is an empty stub): the name, an order key (above 0 marks a zone of the \
+world), the group, the battle field of a battle in the zone, world 3's two starting legions and their side, and \
+values SETHARVEST and MAP read. SETZONE walks the chain for SETWORLD; DEBUGFIELD walks it again."""
+source = "docs/sankai-data-tables.md (The world; Building a world; ZOINIT); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_debug_field)"
+[script.arguments]
+current_world = "the world whose zones to write"
+
+[[script]]
+name = "MOINIT"
+summary = """The world's sea areas for current_world: 773 over 13 worlds, $1$MOINIT world 21's and $3$MOINIT worlds \
+26 to 29's ($2$MOINIT is an empty stub): the name, an order key, a crossing need and its level (LANESEEK), the battle \
+field of a battle in the area, starting fleets and their sides, a marker and its test, the costs of entering, the \
+blockade picture over a shut area and the area that must open first, and a way to another world (the world and area \
+of arrival). SETMOOR walks the chain for SETWORLD; DEBUGFIELD walks it again."""
+source = "docs/sankai-data-tables.md (The world; Building a world; MOINIT); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_debug_field)"
+[script.arguments]
+current_world = "the world whose sea areas to write"
+
+[[script]]
+name = "BLINIT"
+summary = """The blockades (4: 1 to 3 in the base, 4 from $3$): the world, the MOINIT sea area it opens and the story \
+flags it needs (8004, 8005, 8008, 8167); its other conditions are never written. SETMOOR opens a passing blockade's \
+area (blockade_open_flags) for a new world, and MAP checks them through SETMOOR's mode 1."""
+source = "docs/sankai-data-tables.md (The world; BLINIT; MOINIT)"
+
+[[script]]
+name = "RFINIT"
+summary = """The timed sea obstacles (18: 1 to 6 in the base, in world 2; 7 to 18 from $3$, in world 27): a kind \
+(DBINIT's marker), the world and sea area, how many times it may come, and story flags that start it, bar it and end \
+it; its other conditions are never written. SETREEF starts and ends them; LANESEEK refuses an area with one."""
+source = "docs/sankai-data-tables.md (The world; RFINIT)"
+
+[[script]]
+name = "DBINIT"
+summary = """The obstacles' markers by kind (4, base only): the frame count and the loop time MAP draws an obstacle \
+with, from row kind − 1 of texture 0x91; its draw arguments are never written."""
+source = "docs/sankai-data-tables.md (The world; DBINIT)"
+
+[[script]]
+name = "RUINIT"
+summary = """The ruins (126, ids 1 to 141: 83 in the base, 42 from $1$, 1 from $2$): a name, an order key, the \
+dungeon (a DUINIT row), the sides it appears for (a bit per force), a zone the side must hold, the earliest turn, a \
+minimum of rings, required and barring story flags, the map picture and the line shown when it is found. SETRUIN \
+places them; MAP shows them."""
+source = "docs/sankai-data-tables.md (The world; RUINIT)"
+
+[[script]]
+name = "DUINIT"
+summary = """A ruin's floors, keyed 100 × row + floor (274: 259 in the base, 13 from $1$, 2 from $2$): the floor's \
+name, its battle field, the enemy legion's set and a value for its units' levels, which BRIEF builds as legion 0xc7, \
+and the item a cleared floor gives (AFTERMATH). The floor in play is ruin_dungeon_in_play and ruin_floor_in_play."""
+source = "docs/sankai-data-tables.md (The world; DUINIT)"
+
+[[script]]
+name = "REINIT"
+summary = """The reinforcements (206, ids 1 to 251: 173 in the base, 1 from $1$, 1 from $2$, 31 from $3$): a fleet \
+into a sea area, or a legion into a zone or a zone group, for a side, under the world, a chance, how many times and \
+how often, the earliest turn and story flags, and when it ends (with its battle, or by flags). SETREIN lands them."""
+source = "docs/sankai-data-tables.md (The world; REINIT)"
+
+[[script]]
+name = "OBINIT"
+summary = """The kinds of object a battle field holds (103, base only): a name, an order key, the picture (MO001A …), \
+its frame size and frames in a row, and fields FIELD, BRIEF, MAP and TACTICS read that are not decoded. FMINIT places \
+objects by kind; MAP and BRIEF keep the object in hand in G[0x798083]."""
+source = "docs/sankai-data-tables.md (The world; OBINIT)"
+
+[[script]]
+name = "RUSESEEK"
+summary = """A ruse's targets, column 0 of slot 0 of ruse_chain_script_ids: it switches on ruse_in_work (RSINIT's 23 \
+ruses) and lists the ruse's targets with their counts, reading the zones and the sea obstacles, and sets G[0x7bed04] \
+while it runs. RUSE and RSRTN walk column 0."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Boot; Hook chains)"
+[script.arguments]
+ruse_in_work = "the ruse, an RSINIT id"
+
+[[script]]
+name = "RUSEACT"
+summary = """Carries a ruse out, by the same switch on ruse_in_work: among its work it takes a percent of a zone's \
+value (ruse_zone_percents), adds the ruse's turns to the force's force_ruse_turns (1 for a ruse with none), and puts \
+巨大岩配置's and 竜巻招聘's value in sea_area_obstacle_kinds. It is column 1 of slot 0 of ruse_chain_script_ids, but no walker \
+reads column 1: MAP calls it itself, so the appends' RUSEACT fragments never run."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Skills, items, magic and the battle; RSINIT; Boot; Hook chains)"
+[script.arguments]
+ruse_in_work = "the ruse, an RSINIT id"
+
+[[script]]
+name = "RUSE"
+summary = """The ruse screen on the sea map: it lists the RSINIT ruses that have a card picture, whose card the \
+player's force holds and that have no turns left for it (force_ruse_turns), walks the RUSESEEK chain for the ruse in \
+work (ruse_in_work) and charges the cost; it plays the faction leader's voices and runs TUTORIAL."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; RSINIT; The world; RUSESEEK and RUSEACT; Factions, legion sets and the battle field; FBINIT)"
+
+[[script]]
+name = "RSRTN"
+summary = """An AI routine that plays a ruse: it sets ruse_in_work, walks the RUSESEEK chain, picks a legion whose \
+set's AI role is 2, and branches on force_ai_policies; what each policy does is not read."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Skills, items, magic and the battle; RSINIT; Factions, legion sets and the battle field; FBINIT; LBINIT)"
+
+[[script]]
+name = "LANESEEK"
+summary = """The sea map's route search: from the fleet's area it refuses a shut area (blockade_open_flags, or one \
+whose linked area is shut), an area whose crossing need the fleet's device level falls short of, and an area with an \
+obstacle unless bit 2 of G[0x7923c9] is set."""
+source = "docs/sankai-data-tables.md (The world; MOINIT; RFINIT)"
+
+[[script]]
+name = "SETMAPTEX"
+summary = """Loads the sea map's textures: the world's tile pictures and pictures of WRINIT's, each shut area's \
+blockade picture as texture 0x12c + n, the ruins' pictures, the factions' and ships' pictures, and $1$SO058 \
+(G[0x7d1841]) as texture 0x94 when it is set. INIT2 runs it on a load inside a scene over the sea map."""
+source = "docs/sankai-data-tables.md (The world; WRINIT; MOINIT; RUINIT; Factions, legion sets and the battle field; FBINIT; People; SBINIT; Boot; INIT2; Hook chains)"
+
+[[script]]
+name = "DRAWZONEPOLY"
+summary = """Part of drawing the sea map, which INIT2 redraws with it on a load inside a scene over the map; it \
+compares a fleet's side with player_force."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; The world)"
+
+[[script]]
+name = "WORLD01"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD02"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD03"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD04"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD05"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD06"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD11"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD12"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD13"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD14"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD15"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "WORLD16"
+summary = """A world geometry script of world_geometry_script_ids, which SETWORLD runs for the world in play, slot by \
+slot, each slot before its WRINIT slot: it writes per zone a position and a polygon, per sea area a position and per \
+ruin a position, which SETRUIN places a ruin by (the zone whose polygon holds it)."""
+source = "docs/sankai-data-tables.md (Boot; INIT2; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "$1$WORLD21"
+summary = """The first append's world geometry script, in slot 1 of world_geometry_script_ids: SETWORLD runs it for \
+the world in play after slot 0's, before its WRINIT slot; it writes the world's positions and polygons as WORLD01 \
+does."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "$3$WORLD26"
+summary = """The third append's world geometry script, in slot 3 of world_geometry_script_ids: SETWORLD runs it for \
+the world in play after slot 2's, before its WRINIT slot; it writes the world's positions and polygons as WORLD01 \
+does."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "$3$WORLD27"
+summary = """The third append's world geometry script, in slot 3 of world_geometry_script_ids: SETWORLD runs it for \
+the world in play after slot 2's, before its WRINIT slot; it writes the world's positions and polygons as WORLD01 \
+does."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "$3$WORLD28"
+summary = """The third append's world geometry script, in slot 3 of world_geometry_script_ids: SETWORLD runs it for \
+the world in play after slot 2's, before its WRINIT slot; it writes the world's positions and polygons as WORLD01 \
+does."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "$3$WORLD29"
+summary = """The third append's world geometry script, in slot 3 of world_geometry_script_ids: SETWORLD runs it for \
+the world in play after slot 2's, before its WRINIT slot; it writes the world's positions and polygons as WORLD01 \
+does."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; The world; Building a world)"
+
+[[script]]
+name = "MAP"
+summary = """Game mode 3, the sea map and the turn loop. It walks the SCJUMP chain in contexts 1 to 6, 8 and 9 (31 \
+walks, each after SETADVFLAG) and sets system_next_mode to 3; it counts the turns (map_turn), autosaves at a turn's \
+start while autosave_off is 0, and runs each force's turn: EVINIT's rank rules, DPINIT's AI-policy rules and FRINIT's \
+growth (force_chain_force), CAINIT's events, the reinforcements, obstacles, ruins and blockades of the turn (SETREIN, \
+SETREEF, SETRUIN, SETMOOR), the duels (SETDUEL) and the ruses (RUSEACT). It routes fleets with LANESEEK, takes an \
+area's entry costs, offers the way to another world (「…に移動しますか？」, walking the WRINIT chain for that world's name, \
+then for the world in play again) for CHANGEWORLD, and for a battle sets field_id from a ruin floor, the ship, the \
+sea area or the zone and walks the FIINIT and FMINIT chains for its own copy of the grid. After a battle a main force \
+left with no 支配力 gives its items 1 to 6 to the winner. It sets scene_over_map and shop_in_play, and draws the names, \
+the blockades and the obstacles' and areas' markers."""
+source = "docs/sankai-data-tables.md (The world; How MAP uses them; Building a world; MOINIT; Scenes and extras; SCJUMP; Boot; INITCONFIG; Duels and the on-demand tables; The demand chains; DLINIT; People; CAINIT; Factions, legion sets and the battle field; The battle field); vm-map/patch-points-sankai.toml (sankai.world.after_loaders_prompt, sankai.field.after_loaders_map)"
+
+# ---- duels and the on-demand tables
+
+[[script]]
+name = "DLINIT"
+summary = """The duels 1 to 6, base only (its three layers are an exit each): where each is offered (the map or shop \
+1), each side's faction (0 the player's), LBINIT legion set and formation, the battle field and music, the scenes \
+before and after the battle, required and barring flags, and a voice and a cell no script reads. SETDUEL lists them \
+and SYSTEM4's mode loop plays them; a duel the first side won stays done (duel_states)."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DLINIT)"
+
+[[script]]
+name = "SETDUEL"
+summary = """Lists the duels for duel_context, unless G[0x9dee] is set: it finds each faction's leader's legion, \
+keeps a duel already won (bit 4 of duel_states), tests the others (a side with no legion set needs its leader in a \
+legion; the flags must hold) and sets bit 0, and puts each duel whose state is exactly 1 and whose kind matches into \
+duel_list (duel_list_count). MAP and SHOP run it."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DLINIT)"
+[script.arguments]
+duel_context = "where the duels are offered: 1 the map, 2 shop 1, 0 another shop"
+
+[[script]]
+name = "DCINIT"
+summary = """A ship kind's dock investments for dock_ship_kind (604 records: kinds 1 to 7, 15 and 38 in the base, \
+kind 51 from $1$DCINIT, all named 敵専用成長; $2$DCINIT and $3$DCINIT are empty stubs): name, sort key, the force rank an \
+AI owner needs, the ship level and eight stat gains, an item given, a device, seven resource costs the force's \
+deposit must reach, flags, rings and a prerequisite record; minimums no record uses. SETDOCK walks the chain; DOCK \
+invests and SETSHIP applies."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DCINIT; The demand chains)"
+[script.arguments]
+dock_ship_kind = "the ship kind, an SBINIT id"
+
+[[script]]
+name = "SETDOCK"
+summary = """Builds a ship kind's dock investments: in mode 0 (G[0x7923d0]) with a kind (G[0x7923ca]) above 0 it \
+clears DCINIT's arrays, sets dock_ship_kind and walks the DCINIT chain; mode 1 only clears them. SETSHIP, DOCK and \
+DEBUGMAP run it with a ship's ship_kinds."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DCINIT)"
+
+[[script]]
+name = "SETSHIP"
+summary = """Sets up a ship from its type (ship_kinds, an SBINIT id): it reports 「船セットがありません」 for a type with no sort \
+key, copies the type's level and stats into the ship's and its owner's saved cells and adds its facilities' levels, \
+up to 3; then it runs SETDOCK for the ship's kind and applies DCINIT's investments: every record whose rank an AI \
+owner has reached, or those the player's force invested in (force_dock_investments), adding their level and stat \
+gains and raising each device that has an order (force_device_levels), up to 3."""
+source = "docs/sankai-data-tables.md (People; SBINIT; Duels and the on-demand tables; DCINIT; Skills, items, magic and the battle; DVINIT)"
+
+[[script]]
+name = "DOCK"
+summary = """The dock: it moves a force's resources into its deposit (force_dock_deposits), 100 at a time or up to a \
+record's cost, invests in each listed DCINIT record whose conditions hold (force_dock_investments), and puts \
+everything back on cancelling, 支配力 included; it runs SETDOCK for its ship's kind, and SETSHIP again when cancelling \
+and closing. It draws the ship's level and stats with its facilities' bonuses (by the labels 支配力上限 … 耐久), the devices \
+and the ship's pictures, plays the leader's voices, keeps 支配力 within its cap, and runs TUTORIAL."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DCINIT; People; SBINIT; Skills, items, magic and the battle; DVINIT; Factions, legion sets and the battle field; FBINIT)"
+
+[[script]]
+name = "FRINIT"
+summary = """A force's growth, for force_chain_force, by its faction and its rank 1 to 10 (330 branches: 14 factions \
+in the base, faction 46 from $1$FRINIT, 18 from $3$FRINIT; $2$FRINIT is an empty stub): a unit level bonus (rank − \
+1), up to ten LBINIT legion sets, a recovery allowance and the spoils per resource. SETFORCE, ADDUN and MAP walk the \
+chain, each clearing what it uses."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; FRINIT; The demand chains)"
+[script.arguments]
+force_chain_force = "the force, whose faction and rank pick the row"
+
+[[script]]
+name = "CALCRECOVERY"
+summary = """Pays a force's recovery cost in each resource: the player's force from force_resources alone, any other \
+from force_recovery_allowances first and the rest from force_resources."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; FRINIT)"
+
+[[script]]
+name = "EVINIT"
+summary = """Rank-up rules for force_chain_force, by faction and often current_scenario (215 in the base, 5 in \
+$1$EVINIT, 170 in $3$EVINIT; $2$EVINIT is an empty stub): a step adds 1 to force_ranks once, as the fallen main \
+forces (G[0xb1a1]) reach 1 to 4 or the force's 支配力 drops to a threshold, and sets its bit in force_rank_rule_flags. \
+MAP walks the chain in each force's turn; its rank step caps the rank at 10."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; EVINIT; The demand chains)"
+[script.arguments]
+force_chain_force = "the force in turn"
+
+[[script]]
+name = "DPINIT"
+summary = """AI-policy rules for force_chain_force, by faction and current_scenario (297 in the base, 2 in $1$DPINIT, \
+28 in $3$DPINIT; $2$DPINIT is an empty stub): each rule that holds sets force_ai_policies (1 to 6) and a bit of \
+force_policy_rule_flags that no script reads, so the last rule of a walk that holds wins, every turn. MAP walks the \
+chain in each force's turn."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DPINIT; The demand chains)"
+[script.arguments]
+force_chain_force = "the force in turn"
+
+[[script]]
+name = "SHINIT"
+summary = """The shops' offers for shop_in_play: shops 1 and 2 in the base, shop 3 in $2$SHINIT and shop 4 in \
+$3$SHINIT ($1$SHINIT is an empty stub), 244 offers: a keeper header (picture, character, voices), then per offer a \
+sort key, the kind (an item, a unit of a class with its level, or a resource), the thing and the amount, up to seven \
+price columns grouped into ways to pay, a player-force mask, required and barring flags, a minimum turn and rings. \
+DEAL clears the arrays and walks the chain before SHOP."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; SHINIT; The demand chains)"
+[script.arguments]
+shop_in_play = "the shop, 1 to 4"
+
+[[script]]
+name = "SHOP"
+summary = """A shop: it shows the keeper and plays its voices, offers SHINIT's offers whose conditions hold, at a \
+percent that drops by 10 for each level of device 17 on the player's flagship, and sells an item (ADDITEM, refused \
+while the force holds it), a unit (ADDUN, refused once the force's units are full) or resources, paid from \
+force_resources; it keeps no record of a purchase, so every offer is offered again. Shop 1 lists its duels (SETDUEL \
+with duel_context 2). It runs TUTORIAL."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; SHINIT; DLINIT)"
+[script.arguments]
+shop_in_play = "the shop open, which picks the duels' context"
+
+[[script]]
+name = "DEAL"
+summary = """Game mode 5, the shops: it walks the SCJUMP chain in context 7 (unless debug_map_active is set), and \
+when that queued scenes it sets system_next_mode to 5 and exits, so they play first; otherwise it starts its music, \
+clears SHINIT's arrays, walks the SHINIT chain and runs SHOP, and then SETADVFLAG."""
+source = "docs/sankai-data-tables.md (Scenes and extras; SCJUMP; The mode loop and the scene pass; Duels and the on-demand tables; SHINIT; READY)"
+
+[[script]]
+name = "DDINIT"
+summary = """The deeds of the player's force, by player_force: 11 for each of forces 1 to 6, base only (the three \
+layers are empty stubs): the name, two scores and required flags; four more conditions are never written. SETDEED \
+walks the chain."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DDINIT; The demand chains)"
+[script.arguments]
+player_force = "the player's force, 1 to 6"
+
+[[script]]
+name = "SETDEED"
+summary = """Works out the deeds, unless G[0x9dee] is set: it zeroes deed_first_score_total and \
+deed_second_score_total, walks the DDINIT chain, tests each deed that has a score and is not done (its flags), \
+marking a deed that holds done with deed_done_orders and deed_done_turns (map_turn), and adds each done deed's scores \
+to the totals. DEED, LEGEDIT and MAP call it."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DDINIT)"
+
+[[script]]
+name = "DEED"
+summary = """The deeds screen: it runs SETDEED and draws the deeds' names, both totals and a bar of their ratio."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; DDINIT)"
+
+[[script]]
+name = "READY"
+summary = """Turns the game's state into story flags, slot 0 of ready_chain_script_ids, which SETADVFLAG walks before \
+each SCJUMP walk. The base writes 133 flags (7074 to 8337) from player_force, current_world, map_turn and the forces' \
+and fleets' cells, and counts turns in G[0x3427] and G[0x3442], which cycle three flags. $1$READY sets flags 8007 and \
+8043; $3$READY writes flags 8134 to 8174 in worlds 26 and 27, and cells of other tables (special fleet 37's unit, \
+G[0x1fabcc] to G[0x1fabce], force 59's rank); $2$READY is an empty stub."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; READY; The demand chains; Skills, items, magic and the battle; EBINIT)"
+
+[[script]]
+name = "SETSSBONUS"
+summary = """Applies a skill's bonus to a battle's units, slot 0 of setssbonus_chain_script_ids: for each unit in \
+play with a skill FIELD calls only the slot SKINIT's skill_bonus_slots gives (0 for skills 1 to 23; 3, $3$SETSSBONUS, \
+for 24 to 34). The base switches on skill_in_work, cases 1 to 22: case 1 adds the skill's value at \
+skill_level_in_work to the move speed of each unit on the holder's side, 2 to the attack, 3 to the defence, and it \
+marks the units it changed; $3$SETSSBONUS has cases 24 to 34. Skill 23 has no case."""
+source = "docs/sankai-data-tables.md (Duels and the on-demand tables; SETSSBONUS; Skills, items, magic and the battle; SKINIT; The battle units)"
+[script.arguments]
+skill_in_work = "the skill, a SKINIT id"
+skill_level_in_work = "its level, 1 to 5"
+battle_unit_in_work = "the unit that holds it"
+
+# ---- the books
+
+[[script]]
+name = "INFOCL"
+summary = """The class book: it lists the classes that are in the book (class_book_flags) in class_sort_keys order \
+and draws a class's name and its skill's name and lines; it also reads the class it changes from."""
+source = "docs/sankai-data-tables.md (People; CLINIT; Skills, items, magic and the battle; SKINIT)"
+
+[[script]]
+name = "INFOIT"
+summary = """The item book: it lists the items that have a book entry (item_book_flags) in item_orders order and \
+shows an item's name, description and picture."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; ITINIT)"
+
+[[script]]
+name = "INFOMA"
+summary = """The magic book: it lists the magics that have a book entry in magic_book_orders order and shows the \
+name, the description, the kind, side, aim and area by its own labels (攻撃, 回復 …), the cost as marks, and each stage's \
+value, effect and duration (継続, 瞬時 or 一定)."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; MAINIT)"
+
+[[script]]
+name = "INFORS"
+summary = """The ruse book: it lists the ruses that have a book entry and shows the name, the description lines, the \
+cost and the card's name."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; RSINIT)"
+
+[[script]]
+name = "INFOSK"
+summary = """The skill book: it lists the skills that have a book entry in skill_book_orders order and shows the name \
+and the line per level."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; SKINIT)"
+
+[[script]]
+name = "INFODV"
+summary = """The device book: it lists the devices that have a book entry in device_orders order and shows the name \
+and the line per level."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; DVINIT)"
+
+# ---- the appends' empty layers
+
+[[script]]
+name = "$1$AFINIT"
+summary = """The first append's layer of AFINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; AFINIT)"
+
+[[script]]
+name = "$1$SKINIT"
+summary = """The first append's layer of SKINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; SKINIT)"
+
+[[script]]
+name = "$1$MNINIT"
+summary = """The first append's layer of MNINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; MNINIT)"
+
+[[script]]
+name = "$1$RTINIT"
+summary = """The first append's layer of RTINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RTINIT)"
+
+[[script]]
+name = "$1$ELINIT"
+summary = """The first append's layer of ELINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ELINIT)"
+
+[[script]]
+name = "$1$DVINIT"
+summary = """The first append's layer of DVINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; DVINIT)"
+
+[[script]]
+name = "$1$RSINIT"
+summary = """The first append's layer of RSINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RSINIT)"
+
+[[script]]
+name = "$1$BLINIT"
+summary = """The first append's layer of BLINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; BLINIT)"
+
+[[script]]
+name = "$1$RFINIT"
+summary = """The first append's layer of RFINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; RFINIT)"
+
+[[script]]
+name = "$1$DBINIT"
+summary = """The first append's layer of DBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; DBINIT)"
+
+[[script]]
+name = "$1$OBINIT"
+summary = """The first append's layer of OBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; OBINIT)"
+
+[[script]]
+name = "$1$ESINIT"
+summary = """The first append's layer of ESINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ESINIT)"
+
+[[script]]
+name = "$1$DLINIT"
+summary = """The first append's layer of DLINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Duels and the on-demand tables; DLINIT)"
+
+[[script]]
+name = "$1$OPINIT1"
+summary = """The first append's layer of OPINIT1: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$1$OPINIT2"
+summary = """The first append's layer of OPINIT2: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$1$SPINIT"
+summary = """The first append's layer of SPINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; SPINIT)"
+
+[[script]]
+name = "$1$MUINIT"
+summary = """The first append's layer of MUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; MUINIT)"
+
+[[script]]
+name = "$1$TUINIT"
+summary = """The first append's layer of TUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TUINIT)"
+
+[[script]]
+name = "$1$TIINIT"
+summary = """The first append's layer of TIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TIINIT)"
+
+[[script]]
+name = "$2$SCINIT"
+summary = """The second append's layer of SCINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; SCINIT)"
+
+[[script]]
+name = "$2$AFINIT"
+summary = """The second append's layer of AFINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; AFINIT)"
+
+[[script]]
+name = "$2$SKINIT"
+summary = """The second append's layer of SKINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; SKINIT)"
+
+[[script]]
+name = "$2$MNINIT"
+summary = """The second append's layer of MNINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; MNINIT)"
+
+[[script]]
+name = "$2$RTINIT"
+summary = """The second append's layer of RTINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RTINIT)"
+
+[[script]]
+name = "$2$CAINIT"
+summary = """The second append's layer of CAINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CAINIT)"
+
+[[script]]
+name = "$2$STINIT"
+summary = """The second append's layer of STINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; STINIT)"
+
+[[script]]
+name = "$2$ELINIT"
+summary = """The second append's layer of ELINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ELINIT)"
+
+[[script]]
+name = "$2$DVINIT"
+summary = """The second append's layer of DVINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; DVINIT)"
+
+[[script]]
+name = "$2$RSINIT"
+summary = """The second append's layer of RSINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RSINIT)"
+
+[[script]]
+name = "$2$BLINIT"
+summary = """The second append's layer of BLINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; BLINIT)"
+
+[[script]]
+name = "$2$RFINIT"
+summary = """The second append's layer of RFINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; RFINIT)"
+
+[[script]]
+name = "$2$DBINIT"
+summary = """The second append's layer of DBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; DBINIT)"
+
+[[script]]
+name = "$2$EBINIT"
+summary = """The second append's layer of EBINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; EBINIT)"
+
+[[script]]
+name = "$2$FOINIT"
+summary = """The second append's layer of FOINIT: a byte copy of $1$FOINIT that writes formation 0 again, so the boot \
+image records nothing for it."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; FOINIT)"
+
+[[script]]
+name = "$2$OBINIT"
+summary = """The second append's layer of OBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; OBINIT)"
+
+[[script]]
+name = "$2$ESINIT"
+summary = """The second append's layer of ESINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ESINIT)"
+
+[[script]]
+name = "$2$DLINIT"
+summary = """The second append's layer of DLINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Duels and the on-demand tables; DLINIT)"
+
+[[script]]
+name = "$2$CVINIT"
+summary = """The second append's layer of CVINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CVINIT)"
+
+[[script]]
+name = "$2$OPINIT1"
+summary = """The second append's layer of OPINIT1: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$2$OPINIT2"
+summary = """The second append's layer of OPINIT2: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$2$CGINIT"
+summary = """The second append's layer of CGINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; CGINIT)"
+
+[[script]]
+name = "$2$SPINIT"
+summary = """The second append's layer of SPINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; SPINIT)"
+
+[[script]]
+name = "$2$MUINIT"
+summary = """The second append's layer of MUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; MUINIT)"
+
+[[script]]
+name = "$2$VIINIT"
+summary = """The second append's layer of VIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; VIINIT)"
+
+[[script]]
+name = "$2$CIINIT"
+summary = """The second append's layer of CIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CIINIT)"
+
+[[script]]
+name = "$2$CFINIT"
+summary = """The second append's layer of CFINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CFINIT)"
+
+[[script]]
+name = "$2$TUINIT"
+summary = """The second append's layer of TUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TUINIT)"
+
+[[script]]
+name = "$2$TIINIT"
+summary = """The second append's layer of TIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TIINIT)"
+
+[[script]]
+name = "$3$AFINIT"
+summary = """The third append's layer of AFINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; AFINIT)"
+
+[[script]]
+name = "$3$MNINIT"
+summary = """The third append's layer of MNINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; MNINIT)"
+
+[[script]]
+name = "$3$RTINIT"
+summary = """The third append's layer of RTINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RTINIT)"
+
+[[script]]
+name = "$3$CAINIT"
+summary = """The third append's layer of CAINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CAINIT)"
+
+[[script]]
+name = "$3$DVINIT"
+summary = """The third append's layer of DVINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; DVINIT)"
+
+[[script]]
+name = "$3$DUINIT"
+summary = """The third append's layer of DUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; DUINIT)"
+
+[[script]]
+name = "$3$RUINIT"
+summary = """The third append's layer of RUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; RUINIT)"
+
+[[script]]
+name = "$3$RSINIT"
+summary = """The third append's layer of RSINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; RSINIT)"
+
+[[script]]
+name = "$3$DBINIT"
+summary = """The third append's layer of DBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; DBINIT)"
+
+[[script]]
+name = "$3$FOINIT"
+summary = """The third append's layer of FOINIT: a byte copy of $1$FOINIT that writes formation 0 again, so the boot \
+image records nothing for it."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; FOINIT)"
+
+[[script]]
+name = "$3$OBINIT"
+summary = """The third append's layer of OBINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; The world; OBINIT)"
+
+[[script]]
+name = "$3$ESINIT"
+summary = """The third append's layer of ESINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Skills, items, magic and the battle; ESINIT)"
+
+[[script]]
+name = "$3$DLINIT"
+summary = """The third append's layer of DLINIT: it writes nothing (a bare exit)."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Duels and the on-demand tables; DLINIT)"
+
+[[script]]
+name = "$3$CVINIT"
+summary = """The third append's layer of CVINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CVINIT)"
+
+[[script]]
+name = "$3$OPINIT1"
+summary = """The third append's layer of OPINIT1: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$3$OPINIT2"
+summary = """The third append's layer of OPINIT2: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; OPINIT1 and OPINIT2)"
+
+[[script]]
+name = "$3$CGINIT"
+summary = """The third append's layer of CGINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; CGINIT)"
+
+[[script]]
+name = "$3$SPINIT"
+summary = """The third append's layer of SPINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; SPINIT)"
+
+[[script]]
+name = "$3$MUINIT"
+summary = """The third append's layer of MUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; MUINIT)"
+
+[[script]]
+name = "$3$VIINIT"
+summary = """The third append's layer of VIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; VIINIT)"
+
+[[script]]
+name = "$3$CIINIT"
+summary = """The third append's layer of CIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CIINIT)"
+
+[[script]]
+name = "$3$CFINIT"
+summary = """The third append's layer of CFINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; People; CFINIT)"
+
+[[script]]
+name = "$3$TUINIT"
+summary = """The third append's layer of TUINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TUINIT)"
+
+[[script]]
+name = "$3$TIINIT"
+summary = """The third append's layer of TIINIT: it writes nothing."""
+source = "docs/sankai-data-tables.md (Boot; The appends' drivers; Scenes and extras; TIINIT)"
+
+[[script]]
+name = "$1$SHINIT"
+summary = """The first append's slot 1 of the SHINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$1$DDINIT"
+summary = """The first append's slot 1 of the DDINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$1$TUMES"
+summary = """The first append's slot 1 of the TUMES chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$1$SETSSBONUS"
+summary = """The first append's slot 1 of the SETSSBONUS chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$READY"
+summary = """The second append's slot 2 of the READY chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$WRINIT"
+summary = """The second append's slot 2 of the WRINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$ZOINIT"
+summary = """The second append's slot 2 of the ZOINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$MOINIT"
+summary = """The second append's slot 2 of the MOINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$FIINIT"
+summary = """The second append's slot 2 of the FIINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$FMINIT"
+summary = """The second append's slot 2 of the FMINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$DDINIT"
+summary = """The second append's slot 2 of the DDINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$DCINIT"
+summary = """The second append's slot 2 of the DCINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$FRINIT"
+summary = """The second append's slot 2 of the FRINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$EVINIT"
+summary = """The second append's slot 2 of the EVINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$DPINIT"
+summary = """The second append's slot 2 of the DPINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$TUMES"
+summary = """The second append's slot 2 of the TUMES chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$3$DDINIT"
+summary = """The third append's slot 3 of the DDINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$3$DCINIT"
+summary = """The third append's slot 3 of the DCINIT chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$3$TUMES"
+summary = """The third append's slot 3 of the TUMES chain: an empty stub."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Duels and the on-demand tables; The demand chains)"
+
+[[script]]
+name = "$2$SCJUMP"
+summary = """The second append's slot 2 of the SCJUMP chain: it holds only the dispatch on the context, and no rule."""
+source = "docs/sankai-data-tables.md (Boot; Hook chains; Scenes and extras; SCJUMP)"
+
+[[script]]
+name = "$1$MAGICACT"
+summary = """The first append's slot 1 of the MAGICACT chain: it has no case."""
+source = "docs/sankai-data-tables.md (Skills, items, magic and the battle; MAGICACT; Boot; Hook chains)"
+
+[[script]]
+name = "$1$RUSESEEK"
+summary = """The first append's slot 1 of the ruse chain's column 0 (RUSESEEK): an empty switch on ruse_in_work that \
+exits."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Boot; Hook chains)"
+
+[[script]]
+name = "$1$RUSEACT"
+summary = """The first append's slot 1 of the ruse chain's column 1 (RUSEACT): an empty switch on ruse_in_work that \
+exits. No walker reads column 1, so it never runs."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Boot; Hook chains)"
+
+[[script]]
+name = "$3$RUSESEEK"
+summary = """The third append's slot 3 of the ruse chain's column 0 (RUSESEEK): an empty switch on ruse_in_work that \
+exits."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Boot; Hook chains)"
+
+[[script]]
+name = "$3$RUSEACT"
+summary = """The third append's slot 3 of the ruse chain's column 1 (RUSEACT): an empty switch on ruse_in_work that \
+exits. No walker reads column 1, so it never runs."""
+source = "docs/sankai-data-tables.md (The world; RUSESEEK and RUSEACT; Boot; Hook chains)"

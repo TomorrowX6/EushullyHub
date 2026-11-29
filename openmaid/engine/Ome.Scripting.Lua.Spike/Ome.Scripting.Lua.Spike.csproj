@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Milestone 0 of docs/superpowers/specs/2026-11-10-lua-scripting-design.md: the spike that chooses the Lua
+       library against §5.1's criteria. Not part of OmeEngine.sln; nothing references it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Optimize>true</Optimize>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="LuaCSharp" Version="0.5.8" />
+    <PackageReference Include="MoonSharp" Version="2.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The conformance run reads the official tests' text as a mod's is read (LuaSource.Prepare). -->
+    <Compile Include="..\Ome.Scripting.Lua\LuaSource.cs" Link="Linked\LuaSource.cs" />
+  </ItemGroup>
+</Project>

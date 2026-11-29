@@ -1,0 +1,1447 @@
+# DO NOT EDIT -- generated from vm-map/globals-sankai.toml by tools/base_mod_build.py --build
+# The names sankai-base 1 exports (Lua scripting spec §9.1): its globals, then its
+# record tables and their fields (data patches plan §9.1), then its scopes and their tables' short names
+# (data patches spec §6.2), then the names its OMS modules declare, oms/*.oms (modding from a release
+# spec §5.2). Each stays until the major version changes: a renamed global, table or field keeps its old
+# name, listed as OLD = NAME; a scope and a module's names have no old-name form.
+major = 1
+adv_background_voice_clip
+adv_face_shown
+adv_sp_scene_flag
+adv_speaker_id
+adv_speaker_name
+adv_speaker_name_form
+adv_speaker_name_width
+adv_voice_clip
+adv_voice_setting
+attack_type_affinities
+attack_type_names
+autosave_off
+background_sound_off
+background_voice_off
+battle_animation_effect_starts
+battle_animation_effects
+battle_animation_in_play
+battle_animation_lengths
+battle_decks
+battle_effect_draw_modes
+battle_effect_frame_counts
+battle_effect_heights
+battle_effect_in_play
+battle_effect_kinds
+battle_effect_lengths
+battle_effect_pictures
+battle_effect_point
+battle_effect_scale_changes
+battle_effect_sheet_columns
+battle_effect_sheet_rows
+battle_effect_slot_in_play
+battle_effect_sound_delays
+battle_effect_sounds
+battle_effect_widths
+battle_effect_x_offsets
+battle_effect_y_offsets
+battle_forces
+battle_fps
+battle_gambits
+battle_legion_unit_flags
+battle_legions
+battle_mode
+battle_result_counts
+battle_result_names
+battle_result_orders
+battle_result_points
+battle_result_side_entries
+battle_result_side_points
+battle_result_totals
+battle_ships
+battle_side_formations
+battle_side_legion_counts
+battle_side_legions
+battle_switches
+battle_unit_effect_marks
+battle_unit_experience_gains
+battle_unit_facings
+battle_unit_flags
+battle_unit_idle_motions
+battle_unit_ids
+battle_unit_in_work
+battle_unit_magics
+battle_unit_routines
+battle_unit_sides
+battle_unit_skill_levels
+battle_unit_skills
+battle_unit_stats
+battle_unit_status_flags
+battle_unit_xs
+battle_unit_ys
+battle_winner
+blockade_areas
+blockade_barring_flags
+blockade_first_turns
+blockade_open_flags
+blockade_required_flags
+blockade_scenarios
+blockade_worlds
+btaninit_chain_script_ids
+cg_entry_count
+cg_gallery_alt_unlocks
+cg_gallery_grid
+cg_gallery_pages
+cg_gallery_pictures
+cg_gallery_slots
+cg_gallery_tabs
+cg_open_page
+cg_open_tab
+cg_page_entry_counts
+cg_page_seen_counts
+cg_seen_count
+cg_seen_percent
+cg_tab_sheets
+cg_view_offset_x
+cg_view_offset_y
+character_base_characters
+character_form_conditions
+character_form_figures
+character_form_gallery_pictures
+character_form_names
+character_form_picture_offsets
+character_form_pictures
+character_full_names
+character_history_pictures
+character_name_forms
+character_names
+character_sexes
+character_sort_keys
+character_voice_settings
+charm_settings
+choice_cursor_follow
+class_argument
+class_attack_types
+class_base_levels
+class_base_stats
+class_battle_pictures
+class_battle_values
+class_book_flags
+class_boss_numbers
+class_boss_pictures
+class_change_levels
+class_change_requirements
+class_characters
+class_domains
+class_edit_values
+class_flags_1
+class_flags_2
+class_from_classes
+class_max_levels
+class_max_troops
+class_min_levels
+class_names
+class_offer_requirements
+class_panel_numbers
+class_party_costs
+class_personalities
+class_portraits
+class_races
+class_recovery_values
+class_seen_flags
+class_skill_levels
+class_skills
+class_sort_keys
+class_stat_growths
+class_unread_flags
+class_voices
+config_open_tab
+confirm_commands
+confirm_save_load
+current_scenario
+current_scene_id
+current_scene_script_id
+current_sea_area
+current_world
+current_zone
+dcinit_chain_script_ids
+ddinit_chain_script_ids
+debug_field_active
+debug_map_active
+deed_barring_flags
+deed_done_orders
+deed_done_turns
+deed_first_score_total
+deed_first_scores
+deed_minimum_counts
+deed_names
+deed_required_bits
+deed_required_cells
+deed_required_flags
+deed_second_score_total
+deed_second_scores
+description_font_name
+device_book_flags
+device_level_descriptions
+device_names
+device_orders
+device_seen_flags
+dock_investment_barring_flags
+dock_investment_costs
+dock_investment_devices
+dock_investment_items
+dock_investment_listing_barring_flags
+dock_investment_listing_required_flags
+dock_investment_minimum_first_deed_scores
+dock_investment_minimum_second_deed_scores
+dock_investment_minimum_turns
+dock_investment_names
+dock_investment_prerequisites
+dock_investment_ranks
+dock_investment_required_flags
+dock_investment_required_items
+dock_investment_rings
+dock_investment_ship_level_gains
+dock_investment_sort_keys
+dock_investment_stat_gains
+dock_ship_kind
+dpinit_chain_script_ids
+duel_barring_flags
+duel_bgms
+duel_context
+duel_factions
+duel_fields
+duel_formations
+duel_in_play
+duel_kinds
+duel_legion_sets
+duel_list
+duel_list_count
+duel_list_position
+duel_names
+duel_required_flags
+duel_scenes
+duel_states
+duel_voices
+effects_off_bits
+encounter_arrival_times
+encounter_chances
+encounter_entry_xs
+encounter_entry_ys
+encounter_facings
+encounter_fleets
+encounter_forbidding_flags
+encounter_force_masks
+encounter_in_play
+encounter_max_ring_counts
+encounter_required_flags
+encounter_worlds
+encounter_zones
+evinit_chain_script_ids
+extras_room_active
+faction_ai_policies
+faction_ai_skip_flags
+faction_colours
+faction_cutin_draw_modes
+faction_cutin_xs
+faction_cutin_ys
+faction_decks
+faction_flagship_kinds
+faction_grouped_legions
+faction_leaders
+faction_legion_sets
+faction_level_periods
+faction_names
+faction_pictures
+faction_rank_periods
+faction_sort_keys
+faction_start_items
+faction_start_ranks
+faction_start_resources
+faction_start_units
+faction_unit_levels
+faction_voices
+field_bgm
+field_cells
+field_drift_x
+field_drift_y
+field_exit_area_point_counts
+field_exit_area_sides
+field_exit_area_xs
+field_exit_area_ys
+field_id
+field_name
+field_object_kinds
+field_object_xs
+field_object_ys
+field_personality_argument
+field_pictures
+field_scroll_picture
+field_scroll_settings
+field_speed_percents
+field_wall_point_counts
+field_wall_xs
+field_wall_ys
+field_weather_amount
+field_weather_kind
+field_weather_resources
+figure_viewer_character
+figure_viewer_form
+fiinit_chain_script_ids
+fminit_chain_script_ids
+force_ai_policies
+force_chain_force
+force_device_levels
+force_dock_deposits
+force_dock_investments
+force_factions
+force_flagships
+force_growth_legion_sets
+force_growth_recovery_allowances
+force_growth_spoils
+force_growth_unit_level_bonuses
+force_item_stocks
+force_learned_magics
+force_legion_counts
+force_policy_rule_flags
+force_rank_rule_flags
+force_ranks
+force_recovery_allowances
+force_resources
+force_ring_counts
+force_ruse_turns
+formation_in_work
+formation_matchups
+formation_names
+formation_slot_columns
+formation_slot_facings
+formation_slot_idle_motions
+formation_slot_rows
+formation_stat_percents
+frinit_chain_script_ids
+glossary_line_conditions
+glossary_lines
+glossary_pictures
+glossary_sort_keys
+glossary_titles
+installed_appends_mask
+item_book_flags
+item_carry_over_flags
+item_count_in_work
+item_descriptions
+item_force_in_work
+item_in_work
+item_kinds
+item_magics
+item_material_grades
+item_names
+item_orders
+item_pictures
+item_resource_yields
+item_seen_flags
+joystick_buttons
+legion_forces
+legion_formations
+legion_set_ai_roles
+legion_set_classes
+legion_set_formations
+legion_set_markers
+legion_set_slot_ranks
+legion_sets
+legion_unit_classes
+legion_unit_experience
+legion_unit_levels
+magic_aim_modes
+magic_appends
+magic_area_sizes
+magic_areas
+magic_battle_animations
+magic_book_flags
+magic_book_orders
+magic_costs
+magic_cutin_pictures
+magic_descriptions
+magic_field_pictures
+magic_fixed_values
+magic_in_play
+magic_kinds
+magic_names
+magic_seen_flags
+magic_side_in_play
+magic_stage_durations
+magic_stage_effects
+magic_stage_in_play
+magic_stage_values
+magic_target_sides
+magic_target_unit
+magicact_chain_script_ids
+male_voice_off
+map_event_animation_arg1
+map_event_animation_arg2
+map_event_animation_arg3
+map_event_argument
+map_event_chances
+map_event_classes
+map_event_control_changes
+map_event_draw_modes
+map_event_first_turns
+map_event_flag_conditions
+map_event_fleet_conditions
+map_event_fleet_values
+map_event_forbidding_flags
+map_event_intervals
+map_event_items
+map_event_joining_classes
+map_event_max_counts
+map_event_messages
+map_event_min_resources
+map_event_min_values_1
+map_event_min_values_2
+map_event_min_values_3
+map_event_picture_heights
+map_event_picture_offsets_x
+map_event_picture_offsets_y
+map_event_picture_scales
+map_event_picture_widths
+map_event_pictures
+map_event_places
+map_event_required_flags
+map_event_resource_changes
+map_event_set_flags
+map_event_sides
+map_event_sort_keys
+map_event_sound_delays
+map_event_sounds
+map_event_titles
+map_event_unread_values_1
+map_event_unread_values_2
+map_turn
+material_top_grades
+message_font_name
+message_text_colour
+message_text_effect_colour
+message_text_effect_offset
+message_text_render_mode
+message_window_alpha
+message_window_alpha_cg
+message_window_alpha_current
+message_window_colour
+moinit_chain_script_ids
+music_bgm_numbers
+music_page_sheets
+music_titles
+music_track_count
+music_unlock_resources
+music_unlocked_count
+music_unlocked_percent
+music_unlocked_tracks
+novel_background_alpha
+object_kind_frame_heights
+object_kind_frame_widths
+object_kind_names
+object_kind_pictures
+object_kind_sheet_columns
+obstacle_marker_frame_counts
+obstacle_marker_loop_times
+obstacle_marker_scales
+option_item_controls
+option_item_descriptions
+option_item_gauge_styles
+option_item_maximums
+option_item_minimums
+option_item_names
+option_item_sort_codes
+option_item_steps
+option_item_tabs
+option_page_orders
+options_stored
+parameter_font_name
+personality_gauge_thresholds
+personality_names
+personality_prey_values
+personality_prey_weights
+personality_retreat_thresholds
+personality_side_values
+player_force
+profile_line_characters
+profile_line_conditions
+profile_lines
+profile_names
+profile_sort_keys
+quad_alphas
+quad_colours
+race_names
+ready_chain_script_ids
+reinforcement_active
+reinforcement_areas
+reinforcement_barring_flags
+reinforcement_battle_end_flags
+reinforcement_chances
+reinforcement_cooldowns
+reinforcement_counts
+reinforcement_durations
+reinforcement_end_flags
+reinforcement_first_turns
+reinforcement_fleets
+reinforcement_last_turns
+reinforcement_legion_sets
+reinforcement_max_counts
+reinforcement_required_flags
+reinforcement_sides
+reinforcement_start_turns
+reinforcement_unit_levels
+reinforcement_worlds
+reinforcement_zone_groups
+reinforcement_zones
+replay_entries
+replay_entry_count
+replay_kinds
+replay_page_sheets
+replay_seen_count
+replay_seen_flags
+replay_seen_percent
+routine_in_play
+routine_step_in_play
+routine_step_orders
+routine_step_result
+routine_step_rules
+ruby_font_name
+ruin_barring_flags
+ruin_discovery_lines
+ruin_dungeon_in_play
+ruin_dungeons
+ruin_first_turns
+ruin_floor_battle_fields
+ruin_floor_in_play
+ruin_floor_legion_sets
+ruin_floor_names
+ruin_floor_reward_items
+ruin_floor_unit_levels
+ruin_in_play
+ruin_map_x
+ruin_map_y
+ruin_names
+ruin_order_keys
+ruin_pictures
+ruin_required_flags
+ruin_required_zones
+ruin_side_masks
+ruin_states
+ruin_zones
+ruse_animation_draw_modes
+ruse_animation_frame_counts
+ruse_animation_heights
+ruse_animation_lengths
+ruse_animation_pictures
+ruse_animation_scale_changes
+ruse_animation_sheet_columns
+ruse_animation_sheet_rows
+ruse_animation_widths
+ruse_animation_x_offsets
+ruse_animation_y_offsets
+ruse_book_flags
+ruse_card_pictures
+ruse_cards
+ruse_chain_script_ids
+ruse_costs
+ruse_description_lines
+ruse_forbidding_flags
+ruse_in_work
+ruse_names
+ruse_required_flags
+ruse_seen_flags
+ruse_sound_delays
+ruse_sounds
+ruse_target_bits
+ruse_turns
+ruse_world_values
+ruse_zone_percents
+save_comment_kept
+scenario_menu_count
+scenario_menu_ids
+scenario_menu_pictures
+scenario_pictures
+scenario_start_worlds
+scenario_unlock_profile_cells
+scenario_voices
+scene_face_picture
+scene_graphic_element_numbers
+scene_offer_contexts
+scene_on_map_flags
+scene_over_map
+scene_played_flags
+scene_queue
+scene_queue_count
+scene_queue_index
+scene_run_mode
+scene_script_ids
+scene_seen_flags
+scjump_chain_index
+scjump_chain_script_ids
+scjump_context_id
+scjump_group_taken
+scjump_queue_reset
+sea_area_battle_fields
+sea_area_blockade_links
+sea_area_blockade_offsets_x
+sea_area_blockade_offsets_y
+sea_area_blockade_pictures
+sea_area_crossing_levels
+sea_area_crossing_needs
+sea_area_entry_costs
+sea_area_map_x
+sea_area_map_y
+sea_area_marker_frame_counts
+sea_area_marker_levels
+sea_area_marker_loop_times
+sea_area_marker_needs
+sea_area_markers
+sea_area_names
+sea_area_obstacle_kinds
+sea_area_order_keys
+sea_area_start_fleet_sides
+sea_area_start_fleets
+sea_area_world_exits
+sea_obstacle_active
+sea_obstacle_areas
+sea_obstacle_cooldowns
+sea_obstacle_counts
+sea_obstacle_durations
+sea_obstacle_end_flags
+sea_obstacle_end_turns
+sea_obstacle_first_turns
+sea_obstacle_kinds
+sea_obstacle_max_counts
+sea_obstacle_start_barring_flags
+sea_obstacle_start_flags
+sea_obstacle_start_turns
+sea_obstacle_worlds
+setssbonus_chain_script_ids
+shinit_chain_script_ids
+ship_kinds
+ship_type_battle_maps
+ship_type_battle_pictures
+ship_type_dock_pictures
+ship_type_facility_kinds
+ship_type_facility_levels
+ship_type_flags
+ship_type_kinds
+ship_type_names
+ship_type_pictures
+ship_type_resource_amounts
+ship_type_routine_params
+ship_type_routine_values
+ship_type_sort_keys
+ship_type_stats
+ship_type_values
+shop_in_play
+shop_keeper_character
+shop_keeper_picture
+shop_keeper_voices
+shop_offer_amounts
+shop_offer_barring_flags
+shop_offer_force_masks
+shop_offer_kinds
+shop_offer_minimum_first_deed_scores
+shop_offer_minimum_resources
+shop_offer_minimum_second_deed_scores
+shop_offer_minimum_turns
+shop_offer_price_amounts
+shop_offer_price_options
+shop_offer_price_resources
+shop_offer_required_flags
+shop_offer_rings
+shop_offer_sort_keys
+shop_offer_things
+skill_bonus_slots
+skill_book_flags
+skill_book_orders
+skill_in_work
+skill_kinds
+skill_level_descriptions
+skill_level_in_work
+skill_level_values
+skill_names
+skill_seen_flags
+sound_channels
+speaker_colour_bits
+speaker_full_name_option
+speaker_heard_flags
+special_fleet_bgms
+special_fleet_entry_xs
+special_fleet_entry_ys
+special_fleet_in_play
+special_fleet_lbinit_records
+special_fleet_reward_items
+special_fleet_states
+special_fleet_units
+system_base_mode
+system_effects_off
+system_mode
+system_next_mode
+text_edge_on
+tip_lines
+tip_pictures
+tip_sort_keys
+tip_titles
+title_append_pictures
+tumes_chain_script_ids
+tutorial_box_x
+tutorial_box_y
+tutorial_current
+tutorial_page
+tutorial_page_marks
+tutorial_repeat_off
+tutorial_shown_flags
+voice_continues_past_page
+voice_mute_switches
+voice_muted
+voice_name_colors
+voice_setting_characters
+voice_setting_descriptions
+voice_setting_in_play
+voice_setting_labels
+voice_setting_name_colors
+voice_setting_pictures
+voice_setting_sample_voices
+voice_setting_sort_keys
+voice_speaker_sex
+voice_volumes
+world_destination
+world_destination_area
+world_geometry_script_ids
+world_map_atlas_pictures
+world_map_name
+world_map_tile_columns
+world_map_tile_rows
+world_map_tiles
+wrinit_chain_script_ids
+zoinit_chain_script_ids
+zone_battle_fields
+zone_groups
+zone_names
+zone_order_keys
+zone_polygon_point_counts
+zone_polygon_x
+zone_polygon_y
+zone_start_legion_sets
+zone_start_legion_sides
+table battle_animation
+table battle_effect
+table battle_result
+table battle_unit
+table blockade
+table cg_gallery_entry
+table character
+table class
+table deed
+table device
+table dock_investment
+table duel
+table encounter
+table faction
+table field_cell
+table field_exit_area
+table field_object
+table field_setting
+table field_wall
+table force_growth
+table formation
+table glossary
+table item
+table legion_set
+table magic
+table map_event
+table music
+table object_kind
+table obstacle_marker
+table option_control
+table option_item
+table option_page
+table personality
+table profile
+table reinforcement
+table replay
+table routine
+table ruin
+table ruin_floor
+table ruse
+table scenario
+table scene
+table sea_area
+table sea_obstacle
+table ship_type
+table shop_offer
+table skill
+table special_fleet
+table tip
+table tutorial
+table voice_setting
+table world_map
+table zone
+field battle_animation.effect_starts
+field battle_animation.effects
+field battle_animation.length
+field battle_effect.draw_mode
+field battle_effect.frame_count
+field battle_effect.height
+field battle_effect.kind
+field battle_effect.length
+field battle_effect.picture
+field battle_effect.scale_change
+field battle_effect.sheet_columns
+field battle_effect.sheet_rows
+field battle_effect.sound
+field battle_effect.sound_delay
+field battle_effect.width
+field battle_effect.x_offset
+field battle_effect.y_offset
+field battle_result.name
+field battle_result.order
+field battle_result.points
+field battle_unit.effect_mark
+field battle_unit.facing
+field battle_unit.flags
+field battle_unit.id
+field battle_unit.idle_motion
+field battle_unit.magic
+field battle_unit.routine
+field battle_unit.side
+field battle_unit.skill
+field battle_unit.skill_level
+field battle_unit.stats
+field battle_unit.status_flags
+field battle_unit.x
+field battle_unit.y
+field blockade.area
+field blockade.barring_flags
+field blockade.first_turn
+field blockade.required_flags
+field blockade.scenario
+field blockade.world
+field cg_gallery_entry.alt_unlock
+field cg_gallery_entry.page
+field cg_gallery_entry.pictures
+field cg_gallery_entry.slot
+field cg_gallery_entry.tab
+field cg_gallery_entry.view_offset_x
+field cg_gallery_entry.view_offset_y
+field character.base_character
+field character.full_name
+field character.history_pictures
+field character.name
+field character.name_forms
+field character.sex
+field character.sort_key
+field character.voice_setting
+field class.attack_type
+field class.base_level
+field class.base_stats
+field class.battle_pictures
+field class.battle_value
+field class.boss_number
+field class.boss_picture
+field class.change_level
+field class.change_requirement
+field class.character
+field class.domain
+field class.edit_values
+field class.flag_1
+field class.flag_2
+field class.from_class
+field class.in_book
+field class.max_level
+field class.max_troops
+field class.min_level
+field class.name
+field class.offer_requirement
+field class.panel_number
+field class.party_cost
+field class.personality
+field class.portraits
+field class.race
+field class.recovery_values
+field class.skill
+field class.skill_levels
+field class.sort_key
+field class.stat_growths
+field class.unread_flag
+field class.voices
+field deed.barring_flags
+field deed.done_order
+field deed.done_turn
+field deed.first_score
+field deed.minimum_count
+field deed.name
+field deed.required_bits
+field deed.required_cell
+field deed.required_flags
+field deed.second_score
+field device.in_book
+field device.level_descriptions
+field device.name
+field device.order
+field dock_investment.barring_flags
+field dock_investment.costs
+field dock_investment.device
+field dock_investment.item
+field dock_investment.listing_barring_flags
+field dock_investment.listing_required_flags
+field dock_investment.minimum_first_deed_score
+field dock_investment.minimum_second_deed_score
+field dock_investment.minimum_turn
+field dock_investment.name
+field dock_investment.prerequisite
+field dock_investment.rank
+field dock_investment.required_flags
+field dock_investment.required_item
+field dock_investment.rings
+field dock_investment.ship_level_gain
+field dock_investment.sort_key
+field dock_investment.stat_gains
+field duel.barring_flags
+field duel.bgm
+field duel.factions
+field duel.field
+field duel.formations
+field duel.kind
+field duel.legion_sets
+field duel.name
+field duel.required_flags
+field duel.scenes
+field duel.state
+field duel.voice
+field encounter.arrival_time
+field encounter.chance
+field encounter.entry_x
+field encounter.entry_y
+field encounter.facing
+field encounter.fleet
+field encounter.forbidding_flags
+field encounter.force_mask
+field encounter.max_ring_count
+field encounter.required_flags
+field encounter.world
+field encounter.zone
+field faction.ai_policy
+field faction.ai_skip
+field faction.colour
+field faction.cutin_draw_mode
+field faction.cutin_x
+field faction.cutin_y
+field faction.deck
+field faction.flagship_kind
+field faction.grouped_legions
+field faction.leader
+field faction.legion_sets
+field faction.level_period
+field faction.name
+field faction.pictures
+field faction.rank_period
+field faction.sort_key
+field faction.start_items
+field faction.start_rank
+field faction.start_resources
+field faction.start_units
+field faction.unit_level
+field faction.voices
+field field_cell.blocked
+field field_exit_area.point_count
+field field_exit_area.sides
+field field_exit_area.xs
+field field_exit_area.ys
+field field_object.kind
+field field_object.x
+field field_object.y
+field field_setting.bgm
+field field_setting.drift_x
+field field_setting.drift_y
+field field_setting.name
+field field_setting.pictures
+field field_setting.scroll_picture
+field field_setting.scroll_settings
+field field_setting.speed_percents
+field field_setting.weather_amount
+field field_setting.weather_kind
+field field_setting.weather_resources
+field field_wall.point_count
+field field_wall.xs
+field field_wall.ys
+field force_growth.legion_sets
+field force_growth.recovery_allowances
+field force_growth.spoils
+field force_growth.unit_level_bonus
+field formation.matchups
+field formation.name
+field formation.slot_columns
+field formation.slot_facings
+field formation.slot_idle_motions
+field formation.slot_rows
+field formation.stat_percents
+field glossary.line_conditions
+field glossary.lines
+field glossary.picture
+field glossary.sort_key
+field glossary.title
+field item.carry_over
+field item.description
+field item.in_book
+field item.kind
+field item.magic
+field item.material_grade
+field item.name
+field item.order
+field item.picture
+field item.resource_yields
+field legion_set.ai_role
+field legion_set.classes
+field legion_set.formation
+field legion_set.marker
+field legion_set.slot_ranks
+field magic.aim_mode
+field magic.append
+field magic.area
+field magic.area_size
+field magic.battle_animation
+field magic.book_order
+field magic.cost
+field magic.cutin_pictures
+field magic.description
+field magic.field_picture
+field magic.fixed_value
+field magic.in_book
+field magic.kind
+field magic.name
+field magic.stage_durations
+field magic.stage_effects
+field magic.stage_values
+field magic.target_side
+field map_event.animation_arg1
+field map_event.animation_arg2
+field map_event.animation_arg3
+field map_event.chance
+field map_event.class
+field map_event.control_change
+field map_event.draw_mode
+field map_event.first_turn
+field map_event.flag_condition
+field map_event.fleet_condition
+field map_event.fleet_value
+field map_event.forbidding_flags
+field map_event.interval
+field map_event.item
+field map_event.joining_class
+field map_event.max_count
+field map_event.messages
+field map_event.min_resources
+field map_event.min_value_1
+field map_event.min_value_2
+field map_event.min_value_3
+field map_event.picture
+field map_event.picture_height
+field map_event.picture_offset_x
+field map_event.picture_offset_y
+field map_event.picture_scale
+field map_event.picture_width
+field map_event.place
+field map_event.required_flags
+field map_event.resource_changes
+field map_event.set_flag
+field map_event.side
+field map_event.sort_key
+field map_event.sound
+field map_event.sound_delay
+field map_event.title
+field map_event.unread_value_1
+field map_event.unread_value_2
+field music.bgm
+field music.title
+field music.unlock
+field object_kind.frame_height
+field object_kind.frame_width
+field object_kind.name
+field object_kind.picture
+field object_kind.sheet_columns
+field obstacle_marker.frame_count
+field obstacle_marker.loop_time
+field obstacle_marker.scale
+field option_control.control
+field option_control.gauge_style
+field option_control.maximum
+field option_control.minimum
+field option_control.step
+field option_item.descriptions
+field option_item.name
+field option_item.sort_code
+field option_item.tab
+field option_page.order
+field personality.gauge_threshold
+field personality.name
+field personality.prey_values
+field personality.prey_weights
+field personality.retreat_thresholds
+field personality.side_values
+field profile.form_conditions
+field profile.form_figures
+field profile.form_gallery_pictures
+field profile.form_names
+field profile.form_picture_offsets
+field profile.form_pictures
+field profile.line_characters
+field profile.line_conditions
+field profile.lines
+field profile.name
+field profile.sort_key
+field reinforcement.active
+field reinforcement.area
+field reinforcement.barring_flags
+field reinforcement.battle_end
+field reinforcement.chance
+field reinforcement.cooldown
+field reinforcement.count
+field reinforcement.duration
+field reinforcement.end_flags
+field reinforcement.first_turn
+field reinforcement.fleet
+field reinforcement.last_turn
+field reinforcement.legion_set
+field reinforcement.max_count
+field reinforcement.required_flags
+field reinforcement.side
+field reinforcement.start_turn
+field reinforcement.unit_level
+field reinforcement.world
+field reinforcement.zone
+field reinforcement.zone_group
+field replay.entry
+field replay.kind
+field replay.seen
+field routine.step_order
+field routine.step_rule
+field ruin.barring_flags
+field ruin.discovery_line
+field ruin.dungeon
+field ruin.first_turn
+field ruin.map_x
+field ruin.map_y
+field ruin.name
+field ruin.order_key
+field ruin.picture
+field ruin.required_flags
+field ruin.required_zone
+field ruin.side_mask
+field ruin.state
+field ruin.zone
+field ruin_floor.battle_field
+field ruin_floor.legion_set
+field ruin_floor.name
+field ruin_floor.reward_item
+field ruin_floor.unit_level
+field ruse.animation_draw_mode
+field ruse.animation_frame_count
+field ruse.animation_height
+field ruse.animation_length
+field ruse.animation_picture
+field ruse.animation_scale_change
+field ruse.animation_sheet_columns
+field ruse.animation_sheet_rows
+field ruse.animation_width
+field ruse.animation_x_offset
+field ruse.animation_y_offset
+field ruse.card
+field ruse.card_picture
+field ruse.costs
+field ruse.description_lines
+field ruse.forbidding_flags
+field ruse.in_book
+field ruse.name
+field ruse.required_flags
+field ruse.sound
+field ruse.sound_delay
+field ruse.target_bits
+field ruse.turns
+field ruse.world_value
+field ruse.zone_percent
+field scenario.menu_pictures
+field scenario.picture
+field scenario.start_world
+field scenario.unlock_profile_cells
+field scenario.voices
+field scene.offer_context
+field scene.on_map
+field scene.played
+field scene.script
+field scene.seen
+field sea_area.battle_field
+field sea_area.blockade_link
+field sea_area.blockade_offset_x
+field sea_area.blockade_offset_y
+field sea_area.blockade_open
+field sea_area.blockade_picture
+field sea_area.crossing_level
+field sea_area.crossing_need
+field sea_area.entry_cost
+field sea_area.map_x
+field sea_area.map_y
+field sea_area.marker
+field sea_area.marker_frame_count
+field sea_area.marker_level
+field sea_area.marker_loop_time
+field sea_area.marker_need
+field sea_area.name
+field sea_area.obstacle_kind
+field sea_area.order_key
+field sea_area.start_fleet
+field sea_area.start_fleet_side
+field sea_area.world_exit
+field sea_obstacle.active
+field sea_obstacle.area
+field sea_obstacle.cooldown
+field sea_obstacle.count
+field sea_obstacle.duration
+field sea_obstacle.end_flags
+field sea_obstacle.end_turn
+field sea_obstacle.first_turn
+field sea_obstacle.kind
+field sea_obstacle.max_count
+field sea_obstacle.start_barring_flags
+field sea_obstacle.start_flags
+field sea_obstacle.start_turn
+field sea_obstacle.world
+field ship_type.battle_map
+field ship_type.battle_pictures
+field ship_type.dock_picture
+field ship_type.facility_kinds
+field ship_type.facility_levels
+field ship_type.flag
+field ship_type.kind
+field ship_type.name
+field ship_type.picture
+field ship_type.resource_amounts
+field ship_type.routine_params
+field ship_type.routine_value
+field ship_type.sort_key
+field ship_type.stats
+field ship_type.value
+field shop_offer.amount
+field shop_offer.barring_flags
+field shop_offer.force_mask
+field shop_offer.kind
+field shop_offer.minimum_first_deed_score
+field shop_offer.minimum_resources
+field shop_offer.minimum_second_deed_score
+field shop_offer.minimum_turn
+field shop_offer.price_amounts
+field shop_offer.price_options
+field shop_offer.price_resources
+field shop_offer.required_flags
+field shop_offer.rings
+field shop_offer.sort_key
+field shop_offer.thing
+field skill.bonus_slot
+field skill.book_order
+field skill.in_book
+field skill.kind
+field skill.level_descriptions
+field skill.level_values
+field skill.name
+field special_fleet.bgm
+field special_fleet.entry_x
+field special_fleet.entry_y
+field special_fleet.lbinit_record
+field special_fleet.reward_item
+field special_fleet.unit
+field tip.lines
+field tip.picture
+field tip.sort_key
+field tip.title
+field tutorial.box_x
+field tutorial.box_y
+field tutorial.shown
+field voice_setting.character
+field voice_setting.description
+field voice_setting.labels
+field voice_setting.name_color
+field voice_setting.pictures
+field voice_setting.sample_voice
+field voice_setting.sort_key
+field world_map.atlas_pictures
+field world_map.name
+field world_map.tile_columns
+field world_map.tile_rows
+field world_map.tiles
+field zone.battle_field
+field zone.group
+field zone.name
+field zone.order_key
+field zone.polygon_point_count
+field zone.polygon_x
+field zone.polygon_y
+field zone.start_legion_set
+field zone.start_legion_side
+scope battle_field
+scope battle_field.cell
+scope battle_field.exit_area
+scope battle_field.object
+scope battle_field.setting
+scope battle_field.wall
+scope world
+scope world.sea_area
+scope world.world_map
+scope world.zone
+module sankai.adv.adv_hide_window_handler
+module sankai.adv.adv_show_window_handler
+module sankai.adv.apply_speaker_text_style
+module sankai.adv.begin_page_voice
+module sankai.adv.begin_window_transition
+module sankai.adv.begin_window_transition_2
+module sankai.adv.begin_window_transition_3
+module sankai.adv.begin_window_transition_5
+module sankai.adv.center_voice_pans
+module sankai.adv.charm_edit_button_click
+module sankai.adv.charm_edit_button_enter
+module sankai.adv.charm_edit_button_leave
+module sankai.adv.clear_button_hover
+module sankai.adv.clear_layers_0_to_10
+module sankai.adv.clear_layers_2_to_10
+module sankai.adv.clear_message_layer
+module sankai.adv.clear_message_text
+module sankai.adv.clear_speaker
+module sankai.adv.clear_speaker_1
+module sankai.adv.clear_speaker_face
+module sankai.adv.collapse_button_bar
+module sankai.adv.collapse_button_bar_1
+module sankai.adv.cursor_key_0
+module sankai.adv.cursor_key_0_1
+module sankai.adv.cursor_key_0_3
+module sankai.adv.cursor_key_0_6
+module sankai.adv.cursor_key_1
+module sankai.adv.cursor_key_2
+module sankai.adv.cursor_key_3
+module sankai.adv.cursor_key_7
+module sankai.adv.cursor_key_8
+module sankai.adv.draw_message_window
+module sankai.adv.draw_nameplate
+module sankai.adv.draw_nameplate_1
+module sankai.adv.draw_speaker_name
+module sankai.adv.expand_button_bar
+module sankai.adv.fade_in_600ms_and_show_message_window_500ms
+module sankai.adv.fade_message_window
+module sankai.adv.find_first_slot_button
+module sankai.adv.find_next_slot_button
+module sankai.adv.find_previous_slot_button
+module sankai.adv.get_layer_anchor
+module sankai.adv.get_layer_anchor_1
+module sankai.adv.hide_button_click
+module sankai.adv.hide_button_enter
+module sankai.adv.hide_button_leave
+module sankai.adv.hide_message_window_150ms
+module sankai.adv.ignore_button_bar
+module sankai.adv.init_adv_layer_slots
+module sankai.adv.line
+module sankai.adv.move_layer_10_to_bottom_centre_and_fade_out_1800ms
+module sankai.adv.pin_button_click
+module sankai.adv.pin_button_enter
+module sankai.adv.pin_button_leave
+module sankai.adv.place_layer_graphic
+module sankai.adv.present_window_transition
+module sankai.adv.publish_message_text
+module sankai.adv.publish_message_text_1
+module sankai.adv.redraw_message_window
+module sankai.adv.register_adv_hotspots
+module sankai.adv.resume_adv_skip_service_nested
+module sankai.adv.run_slot_button_command
+module sankai.adv.run_slot_button_command_1
+module sankai.adv.save_slot_with_thumbnail
+module sankai.adv.save_slot_with_thumbnail_1
+module sankai.adv.set_message_window_opacity
+module sankai.adv.set_speaker_face
+module sankai.adv.show_layer_graphic
+module sankai.adv.show_message_window_150ms
+module sankai.adv.show_speaker
+module sankai.adv.show_speaker_1
+module sankai.adv.slide_out_layer_2_left_200ms
+module sankai.adv.slide_out_layer_2_right_200ms
+module sankai.adv.slide_out_layer_2_right_and_layer_4_left_200ms
+module sankai.adv.slide_out_layer_4_left_200ms
+module sankai.adv.slide_out_layer_4_right_200ms
+module sankai.adv.slide_out_layer_4_right_and_layer_2_left_200ms
+module sankai.adv.slot_button_0_enter
+module sankai.adv.slot_button_1_enter
+module sankai.adv.slot_button_2_enter
+module sankai.adv.slot_button_3_enter
+module sankai.adv.slot_button_4_enter
+module sankai.adv.slot_button_5_enter
+module sankai.adv.slot_button_6_enter
+module sankai.adv.slot_button_7_enter
+module sankai.adv.slot_button_8_enter
+module sankai.adv.slot_button_click
+module sankai.adv.slot_button_leave
+module sankai.adv.speaker
+module sankai.adv.speaker_0x12
+module sankai.adv.speaker_0x13
+module sankai.adv.speaker_0x2
+module sankai.adv.speaker_0x3
+module sankai.adv.speaker_0x4
+module sankai.adv.speaker_0x51
+module sankai.adv.speaker_0x52
+module sankai.adv.speaker_0x53
+module sankai.adv.speaker_0x54
+module sankai.adv.speaker_0x55
+module sankai.adv.speaker_0x56
+module sankai.adv.speaker_0x57
+module sankai.adv.speaker_0x6
+module sankai.adv.speaker_0xd
+module sankai.adv.speaker_0xe
+module sankai.adv.start_background_voice
+module sankai.adv.start_background_voice_1
+module sankai.adv.suspend_adv_skip_service_nested
+module sankai.adv.wipe_layer_graphic
+module sankai.adv.wipe_layer_graphic_1
+module sankai.adv.もの柔らかな娘
+module sankai.adv.アナスタシア
+module sankai.adv.アムドシアス
+module sankai.adv.アリツ
+module sankai.adv.アルヴィド
+module sankai.adv.イリエノカルモノ
+module sankai.adv.イルヤナ
+module sankai.adv.オイエル
+module sankai.adv.オカマの海賊
+module sankai.adv.カーリン
+module sankai.adv.ガウテリオ
+module sankai.adv.グリシュク
+module sankai.adv.ザハリオス
+module sankai.adv.ダモンの部下
+module sankai.adv.バルミロ
+module sankai.adv.ブラックナス
+module sankai.adv.マーズテリア海兵
+module sankai.adv.レラージェ
+module sankai.adv.ヴィート
+module sankai.adv.ヴェアヴォルフ
+module sankai.adv.ヴェパルー
+module sankai.adv.一般海兵
+module sankai.adv.下っ端の海賊
+module sankai.adv.人懐っこい娘
+module sankai.adv.側近のオーク
+module sankai.adv.商船の女性
+module sankai.adv.囚われた令嬢
+module sankai.adv.女の子
+module sankai.adv.妖艶なヴァンパイア
+module sankai.adv.忠心なヴァンパイア
+module sankai.adv.恰幅のいい市民
+module sankai.adv.楚々とした娘
+module sankai.adv.気弱な娘
+module sankai.adv.気鋭の海賊
+module sankai.adv.活発な娘
+module sankai.adv.清楚なエルフ
+module sankai.adv.灰淵の海姫
+module sankai.adv.燐灰の番人
+module sankai.adv.珊海の絶隷姫
+module sankai.adv.珊海の絶隷王
+module sankai.adv.珊海王の円環
+module sankai.adv.男の子
+module sankai.adv.細身の市民
+module sankai.adv.腰の低い商人
+module sankai.adv.若手の海賊
+module sankai.adv.街の娘
+module sankai.adv.街の神官長
+module sankai.adv.逞しい海賊
+module sankai.adv.配下のオーク
+module sankai.adv.領主のメイド
+module sankai.adv.骸

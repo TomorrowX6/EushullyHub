@@ -1,0 +1,22 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ome.Engine\Ome.Engine.csproj" />
+    <ProjectReference Include="..\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />
+    <ProjectReference Include="..\Ome.Engine.Vm\Ome.Engine.Vm.csproj" />
+    <ProjectReference Include="..\Ome.Engine.Frontend\Ome.Engine.Frontend.csproj" />
+    <ProjectReference Include="..\Ome.Script\Ome.Script.csproj" />
+    <ProjectReference Include="..\Ome.Mods\Ome.Mods.csproj" />
+    <ProjectReference Include="..\Ome.Scripting.Lua\Ome.Scripting.Lua.csproj" />
+    <ProjectReference Include="..\Ome.Export\Ome.Export.csproj" />
+    <ProjectReference Include="..\Ome.Commands\Ome.Commands.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

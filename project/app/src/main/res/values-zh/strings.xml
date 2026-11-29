@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EushullyHub</string>
+    <string name="app_subtitle">Eushully AGE (SYS4) 原生启动器</string>
+
+    <string name="action_search">搜索</string>
+    <string name="action_settings">设置</string>
+    <string name="action_import_other_game">导入游戏</string>
+    <string name="action_local_install">导入本地压缩包 / 目录</string>
+    <string name="action_online_install">在线安装（中文整合版）</string>
+    <string name="action_engine_selftest">引擎自检模式</string>
+    <string name="action_save_manager">存档管理</string>
+    <string name="action_game_modifier">实时修改器与加速</string>
+    <string name="action_delete_base_game">删除游戏</string>
+    <string name="action_uninstall_mod">还原补丁备份</string>
+    <string name="action_licenses">开源许可</string>
+    <string name="action_github">GitHub 仓库</string>
+    <string name="action_qq_group">交流社区</string>
+
+    <string name="play_game">开始游戏</string>
+    <string name="install_first">请先导入游戏</string>
+    <string name="status_installed">已安装</string>
+    <string name="status_not_installed">未安装</string>
+    <string name="badge_cn_mai">汉化 · mai</string>
+    <string name="badge_cn_gbk">汉化 · GBK</string>
+    <string name="badge_jp_sjis">日文 · Shift-JIS</string>
+
+    <string name="search_games_hint">搜索 E 社游戏…</string>
+    <string name="search_close">清除搜索</string>
+    <string name="search_empty">未找到匹配的游戏</string>
+
+    <string name="hub_switch_instance">切换</string>
+    <string name="hub_boot_entry">文本编码</string>
+    <string name="uncensored_patch_title">补丁</string>
+
+    <string name="active_install_banner_text">正在解压游戏压缩包…</string>
+    <string name="install_btn_background">后台运行</string>
+    <string name="notif_action_pause">暂停</string>
+    <string name="cancel">取消</string>
+    <string name="ok">确定</string>
+    <string name="confirm">确认</string>
+
+    <string name="mod_mgr_activity_title">汉化补丁与 MOD 管理</string>
+    <string name="mod_mgr_btn_install_latest">安装本地补丁（.zip / .rar / .7z）</string>
+    <string name="mod_mgr_restore_backup">一键还原原文件</string>
+    <string name="mod_mgr_empty">尚未安装补丁。点击上方按钮可直接覆盖安装汉化补丁（如 0.6汉化.7z）或 MOD，覆盖前会自动备份原始文件以便一键还原。</string>
+
+    <string name="save_manager_import">导入存档 ZIP</string>
+    <string name="save_manager_export">导出 PC 兼容存档 ZIP</string>
+    <string name="save_manager_clear">清空存档</string>
+    <string name="save_manager_switch_dir">查看目录</string>
+    <string name="save_manager_empty">暂无存档。存档完全兼容 Windows PC 版 AGE.EXE（SAVE.DAT / RT.DAT / S4SD）。</string>
+
+    <string name="settings_section_appearance">外观</string>
+    <string name="settings_section_storage">存储与引擎</string>
+    <string name="settings_section_controls">操控</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_language">界面语言</string>
+    <string name="settings_theme">深浅主题</string>
+    <string name="settings_color_palette">配色方案</string>
+    <string name="settings_game_sort">默认文本编码</string>
+    <string name="settings_gamepad">虚拟手柄</string>
+    <string name="storage_location">游戏存储目录</string>
+    <string name="settings_online_install">显示引擎自检入口</string>
+    <string name="settings_download_concurrency">并发数</string>
+    <string name="settings_clear_cache">清理临时缓存</string>
+    <string name="settings_check_for_updates">检查引擎内核状态</string>
+
+    <string name="import_no_space">存储空间不足。</string>
+    <string name="import_dialog_title">导入游戏</string>
+    <string name="import_option_archive">导入压缩包（.zip / .rar / .7z / .iso）</string>
+    <string name="import_option_folder">扫描存储目录中的已解压文件夹</string>
+    <string name="import_extracting">正在解压…</string>
+    <string name="import_success">导入完成！</string>
+    <string name="import_failed">导入失败：%1$s</string>
+    <string name="import_encrypted_hint">该压缩包带有密码，请先使用 ZArchiver 或在电脑解压后将游戏目录放到 %1$s，再点击扫描导入。</string>
+
+    <string name="encoding_dialog_title">脚本文字编码</string>
+    <string name="encoding_auto">自动识别（检测到汉化补丁用 GBK，否则 Shift-JIS）</string>
+    <string name="encoding_sjis">日文原版（CP932 / Shift-JIS）</string>
+    <string name="encoding_gbk">中文汉化补丁（CP936 / GBK）</string>
+
+    <string name="ingame_menu_title">EushullyHub 局内菜单</string>
+    <string name="ingame_speed">游戏倍速</string>
+    <string name="ingame_ctrl_skip">Ctrl 持续快进</string>
+    <string name="ingame_right_click">右键菜单</string>
+    <string name="ingame_gamepad">虚拟手柄开关</string>
+    <string name="ingame_modifier">实时修改器</string>
+    <string name="ingame_return_title">返回标题</string>
+    <string name="ingame_exit">保存并退出</string>
+    <string name="ingame_loading">正在启动 Eushully AGE 引擎…</string>
+</resources>

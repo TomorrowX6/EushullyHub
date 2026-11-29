@@ -1,0 +1,644 @@
+# Himegari's entity declarations: what the project site publishes of the game's data (game data export spec §5).
+# Hand-edited; tools/entities_build.py checks it against vm-map/globals.toml (its tables, their [table.refs], its
+# globals), vm-map/patch-points-himegari.toml and the profile's saved prefix, and writes
+# build/games/himegari/entities.json for the exporter.
+#
+# The conventions are Kamidori's (vm-map/entities-kamidori.toml): scripts named without the `$n$` prefix and `.BIN`;
+# the story flags that gate a record left to the modder data; a field published when it means something to a player;
+# and a note only where the label and value leave a reader guessing.
+#
+# The section grows with the registry's understood tables (the user, 2026-11-22): units, items, skills and the stages
+# with their enemies, goals and treasure first; then the tables the decode playbook had closed and the registry now
+# declares (recipes, conditions, elements, terrain, map objects, cards, training, magic, the information menu's
+# profiles and glossary), and each unit's class changes. A kind, a field or a reference joins it as the reverse
+# engineering names more.
+
+[export]
+# The tables as the game plays with them: INIT2's exit, after every layer and TUNE (himegari.boot.data_ready).
+boot = { script = "INIT2", read_at = "himegari.boot.data_ready" }
+# The scripts whose stored values may be published: INIT2, the *INIT and *INIT2 table scripts and their `$n$` updates,
+# and AUTORUN, which the appends run.
+builders = ["INIT2", "*INIT", "*INIT2", "AUTORUN"]
+# Never builders, whatever matches them: the CG gallery and the H-scene gallery.
+excluded_builders = ["CGINIT", "SPINIT"]
+# The information screens whose shown text is data: item and skill descriptions, the magic's, and the information
+# menu's character biographies and glossary explanations.
+text_scripts = ["ITMES", "SKMES", "MAMES", "CIMES", "VIMES"]
+# The pictures the site shows blurred until a click: nudity, by catalog name. Found by looking at every picture the
+# declarations publish (2026-11-22): three battle figures, the succubus (CB069A, and CB500A, her twin) and the harpy
+# (CB405A), are nude, and the lamia (CB360A) topless. Revealing but covered art (CB071A, CB072A and their twins CB510A
+# and CB515A, the status art CS004ZA, CS011ZA, CS015ZA and CS027ZA) is not on the list.
+explicit_pictures = ["CB069A", "CB500A", "CB405A", "CB360A"]
+
+[[kind]]
+id = "unit"
+table = "unit"
+about = "Every character and monster: stats and growth, element, starting gear and skills, drops, capture and recruiting, and what it costs to field, release or summon."
+exists = "full_name"
+title = "full_name"
+text = ["display_name", "initial_class_title"]
+fields = [
+    "species_category", "sex_category", "boss_class", "capturable", "canonical_id", "defense_element", "starting_level",
+    "level_cap", "stats", "stat_growth", "starting_equipment_item_id", "default_attack_item_id", "starting_skill",
+    "deployment_cost_base", "experience_reward", "essence_yield", "summon_unlock_flag_index", "summon_point_cost",
+    "summon_knowledge_threshold", "sex_magic_bonus_item_id", "drop_item", "drop_chance",
+]
+filters = ["species_category", "sex_category", "boss_class", "defense_element"]
+qualifiers = ["initial_class_title", "starting_level", "level_cap"]
+# FIELD draws the yellow boss marker under a unit whose class is not 0 (unit_boss_class): a stage's enemies mark theirs.
+marks = { boss_class = "Boss" }
+
+[[kind.group]]
+name = "stat_table"
+fields = ["stats", "stat_growth"]
+
+[[kind.group]]
+name = "drops"
+fields = ["drop_item", "drop_chance"]
+
+[kind.notes]
+stat_table = "Stats are its base values at its starting level, growth what it gains each level in hundredths of a point."
+boss_class = "Every class but none takes the boss adjustment to damage and is spared conditions; a stage won by defeating its bosses waits for every boss but those not a target."
+capturable = "A unit whose capture power is at least its level can capture it. The capture joins the captives as the unit it counts as, which a contract makes a party member; one that counts as no unit cannot be contracted."
+canonical_id = "The unit the party and its menus count it as: a capture joins as it."
+summon_unlock_flag_index = "The key item that lets the summoning menu summon it."
+deployment_cost_base = "What it adds to the party's deployment total, which its capacity limits."
+essence_yield = "The essence it returns when released."
+summon_knowledge_threshold = "How many contracts, brainwashings, sex magic and sacrifices of its captives give its summoning stone (a release does not count, and a new game keeps the count). With none, the stone comes another way, and it can be summoned only while none is in the party or among the captives."
+sex_magic_bonus_item_id = "The item the sex magic actions give."
+drops = "Each item it can drop and its chance."
+experience_reward = "The base of the experience a fight with it gives, which the level difference scales."
+
+[kind.labels]
+species_category = "Species"
+sex_category = "Sex"
+boss_class = "Boss"
+defense_element = "Element"
+display_name = "Short name"
+initial_class_title = "Class"
+starting_equipment_item_id = "Starting equipment"
+default_attack_item_id = "Default attack"
+deployment_cost_base = "Deployment cost"
+canonical_id = "Counts as"
+summon_unlock_flag_index = "Summoning stone"
+summon_point_cost = "Summon cost"
+summon_knowledge_threshold = "Stone after"
+sex_magic_bonus_item_id = "Sex magic bonus"
+
+[kind.referenced_as]
+defense_element = "Units of this element"
+starting_skill = "Units that start with it"
+"title_change.skill_awards" = "Learned on a class change"
+drop_item = { heading = "Dropped by", details = ["drop_chance"] }
+default_attack_item_id = "Default attack of"
+starting_equipment_item_id = "Starting equipment of"
+sex_magic_bonus_item_id = "Sex magic bonus of"
+canonical_id = { heading = "Its other forms", details = ["capturable"] }
+summon_unlock_flag_index = "Summons"
+
+# The registry names the columns from the art's file prefixes: the status art (CS, the healthy one of its three), the
+# battle bust and face (CA), the map sprite (CP) and the battle figure (CB). DRAWCH loads the map sprite with the colour
+# key 0x00ff00 (DRAWCH@0x9c): its sheets are drawn on green, which the game, and so the export, makes transparent.
+[kind.pictures]
+status = "status_art_asset_ids.healthy"
+portrait = "battle_portrait_asset_ids.large_bust"
+face = "battle_portrait_asset_ids.compact_face"
+sprite = { field = "map_sprite_asset_ids.normal_compact", key = 0x00ff00 }
+battle = "battle_sprite_asset_id"
+
+# The unit's face icon: icon_id numbers a 40-pixel cell of SO009, ten to a row, which READICON loads with the colour key
+# 0x00ff00 (unit_icon_id; READICON@0x26 to 0x54). Numbers from 501 are the append's sheet, SO009A, which READICON puts
+# beside it (READICON@0x5e to 0x11f): units 81 and 901 to 905. An append's own picture keeps its pack's prefix.
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO009.AGF"
+first = 1
+last = 500
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+[kind.pictures.icon_append]
+field = "icon_id"
+sheet = "$1$SO009A.AGF"
+first = 501
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+# The class changes: CCINIT's rules (and the append's), as CALCCC adds them up. A run for each rule column of a unit:
+# every other column marked applied (1), this one not (0), the unit at level 99 and the familiar another unit, so that
+# only that column's rule fires (every rule tests its column for 0, 69 a least level, and Lily's two form changes
+# that the unit is not the familiar; no two rules share a unit and column, columns 0 to 2; 2026-11-22). What it gives
+# is read before CALCCC applies it (himegari.class_change.rules_run). No scope: no data file edits what a class change
+# gives (the registry's class_change table).
+[[loader]]
+keys = "unit"
+key_range = [1, 99]
+steps = 3
+script = "CALCCC"
+seed = [
+    { global = "current_unit_id", value = "key" },
+    { global = "familiar_unit_id", value = 0 },
+    { global = "unit_current_levels", index = ["key"], value = 99 },
+    { global = "unit_class_change_state", index = ["key", "*"], value = 1 },
+    { global = "unit_class_change_state", index = ["key", "step"], value = 0 },
+]
+read_at = "himegari.class_change.rules_run"
+# CALCCC zeroes the block before the rules add to it, so a change no rule makes is CALCCC's zero.
+builders = ["CALCCC"]
+
+[loader.tables.title_change]
+table = "class_change"
+exists = "title_level"
+text = ["title"]
+fields = ["title_level", "deployment_cost_delta", "stat_bonuses", "skill_awards"]
+labels = { title_level = "Level", deployment_cost_delta = "Deployment cost", stat_bonuses = "Stat bonuses", skill_awards = "Skills gained" }
+notes = { title_level = "The level it comes at; -1 is Lily's change of form, which gives no title." }
+
+[[kind]]
+id = "item"
+table = "item"
+about = "Every item: its category and element, the stats and conditions it changes, the skill it grants, what it restores, and who may use it."
+exists = "name"
+title = "name"
+text = ["short_description"]
+fields = [
+    "category", "weapon_class", "attack_element", "defense_element", "min_range", "max_range", "stat_modifiers",
+    "status_delta_levels", "equipped_status_levels", "granted_skill_id", "resource_recovery_amounts",
+    "sex_restriction_mask", "character_whitelist",
+]
+filters = ["category", "attack_element"]
+qualifiers = ["category"]
+
+# The item's icon: icon_id numbers a 40-pixel cell of SO016, ten to a row, loaded with the colour key 0x00ff00
+# (item_icon_id; INFOIT@0x12c0 to 0x1336). From 501 the cells are the append's SO016A (item 82).
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO016.AGF"
+first = 1
+last = 500
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+[kind.pictures.icon_append]
+field = "icon_id"
+sheet = "$1$SO016A.AGF"
+first = 501
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+[[kind.description]]
+name = "description"
+script = { field = "handler_script_id" }        # ITMES or a `$n$ITMES`, as the item menus call it
+seed = { current_item_id = "key" }
+
+[kind.notes]
+status_delta_levels = "The level it changes each condition by when used: -5 clears the condition, and a positive number inflicts or drains."
+equipped_status_levels = "The level of each condition its wearer has while it is equipped."
+resource_recovery_amounts = "The HP, SP and FS it restores; 999 restores them in full."
+sex_restriction_mask = "Only units of these sexes may equip it."
+character_whitelist = "The characters allowed to equip it, up to five."
+
+[kind.labels]
+weapon_class = "Weapon class"
+defense_element = "Element"
+granted_skill_id = "Grants"
+sex_restriction_mask = "Usable by"
+character_whitelist = "Characters"
+status_delta_levels = "Conditions when used"
+equipped_status_levels = "Conditions while equipped"
+
+[kind.referenced_as]
+attack_element = "Items that attack with it"
+defense_element = "Items of this element"
+granted_skill_id = "Granted by"
+status_delta_levels = "Changed by using items"
+equipped_status_levels = "Given while equipped"
+character_whitelist = "Items only it may equip"
+
+[[kind]]
+id = "skill"
+table = "skill"
+about = "Every skill: its category, range and element, the conditions it inflicts, the stats it changes, and its cost."
+exists = "name"
+title = "name"
+text = ["short_description"]
+fields = [
+    "category", "min_range_encoded", "max_range_encoded", "attack_element", "status_levels", "combat_stat_deltas",
+    "resource_deltas", "proc_chance_percent",
+]
+filters = ["category", "attack_element"]
+
+# The skill's icon: a cell of the item icons' sheet (skill_icon_id; INFOIT@0x15dc to 0x1643), 51 to 56.
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO016.AGF"
+first = 1
+last = 500
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+[[kind.description]]
+name = "description"
+script = { field = "handler_script_id" }        # SKMES or a `$n$SKMES`, as CHMENU and INFOIT call it
+seed = { current_skill_id = "key" }
+
+[kind.notes]
+status_levels = "The level of each condition it inflicts."
+resource_deltas = "HP healed, on a healing skill, and SP (a negative number is its cost)."
+proc_chance_percent = "How often a passive skill acts."
+
+[kind.labels]
+min_range_encoded = "Min range"
+max_range_encoded = "Max range"
+status_levels = "Conditions"
+proc_chance_percent = "Chance"
+
+[kind.referenced_as]
+attack_element = "Skills that attack with it"
+status_levels = "Inflicted by skills"
+
+[[kind]]
+id = "stage"
+table = "stage_catalog"
+about = "Every stage: its number, what the select screen says of it, its goals, the enemies on it and what a clear gives."
+exists = "name"
+title = "name"
+text = ["description"]
+fields = [
+    "number_major", "number_minor", "extra_dungeon_flag", "main_progression_flag",
+    "clear_base_spendable_point_reward", "clear_coin_quantities",
+]
+filters = ["extra_dungeon_flag", "main_progression_flag"]
+qualifiers = ["number_major", "number_minor"]
+
+# SELSTAGE draws three lines of the six: the first three before the stage is cleared, the last three after.
+[kind.text_blocks.description]
+before_clear = [0, 2]
+after_clear = [3, 5]
+
+[kind.notes]
+number_major = "With the minor number, the stage's number; a negative one reads EX, and both zero is an event played without a map."
+extra_dungeon_flag = "One of the eight EX dungeons."
+main_progression_flag = "After a clear, the select screen moves to the first uncleared main stage."
+clear_base_spendable_point_reward = "The points a clear gives before the turn and party scoring scales them."
+clear_coin_quantities = "The bronze, silver and gold coins a clear gives."
+
+[kind.labels]
+number_major = "Number"
+number_minor = "Minor number"
+extra_dungeon_flag = "EX dungeon"
+main_progression_flag = "Main stage"
+clear_base_spendable_point_reward = "Points for a clear"
+clear_coin_quantities = "Coins for a clear"
+goal = "Goal"
+object = "Treasure"
+
+# The stage's loader: FIELD calls stage_loader_script_ids[current_stage_id] (STINIT for every shipped stage) and the
+# enemy slots and the goals hold the stage as authored at himegari.stage.after_loader, before FIELD places anything.
+[[loader]]
+scope = "stage"
+keys = "stage"
+script = "FIELD"
+seed = { current_stage_id = "key" }
+read_at = "himegari.stage.after_loader"
+
+[loader.tables.enemy]
+exists = "unit_id"
+fields = ["unit_id", "min_level", "max_level", "faction_id", "first_clear_only"]
+labels = { unit_id = "Unit", faction_id = "Army", first_clear_only = "First clear only" }
+notes = { faction_id = "Every army is hostile to the player and to the others (SETMVWORK@0x66); the blue army is the usual enemy.", first_clear_only = "The slot is not placed once the stage has been cleared." }
+
+# A stage's treasure: its map objects of type 7 and 8, the chests, whose primary payload is the item and secondary
+# payload how many (FIELD@0x5f93 to 0x601a, 0x6179 to 0x61c0). The other objects' payloads mean another thing for each
+# type, and a slot's tile is a tile of the shared terrain atlas, not of the stage, so both wait for the stage maps
+# (backlog).
+[loader.tables.object]
+exists = "type_id"
+where = { type_id = [7, 8] }
+fields = ["type_id", "secondary_payload"]
+labels = { type_id = "Item", secondary_payload = "How many" }
+
+[loader.tables.goal]
+exists = "victory_condition_1"
+text = ["victory_condition_1", "victory_condition_2", "defeat_condition_1", "defeat_condition_2"]
+labels = { victory_condition_1 = "Victory", victory_condition_2 = "Victory, also", defeat_condition_1 = "Defeat", defeat_condition_2 = "Defeat, also" }
+
+[kind.referenced_as]
+"enemy.unit_id" = { heading = "Enemy on stages", details = ["number_major", "number_minor", "enemy.min_level", "enemy.max_level"] }
+"object.type_id" = { heading = "Treasure on stages", details = ["number_major", "number_minor", "object.secondary_payload"] }
+
+[[kind]]
+id = "recipe"
+table = "recipe"
+about = "Alchemy recipes: the item each makes, its ingredients, and the alchemy level and points it takes."
+exists = "output_item_id"
+# A recipe has no name of its own: ALCHEMY lists it by the item it makes.
+title = "output_item_id"
+fields = ["output_item_id", "ingredient_item_ids", "ingredient_quantities", "minimum_level", "point_cost"]
+filters = ["minimum_level"]
+
+[[kind.group]]
+name = "ingredients"
+fields = ["ingredient_item_ids", "ingredient_quantities"]
+
+[kind.notes]
+minimum_level = "The base's alchemy level, 0 to 6, at which ALCHEMY lists it; each synthesis below level 6 counts toward the next."
+point_cost = "The points a synthesis spends; ALCHEMY lists the recipe only while it is at most the maximum spirit."
+
+[kind.labels]
+output_item_id = "Makes"
+ingredient_item_ids = "Item"
+ingredient_quantities = "Quantity"
+minimum_level = "Alchemy level"
+point_cost = "Points"
+
+[kind.referenced_as]
+output_item_id = "Made by alchemy"
+ingredient_item_ids = { heading = "Ingredient in", details = ["ingredient_quantities"] }
+
+[[kind]]
+id = "condition"
+table = "condition"
+about = "The conditions a unit can have in battle, each with five levels: what each level changes, how long it lasts, and what resists it."
+exists = "level_names.level_1"
+# A condition is named by its levels (毒1 to 毒5); the first names it.
+title = "level_names.level_1"
+text = ["level_names"]
+fields = ["resisted_as", "can_affect_bosses", "cleared_by_recover", "duration_turns", "stat_deltas", "resource_deltas"]
+filters = ["resisted_as"]
+
+# A row for each of the five levels: its turns, its eleven stat changes and its three resource changes.
+[[kind.group]]
+name = "levels"
+fields = ["duration_turns", "stat_deltas", "resource_deltas"]
+
+# The status icon: icon_id numbers a 15-pixel cell of SO024, ten to a row, which READICON's caller loads with the colour
+# key 0x00ff00 (condition_icon_ids; DRAWENP@0x2f8).
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO024.AGF"
+first = 1
+columns = 10
+origin = [0, 0]
+step = [15, 15]
+size = [15, 15]
+key = 0x00ff00
+
+[kind.notes]
+resisted_as = "The column of the target's element row that gives the percent chance it takes (CALCILL@0xe6): the element's resistance to it."
+can_affect_bosses = "Without it, a boss is immune."
+cleared_by_recover = "Recovery items and magic reset it to what the unit's equipment and skills give."
+levels = "Each level's turns, its stat changes, and its HP, SP and FS changes each turn: a drain's are what it takes, poison's a loss."
+
+[kind.labels]
+resisted_as = "Resisted as"
+can_affect_bosses = "Affects bosses"
+cleared_by_recover = "Cleared by recovery"
+
+[[kind]]
+id = "element"
+table = "element"
+about = "The elements: the items and skills that attack with each, the units and shields of each, and how each takes every attack element's damage and conditions."
+exists = "name"
+title = "name"
+fields = ["effectiveness_percent"]
+
+# The element's icon, as the unit screen draws a unit's defense element: cell 735 + 20 x element, 450, of slot 0x10, 20
+# by 20 (INFOEN@0x129b to 0x12b0, none for 0), which INFO@0xcf and MENU@0x118 fill with SO018.AGF (0x332c) and no colour
+# key. The skill menu draws an attack element from SO008B.AGF's row at 527 + 20 x element, 804 (SELACT@0xd05 to 0xd2f),
+# whose icons 1 to 8 are these, pixel for pixel.
+[kind.pictures.icon]
+sheet = "SO018.AGF"
+first = 1
+last = 12
+columns = 12
+origin = [755, 450]
+step = [20, 20]
+size = [20, 20]
+
+[kind.notes]
+effectiveness_percent = "Column 0 is an attack with no element, 100 in every row. Columns 1 to 8: the percent of each attack element's damage taken, a negative one absorbed. Columns 11 to 17: the percent chance to catch a condition of that group (抵抗1 呪い; 2 即死, 恐怖; 3 魅了, 混乱; 4 麻痺, 猛毒; 5 the drains; 6 水流; 7 再生, 高揚)."
+
+[kind.labels]
+effectiveness_percent = "Damage and condition chance"
+
+[[kind]]
+id = "terrain"
+table = "terrain"
+about = "The kinds of ground a stage's tiles are: their battle stat changes and the skill a unit needs to enter."
+exists = "name"
+title = "name"
+text = ["effect_description"]
+fields = ["layout_class", "combat_stat_deltas", "required_skill_id"]
+filters = ["layout_class"]
+
+[kind.notes]
+required_skill_id = "A unit without this skill cannot enter it; a hidden passage or room needs exploring to be found."
+combat_stat_deltas = "What a unit standing on it gains or loses in battle."
+
+[kind.labels]
+effect_description = "Effect"
+layout_class = "Kind"
+combat_stat_deltas = "Battle stat changes"
+required_skill_id = "Needs skill"
+
+[kind.referenced_as]
+required_skill_id = "Lets a unit enter"
+
+[[kind]]
+id = "map_object"
+table = "object_type"
+about = "The objects a stage's map can hold: chests, bases, teleporters, traps and the rest, with what triggers each."
+exists = "name"
+title = "name"
+text = ["description"]
+fields = ["use_limit", "required_skill_id", "immunity_skill_id", "allowed_unit_ids", "resource_deltas"]
+# The type's sheet holds its frames side by side, and a row down for each state where it has states. FIELD loads it
+# with no colour key (FIELD@0x91aa), and DRAWOBJ draws the frame as wide and as high as the type's fields from the
+# sheet's left edge, the state's row down (DRAWOBJ@0x99 to 0x13f): the first frame is its top left corner. A shown
+# object is drawn with its glow mode (DRAWOBJ@0x150 to 0x1b0), which is 1, the additive glow, for the healing feathers.
+pictures = { sprite = { field = "sprite", frame = ["sprite_width", "sprite_height"], blend = "glow_mode" } }
+
+[kind.notes]
+use_limit = "How many times it acts before it stays as it is."
+allowed_unit_ids = "Only these units trigger it."
+resource_deltas = "What a unit standing on it gains or loses each turn."
+
+[kind.labels]
+use_limit = "Uses"
+required_skill_id = "Needs skill"
+immunity_skill_id = "Spared by skill"
+allowed_unit_ids = "Triggered only by"
+resource_deltas = "HP, SP and FS each turn"
+
+[kind.referenced_as]
+required_skill_id = "Needed for map objects"
+immunity_skill_id = "Spares a unit from map objects"
+allowed_unit_ids = "Map objects only it triggers"
+
+[[kind]]
+id = "card"
+table = "card"
+about = "The cards a stage's card objects deal: an item, points for the clear, recovery, a trap, a warp or a scene."
+exists = "name"
+title = "name"
+text = ["result_message"]
+fields = [
+    "type_id", "awarded_item_id", "clear_point_bonus", "minimum_resource_recovery", "maximum_resource_recovery",
+    "minimum_resource_damage", "maximum_resource_damage", "minimum_spirit_recovery", "maximum_spirit_recovery",
+    "condition_id", "condition_level",
+]
+filters = ["type_id"]
+
+# HP, SP and FS, each with its least and most recovery and damage.
+[[kind.group]]
+name = "resources"
+fields = ["minimum_resource_recovery", "maximum_resource_recovery", "minimum_resource_damage", "maximum_resource_damage"]
+
+[kind.notes]
+type_id = "Every card applies all its effects; an event card also plays a scene, and a warp card moves the unit to a random tile."
+resources = "What the unit that takes it recovers or loses: a number from the least to the most."
+clear_point_bonus = "Added to the stage's points for a clear."
+condition_level = "The levels of the condition it adds."
+
+[kind.labels]
+result_message = "Message"
+type_id = "Effect"
+awarded_item_id = "Gives"
+clear_point_bonus = "Points for the clear"
+minimum_resource_recovery = "Recovery, least"
+maximum_resource_recovery = "Recovery, most"
+minimum_resource_damage = "Damage, least"
+maximum_resource_damage = "Damage, most"
+minimum_spirit_recovery = "Spirit recovery, least"
+maximum_spirit_recovery = "Spirit recovery, most"
+condition_id = "Condition"
+
+[kind.referenced_as]
+awarded_item_id = "Given by a card"
+condition_id = "Inflicted by a card"
+
+[[kind]]
+id = "training_action"
+table = "training_action"
+about = "The familiar's training: what each action costs and changes, what it gives the first time, and what it needs."
+exists = "text.description_line_1"
+# An action has no name: its button is a picture, so the first line of its description names it.
+title = "text.description_line_1"
+text = ["text"]
+fields = [
+    "spirit_delta", "stat_deltas", "alignment_delta", "progress_delta", "awarded_skill_id", "awarded_item_id",
+    "required_item_id", "minimum_level", "minimum_alignment", "maximum_alignment", "minimum_progress",
+]
+
+# TRAIN draws lines 0 to 2, and for an action not yet unlocked whose gates fail, lines 3 to 5, its hint.
+[kind.text_blocks.text]
+description = [0, 2]
+hint = [3, 5]
+
+[kind.notes]
+stat_deltas = "Added to the familiar's stats, in hundredths of a point toward the next."
+awarded_skill_id = "Given on the first time, when the familiar lacks it."
+awarded_item_id = "Given on the first time."
+required_item_id = "Must be held; it is not used up."
+minimum_alignment = "The familiar's alignment, from -99 to 99, at least this."
+maximum_alignment = "The familiar's alignment at most this."
+
+[kind.labels]
+spirit_delta = "Spirit"
+stat_deltas = "Stat changes"
+alignment_delta = "Alignment"
+progress_delta = "Training progress"
+awarded_skill_id = "Teaches"
+awarded_item_id = "Gives"
+required_item_id = "Needs item"
+minimum_level = "Least level"
+minimum_alignment = "Least alignment"
+maximum_alignment = "Most alignment"
+minimum_progress = "Least training progress"
+
+[kind.referenced_as]
+awarded_skill_id = "Taught by training"
+awarded_item_id = "Given by training"
+required_item_id = "Needed for training"
+
+[[kind]]
+id = "magic_action"
+table = "magic_action"
+about = "The magic the player casts on the map and the rituals of the base: what each costs and what it needs."
+exists = "name"
+title = "name"
+fields = ["menu_kind", "cost", "facility_progress_gain", "required_magic_facility_level", "required_training_progress"]
+filters = ["menu_kind"]
+
+[[kind.description]]
+name = "description"
+script = { field = "information_handler_script_id" }   # MAMES, as MAGIC and STUDY call it
+seed = { current_magic_action_id = "key" }
+
+# The icon: a cell of the item icons' sheet (magic_action_icon_ids; MAGIC@0x97e to 0x9ec), 221 to 226.
+[kind.pictures.icon]
+field = "icon_id"
+sheet = "SO016.AGF"
+first = 1
+last = 500
+columns = 10
+origin = [0, 0]
+step = [40, 40]
+size = [40, 40]
+key = 0x00ff00
+
+[kind.notes]
+cost = "A field magic costs spirit, halved from magic facility level 5; 浄化 costs twice the target's levels of the conditions it clears."
+facility_progress_gain = "What a use adds to its facility's progress."
+required_training_progress = "The familiar's training progress it needs."
+
+[kind.labels]
+menu_kind = "Menu"
+facility_progress_gain = "Facility progress"
+required_magic_facility_level = "Magic facility level"
+required_training_progress = "Training progress"
+
+[[kind]]
+id = "character_profile"
+table = "character_profile"
+about = "The character profiles of the game's information menu: each one's portrait and biography."
+exists = "name"
+title = "name"
+fields = ["unit_id"]
+labels = { unit_id = "Unit" }
+referenced_as = { unit_id = "Character profile" }
+# The portrait the information screen draws (INFOCH); a profile without one shows its unit's map sprite.
+pictures = { portrait = "portrait_asset_id" }
+
+[[kind.description]]
+name = "biography"
+script = { name = "CIMES" }                     # as INFOCH calls it, keyed by the profile
+seed = { current_character_profile_id = "key" }
+
+[[kind]]
+id = "glossary_entry"
+table = "glossary_entry"
+about = "The glossary of the game's information menu, each entry with its explanation."
+exists = "name"
+title = "name"
+
+[[kind.description]]
+name = "explanation"
+script = { name = "VIMES" }                     # as INFOVO calls it
+seed = { current_glossary_topic_id = "key" }

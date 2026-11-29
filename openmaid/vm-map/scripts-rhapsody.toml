@@ -1,0 +1,1651 @@
+# What 神のラプソディ's scripts do, in words (game data export spec §8.2): hand-written notes that
+# tools/reference_bundle.py merges with the committed script index, docs/script-index-rhapsody.json, into the
+# reference bundle's games/rhapsody/scripts.json. The format is vm-map/scripts-kamidori.toml's. Every note here
+# comes from docs/rhapsody-data-tables.md, or from the patch points of vm-map/patch-points-rhapsody.toml its source
+# names.
+#
+# The install has two appends, whose $1$ and $2$ layers get the base script's note on the site (the bundle's
+# `layer_of`). A layer has its own note below only where it does something else; an empty layer's note says it is
+# empty.
+
+# ---- the boot
+
+[[script]]
+name = "SYSTEM4"
+summary = """Boots and runs the game. On each root run it sets up the text layouts, runs LOADCONFIG where the \
+shared profile has options_stored set and otherwise INITCONFIG (and then sets options_stored), and CHECKCONFIG; it \
+fills sound_channels and joystick_buttons, sets the input actions, and runs INIT2, so a load, which restores the save \
+after that call, runs INIT2 too. On the first root run it plays LOGO; then, on every run, INIT and TITLE. After the \
+title it runs one mode a pass, from system_mode: 1 a scene (the scene pass, which marks the scene in \
+scene_seen_flags and runs SETFATE), 2 FIELD, 3 ALLMAP, 4 TOWN and 5 DEAL."""
+source = "docs/rhapsody-data-tables.md (Boot; The boot order; Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "INITCONFIG"
+summary = """The options' defaults: it runs its five parts, INITCONFIG1 to INITCONFIG5, and each stores its cells in \
+the shared profile: the two fonts (message_font_name, ui_font_name), autosave_off, the save and command questions \
+(confirm_save_load, confirm_commands), tutorial_kinds_off, speaker_text_colour_mode, message_window_colour, \
+voice_continues_past_page, the 4000 voice_mute_switches and voice_name_colors, and switches not decoded. SYSTEM4 \
+runs it once for a shared profile and LOADCONFIG reads the cells back afterwards; each CONFIG page runs it, with \
+INITREGMES and INITREGSOUND, to reset everything."""
+source = "docs/rhapsody-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG1"
+summary = """The first part of the options' defaults, which INITCONFIG runs and CONFIG1 runs to reset its page: among \
+its cells, autosave_off at 0, stored in the shared profile."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG2"
+summary = """The second part of the options' defaults: message_font_name (ＭＳ 明朝), ui_font_name (ＭＳ ゴシック), \
+speaker_text_colour_mode at 1 and message_window_colour at 0, each stored in the shared profile. INITCONFIG runs it, \
+and CONFIG2 runs it with INITREGMES to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG3"
+summary = """The third part of the options' defaults: voice_continues_past_page at 1, and G[0x4f57] (a background \
+voice switch) and G[0x4f58] (which releases channel 9 instead of playing the page's sound) at 0, each stored in the \
+shared profile. INITCONFIG runs it, and CONFIG3 runs it with INITREGSOUND to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG4"
+summary = """The fourth part of the options' defaults: it clears the 4000 voice_mute_switches and copies each CVINIT \
+setting's default colour (voice_setting_name_colors) into voice_name_colors, −1 where it is 0, storing them in the \
+shared profile. INITCONFIG runs it, and CONFIG4 runs it to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; Characters, voices, fates and the books; CVINIT)"
+
+[[script]]
+name = "INITCONFIG5"
+summary = """The fifth part of the options' defaults: the switches G[0xb3287] and G[0xb3288] at 0, stored in the \
+shared profile. Bit 2 of G[0xb3287] leaves out a scene's button at (1176, 5); CONFIG5 toggles its bits and runs this \
+part to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "LOADCONFIG"
+summary = """Loads the options INITCONFIG stored back from the shared profile. SYSTEM4 runs it on each root run once \
+options_stored is set."""
+source = "docs/rhapsody-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "CHECKCONFIG"
+summary = """Puts the default font back (ＭＳ 明朝, ＭＳ ゴシック) for a saved message_font_name or ui_font_name that \
+is not installed, and sets the text's effect colour from speaker_text_colour_mode: at 1 the speaker's colour \
+(voice_name_colors by the speaker's voice setting, or by sex), at −1 white text with render mode 1 and offset 0, \
+otherwise the default 0x3a3a3a."""
+source = "docs/rhapsody-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INIT"
+summary = """Runs on every root run, before TITLE: it sets game_difficulty to 1 (普通), G[0x4604] to G[0x460a] to 1, \
+G[0xa323d] and G[0x66ff] to 3 and G[0x6700] to 1, all cells a save keeps."""
+source = "docs/rhapsody-data-tables.md (Boot; INIT and INITGAME)"
+
+[[script]]
+name = "INITGAME"
+summary = """A new game's first step, which GAMESTART and the title's debug entries run: it sets G[0xa4a13] to 0 \
+(CLOSE sets it to 1; SCJUMP's rules test it) and current_character to 1, and runs UNITECH, which joins that \
+character."""
+source = "docs/rhapsody-data-tables.md (Boot; INIT and INITGAME; Scenes and extras; SCJUMP)"
+
+[[script]]
+name = "INIT2"
+summary = """Builds the game's data on every boot and on every load (SYSTEM4 runs it before the restore, so a load \
+runs it with the saved cells in place): it calls the 27 base tables (SCINIT first, BTANINIT2 last), puts the base \
+game's scripts in slot 0 of the hook chains, and writes its constants: town_screen_script_ids, \
+town_site_mark_pictures, the CG gallery's and the replay room's page pictures, scene_graphic_element_numbers, a \
+quad's vertices, the boards' line masks, the equipment ring, the hex neighbours and directions, and the briefing's \
+advisors. Op 0x143 then runs $1$AUTORUN and $2$AUTORUN. After it INIT2 gives voice_name_colors CVINIT's colour where \
+the shared profile has none; on a load inside a scene over the stage or the world map it rebuilds what lies beneath \
+(the MPINIT and USINIT chains, SETMAPTEX and SETHEX, or SETWORLDTEX); for a character in the party whose \
+character_levels is 0 and that has no link it clears the party bits and character_battle_states; and it sets \
+G[0xb3e49]."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory; Boot; INIT2; Hook chains; CCINIT; AIINIT); vm-map/patch-points-rhapsody.toml (rhapsody.boot.data_layered, rhapsody.boot.data_ready)"
+
+[[script]]
+name = "$1$AUTORUN"
+summary = """The first append's driver, which op 0x143 at INIT2's end runs: it calls its 27 $1$ table layers in \
+INIT2's order with no test (ten of them write nothing), puts its scripts and pictures in slot 1 of the hook chains \
+(among them $1$SO024 on the title, a CG gallery tab, replay page 10 and the town's visit mark 4), sets G[0x37bd43] to \
+$1$SO053, and sets bit 0 of installed_appends_mask."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "$2$AUTORUN"
+summary = """The second append's driver, which op 0x143 runs after $1$AUTORUN: it calls its 27 $2$ table layers in \
+INIT2's order with no test (sixteen of them write nothing), puts its scripts and pictures in slot 2 of the hook \
+chains ($2$SO024 on the title, the CG gallery's tab 21), and sets bit 1 of installed_appends_mask. The append, \
+「BugBug250号記念」, adds the BugBug office: zone 51 with stages 511 and 512 and their quests, the magazine issues that \
+fight there, scenes 6100 to 6107, a second extra and their CGs."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "INITREGMES"
+summary = """Sets the engine's message settings, not globals: a glyph delay of 30, auto-advance times of 1500 and \
+2500, a pitch of 150, option 0 and a window alpha of 6. The boot does not run it; each CONFIG page runs it to reset \
+everything, and CONFIG2 to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITREGSOUND"
+summary = """Sets the engine's sound settings, not globals: the volumes (10000, 5000, 5000, 10000), the voice routes \
+1 to 3, the loop sound on channel 9 (released instead while G[0x4f58] is set) and the background voice (by \
+G[0x4f57]). The boot does not run it; each CONFIG page runs it to reset everything, and CONFIG3 to reset its page."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "CONFIG"
+summary = """The CONFIG screen, whose five pages CONFIG1 to CONFIG5 change the options. It also holds two steps of \
+the ADV page: it copies the speaker's name form (character_name_forms by adv_speaker_id and adv_speaker_name_form) \
+into adv_speaker_name, or ？？？？ for a form outside 0 to 3, sets adv_speaker_name_width and shows the name in text \
+box 2; and it chooses the voice setting into voice_setting_in_play as the page does and takes the text's effect \
+colour from voice_name_colors while speaker_text_colour_mode is 1, or white while it is −1."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; Characters, voices, fates and the books; The ADV page's speaker cells)"
+
+[[script]]
+name = "CONFIG1"
+summary = """The first options page: it sets tutorial_kinds_off to 0 or 7, all tutorials on or all off. It resets \
+its page with INITCONFIG1, and everything with INITCONFIG, INITREGMES and INITREGSOUND."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "CONFIG2"
+summary = """The second options page, whose reset runs INITCONFIG2 and INITREGMES: it asks タイトル画面に戻りますか？ \
+while bit 0 of confirm_commands is set and reads CVINIT's default colours; it resets everything with INITCONFIG, \
+INITREGMES and INITREGSOUND."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; Characters, voices, fates and the books; CVINIT)"
+
+[[script]]
+name = "CONFIG3"
+summary = """The third options page: it resets its page with INITCONFIG3 and INITREGSOUND, and everything with \
+INITCONFIG, INITREGMES and INITREGSOUND."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "CONFIG4"
+summary = """The 設定 voice page: it lists the CVINIT voice settings that have a column-0 picture, in \
+voice_setting_sort_keys order, and shows a setting's name and picture once its character is heard \
+(speaker_heard_flags, which it loads) and its epithet and other picture before; it plays the setting's sample voice \
+and resets a setting's colour to voice_setting_name_colors. It resets its page with INITCONFIG4, and everything \
+with INITCONFIG, INITREGMES and INITREGSOUND."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; Characters, voices, fates and the books; CVINIT; The played and seen flags)"
+
+[[script]]
+name = "CONFIG5"
+summary = """The fifth options page: it toggles the bits of G[0xb3287] (bit 2 leaves out a scene's button at (1176, \
+5)), resets its page with INITCONFIG5, and everything with INITCONFIG, INITREGMES and INITREGSOUND."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "TITLE"
+summary = """The title: it reads the game's version (get-game-version), draws each picture of title_picture_chain \
+(the appends' $1$SO024 and $2$SO024) as texture 0x34 + slot, and runs the debug entries: a debug scene jump \
+(scene_run_mode 1, the script from the shared profile's current_scene_script_id), DEBUGADV and DEBUGADV2 with \
+scene_run_mode −1, and DEBUGAM, DEBUGFIELD and DEBUGFIELD2 after INITGAME."""
+source = "docs/rhapsody-data-tables.md (Which files are authored data; Boot; INIT and INITGAME; Hook chains; What is saved; Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "GAMESTART"
+summary = """Starts a new game: it compares installed_appends_mask with the shared profile's copy and clears \
+carry_over_saved when an append the profile had is missing, sets game_difficulty on its first page, and, while \
+carry_over_saved is set, offers the carry-over and loads the cells GAMECLEAR stored back by its option bits, \
+rejoining the carried-over characters. It then runs INITGAME and sets chapter_number to 0."""
+source = "docs/rhapsody-data-tables.md (Boot; INIT and INITGAME; The appends' drivers; What is saved; Scenes and extras; SCINIT; Characters, voices, fates and the books; What is saved)"
+
+[[script]]
+name = "GAMECLEAR"
+summary = """At a game's clear it asks 現在のパラメータを引継プレイ用データに設定しますか？ and stores the carry-over in \
+the shared profile: the 100 characters' battle states, levels, kill counts, costumes, board points and cells, skill \
+slots and slot sets and training values, the skill stocks and obtained flags, character_recruited_flags and \
+installed_appends_mask among them. It adds 1 to clear_count and sets carry_over_saved. It exits at once while \
+scene_run_mode is set."""
+source = "docs/rhapsody-data-tables.md (Boot; What is saved; The mode loop and the scene pass; Characters, voices, fates and the books; What is saved; Skills, boards and the battle lists; What is saved)"
+
+[[script]]
+name = "DEBUGAM"
+summary = """A debug start the title runs after INITGAME: it sets debug_play_active, offers every board \
+(board_offered_flags) and writes the characters' character_board_points."""
+source = "docs/rhapsody-data-tables.md (The mode loop and the scene pass; Skills, boards and the battle lists; What is saved)"
+
+[[script]]
+name = "DEBUGFIELD"
+summary = """A debug start the title runs after INITGAME: it sets debug_play_active and current_stage to 999."""
+source = "docs/rhapsody-data-tables.md (INIT and INITGAME; The mode loop and the scene pass; SCJUMP)"
+
+[[script]]
+name = "DEBUGFIELD2"
+summary = """A debug start the title runs after INITGAME: it sets debug_play_active and current_stage to 998."""
+source = "docs/rhapsody-data-tables.md (INIT and INITGAME; The mode loop and the scene pass; SCJUMP)"
+
+[[script]]
+name = "SAVE"
+summary = """The save screen: it asks ロードしますか？ and セーブしますか？ by the bits of confirm_save_load, and \
+削除しますか？ while it is above 0; it keeps the slots' captions and cells in the shared profile, puts a CG's save \
+picture (column 2 of cg_gallery_pictures) in a slot's thumbnail when that CG is on screen, and shows clear_count."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; What is saved; Scenes and extras; CGINIT)"
+
+[[script]]
+name = "MENU"
+summary = """Asks タイトル画面に戻りますか？ while bit 0 of confirm_commands is set."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "BUNKI"
+summary = """A choice menu: while bit 0 of G[0x4f53] is set it starts with its cursor on its first row \
+(set-cursor-virtual)."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "SBUNKI"
+summary = """A choice menu that, while bit 0 of G[0x4f53] is set, starts with its cursor on its first row."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "CALLBACK_LOAD"
+summary = """Releases channel 9 instead of playing the page's sound G[0x46d6] while G[0x4f58] is set, and chooses the \
+background voice's setting from adv_background_voice_speaker as the ADV page does."""
+source = "docs/rhapsody-data-tables.md (Boot; INITCONFIG; Characters, voices, fates and the books; The ADV page's speaker cells)"
+
+# ---- the hook chains' screen hooks
+
+[[script]]
+name = "READY"
+summary = """Column 0 of the ready chain, ready_chain_script_ids, in slot 0: TOWN, ALLMAP and FIELD walk it."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "READYWORLD"
+summary = """Column 1 of the ready chain, in slot 0: ALLMAP walks it."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "READYTOWN"
+summary = """Column 2 of the ready chain, in slot 0, which TOWN walks: it sets G[0x2e2d], the flag SHINIT switches \
+to shop 2 by, to 1 when G[0xa4a13] is 1 and to 0 otherwise."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The on-demand tables; SHINIT)"
+
+[[script]]
+name = "READYFIELD"
+summary = """Column 3 of the ready chain, in slot 0, which FIELD walks: it sets the OBINIT id in hand, G[0x35c150] \
+and G[0x35c151] (0x65 or 0x35d), which SETOBJ reads."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The world; LAINIT)"
+
+[[script]]
+name = "CLOSE"
+summary = """Column 4 of the ready chain, in slot 0: TOWN walks it on a stage's end (G[0x66fc] set and G[0x66fe] 0), \
+and ALLMAP too. It sets G[0xa4a13] to 1, which SCJUMP's rules and TOWN test, and writes the event flags 7001 to \
+7052 into scene_played_flags."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; INIT and INITGAME; Scenes and extras; SCJUMP; The played and seen flags)"
+
+[[script]]
+name = "OPEN"
+summary = """Column 5 of the ready chain, in slot 0, which FIELD walks: it sets the OBINIT id in hand, G[0x35c150] \
+and G[0x35c151], which SETOBJ reads."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The world; LAINIT)"
+
+[[script]]
+name = "START"
+summary = """Column 6 of the ready chain, in slot 0, which nothing walks: a comment, ▼START通過, and exit."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "STANDFIELD"
+summary = """Column 7 of the ready chain, in slot 0, which FIELD walks. With $1$STANDFIELD it writes 226 event flags, \
+numbers 8137 to 8562 of scene_played_flags."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; Scenes and extras; The played and seen flags)"
+
+[[script]]
+name = "$1$READY"
+summary = """The first append's slot 1 of the ready chain's column 0 (READY): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$1$READYTOWN"
+summary = """The first append's slot 1 of the ready chain's column 2 (READYTOWN): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$1$READYFIELD"
+summary = """The first append's slot 1 of the ready chain's column 3 (READYFIELD): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$1$CLOSE"
+summary = """The first append's slot 1 of the ready chain's column 4 (CLOSE): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$1$START"
+summary = """The first append's slot 1 of the ready chain's column 6 (START): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$READY"
+summary = """The second append's slot 2 of the ready chain's column 0 (READY): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$READYWORLD"
+summary = """The second append's slot 2 of the ready chain's column 1 (READYWORLD), which ALLMAP walks: when cell \
+8001 of scene_played_flags is set it sets cell 8138, story flag 8139, which the append's zone 51 requires."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The world; ZOINIT)"
+
+[[script]]
+name = "$2$READYTOWN"
+summary = """The second append's slot 2 of the ready chain's column 2 (READYTOWN): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$READYFIELD"
+summary = """The second append's slot 2 of the ready chain's column 3 (READYFIELD): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$CLOSE"
+summary = """The second append's slot 2 of the ready chain's column 4 (CLOSE): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$OPEN"
+summary = """The second append's slot 2 of the ready chain's column 5 (OPEN): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$START"
+summary = """The second append's slot 2 of the ready chain's column 6 (START): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "$2$STANDFIELD"
+summary = """The second append's slot 2 of the ready chain's column 7 (STANDFIELD): an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+# ---- scenes and extras
+
+[[script]]
+name = "SCINIT"
+summary = """The scenes, keyed by scene number (0 to 6107, 605 of them; 43 from $1$SCINIT, 6000 to 6053, and 8 from \
+$2$SCINIT, 6100 to 6107): the script that plays each (scene_script_ids, which the scene pass copies into \
+current_scene_script_id), the SCJUMP context whose rules offer it (scene_offer_contexts), whether it plays over the \
+map (scene_on_map_flags), up to three characters it features (scene_characters, which SELSTAGE and the town's sites \
+draw) and its title (scene_titles, which SELSTAGE lists). One scene script holds several numbers: the base names 122 \
+scripts, $1$SCINIT six and $2$SCINIT one."""
+source = "docs/rhapsody-data-tables.md (Table inventory; Scenes and extras; SCINIT; The mode loop and the scene pass)"
+
+[[script]]
+name = "SCJUMP"
+summary = """The scene dispatch, slot 0 of a 32-slot chain whose slot 1 is $1$SCJUMP and slot 2 $2$SCJUMP. TOWN, \
+ALLMAP, FIELD and SELSTAGE walk it after setting scjump_context_id, 1 to 12, and running SETADVFLAG. A turn rule \
+(contexts 1, 2 and 5 to 12) whose condition holds while scjump_chain_pending is open sets system_mode to 1 and \
+current_scene_id to its scene, and closes the dispatch; a list rule (context 3) adds its scene to \
+scjump_listed_scenes, which SELSTAGE offers; a visit rule (context 4) puts its scene and mark in a town site's \
+town_site_scenes and town_site_scene_marks. The base has 677 rules, which test scene_played_flags most and \
+current_stage next; $1$SCJUMP adds 62, none for contexts 1, 2, 6 and 12, and $2$SCJUMP 11 turn rules on the second \
+append's stages 511 and 512."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SCJUMP; The played and seen flags)"
+[script.arguments]
+scjump_context_id = "which rule list to walk, 1 to 12"
+scjump_chain_pending = "0x7fffffff while no turn rule of the chain has taken the turn"
+
+[[script]]
+name = "SETADVFLAG"
+summary = """Run before each walk of the SCJUMP chain, by TOWN, ALLMAP, FIELD and SELSTAGE: for context 3 it clears \
+the visit list's count (scjump_listed_scene_count), and for context 4 it resets the town's visit slots \
+(town_site_scenes) to −1 and their marks (town_site_scene_marks) to 0."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SCJUMP)"
+[script.arguments]
+scjump_context_id = "3 for SELSTAGE's visit list, 4 for the town's visit slots"
+
+[[script]]
+name = "SC0000"
+summary = """The prologue, scene 0, and the script the scene pass plays for a scene whose scene_script_ids cell is \
+0. It opens 序章 開かれた扉 (chapter_label, chapter_title, chapter_number 0) and offers board 1 (board_offered_flags). \
+It holds the ADV page's template: a page sets adv_page_has_text, the speaker, name form and face, resolves the face \
+through the CAINIT chain and a layer's picture through the CSINIT chain (layers 2 to 10 only), chooses the voice \
+setting and plays the voice unless voice_mute_switches or skip mutes it, and sets speaker_heard_flags for a page in \
+name form 0. With scene_run_mode 1 it loops on a label it picks; while bit 2 of G[0xb3287] is set it leaves out \
+the button at (1176, 5)."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; The mode loop and the scene pass; SCINIT; Characters, voices, fates and the books; The ADV page's speaker cells; Skills, boards and the battle lists; What is saved; The on-demand tables; CSINIT; CAINIT; Boot; INITCONFIG)"
+
+[[script]]
+name = "SC0010"
+summary = """A scene script: it plays scene 10, setting that scene's scene_played_flags cell as it starts and its \
+scene_seen_flags cell at its end, opens 第一章 集いし者 (chapter_number 1) and offers board 2. Its quick save (slot \
+999) stores installed_appends_mask in the shared profile."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SCINIT; The played and seen flags; Boot; The appends' drivers; Skills, boards and the battle lists; What is saved)"
+
+[[script]]
+name = "SETMEMOIR"
+summary = """Builds the extras rooms' lists from the tables and the engine's record of what has been shown: for each \
+CGINIT entry with a place it puts the id in cg_gallery_grid, or −1 when neither the CG nor its alternative picture \
+has been shown, counting the shown and all per page and in total (cg_seen_percent); it sets replay_seen_flags for \
+each SPINIT entry the catalog marks seen; and it lists the unlocked MUINIT tracks in music_unlocked_tracks, each \
+list with its counts and percentage. ROOM, HMODE and EXTRA run it."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; The extras room; CGINIT; SPINIT; MUINIT)"
+
+[[script]]
+name = "ROOM"
+summary = """The extras room: it sets extras_room_active, picks one of EUINIT's guides at random by \
+room_guide_weights, runs SETMEMOIR, and runs one page a pass: 1 CGMODE, 2 HMODE, 3 MMODE, 4 EXTRA and 5 INFO. The \
+guide's picture, voice and three lines follow the page; the voice plays only while the guide's voice setting's \
+mute switch is 0, and its lines take the speaker's colour."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; The extras room; EUINIT; Boot; INITCONFIG)"
+
+[[script]]
+name = "CGINIT"
+summary = """The CG gallery, entries 1 to 1224 (34 from $1$CGINIT, 1172 to 1205, on the first append's tab, and 19 \
+from $2$CGINIT, 1206 to 1224, on the second's): the CG, its thumbnail and the picture a save's thumbnail shows \
+(cg_gallery_pictures), the tab, page and place on the page, the view offset of a CG larger than the screen, and a \
+second picture that unlocks the entry when the CG has not been shown (cg_gallery_alt_unlocks). SETMEMOIR files the \
+entries into the gallery's grid."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; CGINIT)"
+
+[[script]]
+name = "CGMODE"
+summary = """The CG gallery: a tab for each sheet of cg_tab_sheets that is set, a page of the tab for each page with \
+entries, opened only once one of its entries has been shown, and the counts SETMEMOIR made (seen, all and the \
+percentage)."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; CGINIT)"
+
+[[script]]
+name = "CGVIEWER"
+summary = """Shows a gallery CG at full size, placed at minus cg_view_offset_x and cg_view_offset_y when it is larger \
+than the screen, with the thumbnails in a strip at 128 × 72."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; CGINIT)"
+
+[[script]]
+name = "SPINIT"
+summary = """The scene replays, keyed by 6 × page + slot (45 entries: pages 0 to 6, page 30 with the movies OP.MPG \
+and ED.MPG, and $1$SPINIT's page 10): what each entry plays, a replay script or a movie (replay_entries), and which \
+of the two it is (replay_kinds)."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SPINIT)"
+
+[[script]]
+name = "$2$SPINIT"
+summary = """The second append's layer of SPINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SPINIT)"
+
+[[script]]
+name = "HMODE"
+summary = """The replay room: a page for each replay_page_sheets picture that is set, and a slot offered only when \
+replay_seen_flags marks it. A kind-2 entry runs as a scene (scene_run_mode −1 for its setup and 0 for the call), a \
+kind-1 entry plays as a movie."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; SPINIT; The mode loop and the scene pass)"
+
+[[script]]
+name = "MUINIT"
+summary = """The music room's tracks, 1 to 37: the resource whose being shown unlocks the track (its BGMnnn.OGG, or \
+the script that plays the song: ED for tracks 1 and 37, OP for 2), the BGM number play-bgm plays, and the title."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "$1$MUINIT"
+summary = """The first append's layer of MUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT; How the data gets into memory)"
+
+[[script]]
+name = "$2$MUINIT"
+summary = """The second append's layer of MUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT; How the data gets into memory)"
+
+[[script]]
+name = "MMODE"
+summary = """The music room: it plays the chosen track of music_unlocked_tracks by its music_bgm_numbers number."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "OP"
+summary = """A script that plays a song: MUINIT's track 2 unlocks once the catalog has shown it."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "ED"
+summary = """A script that plays a song: MUINIT's tracks 1 and 37 unlock once the catalog has shown it."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; MUINIT)"
+
+[[script]]
+name = "EXINIT"
+summary = """The extras: entry 1, whose script is EX0001 (extra_scripts) and thumbnail EXT0001 (extra_thumbnails), \
+and a cell, G[0xdcee5] = 10, that no script reads; $2$EXINIT adds entry 2, $2$EX0002, with 20 in that cell."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; EXINIT)"
+
+[[script]]
+name = "$1$EXINIT"
+summary = """The first append's layer of EXINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory)"
+
+[[script]]
+name = "EXTRA"
+summary = """The extras page of the room: it lists every EXINIT entry that has a script, with its thumbnail, runs the \
+chosen one with scene_run_mode 0 (−1 for its setup) and then sets its scene_seen_flags cell. It tests no catalog \
+entry or flag before offering an extra."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; EXINIT; The mode loop and the scene pass; The played and seen flags)"
+
+[[script]]
+name = "EX0001"
+summary = """The first extra, EXINIT's entry 1, which EXTRA runs with scene_run_mode 0. Like the scenes it walks the \
+CSINIT and CAINIT chains."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; EXINIT; Boot; Hook chains)"
+
+[[script]]
+name = "EUINIT"
+summary = """The extras room's guides, 1 to 3: each guide's character (39, 40 and 40), the weight ROOM picks one by, \
+and for each of six pages a picture, a voice and three lines (page 1 the greeting, 2 to 6 the five rooms)."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; EUINIT)"
+
+[[script]]
+name = "$1$EUINIT"
+summary = """The first append's layer of EUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory)"
+
+[[script]]
+name = "$2$EUINIT"
+summary = """The second append's layer of EUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; EUINIT)"
+
+[[script]]
+name = "BIINIT"
+summary = """The information screen's battle topics, 1 to 34: a sort key, a name and the page picture INFOBA shows."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; BIINIT)"
+
+[[script]]
+name = "$1$BIINIT"
+summary = """The first append's layer of BIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; BIINIT)"
+
+[[script]]
+name = "$2$BIINIT"
+summary = """The second append's layer of BIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; BIINIT)"
+
+[[script]]
+name = "INFOBA"
+summary = """The information book's battle topics: it lists every BIINIT topic that has a name, in \
+battle_info_sort_keys order, and shows its page picture. No flag gates a topic. INFO runs it."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; BIINIT)"
+
+[[script]]
+name = "TUINIT"
+summary = """The tutorials, 1 to 27: the kind (the bit of tutorial_kinds_off that turns it off), the full-screen \
+picture, and up to three animated parts with their picture, frame size, sheet columns, frame count, loop time and \
+position. No title is written, and no screen lists the tutorials."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; TUINIT)"
+
+[[script]]
+name = "$1$TUINIT"
+summary = """The first append's layer of TUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; TUINIT)"
+
+[[script]]
+name = "$2$TUINIT"
+summary = """The second append's layer of TUINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; TUINIT)"
+
+[[script]]
+name = "TUTORIAL"
+summary = """Shows the tutorial in tutorial_current: nothing for kind 0 or while its kind's bit of \
+tutorial_kinds_off is set, otherwise its full-screen picture with up to three animated parts. Ten scenes call it \
+(SC0500, SC0510, SC1300, SC1500, SC2010, SC3010, SC3500, SC3510, SC4500, SC5000). It marks nothing shown, so a \
+tutorial shows whenever its scene plays."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; TUINIT)"
+[script.arguments]
+tutorial_current = "the tutorial to show, a TUINIT id"
+
+# ---- characters, voices, fates and the books
+
+[[script]]
+name = "CNINIT"
+summary = """The characters, keyed by character id (1 to 3352: the story characters and named people 1 to 108, the \
+monsters from 200 in families of a hundred; 352 records, 22 from $1$CNINIT, 61 カーリアン among them, and 4 from \
+$2$CNINIT, the BugBug issues 2701 to 2704): the base character, unit-book flag, sort key, sex, faith, race, element, \
+link kind and linked character, owner, large-unit flag, base level, six terrain aptitudes, ten stats, skill slot kind \
+counts, nine innate skills, routine, hex points, defeat medal, four kill rewards, the field and other pictures, \
+battle voices by situation, name forms, name, full name and three description lines. SETUN builds a unit from it on \
+every call; UNITECH copies the start into the saved state at a first join."""
+source = "docs/rhapsody-data-tables.md (Table inventory; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "CVINIT"
+summary = """The voice settings 0 to 43 (0 ナレーション, 1 一般男性, 2 一般女性, 3 and up the voiced characters; \
+$1$CVINIT adds 43 カーリアン): the default name colour, the 設定 voice page's order, the name, the epithet shown \
+before the character is heard and the voice actor, a sample voice, two pictures and the setting's character; and, \
+keyed by character id, each character's voice setting (character_voice_settings), which the ADV page chooses the \
+voice by."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CVINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "$2$CVINIT"
+summary = """The second append's layer of CVINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CVINIT)"
+
+[[script]]
+name = "VIINIT"
+summary = """The glossary, entries 1 to 205 (76): the order, the title with its category in brackets (【用語】, \
+【神名】, 【種族】, 【地名】, 【情報】), ten lines and three scene-seen conditions per line; line 0's conditions open the \
+entry."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; VIINIT)"
+
+[[script]]
+name = "$1$VIINIT"
+summary = """The first append's layer of VIINIT: a bare exit."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books)"
+
+[[script]]
+name = "$2$VIINIT"
+summary = """The second append's layer of VIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; VIINIT)"
+
+[[script]]
+name = "CIINIT"
+summary = """The 人物 book's profiles, keyed by character id 1 to 61 (45; $1$CIINIT adds 61): the order, the name, \
+eight lines (race, faith, an empty line and five of description), three scene-seen conditions per line, and a \
+character per line, of which only line 0's is read: the profile opens once that character is heard \
+(speaker_heard_flags) and line 0's conditions hold."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CIINIT)"
+
+[[script]]
+name = "$2$CIINIT"
+summary = """The second append's layer of CIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CIINIT)"
+
+[[script]]
+name = "CFINIT"
+summary = """The characters' forms the 人物 book shows, keyed by character id with forms in columns 1 to 19 (the book \
+offers 1 to 13; 137 forms of 50 characters, 3 from $1$CFINIT: character 61's two and a タオル form of character 1): \
+each form's name, three scene-seen conditions, costume number (which FELLOW matches), picture, up to 25 gallery \
+pictures and backdrop."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CFINIT)"
+
+[[script]]
+name = "$2$CFINIT"
+summary = """The second append's layer of CFINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CFINIT)"
+
+[[script]]
+name = "FTINIT"
+summary = """The fates (運命) the fate book lists, ids 1 to 542 (97; 9 from $1$FTINIT): the order, the text, the \
+chapter, up to three required and three forbidding story flags, and four arrays of conditions for bits 1 and 2 of \
+the state, which no record writes."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; FTINIT)"
+
+[[script]]
+name = "$2$FTINIT"
+summary = """The second append's layer of FTINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; FTINIT)"
+
+[[script]]
+name = "SETFATE"
+summary = """Works out fate_states from FTINIT for each fate with a text: while bits 1 and 2 are clear, bit 0 is set \
+when every required flag holds and no forbidding flag does; bits 1 and 2 have conditions of their own, which no \
+record writes in this version. SYSTEM4 runs it after each scene, and INFO runs it in a game, so a change to a fate's \
+flags reaches saves already made."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; FTINIT; Scenes and extras; The mode loop and the scene pass)"
+
+[[script]]
+name = "INFO"
+summary = """The information book: it loads scene_seen_flags and speaker_heard_flags, runs SETFATE in a game \
+(system_mode not 0), counts the unit book's characters and those met, loads the skill book flags \
+(skill_book_entries; all of them while debug_play_active is set), rebuilds the open glossary entries \
+(glossary_unlocked_flags) and profiles (profile_unlocked_flags) before every use, and runs INFOBA. INFOVO, INFOCH \
+and INFOFT are its tabs 4 to 6."""
+source = "docs/rhapsody-data-tables.md (Scenes and extras; The played and seen flags; BIINIT; Characters, voices, fates and the books; CNINIT; VIINIT; CIINIT; FTINIT; What is saved; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "INFOVO"
+summary = """The glossary, tab 4 of the information book: it lists the open entries of glossary_unlocked_flags in \
+glossary_sort_keys order, a closed one as ？？？？, and shows an entry's lines whose scene-seen conditions hold (every \
+line while debug_play_active is set)."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; VIINIT; The played and seen flags)"
+
+[[script]]
+name = "INFOCH"
+summary = """The 人物 book, tab 5 of the information book: it lists the open profiles of profile_unlocked_flags in \
+profile_sort_keys order and shows one: its lines whose scene-seen conditions hold, and its forms 1 to 13 that have a \
+name and whose conditions hold, each with its picture, backdrop and up to 25 gallery pictures stepped through with \
+its buttons."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CIINIT; CFINIT; The played and seen flags)"
+
+[[script]]
+name = "INFOFT"
+summary = """The fate book, tab 6 of the information book: it lists the fates with bit 0 of fate_states, from the \
+highest fate_sort_keys down, with their text and chapter, greying those with bit 1 or 2. It also shows \
+game_difficulty (簡単, 普通, 難しい), play_style and carry_over_saved."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; FTINIT; Boot; INIT and INITGAME; What is saved; Battle; What is saved)"
+
+[[script]]
+name = "INFOUN"
+summary = """The unit book: it lists the characters with character_unit_book_flags, sorted by character_sort_keys, \
+and opens an entry once character_met_flags is set; it builds a scratch unit from the CNINIT record as SETUN does to \
+show it."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; What is saved)"
+
+[[script]]
+name = "UNITECH"
+summary = """Joins current_character to the party. While bit 0 of character_flags is clear it sets the character up \
+once: character_levels from character_base_levels (a link-1 character takes its linked character's level), the \
+skill slot kinds from character_slot_kind_counts, the innate skills into character_equipped_skills by kind (and \
+character_form_skills from one with a form), each given through ADDMEDAL, and the boards' cells from the ERINIT \
+chain. It also joins a linked character that a skill it holds names and that it owns, sets \
+character_recruited_flags and character_met_flags (unless a debug flag is set), and at its end sets bits 0, 1 and 16 \
+of character_flags and clears 2 and 17."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; What is saved; Skills, boards and the battle lists; CCINIT; What is saved; The on-demand tables; ERINIT)"
+[script.arguments]
+current_character = "the character joining, a CNINIT id"
+
+[[script]]
+name = "SETUN"
+summary = """Builds the battle unit battle_unit_being_built from current_character: it copies CNINIT's element, \
+terrain aptitudes, stats, innate skills (and the deployment's extra skill in column 9) and pictures, adds its \
+passive skills' stat modifiers, terrain adaptations and ZOC pattern, takes the first shield and the first form \
+skill (whose SKINIT pictures replace the character's), and from the boards adds each open cell's stat, a level and \
+the HP for each completed line, and a complete board's training caps. For a joined character it writes the level \
+into character_levels and adds character_training_values; a linked character in the party grows by GRINIT's rows \
+up to its owner's level."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; Skills, boards and the battle lists; SKINIT; CCINIT; BOINIT; Battle; The battle units; The on-demand tables; GRINIT)"
+[script.arguments]
+current_character = "the unit's character, a CNINIT id"
+battle_unit_being_built = "the battle unit slot to fill"
+
+[[script]]
+name = "FELLOW"
+summary = """Draws a character's form: the CFINIT form whose costume (character_form_costumes) equals the skill_forms \
+value of the character's character_form_skills, else form 1."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CFINIT; What is saved)"
+
+[[script]]
+name = "ORGANIZE"
+summary = """Lists the characters of the battle's roster (bit 0 of character_battle_states), sorted by \
+character_sort_keys; it sets bit 17 of character_battle_states for a linked character and compares \
+skill_exclusive_characters with character_linked_characters."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; What is saved; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "DEFEATCH"
+summary = """A character's defeat: it sets bit 3 of character_battle_states for the character, for the base \
+character's other ids and for a link-2 linked character. It writes character_form_skills, and tests \
+skill_form_silent_flags before it plays a battle voice."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; What is saved; Skills, boards and the battle lists; SKINIT; The on-demand tables; CSINIT)"
+
+[[script]]
+name = "LEAVECH"
+summary = """Sets bit 2 (away) of a character's character_flags, which EDUCATE, ENROLL, EQUIP and ORGANIZE test."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; What is saved)"
+
+[[script]]
+name = "DRAWUNPARAM"
+summary = """Draws a unit's parameters: its element, race icon, sex mark (for 1 and 2), the six terrain aptitude \
+icons, the level, HP and evasion as current / max and the other stats, the ZOC pattern's pictures, the four board \
+points (the saved ones for a party character, the kill rewards for an enemy), the kill count, the name, the skills' \
+equip costs and three description lines."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; What is saved; Skills, boards and the battle lists; SKINIT; AFINIT)"
+
+# ---- skills, boards and the battle lists
+
+[[script]]
+name = "SKINIT"
+summary = """The skills, keyed by skill id 11 to 3902, one id space for weapons, special attacks, magic, shields, \
+triggered skills, supports, passives, field actions, healing items, enemy skills and two system commands (857; 38 \
+from $1$SKINIT, nine 裸鎧 forms among them, and 10 from $2$SKINIT): name and two description lines, book flag and \
+number, enemy flag, kind, subkind, action, form, exclusive character, unique flag, rarity, named character and race, \
+terrain element, equip cost, uses a battle, divine power cost, ranges and reach, moving melee, knockback, area kind \
+and mode, element, ZOC pattern, terrain adaptations, ten stat modifiers, shield sides and reduction, heals and \
+regeneration, voice kind, battle animation, icon, weapon model, cut-ins and a form's pictures. The battle reads them \
+through G[0x1f1aba] for each action."""
+source = "docs/rhapsody-data-tables.md (Table inventory; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "CCINIT"
+summary = """A character's boards, keyed by 30 × character + board (boards 1 to 11 of 26 characters; $1$CCINIT adds \
+board 12 of each and all twelve of character 61): the character and board whose cells ERINIT loads, the max HP each \
+completed row or column adds, and the skills the board's two diagonals give."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; CCINIT)"
+
+[[script]]
+name = "$2$CCINIT"
+summary = """The second append's layer of CCINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; CCINIT)"
+
+[[script]]
+name = "BOINIT"
+summary = """The boards 1 to 12 (board 12 from $1$BOINIT): the picture, the QUINIT quests that open the board's three \
+locks, and the three training caps a completed board adds; id 0 holds the starting caps, which SETUN copies."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; BOINIT)"
+
+[[script]]
+name = "$2$BOINIT"
+summary = """The second append's layer of BOINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; BOINIT)"
+
+[[script]]
+name = "ERINIT"
+summary = """A board's 5 × 5 grid for board_grid_character and board_grid_number, keyed by cell (5 × row + column): \
+each cell's kind (0 none, 1 attack, 2 magic, 3 hit, 4 evasion) and lock (one of the board's three locks, or 0). \
+SETUN, UNITECH and ENROLL clear the grids and walk its chain. 286 boards; $1$ERINIT adds 38."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; ERINIT; Skills, boards and the battle lists; CCINIT)"
+[script.arguments]
+board_grid_character = "the board's character, from character_board_characters"
+board_grid_number = "the board, from character_board_boards"
+
+[[script]]
+name = "$2$ERINIT"
+summary = """The second append's slot 2 of the ERINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; ERINIT; Boot; Hook chains)"
+
+[[script]]
+name = "GRINIT"
+summary = """The growth by level of the eight characters that level with their owner (ニック 5 to 7, and 81 to 85), \
+for growth_character: what each level adds to the unit's terrain aptitudes and stats, and the skills it teaches. \
+SETUN clears the arrays and walks the chain for a linked character in the party."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; GRINIT)"
+[script.arguments]
+growth_character = "the character, which SETUN copies from current_character"
+
+[[script]]
+name = "$1$GRINIT"
+summary = """The first append's slot 1 of the GRINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The on-demand tables; GRINIT)"
+
+[[script]]
+name = "$2$GRINIT"
+summary = """The second append's slot 2 of the GRINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; GRINIT; Boot; Hook chains)"
+
+[[script]]
+name = "AFINIT"
+summary = """The battle's lists: the element names (無, 地, 水, 風, 火) and the damage percent by attack and defence \
+element (element_affinities), the god names, the race names, and the ZOC patterns' texts and three pictures each."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AFINIT)"
+
+[[script]]
+name = "$1$AFINIT"
+summary = """The first append's layer of AFINIT: a bare exit."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AFINIT)"
+
+[[script]]
+name = "$2$AFINIT"
+summary = """The second append's layer of AFINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AFINIT)"
+
+[[script]]
+name = "AMINIT"
+summary = """The world map's grid, world_map_zones: 18 rows of 32 cells, each a ZOINIT zone id or 0, which ALLMAP \
+walks to build its map of the zones."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AMINIT)"
+
+[[script]]
+name = "$1$AMINIT"
+summary = """The first append's layer of AMINIT: a bare exit."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AMINIT)"
+
+[[script]]
+name = "$2$AMINIT"
+summary = """The second append's layer of AMINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; AMINIT)"
+
+[[script]]
+name = "ADDMEDAL"
+summary = """Obtains a skill: it adds the count in G[0x1f1abb] to skill_stocks of the skill in G[0x1f1aba], capped at \
+1 for a skill_unique_flags skill and at 99 otherwise, sets skill_obtained_flags and skill_book_entries, storing the \
+latter in the shared profile unless scene_run_mode, debug_play_active, G[0x37bfa5] or extras_room_active is set. A \
+skill that names a character (skill_characters) with a link makes that character join: its level, skills, \
+character_flags, character_recruited_flags and character_met_flags."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; What is saved; The on-demand tables; GRINIT)"
+
+[[script]]
+name = "GETMEDAL"
+summary = """Shows a skill obtained and calls ADDMEDAL with the skill in G[0x1f1aba] and the count in G[0x1f1abb]; it \
+adds the count to the quest_progress of every open kind-3 quest whose target is that skill. ALLMAP gives a quest's \
+reward through it, FIELD a defeated enemy's medal, and ENROLL a completed diagonal's skill."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; CCINIT; The world; QUINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "ENROLL"
+summary = """The board screen: a click on a cell opens it when the cell exists, is not open, its lock is open and the \
+character has a point of the cell's kind in character_board_points, which ENROLL spends; it sets the cell's bit in \
+character_board_open_cells. A completed diagonal gives its skill through GETMEDAL. It marks a lock known and, once \
+the lock's quest is achieved, open (board_lock_states), and shows a completed line's HP as ＬＶＵＰ（ＨＰ＋n）."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; CCINIT; BOINIT; What is saved)"
+
+[[script]]
+name = "EDUCATE"
+summary = """Writes a character's three character_training_values (HP, attack, magic), stopping value k at the step \
+G[0x37a508 + k] times the cap G[0x37a50b + k], and draws the caps; it shows the weapon's model and texture, the \
+character's full name and its training picture."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; BOINIT; SKINIT; Characters, voices, fates and the books; CNINIT; What is saved)"
+
+[[script]]
+name = "EQUIP"
+summary = """Equips a character's nine skill slots (character_equipped_skills) and keeps character_form_skills from \
+an equipped form skill. It sums the slots' skill_costs and refuses a total above the character's level, refuses a \
+skill_exclusive_characters skill to another character and a skill to the character it names, and sorts the skills by \
+book number (and by rarity in mode 3)."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; What is saved)"
+
+[[script]]
+name = "DRAWEQUIP"
+summary = """Places the equipment slots on the ring equip_ring_x, equip_ring_y (a centre and eight on a radius of \
+170) and draws the skills' equip costs."""
+source = "docs/rhapsody-data-tables.md (Boot; INIT2; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "STACKMEDAL"
+summary = """Keeps five saved sets of a character's nine skill slots (character_skill_slot_sets): it stores the slots \
+into a set and loads one back, and keeps character_form_skills."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; What is saved; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "INFOSK"
+summary = """The skill book: it lists the skills with skill_book_flags, the enemy skills (skill_enemy_flags) on tab \
+15 and the others on tabs 9 to 14, sorted by their kind's order and book number, with their icons and rarity \
+stars."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "DRAWSKTIP"
+summary = """Draws a skill's tooltip: two description lines, the uses left this battle, the divine power cost, the \
+range for kinds 1, 2 and 5 (minimum, maximum and reach), the moving-melee and area marks, and the stat modifiers."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT)"
+
+# ---- the world: places, sites, quests, lands, objects, stages and the town
+
+[[script]]
+name = "ZOINIT"
+summary = """The world's places, ids 1 to 731 (345; 23 from $1$ZOINIT, 3 from $2$ZOINIT): zones (kind 1, 1 to 31, the \
+first append's 40 to 42 and the second's 51) and their hexes (kind 2, 121 to 731), each with its zone, required story \
+flags, a zone's world map and name pictures, and the name. ALLMAP opens a place in world_place_states when its zone \
+is open and its flags hold."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT)"
+
+[[script]]
+name = "SIINIT"
+summary = """The town's sites, ids 1 to 12, 21 and 22: a kind, the picture, the position on the town screen and a \
+name (nothing reads the kind or the name). SETTOWNTEX loads the pictures and TOWN places them."""
+source = "docs/rhapsody-data-tables.md (The world; SIINIT)"
+
+[[script]]
+name = "$1$SIINIT"
+summary = """The first append's layer of SIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory; The world; SIINIT)"
+
+[[script]]
+name = "$2$SIINIT"
+summary = """The second append's layer of SIINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (How the data gets into memory; The world; SIINIT)"
+
+[[script]]
+name = "QUINIT"
+summary = """The quests, ids 1 to 642 (310; 20 from $1$QUINIT, 2 from $2$QUINIT): the list order, the hex a quest is \
+posted on, the stage it is done in, required story flags, the kind (1 clear the stage, 2 defeat a unit, 3 obtain a \
+skill, 4 deal with an object kind, 5 its achieve flags, 6 defeat every enemy, 7 a kill counter), its target and \
+count, the flags it needs to be achieved, the reward skill and count, the title and the description."""
+source = "docs/rhapsody-data-tables.md (The world; QUINIT)"
+
+[[script]]
+name = "LAINIT"
+summary = """The lands of a map cell, ids 0 to 91 (23; one from $1$LAINIT, 26 温泉): the minimap colour, a flag that \
+keeps the land revealed, the class and the effect STATUS draws icons for, and the name."""
+source = "docs/rhapsody-data-tables.md (The world; LAINIT)"
+
+[[script]]
+name = "$2$LAINIT"
+summary = """The second append's layer of LAINIT: it writes nothing."""
+source = "docs/rhapsody-data-tables.md (The world; LAINIT)"
+
+[[script]]
+name = "OBINIT"
+summary = """The object kinds a map cell may hold, ids 1 to 917 (259; 8 from $1$OBINIT, 17 from $2$OBINIT): the \
+picture sheet, two sounds, frame size, count and time, the class, whether it is passable and whether it blocks \
+attacks, the skill that deals with it, an info panel flag, the name and three description lines."""
+source = "docs/rhapsody-data-tables.md (The world; OBINIT)"
+
+[[script]]
+name = "STINIT"
+summary = """The stages, ids 11 to 512 (123; 13 from $1$STINIT, 511 and 512 from $2$STINIT): name and frame pictures, \
+overlays and weather, the zone, the map (an MPINIT id) and the deployment set (USINIT's), two sets of three \
+characters, music, the map's facing and start cell, a prerequisite stage, required and forbidding flags, the level, \
+victory and defeat conditions, the turn limit and whether reaching it wins, the light colour, first-clear bonuses, \
+and an entry line's speaker and voice. A field of two columns takes column 0 on the first play and column 1 on a \
+replay."""
+source = "docs/rhapsody-data-tables.md (The world; STINIT; The on-demand tables; USINIT)"
+
+[[script]]
+name = "CHECKCONTRACT"
+summary = """Works out quest_states for each quest with a title: one not yet achieved gets bit 1, and bit 0 instead \
+once its hex is open, its stage's stage_states has bits 0 and 1 and its flags hold. An open quest is then achieved \
+(bit 2) when its stage is cleared (kind 1) or its quest_progress reaches the count (the other kinds), and every \
+achieve flag is set."""
+source = "docs/rhapsody-data-tables.md (The world; QUINIT)"
+
+[[script]]
+name = "INFOQU"
+summary = """The quest page: it sorts the quests by quest_sort_keys and shows each one's description and reward."""
+source = "docs/rhapsody-data-tables.md (The world; QUINIT)"
+
+[[script]]
+name = "ALLMAP"
+summary = """Game mode 3, the world map. It walks AMINIT's grid and ZOINIT to open the places (bit 0 of \
+world_place_states) whose zone is open and whose flags hold, keeps each place's grid column and row, works out the \
+available stages (stage_states) from their prerequisites, flags and characters, and rebuilds the quest on each hex \
+and each stage's quest counts. It hands a quest's reward to GETMEDAL, then sets quest_rewards_collected and bit 3 of \
+the quest's state, and autosaves while autosave_off is 0. It sets current_world_place, walks the SCJUMP chain in \
+contexts 1, 2, 3 and 7, and the ready chain's READYWORLD, READY and CLOSE columns."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT; QUINIT; STINIT; What is saved; Skills, boards and the battle lists; AMINIT; Boot; INITCONFIG; Hook chains; Scenes and extras; SCJUMP)"
+
+[[script]]
+name = "SETWORLDTEX"
+summary = """Loads the world map's textures: the picture of each ZOINIT id 1 to 99 of kind 1, as texture 0x12c + id."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT)"
+
+[[script]]
+name = "SELSTAGE"
+summary = """A zone's screen: it lists the hexes of the zone in current_world_place and its stages with bit 0 of \
+stage_states, draws the stages' quest counts, descriptions and rewards, and sets current_stage for the stage \
+chosen. It also offers the visit list: it walks the SCJUMP chain in context 3, sorts scjump_listed_scenes by their \
+keys, draws each scene's title and characters' icons, and a pick sets current_scene_id and scjump_context_id."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT; QUINIT; STINIT; Scenes and extras; SCINIT; SCJUMP)"
+
+[[script]]
+name = "TOWN"
+summary = """Game mode 4, the town (終の御祠). It sets current_world_place to 1 and copies its name into \
+current_place_name, walks the ready chain's CLOSE column after a stage's end and its READYTOWN and READY columns, \
+and walks the SCJUMP chain in contexts 1, 2 and 4 (not while G[0x66fe] is 2 or debug_play_active is set). It \
+rebuilds town_site_states, copies each waiting scene's characters into town_site_characters, places the SIINIT \
+sites and draws their marks. Picking a site with an event plays its scene (mode 1), another leaves for the world map \
+(mode 3); it also offers the facility kinds that have a script in town_screen_script_ids, which DEAL runs."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT; SIINIT; Boot; INIT2; Hook chains; Scenes and extras; The mode loop and the scene pass; SCJUMP)"
+
+[[script]]
+name = "SETTOWNTEX"
+summary = """Loads the town's textures: zone 1's name picture, each SIINIT site's picture as texture 0x12c + site, \
+the waiting scenes' characters, and the picture of each visit mark a site holds (town_site_mark_pictures) as \
+texture 500 + n."""
+source = "docs/rhapsody-data-tables.md (The world; ZOINIT; SIINIT; Boot; INIT2; Scenes and extras; SCINIT)"
+
+[[script]]
+name = "DEAL"
+summary = """Game mode 5, the town's facilities: it runs the screen town_screen_script_ids gives the kind in \
+G[0x66f1] (1 ENROLL, 2 EDUCATE, 3 EQUIP, 4 SHOP) until the cell it reads is 0. It sorts by character_sort_keys and \
+lists the boards that have a picture and are offered (board_offered_flags) into G[0x37b553]."""
+source = "docs/rhapsody-data-tables.md (Boot; The boot order; INIT2; Characters, voices, fates and the books; CNINIT; Skills, boards and the battle lists; BOINIT)"
+
+[[script]]
+name = "SHINIT"
+summary = """The shop's offers: it sets shop_in_play to 1 and writes shop 1, or, while G[0x2e2d] (flag 8008, which \
+READYTOWN sets) is 1, clears it and writes shop 2: for each item, a SKINIT id, whether it is offered, its price and \
+its stock by world place; and the shop's background, keeper picture, keeper, three voices and two messages of three \
+lines. Shop 1 has 59 offers and shop 2 39. SHOP walks its chain once as it opens."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; SHINIT; What is not decoded)"
+
+[[script]]
+name = "$1$SHINIT"
+summary = """The first append's slot 1 of the SHINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The on-demand tables; SHINIT)"
+
+[[script]]
+name = "$2$SHINIT"
+summary = """The second append's slot 2 of the SHINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; SHINIT; Boot; Hook chains)"
+
+[[script]]
+name = "SHOP"
+summary = """The town's shop, facility 4: it walks the SHINIT chain and lists the offered items of SKINIT kinds 1 to \
+3. A trade needs a price, presented items whose skill_costs values sum to at least it, and stock left (column 0 \
+plus each reached place's column, less the count taken in G[0xa3a0e]); it counts the item taken, gives it with \
+ADDMEDAL and takes the presented items. The keeper's voices play on opening, on a trade and on leaving."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; SHINIT)"
+
+# ---- the stage and the battle
+
+[[script]]
+name = "MPINIT"
+summary = """A battle map for field_map, keyed by cell (22 × row + column): its width and height, and for each cell \
+the land, tile texture, height, object kind and object number, with the map's tile pictures. FIELD, BRIEF and INIT2 \
+walk its chain with USINIT's, slot by slot, and the battle works on saved copies of the layers. 105 maps; \
+$1$MPINIT adds 13 and $2$MPINIT 2."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; The demand chains; MPINIT)"
+[script.arguments]
+field_map = "the map, which FIELD and BRIEF copy from stage_maps"
+
+[[script]]
+name = "USINIT"
+summary = """A battle's deployment for field_map and deployment_set, keyed by slot 1 to 49 (the battle unit's slot): \
+the start point, cover object, side, facing, character, extra skill, routine, spared sides, leader flag, absent \
+modes, pass kind, required and barring flags, arrival with its turn and flags, and name. 108 deployments; \
+$1$USINIT adds 13 and $2$USINIT 2."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; USINIT)"
+[script.arguments]
+field_map = "the map, which FIELD and BRIEF copy from stage_maps"
+deployment_set = "the stage's deployment set, which FIELD and BRIEF copy from STINIT"
+
+[[script]]
+name = "AIINIT"
+summary = """A stage's briefing, one stage at a time (123 stages; 13 from $1$AIINIT, 2 from $2$AIINIT): for \
+current_stage, the six condition lines of the first play, or of a replay once stage_cleared is set, and for the \
+advisor in briefing_advisor the advisor's picture and four lines of advice. BRIEF and FIELD walk its chain."""
+source = "docs/rhapsody-data-tables.md (Battle; AIINIT)"
+[script.arguments]
+current_stage = "the stage whose briefing it writes"
+stage_cleared = "by stage: set picks the replay's condition lines"
+briefing_advisor = "the advisor, 1, 2 or 3"
+
+[[script]]
+name = "BRIEF"
+summary = """The stage briefing: it copies the stage's map into field_map and its deployment set into \
+deployment_set, walks the MPINIT and USINIT chains and copies the map's size and layers 0 to 2, and walks the \
+AIINIT chain for briefing_advisor (its button 2 moves to the next advisor). It draws the zone's and the stage's name \
+pictures, the level, the quest percentage, the characters' faces, the condition lines, the advisor's picture and \
+advice, and the minimap, rotated by the facing and coloured by land."""
+source = "docs/rhapsody-data-tables.md (The world; STINIT; Battle; AIINIT; The on-demand tables; MPINIT; USINIT)"
+
+[[script]]
+name = "FIELD"
+summary = """Game mode 2, the stage's hex battle. On entering it copies the stage's name into current_place_name, \
+its map, deployment set, music, start cell, conditions (on the first play only) and light from STINIT, walks the \
+AIINIT chain and copies its condition lines into battle_condition_lines, and, unless scene_over_map is set, walks \
+the MPINIT and USINIT chains, copying a new battle's map into saved grids. It places each deployment slot on its \
+start point (SALLYUN, SETUN), walks the ready chain's OPEN, READYFIELD, READY and STANDFIELD columns, takes the \
+player's input on side 1's turn and runs MVRTN for the others, plays the animations of BTANINIT2 through the \
+BTANINIT chain, credits kills, medals and quest progress, tests the stage's conditions and turn limit, and walks \
+the SCJUMP chain in contexts 5, 6 and 8 to 12. Before a unit acts it copies the battle aside, unless play_style is \
+1 (マニア)."""
+source = "docs/rhapsody-data-tables.md (The world; STINIT; QUINIT; Battle; AIINIT; BTANINIT2; BTANINIT; The battle units; What is saved; The on-demand tables; MPINIT; USINIT; Boot; Hook chains; Scenes and extras; SCJUMP)"
+
+[[script]]
+name = "SETMAPTEX"
+summary = """Loads the stage's textures: the stage's frame picture and two overlays, the weather (rain, snow, or \
+leaves from two meshes) unless bit 3 of G[0x4f55] is set, the picture of each object kind on the map and those of \
+神力石 and 氷結, the map's tile pictures, each unit's map picture, and the append's $1$SO053 when G[0x37bd43] is set."""
+source = "docs/rhapsody-data-tables.md (The world; STINIT; OBINIT; The on-demand tables; MPINIT; Skills, boards and the battle lists; SKINIT; Boot; Hook chains)"
+
+[[script]]
+name = "SETOBJ"
+summary = """Places the map's objects (battle_map_object_kinds), reading the OBINIT id in hand, G[0x35c150], which \
+OPEN and READYFIELD set."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; MPINIT; The world; LAINIT)"
+
+[[script]]
+name = "RESETLAND"
+summary = """Restores the battle's saved land, tile and height layers from MPINIT's arrays and sets bit 0 of \
+G[0xb24c5]."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; MPINIT)"
+
+[[script]]
+name = "STATUS"
+summary = """Draws a map cell's panel: its tile, its land's class and effect icons and name, and, for an object kind \
+with object_kind_has_info, the object's picture, name, the name of the skill that deals with it, its three \
+description lines and marks for passable and for blocking attacks."""
+source = "docs/rhapsody-data-tables.md (The world; LAINIT; OBINIT; The on-demand tables; MPINIT)"
+
+[[script]]
+name = "RTINIT"
+summary = """The computer's battle routines: 74 routines (ids 1 to 79) of up to 50 steps, and $2$RTINIT's routine \
+80,, keyed by 50 × routine + step: each step's rule (RTN_M0nn), its chance, five arguments, a use limit, and up to \
+three required and three forbidding story flags."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "$1$RTINIT"
+summary = """The first append's layer of RTINIT: only an exit."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "BTANINIT2"
+summary = """The battle animations, ids 1 to 1523 (343; $1$BTANINIT2 adds 585, $2$BTANINIT2 587, 588, 860 and 861): \
+the BTANINIT effect each of nine slots plays and when it starts, the animation's length, and when the attacker's \
+sprite switches to its two attack frames. An action's animation is its skill_animations cell."""
+source = "docs/rhapsody-data-tables.md (Battle; BTANINIT2)"
+
+[[script]]
+name = "BTANINIT"
+summary = """Loads one battle effect into a slot, battle_effect_in_play into battle_effect_slot_in_play (0 to 8); \
+some effects branch on battle_animation_direction (six blocks) or battle_animation_steep_flag. It writes the picture \
+sheet, frame size, sheet columns and rows, frame count, length, offsets, scale change, mirroring, and sound with its \
+delay. FIELD walks its chain for each slot of the animation in play. 184 effects; $1$BTANINIT adds 367 and \
+$2$BTANINIT 376 to 379."""
+source = "docs/rhapsody-data-tables.md (Battle; BTANINIT; BTANINIT2)"
+[script.arguments]
+battle_effect_in_play = "the effect, from battle_animation_effects"
+battle_effect_slot_in_play = "the animation's slot, 0 to 8"
+battle_animation_direction = "the attacker's facing against the view, 0 to 5"
+battle_animation_steep_flag = "1 when the target is more above or below the attacker than beside it"
+
+[[script]]
+name = "SALLYUN"
+summary = """Puts a unit on the field: it sets bit 1 of battle_unit_flags, counts the unit in its side's \
+battle_side_unit_counts and its character's battle_character_unit_counts, and adds its divine power capacity (stat \
+8) to the side's battle_side_pool_caps, at most 40."""
+source = "docs/rhapsody-data-tables.md (Battle; The battle units; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RETREATUN"
+summary = """Takes a unit off the field: it tests bit 1 of battle_unit_flags and clears the unit's flags, lowers its \
+side's and its character's unit counts, clears its battle_unit_routine_step_counts, and sums the side's pool cap \
+again over the units left, clamping battle_side_pools to it."""
+source = "docs/rhapsody-data-tables.md (Battle; The battle units; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "SETPASS"
+summary = """Writes a unit's pass grid: 1 + its search stat for a side-1 unit, 2 for the others; it reads which \
+objects block attacks. FIELD runs it for a unit whose deployment pass kind is above 0, and kind 2 treats the unit \
+as the player's there."""
+source = "docs/rhapsody-data-tables.md (Characters, voices, fates and the books; CNINIT; The world; OBINIT; The on-demand tables; USINIT)"
+
+[[script]]
+name = "MVSEEK"
+summary = """The route search: it steps through the six neighbours of a hex (hex_neighbour_dx, hex_neighbour_dy), \
+refuses a step onto a terrain the unit's aptitude is 0 for and costs the others 3 − aptitude, compares the two \
+cells' heights with the unit's jump, and treats an object that is not passable as an obstacle."""
+source = "docs/rhapsody-data-tables.md (Boot; INIT2; Characters, voices, fates and the books; CNINIT; The world; OBINIT; The on-demand tables; MPINIT)"
+
+[[script]]
+name = "ATSEEK"
+summary = """Finds an action's targets: within its minimum and maximum range (widened by an area's radius) and its \
+reach up and down from the user's height, after working out the cells a moving melee attack can reach; a field \
+object of the kind the action deals with, or an empty cell for a summon. A range stops at a cell with no land and \
+at an object that blocks attacks; in ATRTN's mode it skips a side in deployment_spared_sides."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; The world; LAINIT; OBINIT; The on-demand tables; USINIT)"
+
+[[script]]
+name = "BOMBSEEK"
+summary = """Marks an area skill's cells: for area kinds 1 and 2 the target cell and one or two rings of its \
+neighbours, by the skill's area mode (1 marks a cell 1, 2 marks it 2, 3 and 4 mark it 2 plus a direction that turns \
+with field_orientation); kinds 3 to 6 are other shapes. It reads which objects block attacks."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; The world; OBINIT)"
+
+[[script]]
+name = "CHECKACT"
+summary = """Decides whether the skill in G[0x1f1aba] can be used: a kind-7 command acts at once; it takes the unit's \
+divine power reduction from skill_divine_power_costs and checks the side's battle_side_pools, refuses a skill whose \
+skill_terrain_elements the unit's cell lacks, and runs column 0 of skact_chain_script_ids (SKACTCHECK)."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; Boot; Hook chains)"
+
+[[script]]
+name = "SKACTCHECK"
+summary = """Column 0 of slot 0 of skact_chain_script_ids, which CHECKACT runs; it reads the lands' classes."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The world; LAINIT)"
+
+[[script]]
+name = "SKACT"
+summary = """Column 1 of slot 0 of skact_chain_script_ids, which FIELD runs. It can turn a unit round ((facing + 3) \
+mod 6), create a unit with battle_unit_flags 0x10003 and the creator's routine, and halve a unit's HP; it acts on \
+battle_unit_target, tests skill_exclusive_characters for character 13 and the uses a battle, and writes \
+character_battle_states."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; Battle; RTINIT; The battle units; Skills, boards and the battle lists; SKINIT; Characters, voices, fates and the books; What is saved)"
+
+[[script]]
+name = "CALCDAMAGE"
+summary = """Works out an action's result: no damage for subkind 8; a heal (actions 2, 3, 6 and 7) negates \
+skill_heal_amounts, less the user's magic for magic; otherwise the hit (stat 4 plus the skill's) against the \
+defender's evasion, the terrain's hit modifiers for an attack neither of area nor melee, attack or magic (stat 6, or \
+7 for subkind 3) plus the skill's modifiers, the element_affinities row of the skill's element (or the attacker's) \
+at the defender's element, 20 less on the defender's own element's cell, and a shield's reduction when the attack's \
+side is guarded. It walks the checkss chain and the setss chain's three columns."""
+source = "docs/rhapsody-data-tables.md (Skills, boards and the battle lists; SKINIT; AFINIT; Characters, voices, fates and the books; CNINIT; Boot; Hook chains)"
+
+[[script]]
+name = "CHECKSS1"
+summary = """Column 0 of slot 0 of checkss_chain_script_ids, whose four hooks CALCDAMAGE walks; no append fills a \
+slot of the chain."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "CHECKSS2"
+summary = """Column 1 of slot 0 of checkss_chain_script_ids, whose four hooks CALCDAMAGE walks; it reads the lands' \
+classes."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; The world; LAINIT)"
+
+[[script]]
+name = "CHECKSS3"
+summary = """Column 2 of slot 0 of checkss_chain_script_ids, whose four hooks CALCDAMAGE walks."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "CHECKSS4"
+summary = """Column 3 of slot 0 of checkss_chain_script_ids, whose four hooks CALCDAMAGE walks."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "SETSSBONUS"
+summary = """Column 0 of slot 0 of setss_chain_script_ids, which CALCDAMAGE walks first of the chain's three."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains)"
+
+[[script]]
+name = "SETSSDAMAGE"
+summary = """Column 1 of slot 0 of setss_chain_script_ids, which CALCDAMAGE walks after SETSSBONUS; it reads the \
+units' current HP and evasion."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "SETSSABSORB"
+summary = """Column 2 of slot 0 of setss_chain_script_ids, which CALCDAMAGE walks last of the chain's three; it reads \
+the units' current HP."""
+source = "docs/rhapsody-data-tables.md (Boot; Hook chains; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RESULT"
+summary = """The battle's result. On a victory of a stage not yet cleared it marks the stage in stage_cleared and \
+shows its first-clear bonuses, adding them to the character_board_points of each joined character that has boards; \
+it counts the stage's quests and the achieved ones for a percentage, reads the condition lines from \
+battle_condition_lines, and plays the battle voices of column 7 + G[0x96942]."""
+source = "docs/rhapsody-data-tables.md (The world; STINIT; QUINIT; Battle; AIINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "AIM"
+summary = """Reads the stage's condition lines FIELD copied into battle_condition_lines, sorts the quests by \
+quest_sort_keys, and reads stage_leave_any_time."""
+source = "docs/rhapsody-data-tables.md (Battle; AIINIT; The world; QUINIT; STINIT)"
+
+[[script]]
+name = "MVRTN"
+summary = """Runs a computer unit's turn for battle_unit_in_turn: it takes routine_in_play from the unit's \
+battle_unit_routines, runs SETRANGE and SETACTLIST, and walks the steps 0 to 49, skipping one whose required flags \
+are not all set, whose forbidding flag is, or whose use limit the unit has reached; it rolls each step's chance and \
+runs its rule script RTN_M0nn, stopping at the first that leaves a nonzero routine_step_result (else the result is \
+1). FIELD acts on the result's bits: 2 move, 4 use the chosen action, 8 its label_88a7."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; The battle units)"
+[script.arguments]
+battle_unit_in_turn = "the unit taking its turn"
+
+[[script]]
+name = "SETACTLIST"
+summary = """Builds the list of actions the routine rules walk, G[0x3777e9 + i] with its count in G[0x377801]; MVRTN \
+runs it before it walks the steps."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M001"
+summary = """Routine rule 1, which always holds: it counts the step in battle_unit_routine_step_counts and leaves 1 \
+in routine_step_result, so FIELD takes no action. 76 steps are rule 1 at 100%."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; The battle units)"
+
+[[script]]
+name = "RTN_M002"
+summary = """Routine rule 2: it sets bit 8 of routine_step_result, on which FIELD runs its label_88a7 on \
+battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M011"
+summary = """Routine rule 11, read in full: it picks a heal for a hurt unit. It walks SETACTLIST's list for an action \
+whose skill_actions is 2, whose skill_heal_amounts is above 0 and whose skill_area_kinds is 0, and that CHECKACT \
+passes, and a target whose HP percent is at most the step's second argument (0 any hurt unit); while game_difficulty \
+is below 2 the side's pool must hold the first argument. It writes the action to battle_unit_chosen_actions, counts \
+the step and leaves 4, so FIELD uses it on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; The battle units; Boot; INIT and INITGAME)"
+
+[[script]]
+name = "RTN_M012"
+summary = """Routine rule 12: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+an HP percent, 0 for any hurt unit."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M013"
+summary = """Routine rule 13: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+an HP percent, 0 for any hurt unit."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M014"
+summary = """Routine rule 14: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result: FIELD moves the unit to battle_move_cell for bit 2 and uses battle_unit_chosen_actions on \
+battle_action_cell for bit 4."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M021"
+summary = """Routine rule 21: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use, a SKINIT id, 0 for any on the list."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M022"
+summary = """Routine rule 22: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use (0 for any), and its third picks one of three modes, 0 to 2."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M023"
+summary = """Routine rule 23: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use (0 for any), and its third picks one of three modes, 0 to 2."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M024"
+summary = """Routine rule 24: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use (0 for any), its third the side the target must be on (−1 any), and its fourth must equal \
+the target's character_base_characters."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M025"
+summary = """Routine rule 25: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use (0 for any), and its third picks one of three modes, 0 to 2."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M026"
+summary = """Routine rule 26: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's third argument picks \
+one of three modes, 0 to 2, and its fourth is the side (−1 any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M031"
+summary = """Routine rule 31: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's second argument \
+is the action it must use (0 for any) and its third the side the target must be on (−1 any); it reads \
+skill_reach_up."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "RTN_M032"
+summary = """Routine rule 32: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's second argument \
+is the action it must use (0 for any), its third the side the target must be on (−1 any), and its fourth must equal \
+the target's character_base_characters."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M033"
+summary = """Routine rule 33: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's second argument \
+is the action it must use (0 for any) and its fourth the side (−1 any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M034"
+summary = """Routine rule 34: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell. The step's second argument is \
+the action it must use (0 for any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M035"
+summary = """Routine rule 35: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's second argument \
+is the action it must use (0 for any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M036"
+summary = """Routine rule 36: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's third argument \
+picks one of three modes, 0 to 2, and its fourth is the side (−1 any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M037"
+summary = """Routine rule 37: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M038"
+summary = """Routine rule 38: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. It tests \
+skill_exclusive_characters for character 13, and skill_uses_per_battle against the unit's count of uses."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Skills, boards and the battle lists; SKINIT)"
+
+[[script]]
+name = "RTN_M041"
+summary = """Routine rule 41: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell. The step's second argument \
+is the action it must use (0 for any)."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M044"
+summary = """Routine rule 44: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M045"
+summary = """Routine rule 45: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M046"
+summary = """Routine rule 46: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M048"
+summary = """Routine rule 48: it picks an action and a target through CHECKACT and ATSEEK and leaves 4 in \
+routine_step_result, so FIELD uses battle_unit_chosen_actions on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M049"
+summary = """Routine rule 49: it can move the unit first (MVSEEK, SETROUTE) and leaves 6 or 4 in \
+routine_step_result, for a move to battle_move_cell and the action on battle_action_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT)"
+
+[[script]]
+name = "RTN_M051"
+summary = """Routine rule 51: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell. The step's fourth and fifth arguments are a cell's x \
+and y, put in G[0x37685f] and G[0x376860]; rule 51's steps carry the only use limits."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M052"
+summary = """Routine rule 52: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M053"
+summary = """Routine rule 53: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M054"
+summary = """Routine rule 54: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M055"
+summary = """Routine rule 55: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M056"
+summary = """Routine rule 56: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M057"
+summary = """Routine rule 57: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M058"
+summary = """Routine rule 58: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M059"
+summary = """Routine rule 59: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M060"
+summary = """Routine rule 60: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M061"
+summary = """Routine rule 61: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell. The step's third argument is the side the target \
+must be on (−1 any), and its fourth must equal the target's character_base_characters."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+[[script]]
+name = "RTN_M062"
+summary = """Routine rule 62: it only moves the unit (ATRTN, MVSEEK, SETROUTE), reading its move stat, and sets bit 2 \
+of routine_step_result, so FIELD moves it to battle_move_cell."""
+source = "docs/rhapsody-data-tables.md (Battle; RTINIT; Characters, voices, fates and the books; CNINIT)"
+
+# ---- a scene's pictures by costume
+
+[[script]]
+name = "CSINIT"
+summary = """Slot 0 of the chain a scene walks for a character picture on layers 2 to 10, while scene_picture_id is \
+still the picture it set: it writes no global, only listing the 1,278 CS, CSS and CSB pictures of 41 characters it \
+covers, so it changes nothing."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CSINIT; Boot; Hook chains)"
+
+[[script]]
+name = "$1$CSINIT"
+summary = """The first append's costume swap for a scene's character pictures: 457 tests, each a base picture and a \
+character whose character_form_skills holds its 裸鎧 form, that put the append's picture in scene_picture_id \
+($1$CS0001NAD for CS0001AAD), for characters 1, 2, 3, 11, 17, 18, 20, 22 and 26."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CSINIT)"
+[script.arguments]
+scene_picture_id = "the picture the scene set; the swap writes the append's in its place"
+
+[[script]]
+name = "$2$CSINIT"
+summary = """The second append's slot 2 of the CSINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CSINIT; Boot; Hook chains)"
+
+[[script]]
+name = "CAINIT"
+summary = """Slot 0 of the chain the ADV page walks for the speaker's face while the face (scene_picture_id) is \
+unchanged: it lists 150 CA pictures of 18 characters in a local and writes no global, so it changes nothing."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CAINIT; Characters, voices, fates and the books; The ADV page's speaker cells)"
+
+[[script]]
+name = "$1$CAINIT"
+summary = """The first append's costume swap for the speaker's face: 97 tests of the same form as $1$CSINIT's \
+($1$CA0001NAA for CA0001AAA), for characters 1, 2, 3, 11, 17 and 18, each with its 裸鎧 form."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CAINIT; CSINIT)"
+[script.arguments]
+scene_picture_id = "the face the page set; the swap writes the append's in its place"
+
+[[script]]
+name = "$2$CAINIT"
+summary = """The second append's slot 2 of the CAINIT chain: an empty stub."""
+source = "docs/rhapsody-data-tables.md (The on-demand tables; CAINIT; Boot; Hook chains)"

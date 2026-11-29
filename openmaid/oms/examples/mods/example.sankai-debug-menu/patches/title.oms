@@ -1,0 +1,8 @@
+oms 1
+// 珊海王の円環's title builds a debug menu (デバッグメニュー) right after its Quit calls QUIT (TITLE@0x56a), which ends
+// the game, so no run reaches it. Deleting the call makes Quit open the menu instead. Each of its entries runs
+// INITGAME, which builds a new world, before it opens its screen.
+patch "TITLE.BIN" fingerprint "sha256:66a177fd5b510821b539fe72ea42dd2657bc760c23a647423533cca61798272f"
+
+replace site 0x56a {
+}

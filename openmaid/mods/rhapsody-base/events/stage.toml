@@ -1,0 +1,55 @@
+# A stage's map and its end (Lua scripting spec §9.2). Hand-written: each event names its points and gives each field's
+# cell, by the names layout/globals.json exports.
+
+[[event]]
+name = "rhapsody.stage.loaded"
+point = ["rhapsody.stage.after_map_loaders_field", "rhapsody.stage.after_map_loaders_briefing",
+         "rhapsody.stage.after_map_loaders_restore"]
+description = """
+A stage's map and deployment are written (MPINIT and USINIT with their $1$ layers, walked together through \
+mpinit_chain_script_ids and usinit_chain_script_ids): battle_map_cell holds the cells of map `map` by 22 × row + \
+column, its land, tile texture, height and objects, and deployment_slot the deployment `deployment` of that map by \
+slot 1 to 49, with the map's size and tile pictures. Nothing has read them yet. Three scripts write them: FIELD for \
+the battle, BRIEF for the briefing's preview, and INIT2 for the map beneath a scene that plays over the stage, on a \
+load. A handler that rewrites a cell or a slot changes what those scripts set up next: a new battle copies the map's \
+size and layers into saved cells and places the deployment's units, so a battle a save has already started keeps \
+its own copy and its placed units. FIELD skips the walk, and this event, while a scene plays over the map. The data \
+files of rhapsody.tables write their parts for the stage here."""
+
+[[event.field]]
+name = "stage"
+at = "current_stage"            # the STINIT stage in play
+type = "int"
+
+[[event.field]]
+name = "map"
+at = "field_map"                # the map MPINIT has just written, the stage's stage_maps cell
+type = "int"
+
+[[event.field]]
+name = "deployment"
+at = "deployment_set"           # the second selector USINIT's branches test, beside the map
+type = "int"
+
+[[event]]
+name = "rhapsody.stage.close"
+point = "rhapsody.stage.before_contracts"
+description = """
+A stage ends, once its result is set and the scenes SCJUMP offers after a battle have played: RESULT has marked a \
+stage won for the first time cleared (stage_cleared), and next gives the contracts, the quests' rewards and the \
+first-clear bonuses."""
+
+[[event.field]]
+name = "stage"
+at = "current_stage"
+type = "int"
+
+[[event.field]]
+name = "result"
+at = "battle_result"            # 1 won, 2 lost, 3 the player left by 戦場から撤退
+type = "int"
+
+[[event.field]]
+name = "turn"
+at = "battle_turn"
+type = "int"

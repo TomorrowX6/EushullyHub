@@ -1,0 +1,205 @@
+namespace Ome.Engine.Model;
+
+public sealed partial class GfxState
+{
+    /// <summary>The D3D render target selected by op 0x20d. -1 denotes the main backbuffer.</summary>
+    public int CurrentRenderTargetSlot { get => _scene.CurrentRenderTargetSlot; private set => _scene.CurrentRenderTargetSlot = value; }
+    /// <summary>Legacy mode-1 surface tile edge selected by op 0x248. The portable backend retains
+    /// the native process-global value for parity but stores every surface as one contiguous image.</summary>
+    public int TiledSurfaceEdgeLength { get; private set; }
+
+    // ---- surfaces (image buffers per slot): ctx+0x52bd4[slot], from create/set-texture ----
+    private readonly Dictionary<int, (long ResId, long ColorKey)> _surfaces = new();
+    // Created surfaces have real pixels but no asset resource id. Keep their class separate from both
+    // loaded textures and truly surfaceless objects because native mode-0 consumes packed alpha differently.
+    private readonly HashSet<int> _createdSurfaces = new();
+
+    // Native surface-record tables (docs/sys4-format-notes.md "numbered save"): the gfx manager keeps a live
+    // 1,000 x 0x14 table at +0x700 and a page snapshot at +0x5520. Workers write live fields in place
+    // (load: id/key/created=0; blank create: id -1, created 1; release: id -1 only; drawing into a surface:
+    // created 1), op 0x71 copies live -> snapshot, and context_state_serialize writes the snapshot. The
+    // records are bookkeeping only: rendering uses _surfaces/_createdSurfaces above.
+    public const int SurfaceRecordCount = 1000;
+    private const int SurfaceRecordDwords = 5;
+    private const int RecordResourceId = 0, RecordColorKey = 1, RecordReload = 2, RecordPolicy = 3,
+        RecordCreated = 4;
+
+    private static int[] NewSurfaceRecordTable()
+    {
+        var table = new int[SurfaceRecordCount * SurfaceRecordDwords];
+        ResetSurfaceRecordTable(table);
+        return table;
+    }
+
+    // engine_initialize_graphics_from_settings creates the composite scratch surfaces 0x24/0x25 at boot.
+    private static int[] NewBootSurfaceRecordTable()
+    {
+        int[] table = NewSurfaceRecordTable();
+        table[0x24 * SurfaceRecordDwords + RecordCreated] = 1;
+        table[0x25 * SurfaceRecordDwords + RecordCreated] = 1;
+        return table;
+    }
+
+    // gfx_surface_record_tables_init@0x472700: zero both tables, then resource id -1 in every record.
+    private static void ResetSurfaceRecordTable(int[] table)
+    {
+        Array.Clear(table);
+        for (int slot = 0; slot < SurfaceRecordCount; slot++) table[slot * SurfaceRecordDwords] = -1;
+    }
+
+    private void WriteSurfaceRecord(int slot, int field, int value)
+    {
+        if ((uint)slot < SurfaceRecordCount) _scene.SurfaceRecords[slot * SurfaceRecordDwords + field] = value;
+    }
+
+    /// <summary>Native 0x1f9/0x249 colorkey packing: a negative operand is "no key" (0), otherwise
+    /// 0xff000000 | RGB.</summary>
+    public static int PackNativeSurfaceColorKey(long colorKey)
+    {
+        int value = unchecked((int)colorKey);   // the handler tests the fetched DWORD's sign
+        return value < 0 ? 0 : unchecked((int)(0xff000000 | (uint)value & 0xffffff));
+    }
+
+    /// <summary>Record a content write into <paramref name="slot"/>: the native fill, copy, scale-copy,
+    /// transition and composite workers all set the created flag (+0x10) on their destination.</summary>
+    public void MarkSurfaceContentWritten(int slot)
+    {
+        WriteSurfaceRecord(slot, RecordCreated, 1);
+    }
+
+    /// <summary>An op 0x223/0x24f target on a native with no screen (Graphics.PrepareTransitionTarget): an empty slot's
+    /// record is written as gfx_surface_create_blank writes it, resource id -1 and created flag 1.</summary>
+    public void RecordTransitionTargetCreated(int slot)
+    {
+        if (_surfaces.ContainsKey(slot)) return;
+        WriteSurfaceRecord(slot, RecordResourceId, -1);
+        WriteSurfaceRecord(slot, RecordCreated, 1);
+    }
+
+    /// <summary>Op 0x71: copy the live surface records into the page snapshot that numbered saves write
+    /// (op_0x71_reset_adv_text_layout@0x41e540 memcpy ctx+0x46d14 -> ctx+0x4bb34).</summary>
+    public void SnapshotSurfaceRecords()
+    {
+        Array.Copy(_scene.SurfaceRecords, _scene.SurfaceRecordSnapshot, _scene.SurfaceRecords.Length);
+    }
+
+    /// <summary>The 20,000 snapshot bytes context_state_serialize copies into a numbered save.</summary>
+    public byte[] CaptureNativeSurfaceRecords()
+    {
+        var bytes = new byte[_scene.SurfaceRecordSnapshot.Length * 4];
+        Buffer.BlockCopy(_scene.SurfaceRecordSnapshot, 0, bytes, 0, bytes.Length);
+        return bytes;
+    }
+
+    public void SetTiledSurfaceEdgeLength(long edgeLength)
+    {
+        // Native stores the complete operand in one signed dword. It does not invalidate or rebuild
+        // already-created mode-1 surfaces, nor does it mark the retained compositor dirty.
+        TiledSurfaceEdgeLength = unchecked((int)edgeLength);
+    }
+
+    /// <summary>Ops 0x1f9 (mode 0) and 0x249 (<paramref name="rawTextureMode"/>, mode 1). Like
+    /// gfx_surface_load_asset@0x477c40, the record gets the resource id (-1 in mode 1), the packed key and
+    /// a cleared created flag; the reload flag is left alone.</summary>
+    public void SetSurface(int slot, long resId, long colorKey, bool rawTextureMode = false)
+    {
+        WriteSurfaceRecord(slot, RecordResourceId, rawTextureMode ? -1 : unchecked((int)resId));
+        WriteSurfaceRecord(slot, RecordColorKey, PackNativeSurfaceColorKey(colorKey));
+        WriteSurfaceRecord(slot, RecordCreated, 0);
+        _surfaces[slot] = (resId, colorKey);
+        _createdSurfaces.Remove(slot);
+        _scene.MovieStopTimesMs.Remove(slot);
+        MarkRetainedMutation();
+    }
+
+    /// <summary>Op 0x258 (gfx_surface_set_persistence_flags@0x4159c0): bit 0 replaces the record +0x08
+    /// reload policy and bit 1 the adjacent +0x0c field, in both the live and the snapshot table. This is
+    /// separate from loading a texture because AGE's create/load/release workers preserve both.</summary>
+    public void SetSurfacePersistenceFlags(int slot, long flags)
+    {
+        if ((flags & 1) != 0) _scene.ReloadableSurfaces.Add(slot);
+        else _scene.ReloadableSurfaces.Remove(slot);
+        if ((uint)slot >= SurfaceRecordCount) return;
+        int at = slot * SurfaceRecordDwords;
+        _scene.SurfaceRecords[at + RecordReload] = _scene.SurfaceRecordSnapshot[at + RecordReload] = (int)(flags & 1);
+        _scene.SurfaceRecords[at + RecordPolicy] = _scene.SurfaceRecordSnapshot[at + RecordPolicy] =
+            (int)((flags >> 1) & 1);
+    }
+
+    /// <summary>Opcode 0x259 script-entry lifecycle: clear record +0x08 and +0x0c for every surface in
+    /// both tables.</summary>
+    public void ClearSurfaceReloadPolicies()
+    {
+        _scene.ReloadableSurfaces.Clear();
+        for (int at = 0; at < _scene.SurfaceRecords.Length; at += SurfaceRecordDwords)
+        {
+            _scene.SurfaceRecords[at + RecordReload] = _scene.SurfaceRecordSnapshot[at + RecordReload] = 0;
+            _scene.SurfaceRecords[at + RecordPolicy] = _scene.SurfaceRecordSnapshot[at + RecordPolicy] = 0;
+        }
+    }
+
+    /// <summary>Op 0x236 handoff: retain the initialized movie graph's IMediaPosition stop time. Null
+    /// deliberately distinguishes a movie surface with unavailable metadata from an empty movie slot.</summary>
+    public void SetMovieStopTime(int slot, long? stopTimeMs)
+    {
+        _scene.MovieStopTimesMs[slot] = stopTimeMs;
+    }
+
+    /// <summary>Op 0x23f query. False means no movie object occupies the slot; true with a null value
+    /// means the movie exists but its stop-time query failed or returned unusable metadata.</summary>
+    public bool TryGetMovieStopTime(int slot, out long? stopTimeMs)
+    {
+        return _scene.MovieStopTimesMs.TryGetValue(slot, out stopTimeMs);
+    }
+
+    /// <summary>Op 0x20d: select a surface as the D3D render target; values at or above 1000 restore the
+    /// device backbuffer in the native engine.</summary>
+    public void SelectRenderTarget(long slot)
+    {
+        CurrentRenderTargetSlot = slot is >= 0 and < 1000 ? (int)slot : -1;
+    }
+
+    /// <summary>The release worker over a range: op 0x23d's transient slots, or all 1,000 for AutoFreeTex. It passes over
+    /// a slot <paramref name="guarded"/> names (the graphics native's release guards).</summary>
+    public void ReleaseSurfaceRange(int firstSlot, int count, Func<int, bool>? guarded = null)
+    {
+        int end = checked(firstSlot + count);
+        for (int slot = firstSlot; slot < end; slot++)
+        {
+            if (guarded?.Invoke(slot) == true) continue;   // the worker leaves a guarded slot's record and surface
+            WriteSurfaceRecord(slot, RecordResourceId, -1);   // retained_gfx_release_surface
+            _surfaces.Remove(slot);
+            _createdSurfaces.Remove(slot);
+            _scene.MovieStopTimesMs.Remove(slot);
+            _scene.SurfaceTransitions.Remove(slot);
+            _scene.MovieMaskTransitions.Remove(slot);
+        }
+        if (CurrentRenderTargetSlot >= firstSlot && CurrentRenderTargetSlot < end
+            && guarded?.Invoke(CurrentRenderTargetSlot) != true)
+            CurrentRenderTargetSlot = -1;
+        MarkRetainedMutation();
+    }
+
+    public void CreateSurface(int slot)
+    {
+        WriteSurfaceRecord(slot, RecordResourceId, -1);   // gfx_surface_create_blank@0x477370
+        WriteSurfaceRecord(slot, RecordCreated, 1);
+        _surfaces[slot] = (0, -1); // create-texture: real mutable pixels, no asset id or color key
+        _createdSurfaces.Add(slot);
+        _scene.MovieStopTimesMs.Remove(slot);
+        MarkRetainedMutation();
+    }
+
+    /// <summary>Op 0x1fa. retained_gfx_release_surface resets only the record's resource id; the color key
+    /// and created flag stay until the slot is loaded or created again.</summary>
+    public void ClearSurface(int slot)
+    {
+        WriteSurfaceRecord(slot, RecordResourceId, -1);
+        _surfaces.Remove(slot);
+        _createdSurfaces.Remove(slot);
+        _scene.MovieStopTimesMs.Remove(slot);
+        _scene.SurfaceTransitions.Remove(slot);
+        _scene.MovieMaskTransitions.Remove(slot);
+        MarkRetainedMutation();
+    }
+}

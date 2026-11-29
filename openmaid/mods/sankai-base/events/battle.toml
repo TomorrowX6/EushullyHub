@@ -1,0 +1,82 @@
+# A battle's end and its experience (Lua scripting spec §9.2). Hand-written: each event names its point and gives each
+# field's cell, by the names layout/globals.json exports.
+
+[[event]]
+name = "sankai.battle.close"
+point = "sankai.battle.aftermath"
+description = """
+A battle ends with a result, before AFTERMATH acts on it: FIELD has set the winning side (winner: 0 the first side, \
+1 the second, 2 neither), and COMMITPARTY each unit's experience from the battle. FIELD and RESULT call AFTERMATH. It \
+next adds the experience to the first side's units (sankai.experience.award), and when the first side won gives a \
+special fleet's item and the magic it teaches, and a ruin floor's item."""
+
+[[event.field]]
+name = "winner"
+at = "battle_winner"            # 0 the first side won, 1 the second, 2 neither
+type = "int"
+
+[[event.field]]
+name = "mode"
+at = "battle_mode"              # BtMode: 2 the 総力戦 field
+type = "int"
+
+[[event.field]]
+name = "field"
+at = "field_id"                 # the battle field the battle played on
+type = "int"
+
+[[event.field]]
+name = "first_force"
+at = "battle_forces[0]"         # BtForce: the first side's force
+type = "int"
+
+[[event.field]]
+name = "second_force"
+at = "battle_forces[1]"         # BtForce: the second side's force
+type = "int"
+
+[[event]]
+name = "sankai.experience.award"
+point = "sankai.experience.before_add"
+description = """
+One unit's experience from a battle, before AFTERMATH adds it to the unit's experience: for each unit of the first \
+side's legions whose battle flags have bit 16 set (battle_legion_unit_flags), the experience COMMITPARTY gave it, at \
+most 500. A handler that changes amount changes what is added; each 100 of experience then makes a level, up to the \
+class's highest (class_max_levels), where the experience goes to 0. The cell amount names is the battle's count for \
+the unit (battle_unit_experience_gains), which FIELD clears when the next battle starts."""
+
+[[event.field]]
+name = "amount"
+at = "arg[3]"                   # the add's third operand: G[0x79e41d] by legion and slot, the battle's experience
+type = "int"
+access = "rw"
+
+[[event.field]]
+name = "legion"
+at = "L[0x5]"                   # AFTERMATH's local: the legion, 0 to 199
+type = "int"
+access = "r"
+
+[[event.field]]
+name = "slot"
+at = "L[0x6]"                   # AFTERMATH's local: the unit's slot in the legion, 0 to 5
+type = "int"
+access = "r"
+
+[[event.field]]
+name = "class"
+at = "L[0xa]"                   # AFTERMATH's local: the unit's CLINIT class
+type = "int"
+access = "r"
+
+[[event.field]]
+name = "level"
+at = "legion_unit_levels[L[0x5]][L[0x6]]"   # the unit's level before the award
+type = "int"
+access = "r"
+
+[[event.field]]
+name = "experience"
+at = "legion_unit_experience[L[0x5]][L[0x6]]"   # the unit's experience before the award, 0 to 99
+type = "int"
+access = "r"

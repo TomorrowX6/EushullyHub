@@ -1,0 +1,63 @@
+name: Build EushullyHub
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-selftest:
+    name: Linux x64 NativeAOT + SDL2 Self-Test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev fonts-noto-cjk
+      - name: Generate opcodes & publish NativeAOT engine
+        run: |
+          (cd openmaid && python3 -X utf8 tools/opcodes_build.py --build)
+          dotnet publish native/Ome.NativeHost/Ome.NativeHost.csproj -c Release -r linux-x64 -o build/linux-x64/ome_native
+      - name: Build and run SDL2 headless selftest
+        run: |
+          cmake -S native/eushully_sdl -B build/linux-x64/eushully_sdl -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOME_ENGINE_LIB="$GITHUB_WORKSPACE/build/linux-x64/ome_native/libome_engine.so"
+          cmake --build build/linux-x64/eushully_sdl
+          ./build/linux-x64/eushully_sdl/eushully-sdl --selftest --codepage 936 --headless --shot /tmp/selftest.bmp --max-frames 30
+          test -s /tmp/selftest.bmp
+
+  android-apk:
+    name: Android arm64-v8a APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK & Ninja
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build cmake
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724"
+      - name: Build Android native shared libs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.3.13750724
+        run: ./build-shared-libs.sh
+      - name: Build Debug & Release APK
+        run: |
+          cd project
+          ./gradlew assembleDebug assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EushullyHub-Android-arm64
+          path: project/app/build/outputs/apk/*/*.apk

@@ -1,0 +1,22 @@
+# Port only (scenarios/port/): 神のラプソディ's base mod example (docs/adding-a-game.md, M3). The data file of
+# example.rhapsody-speaker-name renames ラヴィリエ's name form 1, 赤い髪の女性, at rhapsody.data.layered. The scenario
+# checks the cell at the title, then plays a new game to page 32 of the opening scene, her first line, under that form
+# (「えっ！？　ちょっと、何やってるのよ！」; the page waits at SC0000@0x4b54).
+# Run on a fresh sandbox:
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody port start --mod oms/examples/mods/example.rhapsody-speaker-name
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody port run tools/drive/scenarios/port/rhapsody-speaker-name.steps
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody port stop
+
+rand-seed 13
+wait-state script=TITLE timeout=120
+lua local name = maid.vm.gs[0xd229 + 4 * 2 + 1] assert(name == "[MOD] 赤髪の剣士", name) return name
+settle timeout=20
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+click start.begin
+wait-state top=SC0000@0xf9e timeout=120   # page 1
+settle timeout=30
+wait-state top=SC0000@0x4b57 timeout=240 click=adv.next every=3   # page 32, 「えっ！？　ちょっと、何やってるのよ！」
+settle timeout=30
+shot rhapsody-speaker-name

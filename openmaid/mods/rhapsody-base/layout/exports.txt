@@ -1,0 +1,963 @@
+# DO NOT EDIT -- generated from vm-map/globals-rhapsody.toml by tools/base_mod_build.py --build
+# The names rhapsody-base 1 exports (Lua scripting spec §9.1): its globals, then its
+# record tables and their fields (data patches plan §9.1), then its scopes and their tables' short names
+# (data patches spec §6.2), then the names its OMS modules declare, oms/*.oms (modding from a release
+# spec §5.2). Each stays until the major version changes: a renamed global, table or field keeps its old
+# name, listed as OLD = NAME; a scope and a module's names have no old-name form.
+major = 1
+adv_background_voice_clip
+adv_background_voice_speaker
+adv_face_shown
+adv_page_has_text
+adv_speaker_id
+adv_speaker_name
+adv_speaker_name_form
+adv_speaker_name_width
+adv_voice_clip
+adv_voice_setting
+aiinit_chain_script_ids
+autosave_off
+battle_action_cell
+battle_animation_attack_frame_times
+battle_animation_depth_flags
+battle_animation_direction
+battle_animation_effect_starts
+battle_animation_effects
+battle_animation_in_play
+battle_animation_lengths
+battle_animation_steep_flag
+battle_cell_units
+battle_character_unit_counts
+battle_condition_lines
+battle_effect_frame_counts
+battle_effect_heights
+battle_effect_in_play
+battle_effect_kinds
+battle_effect_lengths
+battle_effect_mirrored_flags
+battle_effect_pictures
+battle_effect_scale_changes
+battle_effect_sheet_columns
+battle_effect_sheet_rows
+battle_effect_slot_in_play
+battle_effect_sound_delays
+battle_effect_sounds
+battle_effect_widths
+battle_effect_x_offsets
+battle_effect_y_offsets
+battle_info_names
+battle_info_pictures
+battle_info_sort_keys
+battle_map_height
+battle_map_heights
+battle_map_lands
+battle_map_object_arguments
+battle_map_object_kinds
+battle_map_tile_pictures
+battle_map_tile_textures
+battle_map_width
+battle_move_cell
+battle_result
+battle_side_in_turn
+battle_side_pool_caps
+battle_side_pools
+battle_side_unit_counts
+battle_snapshot_condition_lines
+battle_snapshot_story_flags
+battle_turn
+battle_unit_actions
+battle_unit_being_built
+battle_unit_characters
+battle_unit_chosen_actions
+battle_unit_facings
+battle_unit_flags
+battle_unit_hp
+battle_unit_in_turn
+battle_unit_max_hp
+battle_unit_routine_step_counts
+battle_unit_routines
+battle_unit_sides
+battle_unit_stats
+battle_unit_target
+battle_unit_terrain_aptitudes
+battle_unit_xs
+battle_unit_ys
+board_grid_cell_kinds
+board_grid_cell_locks
+board_grid_character
+board_grid_number
+board_lock_quests
+board_lock_states
+board_offered_flags
+board_pictures
+board_training_cap_gains
+briefing_advice_lines
+briefing_advisor
+briefing_advisor_count
+briefing_advisor_picture
+briefing_advisors
+briefing_condition_lines
+btaninit_chain_script_ids
+cainit_chain_script_ids
+carry_over_saved
+cg_entry_count
+cg_gallery_alt_unlocks
+cg_gallery_grid
+cg_gallery_pages
+cg_gallery_pictures
+cg_gallery_slots
+cg_gallery_tabs
+cg_page_entry_counts
+cg_page_seen_counts
+cg_seen_count
+cg_seen_percent
+cg_tab_sheets
+cg_view_offset_x
+cg_view_offset_y
+chain_slot
+chapter_label
+chapter_number
+chapter_title
+character_base_characters
+character_base_levels
+character_battle_states
+character_battle_voices
+character_board_boards
+character_board_characters
+character_board_diagonal_skills
+character_board_hp_gains
+character_board_open_cells
+character_board_points
+character_brief_pictures
+character_defeat_medals
+character_description_lines
+character_elements
+character_equipped_skills
+character_faiths
+character_field_pictures
+character_flags
+character_form_backdrops
+character_form_conditions
+character_form_costumes
+character_form_gallery_pictures
+character_form_names
+character_form_pictures
+character_form_skills
+character_full_names
+character_hex_points
+character_innate_skills
+character_kill_counts
+character_kill_rewards
+character_large_unit_flags
+character_levels
+character_link_kinds
+character_linked_characters
+character_met_flags
+character_name_forms
+character_names
+character_owners
+character_pictures
+character_races
+character_recruited_flags
+character_routines
+character_sexes
+character_skill_slot_sets
+character_slot_kind_counts
+character_sort_keys
+character_stats
+character_terrain_aptitudes
+character_training_pictures
+character_training_values
+character_unit_book_flags
+character_voice_settings
+checkss_chain_script_ids
+clear_count
+confirm_commands
+confirm_save_load
+csinit_chain_script_ids
+current_character
+current_place_name
+current_scene_id
+current_scene_script_id
+current_skill
+current_stage
+current_world_place
+debug_play_active
+deployment_absent_modes
+deployment_arrival_turns
+deployment_arrivals
+deployment_barring_flags
+deployment_characters
+deployment_cover_objects
+deployment_extra_skills
+deployment_facings
+deployment_late_barring_flags
+deployment_late_required_flags
+deployment_leader_flags
+deployment_names
+deployment_pass_kinds
+deployment_required_flags
+deployment_routines
+deployment_set
+deployment_sides
+deployment_spared_sides
+deployment_start_kinds
+deployment_start_numbers
+element_affinities
+element_names
+equip_ring_x
+equip_ring_y
+erinit_chain_script_ids
+extra_scripts
+extra_thumbnails
+extras_room_active
+fate_bit1_forbidding_flags
+fate_bit1_required_flags
+fate_bit2_forbidding_flags
+fate_bit2_required_flags
+fate_chapters
+fate_forbidding_flags
+fate_required_flags
+fate_sort_keys
+fate_states
+fate_texts
+field_bgm
+field_conditions
+field_map
+field_orientation
+field_start_column
+field_start_row
+game_difficulty
+glossary_line_conditions
+glossary_lines
+glossary_sort_keys
+glossary_titles
+glossary_unlocked_flags
+god_names
+grinit_chain_script_ids
+growth_character
+growth_medals
+growth_stat_gains
+growth_terrain_aptitude_gains
+hex_direction_angles
+hex_neighbour_dx
+hex_neighbour_dy
+installed_appends_mask
+joystick_buttons
+land_always_revealed
+land_classes
+land_colours
+land_effects
+land_names
+message_font_name
+message_window_colour
+mpinit_chain_script_ids
+music_bgm_numbers
+music_titles
+music_track_count
+music_unlock_resources
+music_unlocked_count
+music_unlocked_percent
+music_unlocked_tracks
+object_kind_blocks_attacks
+object_kind_classes
+object_kind_descriptions
+object_kind_frame_counts
+object_kind_frame_heights
+object_kind_frame_times
+object_kind_has_info
+object_kind_names
+object_kind_passable
+object_kind_pictures
+object_kind_skills
+object_kind_sounds
+object_kind_widths
+options_stored
+play_style
+profile_line_characters
+profile_line_conditions
+profile_lines
+profile_names
+profile_sort_keys
+profile_unlocked_flags
+quest_achieve_flags
+quest_counts
+quest_cursor
+quest_descriptions
+quest_exists
+quest_forbidding_flags
+quest_hexes
+quest_kinds
+quest_progress
+quest_required_flags
+quest_reward_counts
+quest_reward_skills
+quest_rewards_collected
+quest_sort_keys
+quest_stages
+quest_states
+quest_targets
+quest_titles
+race_names
+ready_chain_script_ids
+replay_entries
+replay_entry_count
+replay_kinds
+replay_page_sheets
+replay_seen_count
+replay_seen_flags
+replay_seen_percent
+room_guide_character_ids
+room_guide_lines
+room_guide_pictures
+room_guide_voices
+room_guide_weights
+routine_in_play
+routine_step_chances
+routine_step_fifth_args
+routine_step_first_args
+routine_step_forbidding_flags
+routine_step_fourth_args
+routine_step_in_play
+routine_step_kinds
+routine_step_limits
+routine_step_required_flags
+routine_step_result
+routine_step_second_args
+routine_step_third_args
+scene_characters
+scene_graphic_element_numbers
+scene_offer_contexts
+scene_on_map_flags
+scene_over_map
+scene_picture_id
+scene_picture_layer
+scene_played_flags
+scene_run_mode
+scene_script_ids
+scene_seen_flags
+scene_titles
+scene_visit_ranks
+scjump_chain_index
+scjump_chain_pending
+scjump_chain_script_ids
+scjump_context_id
+scjump_listed_scene_count
+scjump_listed_scene_sort_keys
+scjump_listed_scenes
+setss_chain_script_ids
+shinit_chain_script_ids
+shop_background_picture
+shop_in_play
+shop_keeper_character
+shop_keeper_lines
+shop_keeper_picture
+shop_keeper_voices
+shop_offer_flags
+shop_offer_prices
+shop_offer_stock
+skact_chain_script_ids
+skill_actions
+skill_animations
+skill_area_kinds
+skill_area_modes
+skill_book_entries
+skill_book_flags
+skill_book_numbers
+skill_characters
+skill_costs
+skill_count_change
+skill_cutin_pictures
+skill_cutin_voices
+skill_cutin_x
+skill_cutin_y
+skill_description_lines
+skill_divine_power_costs
+skill_elements
+skill_enemy_flags
+skill_evasion_regen
+skill_exclusive_characters
+skill_form_cb_pictures
+skill_form_cf_pictures
+skill_form_cp_pictures
+skill_form_cs_pictures
+skill_form_silent_flags
+skill_forms
+skill_grant_stock_only
+skill_heal_amounts
+skill_hp_regen
+skill_icons
+skill_kinds
+skill_knockback_flags
+skill_max_ranges
+skill_min_ranges
+skill_moving_melee_flags
+skill_names
+skill_obtained_flags
+skill_races
+skill_rarities
+skill_reach_down
+skill_reach_up
+skill_shield_open_sides
+skill_shield_reductions
+skill_stat_modifiers
+skill_stocks
+skill_subkinds
+skill_terrain_adaptations
+skill_terrain_elements
+skill_unique_flags
+skill_uses_per_battle
+skill_voice_kinds
+skill_weapon_models
+skill_weapon_textures
+skill_zoc_patterns
+sound_channels
+speaker_heard_flags
+speaker_text_colour_mode
+stage_bgm
+stage_characters
+stage_cleared
+stage_conditions
+stage_deployment_sets
+stage_entry_speakers
+stage_entry_voices
+stage_first_clear_bonuses
+stage_forbidding_flags
+stage_frame_pictures
+stage_leave_any_time
+stage_levels
+stage_light_colours
+stage_maps
+stage_name_pictures
+stage_names
+stage_orientations
+stage_overlay_draw_modes
+stage_overlay_pictures
+stage_overlay_pulse_from_opaque
+stage_overlay_pulse_periods
+stage_overlay_scroll_distances
+stage_overlay_scroll_periods
+stage_prerequisites
+stage_quest_counts
+stage_quest_percents
+stage_quests_achieved
+stage_required_flags
+stage_revealed
+stage_revealed_rows
+stage_start_columns
+stage_start_rows
+stage_states
+stage_turn_limit_wins
+stage_turn_limits
+stage_weather_amounts
+stage_weather_kinds
+stage_weather_resources
+stage_zones
+system_base_mode
+system_mode
+system_next_mode
+title_picture_chain
+town_screen_script_ids
+town_site_characters
+town_site_kinds
+town_site_mark_pictures
+town_site_names
+town_site_pictures
+town_site_scene_marks
+town_site_scenes
+town_site_states
+town_site_xs
+town_site_ys
+tutorial_current
+tutorial_kinds
+tutorial_kinds_off
+tutorial_part_columns
+tutorial_part_frames
+tutorial_part_heights
+tutorial_part_loop_times
+tutorial_part_pictures
+tutorial_part_widths
+tutorial_part_x
+tutorial_part_y
+tutorial_screens
+ui_font_name
+usinit_chain_script_ids
+voice_continues_past_page
+voice_mute_switches
+voice_name_colors
+voice_setting_characters
+voice_setting_in_play
+voice_setting_labels
+voice_setting_name_colors
+voice_setting_pictures
+voice_setting_sample_voices
+voice_setting_sort_keys
+world_map_zones
+world_place_forbidding_flags
+world_place_grid_columns
+world_place_grid_rows
+world_place_kinds
+world_place_name_pictures
+world_place_names
+world_place_pictures
+world_place_quests
+world_place_required_flags
+world_place_states
+world_place_zones
+zoc_pattern_pictures
+zoc_pattern_texts
+table battle_animation
+table battle_effect
+table battle_info
+table battle_map_cell
+table battle_unit
+table board
+table board_cell
+table cg_gallery_entry
+table character
+table character_board
+table deployment_slot
+table extra
+table fate
+table glossary
+table growth_level
+table land
+table music
+table object_kind
+table profile
+table quest
+table replay
+table room_guide
+table routine
+table scene
+table shop_offer
+table skill
+table stage
+table town_site
+table tutorial
+table voice_setting
+table world_place
+field battle_animation.attack_frame_times
+field battle_animation.depth_flags
+field battle_animation.effect_starts
+field battle_animation.effects
+field battle_animation.length
+field battle_effect.frame_count
+field battle_effect.height
+field battle_effect.kind
+field battle_effect.length
+field battle_effect.mirrored
+field battle_effect.picture
+field battle_effect.scale_change
+field battle_effect.sheet_columns
+field battle_effect.sheet_rows
+field battle_effect.sound
+field battle_effect.sound_delay
+field battle_effect.width
+field battle_effect.x_offset
+field battle_effect.y_offset
+field battle_info.name
+field battle_info.picture
+field battle_info.sort_key
+field battle_map_cell.height
+field battle_map_cell.land
+field battle_map_cell.object_argument
+field battle_map_cell.object_kind
+field battle_map_cell.tile_texture
+field battle_unit.actions
+field battle_unit.character
+field battle_unit.chosen_action
+field battle_unit.facing
+field battle_unit.flags
+field battle_unit.hp
+field battle_unit.max_hp
+field battle_unit.routine
+field battle_unit.routine_step_counts
+field battle_unit.side
+field battle_unit.stats
+field battle_unit.terrain_aptitudes
+field battle_unit.x
+field battle_unit.y
+field board.lock_quests
+field board.picture
+field board.training_cap_gains
+field board_cell.kind
+field board_cell.lock
+field cg_gallery_entry.alt_unlock
+field cg_gallery_entry.page
+field cg_gallery_entry.pictures
+field cg_gallery_entry.slot
+field cg_gallery_entry.tab
+field cg_gallery_entry.view_offset_x
+field cg_gallery_entry.view_offset_y
+field character.base_character
+field character.base_level
+field character.battle_voices
+field character.brief_picture
+field character.defeat_medal
+field character.description
+field character.element
+field character.faith
+field character.field_pictures
+field character.full_name
+field character.hex_points
+field character.innate_skills
+field character.kill_rewards
+field character.large_unit
+field character.link_kind
+field character.linked_character
+field character.name
+field character.name_forms
+field character.owner
+field character.pictures
+field character.race
+field character.routine
+field character.sex
+field character.slot_kind_counts
+field character.sort_key
+field character.stats
+field character.terrain_aptitudes
+field character.training_picture
+field character.unit_book
+field character.voice_setting
+field character_board.board
+field character_board.character
+field character_board.diagonal_skills
+field character_board.hp_gain
+field deployment_slot.absent_modes
+field deployment_slot.arrival
+field deployment_slot.arrival_turn
+field deployment_slot.barring_flags
+field deployment_slot.character
+field deployment_slot.cover_object
+field deployment_slot.extra_skill
+field deployment_slot.facing
+field deployment_slot.late_barring_flags
+field deployment_slot.late_required_flags
+field deployment_slot.leader
+field deployment_slot.pass_kind
+field deployment_slot.required_flags
+field deployment_slot.routine
+field deployment_slot.side
+field deployment_slot.spared_sides
+field deployment_slot.start_kind
+field deployment_slot.start_number
+field deployment_slot.unit_name
+field extra.script
+field extra.thumbnail
+field fate.bit1_forbidding_flags
+field fate.bit1_required_flags
+field fate.bit2_forbidding_flags
+field fate.bit2_required_flags
+field fate.chapter
+field fate.forbidding_flags
+field fate.required_flags
+field fate.sort_key
+field fate.text
+field glossary.line_conditions
+field glossary.lines
+field glossary.sort_key
+field glossary.title
+field growth_level.medals
+field growth_level.stat_gains
+field growth_level.terrain_aptitude_gains
+field land.always_revealed
+field land.class
+field land.colour
+field land.effect
+field land.name
+field music.bgm
+field music.title
+field music.unlock_resource
+field object_kind.blocks_attacks
+field object_kind.class
+field object_kind.description
+field object_kind.frame_count
+field object_kind.frame_height
+field object_kind.frame_time
+field object_kind.has_info
+field object_kind.name
+field object_kind.passable
+field object_kind.picture
+field object_kind.skill
+field object_kind.sounds
+field object_kind.width
+field profile.form_backdrops
+field profile.form_conditions
+field profile.form_costumes
+field profile.form_gallery_pictures
+field profile.form_names
+field profile.form_pictures
+field profile.line_characters
+field profile.line_conditions
+field profile.lines
+field profile.name
+field profile.sort_key
+field quest.achieve_flags
+field quest.count
+field quest.description
+field quest.exists
+field quest.forbidding_flags
+field quest.hex
+field quest.kind
+field quest.required_flags
+field quest.reward_count
+field quest.reward_skill
+field quest.sort_key
+field quest.stage
+field quest.target
+field quest.title
+field replay.entry
+field replay.kind
+field replay.seen
+field room_guide.character
+field room_guide.lines
+field room_guide.pictures
+field room_guide.voices
+field room_guide.weight
+field routine.step_chance
+field routine.step_fifth_arg
+field routine.step_first_arg
+field routine.step_forbidding_flags
+field routine.step_fourth_arg
+field routine.step_kind
+field routine.step_limit
+field routine.step_required_flags
+field routine.step_second_arg
+field routine.step_third_arg
+field scene.characters
+field scene.offer_context
+field scene.on_map
+field scene.played
+field scene.script
+field scene.seen
+field scene.title
+field scene.visit_rank
+field shop_offer.offered
+field shop_offer.price
+field shop_offer.stock
+field skill.action
+field skill.animation
+field skill.area_kind
+field skill.area_mode
+field skill.book_number
+field skill.character
+field skill.cost
+field skill.cutin_pictures
+field skill.cutin_voice
+field skill.cutin_x
+field skill.cutin_y
+field skill.description_lines
+field skill.divine_power_cost
+field skill.element
+field skill.enemy
+field skill.evasion_regen
+field skill.exclusive_character
+field skill.form
+field skill.form_cb_pictures
+field skill.form_cf_picture
+field skill.form_cp_pictures
+field skill.form_cs_picture
+field skill.form_silent
+field skill.heal_amount
+field skill.hp_regen
+field skill.icon
+field skill.in_book
+field skill.kind
+field skill.knockback
+field skill.max_range
+field skill.min_range
+field skill.moving_melee
+field skill.name
+field skill.race
+field skill.rarity
+field skill.reach_down
+field skill.reach_up
+field skill.shield_open_sides
+field skill.shield_reduction
+field skill.stat_modifiers
+field skill.subkind
+field skill.terrain_adaptations
+field skill.terrain_element
+field skill.unique
+field skill.uses_per_battle
+field skill.voice_kind
+field skill.weapon_model
+field skill.weapon_texture
+field skill.zoc_pattern
+field stage.bgm
+field stage.characters
+field stage.conditions
+field stage.deployment_set
+field stage.entry_speaker
+field stage.entry_voice
+field stage.first_clear_bonuses
+field stage.forbidding_flags
+field stage.frame_picture
+field stage.leave_any_time
+field stage.level
+field stage.light_colour
+field stage.map
+field stage.name
+field stage.name_picture
+field stage.orientation
+field stage.overlay_draw_modes
+field stage.overlay_pictures
+field stage.overlay_pulse_from_opaque
+field stage.overlay_pulse_periods
+field stage.overlay_scroll_distances
+field stage.overlay_scroll_periods
+field stage.prerequisite
+field stage.required_flags
+field stage.revealed
+field stage.start_column
+field stage.start_row
+field stage.turn_limit_wins
+field stage.turn_limits
+field stage.weather_amount
+field stage.weather_kind
+field stage.weather_resources
+field stage.zone
+field town_site.kind
+field town_site.name
+field town_site.picture
+field town_site.x
+field town_site.y
+field tutorial.kind
+field tutorial.part_columns
+field tutorial.part_frames
+field tutorial.part_heights
+field tutorial.part_loop_times
+field tutorial.part_pictures
+field tutorial.part_widths
+field tutorial.part_x
+field tutorial.part_y
+field tutorial.screen
+field voice_setting.character
+field voice_setting.labels
+field voice_setting.name_color
+field voice_setting.pictures
+field voice_setting.sample_voice
+field voice_setting.sort_key
+field world_place.forbidding_flags
+field world_place.kind
+field world_place.name
+field world_place.name_picture
+field world_place.picture
+field world_place.required_flags
+field world_place.zone
+scope battle
+scope battle.cell
+scope battle.deployment
+module rhapsody.adv.adv_hide_window_handler
+module rhapsody.adv.adv_show_window_handler
+module rhapsody.adv.apply_speaker_text_style
+module rhapsody.adv.auto_button_click
+module rhapsody.adv.auto_button_enter
+module rhapsody.adv.auto_button_leave
+module rhapsody.adv.begin_page_voice
+module rhapsody.adv.begin_window_transition
+module rhapsody.adv.begin_window_transition_3
+module rhapsody.adv.center_voice_pans
+module rhapsody.adv.clear_message_layer
+module rhapsody.adv.clear_message_text
+module rhapsody.adv.clear_speaker
+module rhapsody.adv.clear_speaker_face
+module rhapsody.adv.cursor_key_0
+module rhapsody.adv.cursor_key_1
+module rhapsody.adv.cursor_key_2
+module rhapsody.adv.cursor_key_3
+module rhapsody.adv.cursor_key_7
+module rhapsody.adv.cursor_key_8
+module rhapsody.adv.draw_message_window
+module rhapsody.adv.draw_message_window_1
+module rhapsody.adv.draw_nameplate
+module rhapsody.adv.draw_speaker_name
+module rhapsody.adv.fade_message_window
+module rhapsody.adv.get_layer_anchor
+module rhapsody.adv.get_layer_anchor_1
+module rhapsody.adv.hide_button_click
+module rhapsody.adv.hide_button_enter
+module rhapsody.adv.hide_button_leave
+module rhapsody.adv.hide_message_window_150ms
+module rhapsody.adv.history_button_click
+module rhapsody.adv.history_button_enter
+module rhapsody.adv.history_button_leave
+module rhapsody.adv.init_adv_layer_slots
+module rhapsody.adv.line
+module rhapsody.adv.menu_button_click
+module rhapsody.adv.menu_button_enter
+module rhapsody.adv.menu_button_leave
+module rhapsody.adv.place_layer_graphic
+module rhapsody.adv.present_window_transition
+module rhapsody.adv.publish_message_text
+module rhapsody.adv.quick_load_button_click
+module rhapsody.adv.quick_load_button_enter
+module rhapsody.adv.quick_load_button_leave
+module rhapsody.adv.quick_save_button_click
+module rhapsody.adv.quick_save_button_enter
+module rhapsody.adv.quick_save_button_leave
+module rhapsody.adv.read_skip_button_click
+module rhapsody.adv.read_skip_button_enter
+module rhapsody.adv.read_skip_button_leave
+module rhapsody.adv.redraw_message_window
+module rhapsody.adv.register_adv_hotspots
+module rhapsody.adv.set_speaker_face
+module rhapsody.adv.shake_vertical_20_steps
+module rhapsody.adv.show_layer_graphic
+module rhapsody.adv.show_message_window_150ms
+module rhapsody.adv.show_speaker
+module rhapsody.adv.skip_button_click
+module rhapsody.adv.skip_button_enter
+module rhapsody.adv.skip_button_leave
+module rhapsody.adv.speaker
+module rhapsody.adv.speaker_0x2e
+module rhapsody.adv.speaker_0xf
+module rhapsody.adv.start_background_voice
+module rhapsody.adv.voice_replay_button_click
+module rhapsody.adv.voice_replay_button_enter
+module rhapsody.adv.voice_replay_button_leave
+module rhapsody.adv.wipe_layer_graphic
+module rhapsody.adv.アガーテ
+module rhapsody.adv.アドゥルクフェル
+module rhapsody.adv.アラルガンド
+module rhapsody.adv.エウシュリーちゃん
+module rhapsody.adv.エルガミセラ
+module rhapsody.adv.エルバラード
+module rhapsody.adv.エルフの後継者候補
+module rhapsody.adv.オスティナード
+module rhapsody.adv.カレマ
+module rhapsody.adv.カーリアン
+module rhapsody.adv.ガイエル
+module rhapsody.adv.グラリッサ
+module rhapsody.adv.コリドーラ
+module rhapsody.adv.シャルディオ
+module rhapsody.adv.スピリ
+module rhapsody.adv.ゼルガイン
+module rhapsody.adv.ソエルの後継者候補
+module rhapsody.adv.ツムギ
+module rhapsody.adv.ニック
+module rhapsody.adv.ネコル
+module rhapsody.adv.ノエリア
+module rhapsody.adv.ハウ
+module rhapsody.adv.パトラ
+module rhapsody.adv.フェルマ
+module rhapsody.adv.フォルザスレイン
+module rhapsody.adv.フォルニスゲイン
+module rhapsody.adv.ブラックエウシュリーちゃん
+module rhapsody.adv.ブラハロッカ
+module rhapsody.adv.プリチェノ
+module rhapsody.adv.ミストリア
+module rhapsody.adv.メザルボ
+module rhapsody.adv.ラルグレイア
+module rhapsody.adv.ラヴィリエ
+module rhapsody.adv.リィン
+module rhapsody.adv.リザードマンの後継者候補
+module rhapsody.adv.リヲ
+module rhapsody.adv.リーシェ
+module rhapsody.adv.ルトリーチェ
+module rhapsody.adv.豊穣の神
+module rhapsody.adv.酒場の主
+module rhapsody.adv.食堂の主
+module rhapsody.adv.魔神ウァピュラ
+module rhapsody.adv.神の戒土

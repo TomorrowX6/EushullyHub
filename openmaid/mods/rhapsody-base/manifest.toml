@@ -1,0 +1,38 @@
+omp = 5
+id = "rhapsody-base"
+name = "神のラプソディ base"
+version = "1.0.0"
+description = "Names the game's cells for Lua mods (the layout the engine builds a mod's game.g and game.table from), gives helpers that change the game through its own scripts, and carries the game's OMS toolchain (oms/)."
+
+[game]
+profile = "rhapsody"
+target = "extended"
+
+[lua]
+api = 1
+capabilities = ["vm"]
+# The game scripts the helpers in lua/init.lua call (spec §10); omp check walks each.
+calls = ["ADDMEDAL"]
+
+# The library tables.lua applies the record tables with (data patches spec §6.4); the engine ships it too.
+[[requires]]
+id = "ome-records"
+version = ">=1, <2"
+
+# Data files of the game's record tables (data patches spec §6): a mod that requires this base mod ships them under
+# data/, and tables.lua checks and applies each, by the record map lua/generated/tables.lua: the boot's tables at
+# rhapsody.data.layered, and a stage's map cells and deployment slots each time FIELD, BRIEF or INIT2 has walked the
+# MPINIT and USINIT chains for it (rhapsody.stage.loaded). The link checks each file against
+# shapes/tables.schema.json first, which base_mod_build.py generates from the same record map (spec §7).
+[[accepts]]
+kind = "rhapsody.tables"
+description = "Edits to the game's record tables: characters, voice settings, skills, boards, routines, the world's places, the town's sites, quests, lands, objects and stages, the books, fates, scenes and galleries, which the boot builds, and a stage's map cells and deployment slots, which its loaders write."
+shape = "tables.schema.json"
+
+[[accepts.at]]
+event = "rhapsody.data.layered"
+handler = "tables.lua:apply_boot"
+
+[[accepts.at]]
+event = "rhapsody.stage.loaded"
+handler = "tables.lua:apply_stage"

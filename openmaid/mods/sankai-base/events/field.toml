@@ -1,0 +1,18 @@
+# A battle field's tables (Lua scripting spec §9.2). Hand-written: the event names its points and gives each field's
+# cell, by the names layout/globals.json exports.
+
+[[event]]
+name = "sankai.field.loaded"
+point = ["sankai.field.after_loaders_battle", "sankai.field.after_loaders_briefing", "sankai.field.after_loaders_map"]
+description = """
+A battle field's settings and geometry are written (FIINIT and FMINIT with their $1$ to $3$ layers, walked through \
+fiinit_chain_script_ids and fminit_chain_script_ids): field_setting holds the field's name, music, speeds and \
+pictures, and field_wall, field_exit_area, field_object and field_cell its walls, exit areas, objects and cell grid. \
+Nothing has read them yet. Three scripts write them: FIELD for the battle, BRIEF for the briefing's preview, and MAP, \
+which reads the grid for the sea map. None of the field's cells is saved: each walker writes them again. The data \
+files of sankai.tables write their parts for the field here."""
+
+[[event.field]]
+name = "field"
+at = "field_id"                 # the field the branches have just written, FieldNo
+type = "int"

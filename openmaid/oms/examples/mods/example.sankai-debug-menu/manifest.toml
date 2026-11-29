@@ -1,0 +1,9 @@
+omp = 1
+id = "example.sankai-debug-menu"
+name = "Debug menu (珊海王の円環)"
+version = "1.0.0"
+description = "Makes the title's Quit open the debug menu the title builds after it (デバッグメニュー: the debug scenes, two battles, the world map and a shop) instead of ending the game."
+
+[game]
+profile = "sankai"
+target = "native"

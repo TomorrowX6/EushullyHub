@@ -1,0 +1,1059 @@
+# DO NOT EDIT -- generated from vm-map/globals.toml by tools/base_mod_build.py --build
+# The names himegari-base 1 exports (Lua scripting spec §9.1): its globals, then its
+# record tables and their fields (data patches plan §9.1), then its scopes and their tables' short names
+# (data patches spec §6.2), then the names its OMS modules declare, oms/*.oms (modding from a release
+# spec §5.2). Each stays until the major version changes: a renamed global, table or field keeps its old
+# name, listed as OLD = NAME; a scope and a module's names have no old-name form.
+major = 1
+acting_entity_index
+action_range_distance_grid
+adv_chrome_enabled
+adv_control_strip_redraw_deferred
+adv_developer_entry_mode
+adv_gfx_layer_index
+adv_gfx_object_handles
+adv_gfx_resource_id
+adv_gfx_surface_slot_work
+adv_hide_window_enabled
+adv_hover_auto_message
+adv_hover_hide_window
+adv_hover_history
+adv_hover_message_skip
+adv_hover_read_message_skip
+adv_layer_movie_stop_time_ms
+adv_layer_surface_slots
+adv_sfx_channel_table
+adv_sub_screen_active
+alchemy_level
+alchemy_level_progress
+alchemy_recipe_forbidden_story_flags
+alchemy_recipe_ingredient_item_ids
+alchemy_recipe_ingredient_quantities
+alchemy_recipe_minimum_levels
+alchemy_recipe_output_item_ids
+alchemy_recipe_point_costs
+alchemy_recipe_required_story_flags
+attack_element_effectiveness_percent
+attack_element_names
+battle_actor_hp_recovery
+battle_actor_side_index
+battle_animation_duration_ms
+battle_animation_effect_ids
+battle_animation_effect_start_delays_ms
+battle_critical_chance_percent
+battle_effect_additive_blend_flags
+battle_effect_atlas_column_counts
+battle_effect_atlas_frame_counts
+battle_effect_atlas_row_counts
+battle_effect_combatant_anchor_flags
+battle_effect_durations_ms
+battle_effect_heights
+battle_effect_hit_pulse_offsets_ms
+battle_effect_offset_x_pixels
+battle_effect_offset_y_pixels
+battle_effect_sound_asset_ids
+battle_effect_sound_delays_ms
+battle_effect_visual_asset_ids
+battle_effect_visual_mode_ids
+battle_effect_widths
+battle_entity_indices
+battle_exchange_step
+battle_hit_result
+battle_hp_delta
+battle_outcome_flags
+battle_routine_activation_percents
+battle_routine_forbidden_story_flag_ids
+battle_routine_parameter_1
+battle_routine_provider_selectors
+battle_routine_required_story_flag_ids
+battle_selected_skill_ids
+battle_target_side_index
+battle_triggered_passive_skill_flags
+card_definition_awarded_item_ids
+card_definition_condition_ids
+card_definition_condition_levels
+card_definition_event_story_flag_ids
+card_definition_forbidden_story_flag_ids
+card_definition_maximum_resource_damage
+card_definition_maximum_resource_recovery
+card_definition_maximum_spirit_recovery
+card_definition_minimum_resource_damage
+card_definition_minimum_resource_recovery
+card_definition_minimum_spirit_recovery
+card_definition_names
+card_definition_required_story_flag_ids
+card_definition_result_messages
+card_definition_stage_clear_point_bonuses
+card_definition_type_ids
+card_definition_visual_asset_ids
+card_generation_card_ids
+card_generation_weight_schedules
+cardinal_tile_delta_x
+cardinal_tile_delta_y
+chapter_mode
+character_profile_names
+character_profile_portrait_asset_ids
+character_profile_portrait_x_offsets
+character_profile_portrait_y_offsets
+character_profile_unit_ids
+character_voice_preview_asset_ids
+character_voice_setting_unit_ids
+character_voice_suppressed
+class_change_deployment_cost_delta
+class_change_rule_script_ids
+class_change_selected_level
+class_change_skill_awards
+class_change_stat_bonuses
+class_change_state_work
+class_change_title_output
+condition_can_affect_bosses
+condition_cleared_by_recover
+condition_duration_turns_by_level
+condition_effectiveness_element_ids
+condition_icon_ids
+condition_level_names
+condition_resource_deltas
+condition_stat_deltas
+current_card_generation_list_id
+current_card_id
+current_character_profile_id
+current_condition_delta_levels
+current_condition_id
+current_enemy_encyclopedia_unit_id
+current_entity_index
+current_faction_id
+current_glossary_topic_id
+current_item_count_change
+current_item_id
+current_magic_action_id
+current_routine_set_id
+current_skill_id
+current_spirit
+current_stage_enemy_spawn_slot
+current_stage_id
+current_stage_terrain_grid
+current_stage_turn
+current_unit_id
+defense_element_names
+difficulty_index
+enemy_encyclopedia_revealed_flags
+entity_battle_routine_random_rolls
+entity_battle_routine_set_ids
+entity_carried_item_counts
+entity_carried_item_ids
+entity_condition_baseline_levels
+entity_condition_levels
+entity_condition_remaining_turns
+entity_current_resources
+entity_effective_stats
+entity_equipped_active_skill_ids
+entity_faction_ids
+entity_levels
+entity_movement_routine_progress
+entity_movement_routine_set_ids
+entity_patrol_waypoint_indices
+entity_runtime_flags
+entity_selected_action_ids
+entity_skill_flags
+entity_tile_x
+entity_tile_y
+entity_unit_definition_ids
+facility_level_progress_thresholds
+familiar_alignment
+familiar_alignment_fraction
+familiar_training_progress
+familiar_training_progress_fraction
+familiar_unit_id
+field_map_continue_mode
+gallery_image_assets
+gallery_thumbnail_sheet_asset_ids
+gallery_thumbnail_sheet_ids
+gallery_thumbnail_slot_ids
+gallery_variant_ordinals
+game_mode
+game_started
+glossary_topic_picture_asset_ids
+glossary_topic_picture_x_offsets
+glossary_topic_picture_y_offsets
+glossary_topic_titles
+glossary_topic_unlock_seen_decision_ids
+h_scene_gallery_script_ids
+h_scene_gallery_thumbnail_sheet_assets
+healing_action_scope_masks
+information_message_handled
+information_message_handler_script_ids
+information_tab_index
+item_attack_element
+item_category
+item_character_whitelist
+item_defense_element
+item_equipped_status_levels
+item_essence_recovery_amount
+item_granted_skill_id
+item_handler_script_id
+item_icon_id
+item_inventory_counts
+item_max_range
+item_min_range
+item_names
+item_random_tier
+item_resource_recovery_amounts
+item_sex_restriction_mask
+item_short_descriptions
+item_sort_key
+item_stat_modifiers
+item_status_delta_levels
+item_tuning_curve_ids
+item_tuning_facility_level
+item_tuning_facility_progress
+item_tuning_point_cost_curves
+item_tuning_stat_bonus_curves
+item_weapon_class
+lily_form_a
+lily_form_b
+lily_form_c
+magic_action_costs
+magic_action_facility_progress_gains
+magic_action_icon_ids
+magic_action_information_handler_script_ids
+magic_action_menu_kinds
+magic_action_names
+magic_action_required_magic_facility_levels
+magic_action_required_maximum_spirit
+magic_action_required_story_flag_ids
+magic_action_required_training_progress
+magic_action_target_modes
+magic_facility_level
+magic_facility_progress
+map_target_tile_x
+map_target_tile_y
+maximum_spirit
+menu_cursor_auto_move_enabled
+modal_annotation_count
+modal_annotation_horizontal_cells
+modal_annotation_row_offsets
+modal_annotation_texts
+modal_message_line_count
+modal_message_lines
+movement_routine_activation_percents
+movement_routine_forbidden_story_flag_ids
+movement_routine_minimum_progress_counts
+movement_routine_parameter_1
+movement_routine_parameter_2
+movement_routine_parameter_3
+movement_routine_parameter_4
+movement_routine_provider_selectors
+movement_routine_required_story_flag_ids
+movement_search_mode
+name_entry_character_palette
+next_script_resource_id
+object_sprite_state_row_mode
+object_type_allowed_unit_ids
+object_type_animation_frame_counts
+object_type_available_glow_mode
+object_type_descriptions
+object_type_immunity_skill_id
+object_type_interaction_class
+object_type_names
+object_type_required_skill_id
+object_type_required_story_flag
+object_type_sprite_asset_ids
+object_type_sprite_heights
+object_type_sprite_widths
+object_type_turn_resource_deltas
+object_type_use_limit
+offensive_action_attack_elements
+offensive_action_scope_masks
+party_reference_level
+party_slot_character_id
+party_slot_flags
+pathfinding_filtered_route_scores
+pathfinding_movement_costs
+pathfinding_remaining_route_steps
+route_branch
+routine_execution_state
+routine_step_index
+save_slot_append_install_masks
+save_slot_chapter_titles
+save_slot_cleared_ending_masks
+save_slot_difficulty_indices
+save_slot_growth_values
+save_slot_location_names
+save_slot_personality_values
+save_slot_portrait_entity_indices
+save_slot_protagonist_levels
+save_slot_protagonist_names
+save_slot_training_action_counts
+scene_decision_seen_flags
+scjump_authored_chapters
+scjump_decision_out
+scjump_decision_out2
+scjump_handler_script_ids
+scjump_progress_a = current_stage_id
+scjump_progress_d
+scjump_scene_script_resource_ids
+selected_battle_animation_id
+selected_movement_route_steps
+selected_party_slot
+selected_training_action_id
+shared_spendable_points
+skill_acquired_flags
+skill_attack_element
+skill_battle_animation_id
+skill_category
+skill_change_catalog_eligible
+skill_combat_stat_deltas
+skill_handler_script_id
+skill_icon_id
+skill_info_revealed_flags
+skill_max_range_encoded
+skill_min_range_encoded
+skill_names
+skill_proc_chance_percent
+skill_resource_deltas
+skill_short_descriptions
+skill_sort_key
+skill_status_levels
+stage_authoring_difficulty_tiers
+stage_bgm_id
+stage_card_spendable_point_bonus
+stage_clear_base_spendable_point_rewards
+stage_clear_coin_quantities
+stage_clear_performance_bonus
+stage_clear_state
+stage_defeat_condition_1
+stage_defeat_condition_2
+stage_description_lines
+stage_display_names
+stage_display_number_major
+stage_display_number_minor
+stage_enemy_auto_level_scale_divisor
+stage_enemy_battle_routine_set_ids
+stage_enemy_difficulty_mask
+stage_enemy_faction_id
+stage_enemy_first_clear_only
+stage_enemy_forbidden_story_flags
+stage_enemy_max_level
+stage_enemy_min_level
+stage_enemy_movement_routine_set_ids
+stage_enemy_random_selection_weight
+stage_enemy_required_story_flags
+stage_enemy_spawn_object_slot
+stage_enemy_spawn_tile_x
+stage_enemy_spawn_tile_y
+stage_enemy_unit_id
+stage_event_handler_script_ids
+stage_extra_dungeon_flags
+stage_forbidden_story_flag_ids
+stage_full_conquest_flags
+stage_loader_script_ids
+stage_main_progression_flags
+stage_map_max_tile_x
+stage_map_max_tile_y
+stage_map_min_tile_x
+stage_map_min_tile_y
+stage_map_texture_asset_overrides
+stage_map_texture_default_asset_ids
+stage_minimap_atlas_origin_y
+stage_object_difficulty_mask
+stage_object_forbidden_story_flags
+stage_object_primary_payload
+stage_object_reinforcement_interval_turns
+stage_object_reinforcement_spawn_limit
+stage_object_required_story_flags
+stage_object_runtime_flags
+stage_object_runtime_state
+stage_object_secondary_payload
+stage_object_tile_x
+stage_object_tile_y
+stage_object_type_id
+stage_object_use_counts
+stage_object_use_story_flag_ids
+stage_replay_rules_disabled
+stage_required_story_flag_ids
+stage_result
+stage_scjump_decision_ids
+stage_target_clear_turns
+stage_terrain_atlas
+stage_turn_limit
+stage_turn_limit_outcome
+stage_unlock_group_ids
+stage_victory_condition_1
+stage_victory_condition_2
+story_event_flags
+system_flow_request
+target_entity_index
+terrain_area_fill_flags
+terrain_combat_stat_deltas
+terrain_effect_descriptions
+terrain_layout_classes
+terrain_required_skill_ids
+terrain_texture_slot_indices
+terrain_type_names
+tile_faction_traversal_masks
+training_action_alignment_deltas_hundredths
+training_action_awarded_item_ids
+training_action_awarded_skill_ids
+training_action_event_story_flag_ids
+training_action_execution_counts
+training_action_forbidden_story_flag_ids
+training_action_maximum_alignment_thresholds_encoded
+training_action_maximum_progress
+training_action_maximum_unit_levels
+training_action_maximum_unit_stats
+training_action_minimum_alignment_thresholds_encoded
+training_action_minimum_progress
+training_action_minimum_unit_levels
+training_action_minimum_unit_stats
+training_action_progress_deltas_hundredths
+training_action_required_item_ids
+training_action_required_skill_ids
+training_action_required_story_flag_ids
+training_action_spirit_deltas
+training_action_text
+training_action_total_execution_count
+training_action_unit_stat_deltas
+training_action_unlock_flags
+unit_auto_level_scale_divisor
+unit_base_stats
+unit_battle_cutin_asset_ids
+unit_battle_portrait_asset_ids
+unit_battle_routine_set_ids
+unit_battle_sprite_asset_id
+unit_boss_class
+unit_canonical_id
+unit_capturable
+unit_class_change_state
+unit_class_titles
+unit_current_levels
+unit_current_stats
+unit_default_attack_item_id
+unit_defense_element
+unit_deployment_cost_adjustments
+unit_deployment_cost_base
+unit_display_names
+unit_drop_chance_percent
+unit_drop_item_ids
+unit_enemy_info_listed
+unit_essence_yield
+unit_experience_progress
+unit_experience_reward
+unit_full_names
+unit_icon_id
+unit_initial_class_titles
+unit_joined_flags
+unit_large_battle_sprite
+unit_level_cap
+unit_map_sprite_asset_ids
+unit_movement_routine_set_ids
+unit_power_tier
+unit_roster_state_flag_base_index
+unit_roster_variant_ids
+unit_sally_action_counts
+unit_sally_action_unlock_requirements
+unit_sally_event_ids
+unit_sex_category
+unit_sex_magic_bonus_item_id
+unit_skill_ids
+unit_sort_key
+unit_species_category
+unit_starting_equipment_item_id
+unit_starting_level
+unit_starting_skill_ids
+unit_stat_growth_fractions
+unit_stat_growth_rates
+unit_status_art_asset_ids
+unit_story_display_names
+unit_story_speaker_seen_flags
+unit_summon_knowledge_threshold
+unit_summon_point_cost
+unit_summon_unlock_flag_index
+unit_trait_notes
+unit_voice_asset_ids
+unit_voice_family_unit_ids
+unit_voice_suppression_flag_ids
+unit_weapon_item_category
+usable_action_max_range
+usable_action_min_range
+table card
+table card_list_entry
+table character_profile
+table class_change
+table condition
+table element
+table glossary_entry
+table item
+table magic_action
+table map_texture
+table object_type
+table recipe
+table skill
+table stage_catalog
+table stage_enemy
+table stage_goal
+table stage_map_texture
+table stage_object
+table terrain
+table training_action
+table unit
+field card.awarded_item_id
+field card.clear_point_bonus
+field card.condition_id
+field card.condition_level
+field card.event_decision_id
+field card.forbidden_story_flags
+field card.maximum_resource_damage
+field card.maximum_resource_recovery
+field card.maximum_spirit_recovery
+field card.minimum_resource_damage
+field card.minimum_resource_recovery
+field card.minimum_spirit_recovery
+field card.movie_id
+field card.name
+field card.required_story_flags
+field card.result_message
+field card.type_id
+field card_list_entry.card_id
+field card_list_entry.weight_schedule
+field character_profile.name
+field character_profile.portrait_asset_id
+field character_profile.portrait_x_offset
+field character_profile.portrait_y_offset
+field character_profile.unit_id
+field class_change.deployment_cost_delta
+field class_change.skill_awards
+field class_change.stat_bonuses
+field class_change.title
+field class_change.title_level
+field condition.can_affect_bosses
+field condition.cleared_by_recover
+field condition.duration_turns
+field condition.icon_id
+field condition.level_names
+field condition.resisted_as
+field condition.resource_deltas
+field condition.stat_deltas
+field element.effectiveness_percent
+field element.name
+field glossary_entry.name
+field glossary_entry.picture_asset_id
+field glossary_entry.picture_x_offset
+field glossary_entry.picture_y_offset
+field glossary_entry.unlock_seen_decision_ids
+field item.attack_element
+field item.category
+field item.character_whitelist
+field item.defense_element
+field item.equipped_status_levels
+field item.essence_recovery_amount
+field item.granted_skill_id
+field item.handler_script_id
+field item.icon_id
+field item.max_range
+field item.min_range
+field item.name
+field item.random_tier
+field item.resource_recovery_amounts
+field item.sex_restriction_mask
+field item.short_description
+field item.sort_key
+field item.stat_modifiers
+field item.status_delta_levels
+field item.tuning_curve_ids
+field item.weapon_class
+field magic_action.cost
+field magic_action.facility_progress_gain
+field magic_action.icon_id
+field magic_action.information_handler_script_id
+field magic_action.menu_kind
+field magic_action.name
+field magic_action.required_magic_facility_level
+field magic_action.required_maximum_spirit
+field magic_action.required_story_flag_id
+field magic_action.required_training_progress
+field magic_action.target_mode
+field map_texture.default_asset
+field object_type.allowed_unit_ids
+field object_type.animation_frames
+field object_type.description
+field object_type.glow_mode
+field object_type.immunity_skill_id
+field object_type.interaction_class
+field object_type.name
+field object_type.required_skill_id
+field object_type.required_story_flag
+field object_type.resource_deltas
+field object_type.sprite
+field object_type.sprite_height
+field object_type.sprite_state_row_mode
+field object_type.sprite_width
+field object_type.use_limit
+field recipe.forbidden_story_flags
+field recipe.ingredient_item_ids
+field recipe.ingredient_quantities
+field recipe.minimum_level
+field recipe.output_item_id
+field recipe.point_cost
+field recipe.required_story_flags
+field skill.acquired_flag
+field skill.attack_element
+field skill.battle_animation_id
+field skill.category
+field skill.change_catalog_eligible
+field skill.combat_stat_deltas
+field skill.handler_script_id
+field skill.icon_id
+field skill.info_revealed_flag
+field skill.max_range_encoded
+field skill.min_range_encoded
+field skill.name
+field skill.proc_chance_percent
+field skill.resource_deltas
+field skill.short_description
+field skill.sort_key
+field skill.status_levels
+field stage_catalog.authoring_difficulty_tier
+field stage_catalog.clear_base_spendable_point_reward
+field stage_catalog.clear_coin_quantities
+field stage_catalog.description
+field stage_catalog.extra_dungeon_flag
+field stage_catalog.forbidden_story_flag_ids
+field stage_catalog.loader_script_id
+field stage_catalog.main_progression_flag
+field stage_catalog.map_max_tile_x
+field stage_catalog.map_max_tile_y
+field stage_catalog.map_min_tile_x
+field stage_catalog.map_min_tile_y
+field stage_catalog.minimap_atlas_origin_y
+field stage_catalog.name
+field stage_catalog.number_major
+field stage_catalog.number_minor
+field stage_catalog.required_story_flag_ids
+field stage_catalog.scjump_decision_ids
+field stage_catalog.unlock_group_id
+field stage_enemy.auto_level_scale_divisor
+field stage_enemy.battle_routine_set_ids
+field stage_enemy.difficulty_mask
+field stage_enemy.faction_id
+field stage_enemy.first_clear_only
+field stage_enemy.forbidden_story_flags
+field stage_enemy.max_level
+field stage_enemy.min_level
+field stage_enemy.movement_routine_set_ids
+field stage_enemy.random_selection_weight
+field stage_enemy.required_story_flags
+field stage_enemy.spawn_object_slot
+field stage_enemy.spawn_tile_x
+field stage_enemy.spawn_tile_y
+field stage_enemy.unit_id
+field stage_goal.defeat_condition_1
+field stage_goal.defeat_condition_2
+field stage_goal.victory_condition_1
+field stage_goal.victory_condition_2
+field stage_map_texture.asset_override
+field stage_object.difficulty_mask
+field stage_object.forbidden_story_flags
+field stage_object.primary_payload
+field stage_object.reinforcement_interval_turns
+field stage_object.reinforcement_spawn_limit
+field stage_object.required_story_flags
+field stage_object.secondary_payload
+field stage_object.tile_x
+field stage_object.tile_y
+field stage_object.type_id
+field stage_object.use_story_flag_id
+field terrain.area_fill
+field terrain.combat_stat_deltas
+field terrain.effect_description
+field terrain.layout_class
+field terrain.name
+field terrain.required_skill_id
+field terrain.texture_slot
+field training_action.alignment_delta
+field training_action.awarded_item_id
+field training_action.awarded_skill_id
+field training_action.event_decision_ids
+field training_action.execution_count
+field training_action.forbidden_story_flags
+field training_action.maximum_alignment
+field training_action.maximum_level
+field training_action.maximum_progress
+field training_action.maximum_stats
+field training_action.minimum_alignment
+field training_action.minimum_level
+field training_action.minimum_progress
+field training_action.minimum_stats
+field training_action.progress_delta
+field training_action.required_item_id
+field training_action.required_skill_id
+field training_action.required_story_flags
+field training_action.spirit_delta
+field training_action.stat_deltas
+field training_action.text
+field training_action.unlock_flag
+field unit.auto_level_scale_divisor
+field unit.battle_cutin_asset_ids
+field unit.battle_portrait_asset_ids
+field unit.battle_routine_set
+field unit.battle_sprite_asset_id
+field unit.boss_class
+field unit.canonical_id
+field unit.capturable
+field unit.default_attack_item_id
+field unit.defense_element
+field unit.deployment_cost_base
+field unit.display_name
+field unit.drop_chance
+field unit.drop_item
+field unit.enemy_info_listed
+field unit.essence_yield
+field unit.experience_reward
+field unit.full_name
+field unit.icon_id
+field unit.initial_class_title
+field unit.large_battle_sprite
+field unit.level_cap
+field unit.map_sprite_asset_ids
+field unit.movement_routine_set
+field unit.power_tier
+field unit.roster_state_flag_base_index
+field unit.roster_variant_ids
+field unit.sally_action_unlock_requirements
+field unit.sally_event_ids
+field unit.sex_category
+field unit.sex_magic_bonus_item_id
+field unit.sort_key
+field unit.species_category
+field unit.starting_equipment_item_id
+field unit.starting_level
+field unit.starting_skill
+field unit.stat_growth
+field unit.stats
+field unit.status_art_asset_ids
+field unit.story_display_name
+field unit.story_speaker_seen_flag
+field unit.summon_knowledge_threshold
+field unit.summon_point_cost
+field unit.summon_unlock_flag_index
+field unit.trait_notes
+field unit.voice
+field unit.voice_family_unit_id
+field unit.voice_suppression_flag_id
+field unit.weapon_item_category
+scope stage
+scope stage.enemy
+scope stage.goal
+scope stage.object
+scope stage.texture
+module himegari.adv.adv_hide_window_handler
+module himegari.adv.adv_show_window_handler
+module himegari.adv.auto_button_click
+module himegari.adv.auto_button_enter
+module himegari.adv.auto_button_leave
+module himegari.adv.begin_window_transition
+module himegari.adv.clear_message_text
+module himegari.adv.clear_speaker
+module himegari.adv.crossfade_layer_graphic
+module himegari.adv.draw_message_window
+module himegari.adv.draw_message_window_done
+module himegari.adv.draw_nameplate
+module himegari.adv.fade_message_window
+module himegari.adv.fade_message_window_done
+module himegari.adv.hide_button_click
+module himegari.adv.hide_button_enter
+module himegari.adv.hide_button_leave
+module himegari.adv.hide_message_window
+module himegari.adv.hide_window_and_fade_to_black
+module himegari.adv.history_button_click
+module himegari.adv.history_button_enter
+module himegari.adv.history_button_leave
+module himegari.adv.history_hotkey
+module himegari.adv.init_adv_layer_slots
+module himegari.adv.line
+module himegari.adv.menu_hotkey
+module himegari.adv.present_window_transition
+module himegari.adv.read_skip_button_click
+module himegari.adv.read_skip_button_enter
+module himegari.adv.read_skip_button_leave
+module himegari.adv.register_adv_hotspots
+module himegari.adv.show_layer_graphic
+module himegari.adv.show_message_window
+module himegari.adv.skip_button_click
+module himegari.adv.skip_button_enter
+module himegari.adv.skip_button_leave
+module himegari.adv.speaker
+module himegari.adv.speaker_0x10
+module himegari.adv.speaker_0x12
+module himegari.adv.speaker_0x14
+module himegari.adv.speaker_0x1c
+module himegari.adv.speaker_0x1d
+module himegari.adv.speaker_0x1e
+module himegari.adv.speaker_0x1f
+module himegari.adv.speaker_0x20
+module himegari.adv.speaker_0x21
+module himegari.adv.speaker_0x22
+module himegari.adv.speaker_0x23
+module himegari.adv.speaker_0x24
+module himegari.adv.speaker_0x25
+module himegari.adv.speaker_0x26
+module himegari.adv.speaker_0x2d
+module himegari.adv.speaker_0x2f
+module himegari.adv.speaker_0x31
+module himegari.adv.transition_background_and_show_window
+module himegari.adv.はぐれガーゴイル
+module himegari.adv.アセンブリア
+module himegari.adv.アセンブリア_0x320
+module himegari.adv.アセンブリア_0xf0
+module himegari.adv.アナスタシア
+module himegari.adv.アプサエル
+module himegari.adv.アプサエル_0x1c7
+module himegari.adv.アプサエル_0x337
+module himegari.adv.アマゾネス
+module himegari.adv.アマゾネス_0x104
+module himegari.adv.アマゾネス_0x33c
+module himegari.adv.アンキロセラス
+module himegari.adv.アンキロセラス_0x141
+module himegari.adv.アンキロセラス_0x343
+module himegari.adv.アースマン
+module himegari.adv.アースマン_0x109
+module himegari.adv.アースマン_0x341
+module himegari.adv.エウクレイアさん
+module himegari.adv.エウシュリーちゃん
+module himegari.adv.エステル
+module himegari.adv.エステル_0x18
+module himegari.adv.エステル_0x65
+module himegari.adv.エステル_0x66
+module himegari.adv.エステル_0x67
+module himegari.adv.エステル_0x68
+module himegari.adv.エステル_0x69
+module himegari.adv.エステル_0x6a
+module himegari.adv.エミリオ
+module himegari.adv.オクタヴィア
+module himegari.adv.オクタヴィア_0x73
+module himegari.adv.オクタヴィア_0x74
+module himegari.adv.オクタヴィア_0x75
+module himegari.adv.オクタヴィア_0x77
+module himegari.adv.オクタヴィア_0x8f
+module himegari.adv.オーク兵
+module himegari.adv.オーク兵_0xcd
+module himegari.adv.オーク兵_0xce
+module himegari.adv.オーク兵_0xcf
+module himegari.adv.ガーゴイル
+module himegari.adv.ガーゴイル_0x208
+module himegari.adv.ガーゴイル_0x33d
+module himegari.adv.キマイラ
+module himegari.adv.キマイラ_0x32e
+module himegari.adv.グレーターデーモン
+module himegari.adv.グレーターデーモン_0x1f9
+module himegari.adv.グレーターデーモン_0x1fb
+module himegari.adv.グレーターデーモン_0x32b
+module himegari.adv.ケルベロス
+module himegari.adv.コゴナウア
+module himegari.adv.コゴナウア_0x1fc
+module himegari.adv.コレット
+module himegari.adv.コレット_0x88
+module himegari.adv.サスーヌ
+module himegari.adv.サスーヌ_0x16
+module himegari.adv.サスーヌ_0x7d
+module himegari.adv.サスーヌ_0x7e
+module himegari.adv.サスーヌ_0x7f
+module himegari.adv.サスーヌ_0x8a
+module himegari.adv.サスーヌ_0x8c
+module himegari.adv.サーペント
+module himegari.adv.サーペント_0x132
+module himegari.adv.サーペント_0x342
+module himegari.adv.シルフィーヌ
+module himegari.adv.シルフィーヌ_0x15
+module himegari.adv.シルフィーヌ_0x83
+module himegari.adv.シルフィーヌ_0x84
+module himegari.adv.シルフィーヌ_0x85
+module himegari.adv.シルフィーヌ_0x89
+module himegari.adv.ストーンゴーレム
+module himegari.adv.ストーンゴーレム_0x10e
+module himegari.adv.ストーンゴーレム_0x10f
+module himegari.adv.ストーンゴーレム_0x33a
+module himegari.adv.ティオファニア
+module himegari.adv.ティオファニア_0x19
+module himegari.adv.ティオファニア_0x6d
+module himegari.adv.ディアドラ
+module himegari.adv.ディアドラ_0x78
+module himegari.adv.ディアドラ_0x79
+module himegari.adv.ディアドラ_0x7a
+module himegari.adv.ディアドラ_0x7b
+module himegari.adv.ディアドラ_0x7c
+module himegari.adv.ドラゴンゾンビ
+module himegari.adv.ネリー
+module himegari.adv.ネリー_0x1a
+module himegari.adv.ネリー_0x6c
+module himegari.adv.ハルピュア
+module himegari.adv.ハルピュア_0x195
+module himegari.adv.ハルピュア_0x196
+module himegari.adv.ハルピュア_0x32a
+module himegari.adv.ヒューリー
+module himegari.adv.ファム
+module himegari.adv.ファム_0x1b
+module himegari.adv.ファム_0x87
+module himegari.adv.ファラム
+module himegari.adv.ファラム_0x15e
+module himegari.adv.ファラム_0x33b
+module himegari.adv.フィファ
+module himegari.adv.フィファ_0x267
+module himegari.adv.フレイムヒドラ
+module himegari.adv.フレイムヒドラ_0x164
+module himegari.adv.フレイムヒドラ_0x332
+module himegari.adv.ブラックエウシュリーちゃん
+module himegari.adv.ブリジット
+module himegari.adv.ブリジット_0x6e
+module himegari.adv.ブリジット_0x6f
+module himegari.adv.ブリジット_0x70
+module himegari.adv.ブリジット_0x72
+module himegari.adv.ブリジット_0x8e
+module himegari.adv.プローヴァ
+module himegari.adv.プローヴァ_0x203
+module himegari.adv.ヘルテ
+module himegari.adv.ヘルテ_0x1c8
+module himegari.adv.ヘルテ_0x1c9
+module himegari.adv.マーテル
+module himegari.adv.マーテル_0x1f4
+module himegari.adv.マーテル_0x1f5
+module himegari.adv.マーテル_0x338
+module himegari.adv.ユイチリ
+module himegari.adv.ユイチリ_0x19f
+module himegari.adv.ユイチリ_0x33e
+module himegari.adv.ラウマカール
+module himegari.adv.ラウマカール_0x1fe
+module himegari.adv.ラウマカール_0x1ff
+module himegari.adv.ラウマカール_0x336
+module himegari.adv.ラミア
+module himegari.adv.ラミア_0x168
+module himegari.adv.ラミア_0x339
+module himegari.adv.ラーグスネール
+module himegari.adv.リザードモール
+module himegari.adv.リザードモール_0x136
+module himegari.adv.ワイバーン
+module himegari.adv.ワイバーン_0x32d
+module himegari.adv.ワーム
+module himegari.adv.ワーム_0x333
+module himegari.adv.ヴィダル
+module himegari.adv.ヴィダル_0x17
+module himegari.adv.ヴィダル_0x80
+module himegari.adv.ヴィダル_0x81
+module himegari.adv.ヴィダル_0x82
+module himegari.adv.ヴィダル_0x8b
+module himegari.adv.ヴィダル_0x8d
+module himegari.adv.ヴェアヴォルフ
+module himegari.adv.ヴェアヴォルフ_0x32c
+module himegari.adv.ヴェアヴォルフ_0xff
+module himegari.adv.ヴュリテュン
+module himegari.adv.使い魔
+module himegari.adv.使い魔_0x2e
+module himegari.adv.使い魔_0x30
+module himegari.adv.使い魔の影
+module himegari.adv.使い魔の影_0x96
+module himegari.adv.使い魔の影_0x97
+module himegari.adv.使徒の死王
+module himegari.adv.修道女
+module himegari.adv.元気な子供
+module himegari.adv.兵士
+module himegari.adv.兵士長
+module himegari.adv.兵士長_0xda
+module himegari.adv.冷静な子供
+module himegari.adv.創造竜アルシエル
+module himegari.adv.創造竜アルシエル_0x325
+module himegari.adv.吸魂霊
+module himegari.adv.圧縮水弾
+module himegari.adv.地の飛竜
+module himegari.adv.地竜バマス
+module himegari.adv.地竜バマス_0x321
+module himegari.adv.大人しい子供
+module himegari.adv.女神ティアマト
+module himegari.adv.岩石
+module himegari.adv.弓兵
+module himegari.adv.戦士の死魂霊
+module himegari.adv.戦士の死魂霊_0x29f
+module himegari.adv.戦士の死魂霊_0x2a0
+module himegari.adv.戦士の死魂霊_0x2a1
+module himegari.adv.戦士の死魂霊_0x330
+module himegari.adv.死魂霊
+module himegari.adv.死魂霊_0x29a
+module himegari.adv.水の飛竜
+module himegari.adv.水竜フリーシス
+module himegari.adv.水竜フリーシス_0x322
+module himegari.adv.水精
+module himegari.adv.水精_0x12c
+module himegari.adv.水精_0x340
+module himegari.adv.漂着した異界の姫
+module himegari.adv.漂着した異界の姫_0x1d1
+module himegari.adv.漂着した異界の姫_0x326
+module himegari.adv.漆黒の石巨人
+module himegari.adv.火の飛竜
+module himegari.adv.火竜ウェルシュ
+module himegari.adv.火竜ウェルシュ_0x323
+module himegari.adv.牙コウモリ
+module himegari.adv.玉座斬りの亡霊
+module himegari.adv.玉座斬りの亡霊_0x2a8
+module himegari.adv.男勝りな子供
+module himegari.adv.知識を司るもの
+module himegari.adv.神官
+module himegari.adv.神官_0x1c2
+module himegari.adv.神官_0x33f
+module himegari.adv.竜の子
+module himegari.adv.竜の子_0x28
+module himegari.adv.竜の子_0x5f
+module himegari.adv.緑プテテット
+module himegari.adv.肉体を司るもの
+module himegari.adv.腐敗した上級悪魔
+module himegari.adv.腐敗した上級悪魔_0x32f
+module himegari.adv.腐敗した人狼
+module himegari.adv.腐敗した人狼_0x335
+module himegari.adv.腐敗した兵士
+module himegari.adv.腐敗した地虫
+module himegari.adv.腐敗した地虫_0x331
+module himegari.adv.腐敗した牙コウモリ
+module himegari.adv.腐敗した牙コウモリ_0x334
+module himegari.adv.腐敗した飛天魔
+module himegari.adv.腐敗した魔獣
+module himegari.adv.虚ろなる黎明の魔王
+module himegari.adv.試練の亡霊
+module himegari.adv.試練の合成獣
+module himegari.adv.試練の大女
+module himegari.adv.試練の天女
+module himegari.adv.試練の娘
+module himegari.adv.試練の巨人
+module himegari.adv.試練の戦士
+module himegari.adv.試練の樹木
+module himegari.adv.試練の水
+module himegari.adv.試練の泥
+module himegari.adv.試練の液体
+module himegari.adv.試練の火蜥蜴
+module himegari.adv.試練の狼
+module himegari.adv.試練の石像兵
+module himegari.adv.試練の腐虫
+module himegari.adv.試練の虫
+module himegari.adv.試練の蛇
+module himegari.adv.試練の蛇女
+module himegari.adv.試練の霊魂
+module himegari.adv.試練の飛天魔
+module himegari.adv.財宝プテテット
+module himegari.adv.赤プテテット
+module himegari.adv.近衛騎士団長
+module himegari.adv.近衛騎士団長_0xdb
+module himegari.adv.闇コウモリ
+module himegari.adv.雷の飛竜
+module himegari.adv.雷竜トゥオーノ
+module himegari.adv.雷竜トゥオーノ_0x324
+module himegari.adv.魂の座する器
+module himegari.adv.魂の狩人
+module himegari.adv.魂の狩人_0x290
+module himegari.adv.魔力を司るもの
+module himegari.adv.魔王
+module himegari.adv.魔王モーヌ
+module himegari.adv.魔王モーヌ_0x262
+module himegari.adv.魔王モーヌ_0x329
+module himegari.adv.魔神ハルファス
+module himegari.adv.魔神ハルファス_0x25d
+module himegari.adv.魔神ハルファス_0x328
+module himegari.adv.魔神ラテンニール
+module himegari.adv.魔神ラテンニール_0x258
+module himegari.adv.魔神ラテンニール_0x327
+module himegari.adv.黒プテテット

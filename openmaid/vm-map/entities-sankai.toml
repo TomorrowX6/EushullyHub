@@ -1,0 +1,677 @@
+# 珊海王の円環's entity declarations: what the project site publishes of the game's data (game data export spec §5).
+# Hand-edited; tools/entities_build.py checks it against vm-map/globals-sankai.toml (its tables, their [table.refs], its
+# globals), vm-map/patch-points-sankai.toml and the profile's saved prefix, and writes build/games/sankai/entities.json
+# for the exporter. The tables are described in docs/sankai-data-tables.md.
+#
+# The conventions are Kamidori's (vm-map/entities-kamidori.toml), as 魔導巧殻's and 神のラプソディ's are: scripts named
+# without the `$n$` prefix and `.BIN`; the story flags and scenes that gate a record left to the modder data; a field
+# published when it means something to a player, so sort keys, routines, voices, animations, sound and sprite
+# machinery stay modder data; what a value means left to the registry's value facets (words, the game's names, scale);
+# and a note only where the label and value leave a reader guessing. A field whose meaning the data document does not
+# state, or states only as inferred, is not published.
+#
+# The seven resources are the names INIT2 writes at GS[0x17e5d] (鉱物, 植物, 財宝, 家畜, 魔品, 木材, 水;
+# docs/sankai-data-tables.md, "Duels and the on-demand tables"), which no global of the registry names, so no column
+# facet can name them: an item's yields, a ruse's costs and a map event's changes are published column by column,
+# each labelled with the game's word for its resource, as 魔導巧殻's stat columns are.
+#
+# Left out of the kinds that are published, and why:
+# - A character's name forms, its second text-history picture (a dark frame for a line in another name form), its
+#   base character and its voice setting are the name plate's and the voices' machinery.
+# - A class's offer and change requirements (an id held, an item probably), boss number, two flags, panel number,
+#   battle value, edit and recovery values and party cost are not decoded; of its nine base stats and growths only
+#   column 0 (HP, by troop) and column 4 (speed) are. Its other portraits are its figure's sprites in other poses and
+#   a 32 x 29 face, its battle pictures are effects, and its boss picture is one sheet on 38 classes.
+# - A ship type's value, resource amounts, kind, routine values and flag are not decoded; its battle map and its three
+#   battle pictures (the deck the battle is fought on) are the battle field's.
+# - A skill's kind is not read; its bonus slot is the bonus chain's.
+# - A magic's stage values, effects and durations are drawn by the book as numbers whose meaning is not read; its
+#   append is what each append adds; its field picture and cut-ins (effect sheets, on 8 and 4 magics) and its battle
+#   animation are the cast's machinery.
+# - A ruse's target bits are not read further, the percent three ruses take (27, 31, 42) works on cells no document
+#   names, its required and forbidding flags are never written, and its animation and sound are machinery.
+# - A formation's slots, facings and idle motions place the units in battle. Of its stat percents only columns 1
+#   (attack), 2 (defence) and 4 (move speed) are known, by SETSSBONUS's columns (docs/sankai-data-tables.md, AFINIT).
+# - A faction's starting resources are seven columns that are the resources only by inference; its starting units are
+#   never written; its AI policy and AI flag are not read; its colour, cut-in place and grouped legions are machinery.
+#   Of its fifteen pictures the emblem (FE…), the round face (CT…A) and the leader's bust (CB…AA) are published; the
+#   others are name strips, backdrops, battle banners, the bust's other expressions, cut-ins and effect sheets.
+# - A legion set's AI role is not read.
+# - A duel's battle field, music and scenes are the play's; its voice has no reader.
+# - A ruin's sides, zone and minima are the world in play's conditions, and its story flags the modder data's; its map
+#   position, state and zone are the world's and the save's.
+# - A ruin floor's battle field is written on demand for the field in play (below), and its unit level is likely the
+#   level and no more.
+# - A map event's side and place conditions, fleet value, flag condition and minima, its story flags, its sound and
+#   its picture (an effect's animation sheet) are left out.
+# - A scenario's starting world is a branch of WRINIT, which no kind publishes (below); its other fields are not read
+#   or are voices, and its save screen banner and the start menu's small poster are not published.
+#
+# What is not a kind here, and why:
+# - The world's tables (WRINIT, ZOINIT, MOINIT: a world's settings, zones and sea areas) and the battle field's
+#   (FIINIT, FMINIT) are written on demand for the world or field in play alone, and no boot table lists the worlds or
+#   the fields to key a loader by: the scenarios name 10 of the 13 worlds, and ship types, ruin floors and duels some
+#   fields. Nor are the boot tables whose places are their zones and sea areas kinds: the blockades (BLINIT), the timed
+#   sea obstacles and their markers (RFINIT, DBINIT), the reinforcements (REINIT) and the encounters (ELINIT).
+# - The special fleets (EBINIT) have no name; what their unit is is decoded only as far as FBINIT's decks, and four
+#   give an item when beaten.
+# - The battle results (ESINIT): MAP reads the points' total, for what is not read.
+# - The voice settings (CVINIT), the battle routines (RTINIT), the battle animations and effects (BTANINIT2, BTANINIT)
+#   and the battle's units are machinery and battle state.
+# - The on-demand tables of the dock (DCINIT), a force's growth (FRINIT), the rank-up events (EVINIT), the AI policies
+#   (DPINIT), the shops (SHINIT) and the deeds (DDINIT).
+# - The 人物 book's forms (CFINIT) are not a kind of their own: the profile table holds their names and pictures, which
+#   the character_profile kind publishes. Their figures (the same art at FIGVIEWER's size) and galleries are not.
+# - The scenes (SCINIT) and their dispatch (SCJUMP), the CG gallery (CGINIT), the scene replays (SPINIT), the music
+#   room (MUINIT), the options screen's items (OPINIT1, OPINIT2), the tutorials (TUINIT, TUMES) and the personalities'
+#   battle rows (MNINIT's other arrays, not decoded).
+
+[export]
+# The tables as the game plays with them: INIT2's exit, after the base tables and the appends' `$1$AUTORUN`,
+# `$2$AUTORUN` and `$3$AUTORUN` and their layers (docs/sankai-data-tables.md, "Boot"). Every published field's array
+# lies above the saved prefix (G[0x34f102], GS[0x3f0]), so none is a save's; the few fields below it (a scene's played
+# and seen flags, a ruin's state and zone, a duel's state, a sea area's blockade) are not published.
+boot = { script = "INIT2", read_at = "sankai.boot.data_ready" }
+# The scripts whose stored values may be published: INIT2 itself, the *INIT and *INIT2 table scripts (BTANINIT2) and
+# their `$1$` to `$3$` layers, and AUTORUN, which each append runs.
+builders = ["INIT2", "*INIT", "*INIT2", "AUTORUN"]
+# Never builders, whatever matches them: the CG gallery (CGINIT) and the scene replays (SPINIT).
+excluded_builders = ["CGINIT", "SPINIT"]
+# No text scripts: every description the information screens show is a table's string array (the profiles', the
+# glossary's, the tips', the skills', devices', items', magics' and ruses' lines and the map events' messages), read
+# here as text fields.
+# The pictures the site shows blurred until a click: nudity, by catalog name. Found by looking at every picture the
+# declarations publish: on 2026-11-29 951 pictures (44 faces CF…, 84 profile forms VIC…, the 33 first forms the
+# characters borrow among them, 189 unit sheets CP…, 22 emblems FE…, 45 round faces CT… and 39 leader busts CB…, 46
+# glossary pictures VI…, 162 item icons IT… and two MO…, 100 map object sprites MO…, 71 ruin marks DI…, 23 ruse cards
+# RS…, 15 lead figures SO021… and 15 scenario pages SO023…, 7 dock pictures SI…, 27 ship sheets SH… and 62 tip
+# pictures TI…). Listed where a nipple or a bare bottom shows, or the figure is naked: 灰淵の海姫's bare, pierced
+# breasts in both her profile forms (VIC022AB, VIC022BB), in her leader bust (CB033AA, factions 33 and 63) and in her
+# class's unit sheet (CP022AA, class 223); and the second append's magazine covers, each a topless or naked figure,
+# as 神のラプソディ's listed BugBug cover is: ＢｕｇＢｕｇ５月号's icon ($2$IT0036, bare to the waist above black underwear;
+# no nipple can be told at 64 pixels) and the walking magazines of classes 9141 to 9163, whose sheets carry such a
+# cover on their front frames, four with the censor's white patch ($2$CP914AA, $2$CP914CA, $2$CP915AA to $2$CP915CA,
+# $2$CP916AA to $2$CP916CA; looked at enlarged six times).
+# Revealing but covered art is not on the list: ウルリカ's leaf-shaped covers (VIC018AB, VIC018BB, CB028AA, VI102),
+# ラファエラ's cut-away dress (VIC004AB to VIC004GB, CB004AA, SO021D, SO021G, $3$SO021P), カーリン's bikini top
+# (VIC011AB, VI094) and 魔神ヴェパルー's shell top (VIC024AB, VIC024BB). Nor is a man's bare chest: ダモン's open shirt
+# and loincloth (VIC014AB to VIC014CB, VI072, $3$SO021Q). 灰淵の海姫's face CF022A and round face CT033A show her head
+# only, and her other class's sheet (蒼廉の海姫, CP022BA) a clothed chibi; the other class sheets' chibis are
+# featureless at their size. The faint figures behind the scenario pages show nothing: the text covers the bound woman
+# of $3$SO023R's crossover art.
+# ＢｕｇＢｕｇ４月号's cover is a woman in a blue top, on its icon ($2$IT0035) and its walking magazine's sheet
+# ($2$CP914BA): not listed. The sheets' back frames show boxes and covers of clothed figures. The names below are the
+# pictures' without their `$2$`; no base picture has one of them.
+explicit_pictures = [
+    "VIC022AB", "VIC022BB", "CB033AA", "CP022AA",
+    "IT0036", "CP914AA", "CP914CA", "CP915AA", "CP915BA", "CP915CA", "CP916AA", "CP916BA", "CP916CA",
+]
+
+[[kind]]
+id = "character"
+table = "character"
+about = "Every character, monster and troop kind: its name, full name and sex, the classes it serves as and the factions it leads."
+# CHINIT's 197 ids (sex and sort key on each): 161 have the name the strategy screens draw, and the 36 without one
+# (50, 52, 56, 57, 60, 61, 81 to 87, 101 to 121, 125 and 126) have a full name, which the name plate draws, so the site
+# names them by id. Classes and profiles name some of them (オイエル 50). Three names repeat: ダモン (13, and 14 for his
+# other form), イリエノカルモノ (26, 33) and 神殺しセリカ (40, 43); nothing published tells them apart but the full name.
+exists = "sex"
+title = "name"
+text = ["full_name"]
+fields = ["sex"]
+filters = ["sex"]
+
+# A character's pictures (looked at on 2026-11-29): the face the text history draws beside its lines in name form 0
+# (CF…A, on 31 characters), and the 人物 book's first form of its profile.
+[kind.pictures]
+face = "history_pictures.name_form_0"
+profile = { from = "character_profile", by = "line_characters.0", picture = "form_1" }
+
+[kind.labels]
+full_name = "Full name"
+
+[kind.notes]
+full_name = "The name plate shows it on a line in the speaker's first name form while the option for full names is on; the strategy screens show the name."
+
+[[kind]]
+id = "class"
+table = "class"
+about = "Every class a unit serves as: its character, race, domain and attack type, levels, troops, HP and speed, class skill and class changes."
+exists = "name"
+# The two classes with no class book entry are the world map's stand-ins (全体マップ用　危険種, 全体マップ用　その他).
+skip = { in_book = 0 }
+title = "name"
+fields = [
+    "character", "race", "domain", "attack_type", "personality", "from_class", "change_level", "min_level",
+    "base_level", "max_level", "max_troops", "base_stats.0", "stat_growths.0", "base_stats.4", "stat_growths.4",
+    "skill", "skill_levels",
+]
+filters = ["race", "domain", "attack_type"]
+# A boss has a class for each of its fights, and a story character one for each stage of its growth; they differ by
+# level and HP (珊海王ガウテリオ 73 and 74). The four 魔力柱 and four 魔力強化柱 (291 to 298) differ in nothing published.
+qualifiers = ["base_level", "base_stats.0"]
+# The first of its six portraits: the sheet of the unit's figure, 3 x 2 frames (CP…A; looked at on 2026-11-29).
+pictures = { sprites = "portraits.0" }
+
+[kind.labels]
+race = "Race"
+domain = "Domain"
+attack_type = "Attack type"
+personality = "Personality"
+from_class = "Changes from"
+change_level = "Level to change into it"
+min_level = "Lowest level"
+base_level = "Base level"
+max_level = "Highest level"
+max_troops = "Most troops"
+"base_stats.0" = "HP a troop"
+"stat_growths.0" = "HP a troop, gained a level"
+"base_stats.4" = "Speed"
+"stat_growths.4" = "Speed gained a level"
+skill = "Class skill"
+skill_levels = "Skill levels at unit levels"
+
+[kind.notes]
+from_class = "A unit of that class may change into this one once it reaches the level to change."
+base_level = "The level its base stats are for: each level above it adds the growths."
+"base_stats.0" = "A unit's HP is this times its troops, and its most HP this times its most troops."
+"base_stats.4" = "How fast its units move in the real-time battle."
+skill_levels = "The unit levels at which its class skill reaches levels Ⅰ to Ⅴ."
+
+[kind.referenced_as]
+character = { heading = "Classes", details = ["base_level"] }
+from_class = "Changes into"
+skill = "Classes with it"
+personality = "Classes"
+
+[[kind]]
+id = "personality"
+table = "personality"
+about = "The personalities a class's units fight with (好戦, 普通, 気弱 …), and the HP at which some of them retreat."
+exists = "name"
+title = "name"
+fields = ["retreat_thresholds.retreat_hp_percent"]
+
+[kind.labels]
+"retreat_thresholds.retreat_hp_percent" = "Retreats below HP (%)"
+
+[kind.notes]
+"retreat_thresholds.retreat_hp_percent" = "A unit whose HP falls below this share of its most runs its retreat."
+
+[[kind]]
+id = "skill"
+table = "skill"
+about = "The class skills, each working on the whole side: what it does at levels Ⅰ to Ⅴ, and its value at each."
+exists = "name"
+title = "name"
+text = ["level_descriptions"]
+fields = ["level_values"]
+
+# Line k is level k + 1.
+[kind.text_blocks.level_descriptions]
+level_1 = [0, 0]
+level_2 = [1, 1]
+level_3 = [2, 2]
+level_4 = [3, 3]
+level_5 = [4, 4]
+
+[kind.labels]
+level_descriptions = "By level"
+level_values = "Value by level"
+
+[kind.notes]
+level_values = "Added to a stat of every unit of its holder's side, or taken from the other side's, at the skill's level."
+
+[[kind]]
+id = "device"
+table = "device"
+about = "The devices (操船技術, 異常耐性, 治療室 …) a force's ships carry, and what each does at levels 1 to 3."
+# 胃液耐性 (18) has no book entry and one level.
+exists = "name"
+title = "name"
+text = ["level_descriptions"]
+
+[kind.text_blocks.level_descriptions]
+level_1 = [0, 0]
+level_2 = [1, 1]
+level_3 = [2, 2]
+
+[kind.labels]
+level_descriptions = "By level"
+
+[[kind]]
+id = "ship_type"
+table = "ship_type"
+about = "The ship types a fleet sails: their stats, the devices each comes with, and their pictures."
+exists = "name"
+title = "name"
+fields = [
+    "stats.control_cap", "stats.movement", "stats.legions", "stats.reserve_units", "stats.bombardment",
+    "stats.charge", "stats.plunder", "stats.durability", "facility_kinds", "facility_levels",
+]
+# A type and its strengthened copy share a name (ディベード・コンパニロ 1 and 81), and so do a story ship's types; they
+# differ by durability. リベルター・ソーロ 9, 11 and 96 differ in nothing published.
+qualifiers = ["stats.durability"]
+
+[[kind.group]]
+name = "devices"
+fields = ["facility_kinds", "facility_levels"]
+
+# The sheet of the ship's map sprite in its facings (SH…A, every type) and the dock's picture of the ship (SI…A, the
+# player's seven), looked at on 2026-11-29.
+[kind.pictures]
+sprites = "picture"
+dock = "dock_picture"
+
+[kind.labels]
+"stats.control_cap" = "支配力上限"
+"stats.movement" = "移動"
+"stats.legions" = "軍団数"
+"stats.reserve_units" = "予備部隊数"
+"stats.bombardment" = "砲撃"
+"stats.charge" = "充填"
+"stats.plunder" = "収奪"
+"stats.durability" = "耐久"
+devices = "Devices it comes with"
+facility_kinds = "Device"
+facility_levels = "Level"
+
+[kind.notes]
+"stats.control_cap" = "The stats as the dock names them, here and below; the dock's facilities add to each."
+devices = "A ship of the type is given each device at this level, up to 3 with the devices it has."
+
+[kind.referenced_as]
+facility_kinds = { heading = "Ship types with it", details = ["facility_levels"] }
+
+[[kind]]
+id = "item"
+table = "item"
+about = "Every item: the rings and other special items, equipment and orbs, ruse cards and materials."
+# ボス同盟 (99) has no item book entry: its description says it is for the game's control, and 72 factions start
+# with it.
+exists = "name"
+title = "name"
+text = ["description"]
+fields = [
+    "kind", "magic", "material_grade", "resource_yields.0", "resource_yields.1", "resource_yields.2",
+    "resource_yields.3", "resource_yields.4", "resource_yields.5", "resource_yields.6", "carry_over",
+]
+filters = ["kind"]
+pictures = { icon = "picture" }
+
+[kind.labels]
+description = "Description"
+magic = "Teaches"
+material_grade = "Grade"
+"resource_yields.0" = "鉱物"
+"resource_yields.1" = "植物"
+"resource_yields.2" = "財宝"
+"resource_yields.3" = "家畜"
+"resource_yields.4" = "魔品"
+"resource_yields.5" = "木材"
+"resource_yields.6" = "水"
+carry_over = "Kept in a new game"
+
+[kind.notes]
+magic = "A force given the item learns this magic."
+material_grade = "When a zone's harvest includes the material, the top grade of each resource it yields rises to this."
+"resource_yields.0" = "A material is not stocked: each one added gives its force these resources, as do the columns below."
+carry_over = "A new game started from a cleared one keeps the stock of it."
+
+[kind.referenced_as]
+magic = "Taught by"
+
+[[kind]]
+id = "magic"
+table = "magic"
+about = "The magic cards a side plays in battle: the kind of each, the side it acts on, how it is aimed, its area and its cost."
+exists = "name"
+# The two summons, 巨大ユニット召喚 and 通常ユニット召喚 (98, 99), have no magic book entry.
+skip = { in_book = 0 }
+title = "name"
+text = ["description"]
+fields = ["kind", "target_side", "aim_mode", "area", "cost"]
+filters = ["kind", "target_side"]
+
+[kind.labels]
+description = "Description"
+target_side = "Acts on"
+aim_mode = "Aimed by"
+area = "Area"
+cost = "Cost"
+
+[kind.notes]
+aim_mode = "A dragged magic acts on the units near the point it is dragged to."
+cost = "A battle offers the magic only while its side's pool holds at least this much."
+
+[[kind]]
+id = "ruse"
+table = "ruse"
+about = "The ruses (策略) a force plays on the sea map from a card: what each does, its cost in resources and the turns it lasts."
+exists = "name"
+title = "name"
+text = ["description_lines"]
+fields = ["card", "costs.0", "costs.1", "costs.2", "costs.3", "costs.4", "costs.5", "costs.6", "turns"]
+# The card RUSE lists the ruse with: a strip of its four states, one under another (RS…).
+pictures = { card = "card_picture" }
+
+[kind.labels]
+description_lines = "Description"
+card = "Card"
+"costs.0" = "鉱物"
+"costs.1" = "植物"
+"costs.2" = "財宝"
+"costs.3" = "家畜"
+"costs.4" = "魔品"
+"costs.5" = "木材"
+"costs.6" = "水"
+turns = "Turns it lasts"
+
+[kind.notes]
+card = "The ruse is offered only while the player's force holds the card."
+"costs.0" = "What playing it costs in each resource, as the columns below say."
+turns = "A ruse with none lasts one turn. It is not offered again while it lasts."
+
+[kind.referenced_as]
+card = "Played with it"
+
+[[kind]]
+id = "formation"
+table = "formation"
+about = "The formations (陣形) a legion takes in battle: the stats each changes, and the formations it has the upper hand against."
+# Formation 0, which each append writes alike with the slots of 強襲陣形, has no name.
+exists = "name"
+title = "name"
+fields = ["stat_percents.1", "stat_percents.2", "stat_percents.4", "matchups"]
+
+[kind.labels]
+"stat_percents.1" = "Attack (%)"
+"stat_percents.2" = "Defence (%)"
+"stat_percents.4" = "Move speed (%)"
+matchups = "Against formations (%)"
+
+[kind.notes]
+"stat_percents.1" = "Each unit's stat changes by this less 100, as for the rows below."
+matchups = "Against a side in each formation, each unit adds the value less 100 to three of its stats; an empty one is 100."
+
+[kind.referenced_as]
+matchups = "Formations it matches"
+
+[[kind]]
+id = "faction"
+table = "faction"
+about = "The factions (勢力), pirate crews, navies, merchants, monsters and bosses: leader, flagship, legions, starting items and magic deck."
+exists = "name"
+title = "name"
+fields = [
+    "leader", "flagship_kind", "start_rank", "rank_period", "unit_level", "level_period", "legion_sets",
+    "start_items", "deck",
+]
+# Copies of a faction share its name (ダモン海賊団 2 and 101, ファンチュウ商賈 9, 13, 60 and 67): they differ by leader
+# or flagship, or in what is not published. The third append's ☆ factions (50 to 55) have ☆ in their names.
+qualifiers = ["leader", "flagship_kind"]
+
+# Three of its fifteen pictures (looked at on 2026-11-29): the emblem with its name (FE…, column 1), the round face
+# (CT…A, column 5) and the leader's bust (CB…AA, column 8).
+[kind.pictures]
+emblem = "pictures.1"
+icon = "pictures.5"
+leader = "pictures.8"
+
+[kind.labels]
+flagship_kind = "Flagship type"
+start_rank = "Starting rank"
+rank_period = "Turns a rank"
+unit_level = "Units' base level"
+level_period = "Turns a level"
+legion_sets = "Legion sets"
+start_items = "Starting items"
+deck = "Magic deck"
+
+[kind.notes]
+flagship_kind = "Its force's flagship is its first ship of this type."
+rank_period = "Its force's rank rises by one each time the turn count is a multiple of this, up to 10."
+unit_level = "Its legions' units start at this level, or at their class's lowest when that is higher."
+level_period = "Once the turn count reaches it, its units are a level higher for each this many turns."
+legion_sets = "Its force starts with a legion of each."
+deck = "Its side plays these cards in battle against another's. A new game gives its force the first three."
+
+[kind.referenced_as]
+leader = "Leads"
+flagship_kind = "Flagship of"
+legion_sets = "Starting legion of"
+start_items = "Starting item of"
+deck = "In the decks of"
+
+# A legion set (軍団セット) has no name: the site names it by its id (1 to 1247, 581 sets). LBINIT writes a class for a
+# set 980 but not the mark that makes it one, so SETLEG never finds it, and the one faction that names it,
+# エウクレイアさん (14), has no set there: the export's one missing reference.
+[[kind]]
+id = "legion_set"
+table = "legion_set"
+about = "The legion sets (軍団セット) legions are built from: the class of each of the six units, the rank that opens its slot, and the formation."
+exists = "marker"
+fields = ["classes", "slot_ranks", "formation"]
+
+[[kind.group]]
+name = "units"
+fields = ["classes", "slot_ranks"]
+row_label = "Unit"
+
+[kind.labels]
+units = "Units"
+classes = "Class"
+slot_ranks = "From rank"
+formation = "Formation"
+
+[kind.notes]
+units = "A legion takes a unit only once its force's rank reaches the unit's; the units' levels follow the faction's."
+
+[kind.referenced_as]
+classes = { heading = "In legion sets", details = ["formation"] }
+formation = "Legion sets"
+
+[[kind]]
+id = "duel"
+table = "duel"
+about = "The duels the map or a shop offers once their story flags hold: each side's faction, legion set and formation."
+# A duel's name has no reader: the scenes before and after it tell it.
+exists = "name"
+title = "name"
+fields = ["kind", "factions", "legion_sets", "formations"]
+
+[[kind.group]]
+name = "sides"
+fields = ["factions", "legion_sets", "formations"]
+row_label = "Side"
+
+[kind.labels]
+kind = "Offered on"
+sides = "Sides"
+factions = "Faction"
+legion_sets = "Legion set"
+formations = "Formation"
+
+[kind.notes]
+sides = "A side with no faction is the player's force. A side with no legion set needs its faction's leader in a legion."
+
+[kind.referenced_as]
+factions = "Duels"
+legion_sets = "Duels"
+formations = "Duels"
+
+[[kind]]
+id = "ruin"
+table = "ruin"
+about = "The ruins (遺跡) found on the sea map, each a dungeon of floors fought in turn: its map picture and the line shown when it is found."
+exists = "name"
+title = "name"
+text = ["discovery_line"]
+fields = ["dungeon", "first_turn"]
+# Names repeat: 汚染された谷 2 to 4 share a dungeon, はじまりの遺跡 35 to 40 have one each. Records that differ only by
+# the sides they appear for and their flags, which are not published, are not told apart.
+qualifiers = ["dungeon"]
+# The ruin's mark on the sea map, its name over a picture of the place (DI…A).
+pictures = { picture = "picture" }
+
+[kind.labels]
+discovery_line = "When it is found"
+dungeon = "Dungeon"
+first_turn = "Found from turn"
+
+# No reference reaches a dungeon's floors, a row of DUINIT's (100 x row + floor) with no second field to add; the
+# note says where they are.
+[kind.notes]
+dungeon = "Its floors are the ruin floors 100 times this, plus 0 to 9."
+
+[[kind]]
+id = "ruin_floor"
+table = "ruin_floor"
+about = "The floors of the ruins' dungeons: the enemy legion set each holds, and the item a cleared floor gives."
+# A floor's id is 100 x its dungeon + its number, which tells the floors of one dungeon apart from another's of the
+# same name (Ｂ１Ｆ, 最下層 …).
+exists = "name"
+title = "name"
+fields = ["legion_set", "reward_item"]
+
+[kind.labels]
+legion_set = "Enemy legion set"
+reward_item = "Clear reward"
+
+[kind.notes]
+reward_item = "Given, one of it, when the floor is cleared."
+
+[kind.referenced_as]
+legion_set = "Ruin floors"
+reward_item = "Ruin floor reward"
+
+[[kind]]
+id = "map_event"
+table = "map_event"
+about = "The events of the sea map's turn: each one's message, chance and conditions, and what it gives: 支配力, resources, an item or a class."
+exists = "title"
+title = "title"
+text = ["messages"]
+fields = [
+    "chance", "max_count", "interval", "first_turn", "class", "control_change", "resource_changes.0",
+    "resource_changes.1", "resource_changes.2", "resource_changes.3", "resource_changes.4", "resource_changes.5",
+    "resource_changes.6", "item", "joining_class",
+]
+# An event has a record for each of its outcomes (『水中の光』 5 to 19 by the item it gives), or of its chances.
+qualifiers = ["item", "control_change", "chance"]
+
+[kind.labels]
+messages = "Message"
+chance = "Chance (%)"
+max_count = "Happens at most"
+interval = "Turns between"
+first_turn = "From turn"
+class = "Needs a unit of class"
+control_change = "支配力"
+"resource_changes.0" = "鉱物"
+"resource_changes.1" = "植物"
+"resource_changes.2" = "財宝"
+"resource_changes.3" = "家畜"
+"resource_changes.4" = "魔品"
+"resource_changes.5" = "木材"
+"resource_changes.6" = "水"
+item = "Gives item"
+joining_class = "Class that joins"
+
+[kind.notes]
+chance = "Each turn the first event whose conditions all hold happens, by the game's order; this chance is one of them."
+class = "The side needs a fleet with a unit of this class, or of a class one or two class changes on from it."
+control_change = "Gained or, below 0, lost."
+"resource_changes.0" = "Resources gained or, below 0, lost, as in the columns below."
+
+[kind.referenced_as]
+class = "Map events that need it"
+item = "Given by map events"
+joining_class = "Joins in map events"
+
+# A scenario has no name: the site names it by its id (1 to 10, the first append's 21 and the third's 26 to 29). Its
+# pictures (looked at on 2026-11-29) are the start menu's: the figure of its lead (SO021…), and its page, which tells
+# its story with a map and its エロ and 難度 ratings (SO023…).
+[[kind]]
+id = "scenario"
+table = "scenario"
+about = "The scenarios a new game starts from, by number, with the start menu's figure of the lead and page of each."
+exists = "start_world"
+
+[kind.pictures]
+figure = "menu_pictures.0"
+page = "menu_pictures.2"
+
+[[kind]]
+id = "glossary_entry"
+table = "glossary"
+about = "The glossary of the information book: the 海洋侯's requests and the world's terms, and what each says."
+exists = "title"
+title = "title"
+text = ["lines"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+lines = "Page"
+
+[[kind]]
+id = "character_profile"
+table = "profile"
+about = "The profiles of the 人物 book: what each one says, and the forms the book shows with their pictures."
+exists = "name"
+title = "name"
+text = ["lines", "form_names"]
+fields = ["line_characters.0"]
+# Each form's picture in the book (VIC…B), form n being the book's n-th (form_names lists them from column 1): up to
+# seven. ダモン・ホセチョ has two profiles: his cursed form (13) and his own (14).
+pictures = { form_1 = "form_pictures.1", form_2 = "form_pictures.2", form_3 = "form_pictures.3", form_4 = "form_pictures.4", form_5 = "form_pictures.5", form_6 = "form_pictures.6", form_7 = "form_pictures.7" }
+
+[kind.labels]
+lines = "Profile"
+form_names = "Forms"
+"line_characters.0" = "Character"
+
+[kind.notes]
+"line_characters.0" = "The book opens the profile once this character has been heard."
+form_names = "The forms the book shows, in order: Form 1 is the first's picture."
+
+[kind.referenced_as]
+"line_characters.0" = "Character profile"
+
+[[kind]]
+id = "tip"
+table = "tip"
+about = "The tips of the information book: how the game plays, each with a picture."
+exists = "title"
+# The title carries its section in brackets: 【全体】, 【戦闘】, 【周回】 …
+title = "title"
+text = ["lines"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+lines = "Page"
+
+[[kind]]
+id = "map_object"
+table = "object_kind"
+about = "The kinds of object a battle field holds (魔力柱, 棘, 水溜り …), with their sprite."
+# OBINIT's names have no reader; what the other fields do is not read. The kind's sheet holds its frames in rows:
+# FIELD cuts a frame as wide and as high as the kind's fields (FIELD@0x8962..0x898c), so the first frame is its top
+# left corner. 船階段（アリツ） and 船階段（ソーニャ） (111, 112) name MO111A and MO112A, 64 x 64 icons that items 241
+# to 249 show, smaller than their 384 x 256 frame, so they have no sprite.
+exists = "name"
+title = "name"
+pictures = { sprite = { field = "picture", frame = ["frame_width", "frame_height"] } }
+
+# The script relations (spec §6.7, export plan §4.5): where a script sets a helper's arguments to constants and calls
+# it. ADDITEM adds its count of the item to its force's stock (docs/sankai-data-tables.md, ITINIT): the scenes call it
+# so for each force the player controls, with constants. SETFORCE, AFTERMATH, DOCK, SHOP, MAP and GAMESTART call it
+# with an item they compute, which stays unresolved.
+[[script_relation]]
+id = "given_in"
+negative = "taken_in"
+call = "ADDITEM"
+kind = "item"
+key = "item_in_work"
+count = "item_count_in_work"
+exclude = ["DEBUG*"]

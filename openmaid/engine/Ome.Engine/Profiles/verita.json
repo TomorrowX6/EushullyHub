@@ -1,0 +1,37 @@
+{
+  "id": "verita",
+  "displayTitle": "Ikusa Megami VERITA",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC424",
+      "title": "戦女神VERITA"
+    }
+  ],
+  "scriptRevisions": ["SYS4424"],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.24N",
+  "engineAbiId": "SYS4424",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": { "play": "P3", "modding": "M3" },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "verita",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "戦女神VERITA",
+    "expectedPackedSaveVersion": 310,
+    "bankDimensions": {
+      "integerGlobals": 2525977,
+      "floatGlobals": 1,
+      "stringGlobals": 438,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  },
+  "launcher": {
+    "site": "https://www.eukleia.co.jp/eushully/",
+    "banner": { "url": "https://www.eukleia.co.jp/eushully/eu11/banner_eu11a.jpg", "sha256": "74ae64229f27a13f8ead955f320d42322a8135d9d6e4b1b48eac899c73b47351" },
+    "cover": { "url": "https://www.eukleia.co.jp/eushully/eu11/eu11_package.jpg", "sha256": "2e964a181782be9427a6b120384abfc85ba77ae5eb56e66c73aae74c500faaaf" }
+  }
+}

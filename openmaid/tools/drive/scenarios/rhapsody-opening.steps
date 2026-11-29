@@ -1,0 +1,31 @@
+# 神のラプソディ's opening: the title, Game Start, GAMESTART's initial settings left as they are, ゲーム開始, and the
+# first pages of SC0000 (序章 開かれた扉). It is the scenario of the game's P2 gate (docs/adding-a-game.md, step 6).
+# Native AGE passes it since 2026-11-28.
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody native|port start
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody native|port run tools/drive/scenarios/rhapsody-opening.steps
+#   py -3.11 -X utf8 tools/drive.py --game rhapsody native|port stop
+# Page 1 is ruby over the map (悠久, 刻, 彼方) in ＭＳ 明朝 at 32 pixels, which 4.46E draws as written
+# (docs/engine-re.md, "Font sizes"). The seed is set so that an op 0x60 draw would be the same on both targets.
+
+rand-seed 13
+wait-state script=TITLE timeout=120
+settle timeout=20
+shot rhapsody-opening-title
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+shot rhapsody-opening-settings
+click start.begin
+wait-state top=SC0000@0xf9e timeout=120   # page 1: 悠久に近しき刻の彼方──, with ruby, over the map
+settle timeout=30
+shot rhapsody-opening-page1
+advance 1
+expect top=SC0000@0x1111                  # page 2
+advance 1
+expect top=SC0000@0x127d                  # page 3
+advance 1
+expect top=SC0000@0x1408                  # page 4
+shot rhapsody-opening-page4
+advance 1
+expect top=SC0000@0x158c                  # page 5
+shot rhapsody-opening-page5

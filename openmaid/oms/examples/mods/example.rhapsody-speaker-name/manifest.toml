@@ -1,0 +1,17 @@
+omp = 4
+id = "example.rhapsody-speaker-name"
+name = "Speaker name (神のラプソディ)"
+version = "1.0.0"
+description = "A data file that renames the name plate ラヴィリエ shows before the opening scene names her, 赤い髪の女性 (character 2's name form 1), to [MOD] 赤髪の剣士."
+
+[game]
+profile = "rhapsody"
+target = "extended"
+
+[[requires]]
+id = "rhapsody-base"
+version = ">=1.0, <2"
+
+[[data]]
+kind = "rhapsody.tables"
+file = "names.toml"

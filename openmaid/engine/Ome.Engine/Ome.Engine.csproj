@@ -1,0 +1,33 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- The engine ships compiled with NativeAOT (platform-portability.md, "Fewer files in a package"). -->
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The movie native's runtime, feed and registry are internal; their tests reach them. -->
+    <InternalsVisibleTo Include="Ome.Engine.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Profiles\*.json"
+                      LogicalName="Ome.Engine.Profiles.%(Filename)%(Extension)" />
+    <!-- The opcode table and contracts every linker of an install uses (launcher spec §5.9): the engine, Ome.Cli's omp
+         commands and the launcher all read this copy (OpcodeTableJson.LoadEmbedded). -->
+    <EmbeddedResource Include="..\..\build\opcodes.json" LogicalName="Ome.Engine.Runtime.opcodes.json" />
+  </ItemGroup>
+
+  <Target Name="RequireGeneratedRuntimeMetadata" BeforeTargets="PrepareForBuild"
+          Condition="!Exists('..\..\build\opcodes.json')">
+    <Error Text="Missing generated runtime metadata '..\..\build\opcodes.json'. Run 'py -3.11 -X utf8 tools\opcodes_build.py --build' from age-reimpl before building the engine." />
+  </Target>
+
+</Project>

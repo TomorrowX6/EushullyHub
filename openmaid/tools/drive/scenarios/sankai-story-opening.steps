@@ -1,0 +1,28 @@
+# 珊海王の円環's story mode opening: GAMESTART's second scenario (アリツ・グラナドス編) and the first pages of SN0000,
+# the narration over the map. AGE 4.48I centres its rows (op 0x303 centres layout 8 at x 500, set by SYSTEM4) and
+# shows each page's runs together (ops 0x304 and 0x305); page 3 has ruby over 蒐集 (docs/engine-re.md, "神のラプソディ
+# against 珊海王の円環, triaged"). Native AGE passes it since 2026-11-28. The map pans under the text, so a page does
+# not settle; each advance waits for the next page's wait.
+
+rand-seed 13
+wait-state script=TITLE timeout=150
+settle timeout=30
+click title.start
+wait-state script=GAMESTART timeout=60
+settle timeout=20
+click start.aritz
+wait 2
+settle timeout=20
+shot sankai-story-scenario
+click start.begin
+wait-state top=SN0000@0x13ff timeout=120   # page 1: ──ラウルバーシュ大陸中原西方・ルノーシュ地方には、/ ある伝承が語り継がれている。
+wait 2
+shot sankai-story-page1
+click adv.next
+wait-state top=SN0000@0x162c timeout=60    # page 2
+wait 2
+shot sankai-story-page2
+click adv.next
+wait-state top=SN0000@0x1976 timeout=60    # page 3, with ruby
+wait 2
+shot sankai-story-page3

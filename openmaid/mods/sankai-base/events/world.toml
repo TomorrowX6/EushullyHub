@@ -1,0 +1,23 @@
+# A world's tables (Lua scripting spec §9.2). Hand-written: the event names its points and gives each field's cell, by
+# the names layout/globals.json exports.
+
+[[event]]
+name = "sankai.world.loaded"
+point = ["sankai.world.after_loaders_new", "sankai.world.after_loaders_restore", "sankai.world.after_loaders_prompt",
+         "sankai.world.after_loaders_debug_map", "sankai.world.after_loaders_debug_field"]
+description = """
+The world in play's tables are written: SETWORLD has cleared the world's arrays and walked the WORLDxx scripts, the \
+WRINIT chain and, through SETZONE and SETMOOR, the ZOINIT and MOINIT chains for world `world` (their $1$ to $3$ \
+layers in slots 1 to 3): the world's settings (world_map), its zones (zone) and its sea areas (sea_area). Nothing has \
+read them yet. SETWORLD writes them for a new world (mode 0, from INITGAME at a new game and from CHANGEWORLD when \
+the game moves to another world), and then sets up the world's forces, ships and legions from the tables; and again \
+while a load restores (mode 1, from INIT2), when the forces are the save's. A fresh boot has no world yet, so it does \
+not raise this. Three other walks of a world chain raise it too, each after it has written the world in play's \
+records again: the sea map's, after it names another world in 「…に移動しますか？」 (world_map), and two debug \
+screens', 全体マップ's (world_map) and 戦闘１'s (zone and sea_area). The data files of sankai.tables write their \
+parts for the world here, each time."""
+
+[[event.field]]
+name = "world"
+at = "current_world"            # the world in play, a WRINIT branch, whose records were just written
+type = "int"

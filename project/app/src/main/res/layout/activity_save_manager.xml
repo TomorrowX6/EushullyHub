@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Target info, actions and the empty placeholder live in save_manager_header.xml (list header). -->
+<ListView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/save_file_list"
+    style="@style/Widget.Launcher.CardList"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent" />

@@ -1,0 +1,165 @@
+using System.Runtime.InteropServices;
+
+namespace Ome.NativeHost;
+
+/// <summary>
+/// C ABI exports compiled via .NET 10 NativeAOT into libome_engine.so / libome_engine.dylib.
+/// Matches native/eushully_sdl/src/ome_abi.h.
+/// </summary>
+public static unsafe class NativeExports
+{
+    private static readonly object Gate = new();
+    private static EngineSession? _session;
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_version")]
+    public static int Version() => 1;
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_probe_game")]
+    public static int ProbeGame(byte* gameRoot, byte* outJson, int outCap)
+    {
+        try
+        {
+            string? root = NativeUtf8.Read(gameRoot);
+            if (string.IsNullOrWhiteSpace(root)) return -1;
+            string json = EngineSession.ProbeGameJson(root);
+            NativeUtf8.Write(json, outJson, outCap);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            NativeUtf8.Write(ex.Message, outJson, outCap);
+            return -1;
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_create")]
+    public static int Create(OmeCreateConfig* cfg, OmeHostCallbacks* cbs, byte* outErr, int outErrCap)
+    {
+        if (cfg == null || cbs == null)
+        {
+            NativeUtf8.Write("null config or callbacks", outErr, outErrCap);
+            return -1;
+        }
+        lock (Gate)
+        {
+            try
+            {
+                _session?.Dispose();
+                _session = null;
+                _session = new EngineSession(*cfg, *cbs);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                NativeUtf8.Write(ex.ToString(), outErr, outErrCap);
+                return -1;
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_canvas_size")]
+    public static void GetCanvasSize(int* outW, int* outH)
+    {
+        EngineSession? s = _session;
+        if (outW != null) *outW = s?.CanvasWidth ?? 800;
+        if (outH != null) *outH = s?.CanvasHeight ?? 600;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_game_title")]
+    public static int GetGameTitle(byte* outBuf, int outCap)
+        => NativeUtf8.Write(_session?.GameTitle ?? "EushullyHub", outBuf, outCap);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_step_frame")]
+    public static int StepFrame(int timeoutMs, byte** outPixels, int* outW, int* outH)
+    {
+        EngineSession? s = _session;
+        if (s == null) return -1;
+        int rc = s.StepFrame(timeoutMs, out byte* px, out int w, out int h);
+        if (outPixels != null) *outPixels = px;
+        if (outW != null) *outW = w;
+        if (outH != null) *outH = h;
+        return rc;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_pointer_move")]
+    public static void InputPointerMove(int x, int y) => _session?.PointerMoved(x, y);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_button")]
+    public static void InputMouseButton(int button, int pressed, int x, int y)
+        => _session?.MouseButton(button, pressed != 0, x, y);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_wheel")]
+    public static void InputMouseWheel(int delta) => _session?.MouseWheel(delta);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_hwheel")]
+    public static void InputMouseHWheel(int delta) => _session?.MouseHorizontalWheel(delta);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_key")]
+    public static void InputKey(int vk, int pressed) => _session?.Key(vk, pressed != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_button")]
+    public static void InputJoyButton(int btn, int pressed) => _session?.JoystickButton(btn, pressed != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_pov")]
+    public static void InputJoyPov(int pov) => _session?.JoystickPov(pov);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_axis")]
+    public static void InputJoyAxis(int axis, float value) => _session?.JoystickAxis(axis, value);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_set_speed")]
+    public static void SetSpeed(float speed) => _session?.SetSpeed(speed);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_speed")]
+    public static float GetSpeed() => _session?.GetSpeed() ?? 1.0f;
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_set_ctrl_skip")]
+    public static void SetCtrlSkip(int held) => _session?.SetCtrlSkip(held != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_request_return_to_title")]
+    public static void RequestReturnToTitle() => _session?.RequestReturnToTitle();
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_request_redraw")]
+    public static void RequestRedraw() => _session?.RequestRedraw();
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_is_waiting")]
+    public static int IsWaiting() => (_session?.IsWaiting ?? false) ? 1 : 0;
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_step_count")]
+    public static int GetStepCount(long* outSteps)
+    {
+        EngineSession? s = _session;
+        if (s == null || outSteps == null) return -1;
+        *outSteps = s.Steps;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_last_error")]
+    public static int GetLastError(byte* outBuf, int outCap)
+        => NativeUtf8.Write(_session?.LastError ?? "", outBuf, outCap);
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_read_global_int")]
+    public static int ReadGlobalInt(int addr, long* outVal)
+    {
+        EngineSession? s = _session;
+        if (s == null || outVal == null) return -1;
+        return s.TryReadGlobalInt(addr, out *outVal) ? 0 : -1;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_write_global_int")]
+    public static int WriteGlobalInt(int addr, long val)
+    {
+        EngineSession? s = _session;
+        if (s == null) return -1;
+        return s.TryWriteGlobalInt(addr, val) ? 0 : -1;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_destroy")]
+    public static void Destroy()
+    {
+        lock (Gate)
+        {
+            _session?.Dispose();
+            _session = null;
+        }
+    }
+}

@@ -1,0 +1,9 @@
+omp = 1
+id = "example.sankai-tutorial-line"
+name = "珊海王の円環 tutorial line"
+version = "1.0.0"
+description = "Inserts a line before the first page of 珊海王の円環's tutorial, the scenario a new game selects first."
+
+[game]
+profile = "sankai"
+target = "native"

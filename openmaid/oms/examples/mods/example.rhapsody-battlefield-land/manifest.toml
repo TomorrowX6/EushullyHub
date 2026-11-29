@@ -1,0 +1,17 @@
+omp = 4
+id = "example.rhapsody-battlefield-land"
+name = "Battlefield land (神のラプソディ)"
+version = "1.0.0"
+description = "A data file with a stage's part: on stage 41 (トール街道西部), the map's cell at row 2, column 6 becomes 湿地 (land 32) for its own 草地 (land 22), each time the game writes the stage's map."
+
+[game]
+profile = "rhapsody"
+target = "extended"
+
+[[requires]]
+id = "rhapsody-base"
+version = ">=1.0, <2"
+
+[[data]]
+kind = "rhapsody.tables"
+file = "land.toml"

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#3F51B5</color>
+    <color name="colorPrimaryDark">#303F9F</color>
+    <color name="colorAccent">#FF4081</color>
+
+    <!-- Launcher UI palette (day). Night values are in values-night/colors.xml. -->
+    <color name="ui_bg">#F3F4F8</color>
+    <color name="ui_surface">#FFFFFF</color>
+    <color name="ui_surface_variant">#ECEEF5</color>
+    <color name="ui_surface_dialog">#FFFFFF</color>
+    <color name="ui_outline">#14101828</color>
+    <color name="ui_divider">#12101828</color>
+    <color name="ui_ripple">#1F101828</color>
+    <color name="ui_ripple_on_color">#40FFFFFF</color>
+
+    <color name="ui_text_primary">#171A21</color>
+    <color name="ui_text_secondary">#5B6170</color>
+    <color name="ui_text_tertiary">#8C92A0</color>
+    <color name="ui_text_disabled">#A9AEBA</color>
+
+    <color name="ui_primary">#3F51B5</color>
+    <color name="ui_on_primary">#FFFFFF</color>
+
+    <color name="ui_btn_tonal">#ECEEF7</color>
+    <color name="ui_btn_disabled">#EEF0F4</color>
+
+    <!-- Tonal pairs used by chips, banners and tinted buttons. -->
+    <color name="tone_neutral_bg">#ECEEF3</color>
+    <color name="tone_neutral_fg">#5B6170</color>
+    <color name="tone_info_bg">#E1EEFD</color>
+    <color name="tone_info_fg">#1463C4</color>
+    <color name="tone_success_bg">#E0F4E6</color>
+    <color name="tone_success_fg">#1F7A3D</color>
+    <color name="tone_warning_bg">#FFF0D1</color>
+    <color name="tone_warning_fg">#9A5B00</color>
+    <color name="tone_danger_bg">#FCE5E3</color>
+    <color name="tone_danger_fg">#BF2B23</color>
+    <color name="tone_primary_bg">#E4E7F8</color>
+    <color name="tone_primary_fg">#2F3FA6</color>
+</resources>

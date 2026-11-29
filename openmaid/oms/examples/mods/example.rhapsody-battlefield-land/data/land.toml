@@ -1,0 +1,8 @@
+# Applied at rhapsody.stage.loaded, each time the game writes stage 41's map and deployment: its briefing (BRIEF), its
+# battle (FIELD), and a load in a scene that plays over it (INIT2). A stage's map cells are
+# battle.<stage>.cell.<22 × row + column>; the comment gives the game's own value. MPINIT writes only the map in play,
+# so the edit is in the cells while stage 41 is the one loaded. A battle copies the map's layers into saved cells as it
+# starts, so a battle a save has already started keeps its own (docs/modding/games/rhapsody.md, "Data edits").
+
+[battle.41.cell.50]
+land = 32                                # 22, 草地; 32 is 湿地
