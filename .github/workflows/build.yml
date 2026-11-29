@@ -18,7 +18,7 @@ jobs:
       - name: Install native deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev fonts-noto-cjk
+          sudo apt-get install -y clang zlib1g-dev cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev fonts-noto-cjk
       - name: Generate opcodes & publish NativeAOT engine
         run: |
           (cd openmaid && python3 -X utf8 tools/opcodes_build.py --build)
@@ -48,15 +48,17 @@ jobs:
       - name: Install NDK & Ninja
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build cmake
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.3.13750724"
       - name: Build Android native shared libs
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.3.13750724
-        run: ./build-shared-libs.sh
+        run: |
+          export ANDROID_SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/27.3.13750724"
+          ./build-shared-libs.sh
       - name: Build Debug & Release APK
         run: |
           cd project
-          ./gradlew assembleDebug assembleRelease
+          ./gradlew assembleDebug assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: EushullyHub-Android-arm64
