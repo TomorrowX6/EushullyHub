@@ -61,6 +61,7 @@ class InstallCancelledException : IOException("Cancelled")
 object OnlineInstaller {
     const val CDN_ROOT = "https://eushully.000.moe"
     private const val USER_AGENT = "EushullyHub/1.0 (Android)"
+    private const val STAGING_BASE_ONLY_MARKER = ".staging_base_only_v2"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     fun cdnUrlForGame(gameId: String): String? {
@@ -221,6 +222,7 @@ object OnlineInstaller {
         gamesDir.mkdirs()
 
         val staging = File(gamesDir, ".staging_${manifest.baseName}")
+        sanitizeLegacyStagingIfNeeded(staging, baseFiles)
         val existingStagedBytes = if (staging.isDirectory) {
             staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         } else 0L
@@ -234,6 +236,10 @@ object OnlineInstaller {
         }
 
         staging.mkdirs()
+        val stagingMarker = File(staging, STAGING_BASE_ONLY_MARKER)
+        if (!stagingMarker.isFile) {
+            stagingMarker.writeText("base_only=2\n")
+        }
 
         fun checkAbort() {
             if (cancelled.get()) throw InstallCancelledException()
@@ -366,6 +372,7 @@ object OnlineInstaller {
 
         staging.listFiles()?.forEach { f ->
             if (f.isFile && (
+                f.name == STAGING_BASE_ONLY_MARKER ||
                 (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
                 (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
             )) {
@@ -390,6 +397,42 @@ object OnlineInstaller {
         }
         backupOld?.let { runCatching { it.deleteRecursively() } }
         return finalDir
+    }
+
+    /**
+     * Purges unknown/extracted files left in a legacy `.staging_<baseName>` directory created by an
+     * older release that bundled Chinese patch extraction into base installation, while preserving
+     * resumable base-game downloads (`.ALF`, `.part`, and `.pending_<hash>.zip` for base entries).
+     */
+    private fun sanitizeLegacyStagingIfNeeded(staging: File, baseFiles: List<OnlineManifestEntry>) {
+        if (!staging.isDirectory) return
+        val marker = File(staging, STAGING_BASE_ONLY_MARKER)
+        if (marker.isFile) return
+
+        val allowedFiles = HashSet<String>(baseFiles.size * 3)
+        for (entry in baseFiles) {
+            val target = safeChild(staging, entry.path)
+            if (entry.extract) {
+                allowedFiles.add(File(staging, ".pending_${entry.sha256.take(16)}.zip").canonicalPath)
+                allowedFiles.add(File(target.parentFile, "${target.name}.part").canonicalPath)
+            } else {
+                allowedFiles.add(target.canonicalPath)
+                allowedFiles.add(File(target.parentFile, "${target.name}.part").canonicalPath)
+            }
+        }
+        staging.walkBottomUp().forEach { f ->
+            if (f == staging) return@forEach
+            if (f.isFile) {
+                if (f.canonicalPath !in allowedFiles) {
+                    f.delete()
+                }
+            } else if (f.isDirectory) {
+                if (f.list()?.isEmpty() == true) {
+                    f.delete()
+                }
+            }
+        }
+        marker.writeText("base_only=2\n")
     }
 
     /**

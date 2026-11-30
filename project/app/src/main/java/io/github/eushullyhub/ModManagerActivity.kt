@@ -18,6 +18,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -32,6 +33,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         private const val BACKUP_DIR_NAME = ".eushullyhub_backup"
         private const val ADDED_MANIFEST = ".added_files.txt"
         private const val CN_MARKER = "cn_patch.marker"
+        private val PAYLOAD_DIR_NAMES = setOf("mai", "bgm", "voice", "se", "movie", "data", "script", "cg")
     }
 
     private lateinit var gameId: String
@@ -463,7 +465,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         var cur = dir
         repeat(3) {
             val kids = cur.listFiles() ?: return cur
-            if (kids.size == 1 && kids[0].isDirectory) cur = kids[0] else return cur
+            if (kids.size == 1 && kids[0].isDirectory &&
+                kids[0].name.lowercase(Locale.ROOT) !in PAYLOAD_DIR_NAMES
+            ) {
+                cur = kids[0]
+            } else {
+                return cur
+            }
         }
         return cur
     }
@@ -482,8 +490,18 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val added = readAddedManifest(bdir)
         val hasMai = GameList.detectMaiPatch(root)
         val hasCnMarker = File(root, CN_MARKER).isFile
-        if (backedUpFiles.isEmpty() && added.isEmpty() && !hasMai && !hasCnMarker) {
-            Toast.makeText(this, R.string.mod_mgr_no_backup_toast, Toast.LENGTH_SHORT).show()
+        val hasRestoreRecords = backedUpFiles.isNotEmpty() || added.isNotEmpty()
+        if (!hasRestoreRecords && !hasMai) {
+            if (hasCnMarker) {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.mod_mgr_restore_backup)
+                    .setMessage(R.string.mod_mgr_legacy_bundled_cn_hint)
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+                    .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+            } else {
+                Toast.makeText(this, R.string.mod_mgr_no_backup_toast, Toast.LENGTH_SHORT).show()
+            }
             return
         }
         AlertDialog.Builder(this)

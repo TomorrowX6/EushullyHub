@@ -85,6 +85,7 @@
     <string name="mod_mgr_online_downloading">パッチをダウンロード中（%1$s / %2$s）…</string>
     <string name="mod_mgr_online_verifying">パッチの整合性を検証中…</string>
     <string name="mod_mgr_online_applying">パッチを展開・適用中…</string>
+    <string name="mod_mgr_legacy_bundled_cn_hint">この翻訳は旧バージョンの導入時に統合されたもので、バックアップ記録がないため単独解除できません。日本語版に戻すにはゲーム本体を再導入してください。</string>
     <string name="mod_mgr_restore_backup">パッチを解除</string>
     <string name="mod_mgr_empty">パッチ未導入</string>
     <string name="mod_mgr_status_none">パッチ未導入</string>
