@@ -225,10 +225,10 @@ class EushullyActivity : SDLActivity() {
         if (isFinishing || isDestroyed) return
         if (exitConfirmDialog?.isShowing == true) return
 
-        // Release CTRL fast-forward while the exit prompt is open.
+        // Release CTRL fast-forward via the authoritative bridge so gamepad & overlay stay in sync.
+        GamepadBridge.setCtrlSkipLatched(false)
         floatingOverlay?.setCtrlLatched(false)
         gamepadView?.setCtrlToggleLatched(false)
-        runCatching { EushullyBridge.nativeSetCtrlSkip(false) }
 
         val uiCtx = ContextThemeWrapper(
             AppSettings.wrapThemeContext(this),
@@ -406,12 +406,6 @@ class EushullyActivity : SDLActivity() {
                     }
                     true
                 }
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                        confirmBtn.performClick()
-                    }
-                    true
-                }
                 else -> false
             }
         }
@@ -482,8 +476,7 @@ class EushullyActivity : SDLActivity() {
             activity = this,
             gameId = gameId,
             onToggleCtrlSkip = { held ->
-                runCatching { EushullyBridge.nativeSetCtrlSkip(held) }
-                gamepadView?.setCtrlToggleLatched(held)
+                GamepadBridge.setCtrlSkipLatched(held)
             },
             onSpeedChanged = { pct ->
                 runCatching { EushullyBridge.nativeSetSpeed(pct / 100f) }

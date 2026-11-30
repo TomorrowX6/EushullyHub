@@ -378,6 +378,12 @@ object GamepadBridge {
     private var cursorX = 400f
     private var cursorY = 300f
 
+    fun setCtrlSkipLatched(latched: Boolean) {
+        ctrlLatched = latched
+        runCatching { EushullyBridge.nativeSetCtrlSkip(latched) }
+        mainHandler.post { onCtrlToggleChanged?.invoke(latched) }
+    }
+
     fun nativeSetGamepadConfigJson(json: String) {
         runCatching {
             activeProfile = GamepadProfile.fromJson(JSONObject(json))
@@ -444,10 +450,7 @@ object GamepadBridge {
         val spec = GamepadActionSpec(actionType, code, code2, toggleMode)
         if (actionType == ACTION_CTRL_TOGGLE) {
             if (pressed) {
-                ctrlLatched = !ctrlLatched
-                runCatching { EushullyBridge.nativeSetCtrlSkip(ctrlLatched) }
-                val latchedNow = ctrlLatched
-                mainHandler.post { onCtrlToggleChanged?.invoke(latchedNow) }
+                setCtrlSkipLatched(!ctrlLatched)
             }
             return
         }

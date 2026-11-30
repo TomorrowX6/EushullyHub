@@ -45,6 +45,7 @@ import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 internal data class ErrorDialogButtonSpec(
@@ -60,6 +61,7 @@ internal object ErrorReportKit {
 
     private const val TAG = "ErrorReportKit"
     private const val SEEN_MTIME_FILE = ".crash_seen_mtime"
+    private const val PENDING_EXPORT_FILE = ".pending_error_export.txt"
     private const val MAX_EXPORT_BYTES = 512 * 1024
     private const val MAX_DISPLAY_CHARS = 64 * 1024
     private const val STALE_SHARE_MS = 24L * 60L * 60L * 1000L
@@ -510,8 +512,13 @@ internal object ErrorReportKit {
 
     fun startExport(activity: Activity, text: String, suggestedName: String) {
         val lctx = AppSettings.wrapThemeContext(activity)
+        val stagedFile = File(activity.applicationContext.filesDir, PENDING_EXPORT_FILE)
         try {
             pendingExportPayload = text
+            try {
+                stagedFile.writeText(text, Charsets.UTF_8)
+            } catch (_: Throwable) {
+            }
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "text/plain"
@@ -522,6 +529,7 @@ internal object ErrorReportKit {
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to launch SAF create document for error report", t)
             pendingExportPayload = null
+            runCatching { stagedFile.delete() }
             Toast.makeText(
                 lctx,
                 R.string.error_report_export_failed_toast,
@@ -537,21 +545,36 @@ internal object ErrorReportKit {
         data: Intent?
     ): Boolean {
         if (requestCode != REQ_EXPORT_ERROR_REPORT) return false
-        val payload = pendingExportPayload
+        val appCtx = activity.applicationContext
+        val stagedFile = File(appCtx.filesDir, PENDING_EXPORT_FILE)
+        val inMemoryPayload = pendingExportPayload
         pendingExportPayload = null
-        if (resultCode != Activity.RESULT_OK || data?.data == null || payload == null) {
+        if (resultCode != Activity.RESULT_OK || data?.data == null) {
+            runCatching { stagedFile.delete() }
             return true
         }
-        val destUri = data.data ?: return true
-        val appCtx = activity.applicationContext
+        val destUri = data.data ?: run {
+            runCatching { stagedFile.delete() }
+            return true
+        }
         Thread {
-            val ok = try {
-                appCtx.contentResolver.openOutputStream(destUri)?.use { out ->
-                    out.write(payload.toByteArray(Charsets.UTF_8))
-                    out.flush()
-                } != null
-            } catch (t: Throwable) {
-                Log.e(TAG, "Failed to export error report", t)
+            val payload = inMemoryPayload ?: try {
+                if (stagedFile.isFile) stagedFile.readText(Charsets.UTF_8) else null
+            } catch (_: Throwable) {
+                null
+            }
+            runCatching { stagedFile.delete() }
+            val ok = if (payload != null) {
+                try {
+                    appCtx.contentResolver.openOutputStream(destUri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } != null
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to export error report", t)
+                    false
+                }
+            } else {
                 false
             }
             Handler(Looper.getMainLooper()).post {
@@ -577,9 +600,13 @@ internal object ErrorReportKit {
                     f.delete()
                 }
             }
-            val safeName = report.suggestedFileName
+            val safeBase = report.suggestedFileName
                 .replace(Regex("""[^A-Za-z0-9._\-]"""), "_")
-                .let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+                .removeSuffix(".txt")
+                .removeSuffix(".TXT")
+                .ifBlank { "eushullyhub_error" }
+            val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
+            val safeName = "${safeBase}_${nonce}.txt"
             val outFile = File(sharedDir, safeName)
             outFile.writeText(report.exportText, Charsets.UTF_8)
 

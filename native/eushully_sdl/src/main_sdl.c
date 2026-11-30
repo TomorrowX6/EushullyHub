@@ -70,13 +70,14 @@ static char g_log_ring[CRASH_LOG_RING_SLOTS][CRASH_LOG_RING_LINE];
 #if !defined(_WIN32)
 static atomic_int g_quit_requested = 0;
 static atomic_uint g_log_ring_next = 0;
-static atomic_uint g_log_ring_ready[CRASH_LOG_RING_SLOTS];
+static atomic_uint g_log_ring_gen[CRASH_LOG_RING_SLOTS];
 _Alignas(16) static unsigned char g_crash_alt_stack[65536];
 static atomic_int g_in_crash_handler = 0;
 static atomic_uintptr_t g_crash_owner_thread = 0;
 static const int g_crash_signals[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
 #define NR_CRASH_SIGNALS (sizeof(g_crash_signals) / sizeof(g_crash_signals[0]))
 static struct sigaction g_old_sigactions[NR_CRASH_SIGNALS];
+static struct sigaction g_crash_sigaction;
 #else
 static volatile int g_quit_requested = 0;
 static volatile unsigned int g_log_ring_next = 0;
@@ -128,11 +129,13 @@ static void crash_log_ring_push(int level, const char* msg) {
 #if !defined(_WIN32)
     unsigned int seq = atomic_fetch_add_explicit(&g_log_ring_next, 1u, memory_order_acq_rel);
     unsigned int slot = seq % CRASH_LOG_RING_SLOTS;
-    atomic_store_explicit(&g_log_ring_ready[slot], 0u, memory_order_release);
+    unsigned int gen = atomic_fetch_add_explicit(&g_log_ring_gen[slot], 1u, memory_order_acq_rel);
+    atomic_thread_fence(memory_order_release);
     char* dst = g_log_ring[slot];
     memcpy(dst, tmp, pos + 1);
     dst[CRASH_LOG_RING_LINE - 1] = '\0';
-    atomic_store_explicit(&g_log_ring_ready[slot], seq + 1u, memory_order_release);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&g_log_ring_gen[slot], (gen + 2u) & ~1u, memory_order_release);
 #else
     unsigned int seq = g_log_ring_next++;
     char* dst = g_log_ring[seq % CRASH_LOG_RING_SLOTS];
@@ -380,15 +383,23 @@ static int crash_emit_report(int fd,
         (void)crash_write_str(fd, "(none)\n");
     } else {
         int emitted_any = 0;
+        char snap[CRASH_LOG_RING_LINE];
         for (unsigned int i = 0; i < count; i++) {
             unsigned int target_seq = start + i;
             unsigned int slot = target_seq % CRASH_LOG_RING_SLOTS;
-            if (atomic_load_explicit(&g_log_ring_ready[slot], memory_order_acquire) != target_seq + 1u) {
+            unsigned int g1 = atomic_load_explicit(&g_log_ring_gen[slot], memory_order_acquire);
+            if (g1 == 0u || (g1 & 1u) != 0u) {
                 continue;
             }
-            const char* line = g_log_ring[slot];
-            if (line[0] != '\0') {
-                crash_write_str_bounded(fd, line, CRASH_LOG_RING_LINE - 1);
+            memcpy(snap, g_log_ring[slot], CRASH_LOG_RING_LINE);
+            atomic_thread_fence(memory_order_acquire);
+            unsigned int g2 = atomic_load_explicit(&g_log_ring_gen[slot], memory_order_acquire);
+            if (g1 != g2) {
+                continue;
+            }
+            snap[CRASH_LOG_RING_LINE - 1] = '\0';
+            if (snap[0] != '\0') {
+                crash_write_str_bounded(fd, snap, CRASH_LOG_RING_LINE - 1);
                 (void)crash_write_str(fd, "\n");
                 emitted_any = 1;
             }
@@ -406,7 +417,7 @@ static int crash_write_to_path(const char* path,
                                uint64_t epoch_sec) {
     if (!path || !path[0]) return -1;
     int wrote = 0;
-    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
     if (fd >= 0) {
         if (crash_emit_report(fd, is_signal, sig, fault_addr, summary, detail, epoch_sec) == 0) {
             wrote = 1;
@@ -418,7 +429,7 @@ static int crash_write_to_path(const char* path,
     char hist_path[CRASH_PATH_CAP];
     if (crash_build_history_path(path, hist_path, sizeof(hist_path)) == 0 &&
         !crash_streq(path, hist_path)) {
-        int hfd = open(hist_path, O_CREAT | O_WRONLY | O_APPEND, 0644);
+        int hfd = open(hist_path, O_CREAT | O_WRONLY | O_APPEND, 0600);
         if (hfd >= 0) {
             (void)crash_emit_report(hfd, is_signal, sig, fault_addr, summary, detail, epoch_sec);
             (void)fsync(hfd);
@@ -492,12 +503,19 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
         if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction &&
             prev->sa_sigaction != crash_signal_handler) {
             prev->sa_sigaction(sig, info, ucontext);
+            /* If the chained handler handled the signal and returned normally, re-arm our reporter. */
+            (void)sigaction(sig, &g_crash_sigaction, NULL);
+            atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+            atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
             return;
         }
         if (!(prev->sa_flags & SA_SIGINFO) &&
             prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN &&
             prev->sa_handler != NULL) {
             prev->sa_handler(sig);
+            (void)sigaction(sig, &g_crash_sigaction, NULL);
+            atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+            atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
             return;
         }
         break;
@@ -520,14 +538,13 @@ static void install_crash_signal_handlers(void) {
     ss.ss_flags = 0;
     (void)sigaltstack(&ss, NULL);
 
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_sigaction = crash_signal_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_ONSTACK | SA_SIGINFO;
+    memset(&g_crash_sigaction, 0, sizeof(g_crash_sigaction));
+    g_crash_sigaction.sa_sigaction = crash_signal_handler;
+    sigemptyset(&g_crash_sigaction.sa_mask);
+    g_crash_sigaction.sa_flags = SA_ONSTACK | SA_SIGINFO;
 
     for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
-        (void)sigaction(g_crash_signals[i], &sa, &g_old_sigactions[i]);
+        (void)sigaction(g_crash_signals[i], &g_crash_sigaction, &g_old_sigactions[i]);
     }
 }
 #endif /* !defined(_WIN32) */
