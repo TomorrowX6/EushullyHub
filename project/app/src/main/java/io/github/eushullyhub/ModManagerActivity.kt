@@ -293,15 +293,19 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             .setTitle(R.string.mod_mgr_restore_backup)
             .setMessage(R.string.mod_mgr_restore_confirm)
             .setPositiveButton(R.string.confirm) { _, _ ->
+                val canonRoot = root.canonicalFile
+                val canonPrefix = canonRoot.path + File.separator
                 backedUpFiles.forEach { bak ->
-                    val rel = bak.relativeTo(bdir).path
-                    val dst = File(root, rel)
+                    val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
+                    val dst = File(canonRoot, rel).canonicalFile
+                    if (!dst.path.startsWith(canonPrefix)) return@forEach
                     dst.parentFile?.mkdirs()
                     bak.copyTo(dst, overwrite = true)
                 }
-                added.forEach { rel ->
-                    val target = File(root, rel)
-                    if (target.isFile) target.delete()
+                added.forEach { rawRel ->
+                    val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
+                    val target = File(canonRoot, rel).canonicalFile
+                    if (target.path.startsWith(canonPrefix) && target.isFile) target.delete()
                 }
                 val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
                 if (maiDir != null) {

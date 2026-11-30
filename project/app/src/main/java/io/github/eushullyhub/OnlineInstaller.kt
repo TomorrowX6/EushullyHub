@@ -314,11 +314,10 @@ object OnlineInstaller {
         var backupOld: File? = null
         if (finalDir.exists()) {
             val candidate = File(gamesDir, ".import_old_${System.currentTimeMillis()}_$gameId")
-            if (finalDir.renameTo(candidate)) {
-                backupOld = candidate
-            } else {
-                finalDir.deleteRecursively()
+            if (!finalDir.renameTo(candidate)) {
+                throw IOException("Cannot back up existing $gameId; existing installation preserved")
             }
+            backupOld = candidate
         }
         if (!staging.renameTo(finalDir)) {
             backupOld?.let { old ->

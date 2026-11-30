@@ -408,11 +408,10 @@ object InstallManager {
         var backupOld: File? = null
         if (finalDir.exists()) {
             val candidate = File(finalDir.parentFile, ".import_old_${System.currentTimeMillis()}_${finalDir.name}")
-            if (finalDir.renameTo(candidate)) {
-                backupOld = candidate
-            } else {
-                finalDir.deleteRecursively()
+            if (!finalDir.renameTo(candidate)) {
+                throw IOException("Cannot back up existing ${finalDir.name}; existing installation preserved")
             }
+            backupOld = candidate
         }
         if (!staging.renameTo(finalDir)) {
             backupOld?.let { old ->
