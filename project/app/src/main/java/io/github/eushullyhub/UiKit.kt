@@ -21,6 +21,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ReplacementSpan
@@ -41,6 +43,8 @@ import android.widget.Switch
 import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
 
 /**
  * Shared AliceHub look-and-feel helpers for EushullyHub screens.
@@ -357,6 +361,32 @@ internal object UiKit {
             (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
+    private val failedExeIconKeys = HashSet<String>()
+
+    private val iconIoExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "UiKitIconLoader").apply { isDaemon = true }
+    }
+    private val iconMainHandler = Handler(Looper.getMainLooper())
+
+    private class PendingIconTarget(
+        val frameRef: WeakReference<View>,
+        val iconRef: WeakReference<ImageView>,
+        val frameWidth: Int
+    )
+
+    private val inFlightIconLoads = HashMap<String, MutableList<PendingIconTarget>>()
+
+    private fun saveCachedIconPng(cachedPng: File, bmp: Bitmap) {
+        runCatching {
+            val tmp = File(cachedPng.parentFile, "${cachedPng.name}.${Thread.currentThread().id}.tmp")
+            FileOutputStream(tmp).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+            if (!tmp.renameTo(cachedPng)) {
+                FileOutputStream(cachedPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+                tmp.delete()
+            }
+        }
+    }
+
     private fun decodeCachedBuiltInIcon(context: Context, resId: Int, targetPx: Int): Bitmap? {
         if (resId == 0) return null
         val clampedPx = targetPx.coerceIn(64, 512)
@@ -393,9 +423,11 @@ internal object UiKit {
     private fun extractOrLoadGameExeIcon(context: Context, desc: GameDescriptor, gameRoot: File?): Bitmap? {
         if (gameRoot == null || !gameRoot.isDirectory) return null
         val cacheKey = "exe:${desc.id}:${gameRoot.absolutePath}"
+        val negKey = "$cacheKey:${gameRoot.lastModified()}"
         synchronized(iconBitmapCache) {
-            iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
-        }?.let { return it }
+            iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+            if (negKey in failedExeIconKeys) return null
+        }
 
         val cachedPng = File(AppStorage.iconCacheDir(context), "${desc.id}_${gameRoot.name.hashCode()}.png")
         if (cachedPng.isFile && cachedPng.length() > 64L) {
@@ -407,15 +439,14 @@ internal object UiKit {
         }
 
         // Fast path: crisp pre-extracted icon.png shipped inside R2 game patch bundles (no Windows .exe needed)
-        val directIcon = gameRoot.listFiles()?.firstOrNull {
-            it.isFile && it.name.equals("icon.png", ignoreCase = true) && it.length() > 64L
-        }
+        val directIcon = File(gameRoot, "icon.png").takeIf { it.isFile && it.length() > 64L }
+            ?: gameRoot.listFiles()?.firstOrNull {
+                it.isFile && it.name.equals("icon.png", ignoreCase = true) && it.length() > 64L
+            }
         if (directIcon != null) {
             val bmp = runCatching { BitmapFactory.decodeFile(directIcon.absolutePath) }.getOrNull()
             if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
-                runCatching {
-                    FileOutputStream(cachedPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
-                }
+                saveCachedIconPng(cachedPng, bmp)
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
                 return bmp
             }
@@ -432,14 +463,33 @@ internal object UiKit {
             val icoBytes = runCatching { PEResourceExtractor.create(exe)?.extractIcon() }.getOrNull() ?: continue
             val bmp = runCatching { BitmapFactory.decodeByteArray(icoBytes, 0, icoBytes.size) }.getOrNull()
             if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
-                runCatching {
-                    FileOutputStream(cachedPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
-                }
+                saveCachedIconPng(cachedPng, bmp)
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
                 return bmp
             }
         }
+        synchronized(iconBitmapCache) {
+            if (failedExeIconKeys.size >= 128) failedExeIconKeys.clear()
+            failedExeIconKeys.add(negKey)
+        }
         return null
+    }
+
+    private fun applyExeIcon(frame: View, iconView: ImageView, bmp: Bitmap, frameWidth: Int) {
+        val pad = frameWidth / 10
+        if (frame.paddingLeft != pad || frame.paddingTop != pad || frame.paddingRight != pad || frame.paddingBottom != pad) {
+            frame.setPadding(pad, pad, pad, pad)
+        }
+        iconView.scaleType = ImageView.ScaleType.FIT_CENTER
+        iconView.setImageBitmap(bmp)
+    }
+
+    private fun applyFullBleedIcon(frame: View, iconView: ImageView, bmp: Bitmap) {
+        if (frame.paddingLeft != 0 || frame.paddingTop != 0 || frame.paddingRight != 0 || frame.paddingBottom != 0) {
+            frame.setPadding(0, 0, 0, 0)
+        }
+        iconView.scaleType = ImageView.ScaleType.CENTER_CROP
+        iconView.setImageBitmap(bmp)
     }
 
     private fun renderMonogramEmblem(desc: GameDescriptor, installed: Boolean, sizePx: Int): Bitmap {
@@ -508,28 +558,68 @@ internal object UiKit {
         val frameWidth = frame.layoutParams?.width?.takeIf { it > 0 } ?: dpInt(ctx, 64)
         val builtInBmp = if (desc.iconRes != 0) decodeCachedBuiltInIcon(ctx, desc.iconRes, frameWidth) else null
         if (builtInBmp != null) {
-            if (frame.paddingLeft != 0 || frame.paddingTop != 0 || frame.paddingRight != 0 || frame.paddingBottom != 0) {
-                frame.setPadding(0, 0, 0, 0)
-            }
-            iconView.scaleType = ImageView.ScaleType.CENTER_CROP
-            iconView.setImageBitmap(builtInBmp)
+            iconView.tag = "res:${desc.id}:${desc.iconRes}"
+            applyFullBleedIcon(frame, iconView, builtInBmp)
             return
         }
 
-        val exeBmp = if (installed) extractOrLoadGameExeIcon(ctx, desc, gameRoot) else null
-        if (exeBmp != null) {
-            val pad = frameWidth / 10
-            if (frame.paddingLeft != pad || frame.paddingTop != pad || frame.paddingRight != pad || frame.paddingBottom != pad) {
-                frame.setPadding(pad, pad, pad, pad)
+        if (!installed || gameRoot == null) {
+            iconView.tag = "emblem:${desc.id}:$installed"
+            applyFullBleedIcon(frame, iconView, renderMonogramEmblem(desc, installed, frameWidth))
+            return
+        }
+
+        val iconKey = "exe:${desc.id}:${gameRoot.absolutePath}"
+        iconView.tag = iconKey
+
+        val memBmp = synchronized(iconBitmapCache) {
+            iconBitmapCache.get(iconKey)?.takeIf { !it.isRecycled }
+        }
+        if (memBmp != null) {
+            applyExeIcon(frame, iconView, memBmp, frameWidth)
+            return
+        }
+
+        // Render monogram immediately on the UI thread; decode cached PNG or extract .exe icon off-thread.
+        applyFullBleedIcon(frame, iconView, renderMonogramEmblem(desc, true, frameWidth))
+
+        val target = PendingIconTarget(WeakReference(frame), WeakReference(iconView), frameWidth)
+        val shouldStart = synchronized(inFlightIconLoads) {
+            val existing = inFlightIconLoads[iconKey]
+            if (existing != null) {
+                if (existing.none { it.iconRef.get() === iconView }) {
+                    existing.add(target)
+                }
+                false
+            } else {
+                inFlightIconLoads[iconKey] = mutableListOf(target)
+                true
             }
-            iconView.scaleType = ImageView.ScaleType.FIT_CENTER
-            iconView.setImageBitmap(exeBmp)
-        } else {
-            if (frame.paddingLeft != 0 || frame.paddingTop != 0 || frame.paddingRight != 0 || frame.paddingBottom != 0) {
-                frame.setPadding(0, 0, 0, 0)
+        }
+        if (!shouldStart) return
+
+        val appCtx = ctx.applicationContext
+        iconIoExecutor.execute {
+            val bmp = try {
+                extractOrLoadGameExeIcon(appCtx, desc, gameRoot)
+            } catch (_: Throwable) {
+                null
             }
-            iconView.scaleType = ImageView.ScaleType.CENTER_CROP
-            iconView.setImageBitmap(renderMonogramEmblem(desc, installed, frameWidth))
+            val waiters = synchronized(inFlightIconLoads) {
+                inFlightIconLoads.remove(iconKey)
+            }.orEmpty()
+            if (bmp != null && !bmp.isRecycled && waiters.isNotEmpty()) {
+                iconMainHandler.post {
+                    if (bmp.isRecycled) return@post
+                    for (waiter in waiters) {
+                        val targetFrame = waiter.frameRef.get() ?: continue
+                        val targetIcon = waiter.iconRef.get() ?: continue
+                        if (targetIcon.tag == iconKey) {
+                            applyExeIcon(targetFrame, targetIcon, bmp, waiter.frameWidth)
+                        }
+                    }
+                }
+            }
         }
     }
 

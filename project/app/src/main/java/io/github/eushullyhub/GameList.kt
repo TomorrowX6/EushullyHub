@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
+import java.util.Locale
 
 data class Sys4HeaderInfo(
     val revision: String,
@@ -24,7 +25,7 @@ data class InstalledGame(
         val pref = AppSettings.getGameCodePage(context, descriptor.id)
         if (pref == 932 || pref == 936) return pref
         if (hasMaiPatch) return 932
-        return if (hasChinesePatchHint) 936 else 932
+        return 0
     }
 }
 
@@ -32,20 +33,73 @@ object GameList {
     private val CP932: Charset by lazy {
         runCatching { Charset.forName("windows-31j") }.getOrElse { Charset.forName("Shift_JIS") }
     }
+    private val GBK: Charset by lazy {
+        runCatching { Charset.forName("GBK") }.getOrElse { Charsets.UTF_8 }
+    }
+
+    private val NON_ROOT_SUBDIRS = setOf(
+        "mai", "savedata", "directx", "redist", "__macosx",
+        "movie", "bgm", "se", "voice", ".eushullyhub_backup", ".git"
+    )
+
+    private data class EncodingScore(
+        var gb2312L1: Int = 0,
+        var gb2312L2: Int = 0,
+        var gb2312Punct: Int = 0,
+        var gbkExt: Int = 0,
+        var gbkInvalid: Int = 0,
+        var sjisKana: Int = 0,
+        var sjisKanji: Int = 0,
+        var sjisHalfKana: Int = 0,
+        var sjisInvalid: Int = 0
+    )
+
+    fun parseSys4IniHeaderBytes(buf: ByteArray): Pair<String, String>? {
+        if (buf.size < 264) return null
+        val rev = decodeZeroTerm(buf, 0, 8, Charsets.US_ASCII).trim()
+        if (!rev.startsWith("S4IC") && !rev.startsWith("S3IC")) return null
+        var titleLen = 0
+        while (titleLen < 256 && buf[8 + titleLen].toInt() != 0) titleLen++
+        val titleCs = if (titleLen >= 4) {
+            val score = EncodingScore()
+            if (scoreTextRun(buf, 8, 8 + titleLen, score) &&
+                score.gbkInvalid == 0 &&
+                score.sjisKana == 0 &&
+                score.gb2312L1 >= 2 &&
+                score.gbkExt == 0
+            ) GBK else CP932
+        } else CP932
+        val title = String(buf, 8, titleLen, titleCs).trim()
+        return rev to title
+    }
+
+    private fun findSys4IniFile(dir: File): File? {
+        File(dir, "SYS4INI.BIN").let { if (it.isFile) return it }
+        File(dir, "sys4ini.bin").let { if (it.isFile) return it }
+        File(dir, "SYS3INI.BIN").let { if (it.isFile) return it }
+        File(dir, "sys3ini.bin").let { if (it.isFile) return it }
+        val names = dir.list() ?: return null
+        var sys3Match: String? = null
+        for (n in names) {
+            if (n.equals("SYS4INI.BIN", ignoreCase = true)) {
+                val f = File(dir, n)
+                if (f.isFile) return f
+            } else if (sys3Match == null && n.equals("SYS3INI.BIN", ignoreCase = true)) {
+                sys3Match = n
+            }
+        }
+        return sys3Match?.let { File(dir, it) }?.takeIf { it.isFile }
+    }
 
     fun readSys4IniHeader(dir: File): Sys4HeaderInfo? {
-        val ini = findFileIgnoreCase(dir, "SYS4INI.BIN")
-            ?: findFileIgnoreCase(dir, "SYS3INI.BIN")
-            ?: return null
-        if (!ini.isFile || ini.length() < 264L) return null
+        val ini = findSys4IniFile(dir) ?: return null
+        if (ini.length() < 264L) return null
         return try {
             val buf = ByteArray(264)
             RandomAccessFile(ini, "r").use { raf ->
                 raf.readFully(buf)
             }
-            val rev = decodeZeroTerm(buf, 0, 8, Charsets.US_ASCII).trim()
-            if (!rev.startsWith("S4IC") && !rev.startsWith("S3IC")) return null
-            val title = decodeZeroTerm(buf, 8, 256, CP932).trim()
+            val (rev, title) = parseSys4IniHeaderBytes(buf) ?: return null
             Sys4HeaderInfo(rev, title, ini)
         } catch (_: Exception) {
             null
@@ -53,31 +107,218 @@ object GameList {
     }
 
     fun detectMaiPatch(gameRoot: File): Boolean {
-        val maiDir = gameRoot.listFiles()?.firstOrNull {
-            it.isDirectory && it.name.equals("mai", ignoreCase = true)
-        } ?: return false
-        val hasWordMai = maiDir.listFiles()?.any {
-            it.isFile && it.name.equals("word.mai", ignoreCase = true) && it.length() >= 65536L
-        } == true
-        val hasSc = maiDir.listFiles()?.any {
-            it.isDirectory && it.name.equals("sc", ignoreCase = true)
-        } == true
-        return hasWordMai || hasSc
+        val maiDir = File(gameRoot, "mai").takeIf { it.isDirectory }
+            ?: File(gameRoot, "MAI").takeIf { it.isDirectory }
+            ?: gameRoot.listFiles()?.firstOrNull {
+                it.isDirectory && it.name.equals("mai", ignoreCase = true)
+            } ?: return false
+        val directWord = File(maiDir, "word.mai")
+        if (directWord.isFile && directWord.length() >= 65536L) return true
+        if (File(maiDir, "sc").isDirectory) return true
+        val entries = maiDir.listFiles() ?: return false
+        for (entry in entries) {
+            if (entry.isFile && entry.name.equals("word.mai", ignoreCase = true) && entry.length() >= 65536L) {
+                return true
+            }
+            if (entry.isDirectory && entry.name.equals("sc", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
     }
 
-    fun detectChinesePatchHint(gameRoot: File): Boolean {
-        if (detectMaiPatch(gameRoot)) return true
-        val names = gameRoot.list()?.map { it.lowercase() }?.toSet() ?: return false
-        if ("jprun.dll" in names || "winhook.dll" in names || "cn_patch.marker" in names || "age_cn.exe" in names || "age_chs.exe" in names || "maihh.dll" in names) return true
-        if (names.any { it.contains("汉化") || it.contains("chs") || it.contains("_cn.") }) return true
-        return false
+    fun detectChinesePatchHint(gameRoot: File, hasMai: Boolean = detectMaiPatch(gameRoot)): Boolean {
+        if (hasMai) return true
+        if (File(gameRoot, "cn_patch.marker").isFile) return true
+        return sampleLooksGbk(gameRoot)
+    }
+
+    /**
+     * Inspects actual bytes of SYS4INI.BIN/SYS3INI.BIN title and loose AGE script `.BIN` files
+     * to detect genuine GBK Chinese patches without false positives on Japanese CP932 games.
+     */
+    fun sampleLooksGbk(gameRoot: File): Boolean {
+        if (!gameRoot.isDirectory) return false
+
+        // 1. Check SYS4INI.BIN / SYS3INI.BIN title bytes (offset 8..263, zero-terminated, un-XORed)
+        val ini = findSys4IniFile(gameRoot)
+        if (ini != null && ini.length() >= 264L) {
+            val titleScore = runCatching {
+                val buf = ByteArray(264)
+                RandomAccessFile(ini, "r").use { it.readFully(buf) }
+                if (parseSys4IniHeaderBytes(buf) == null) return@runCatching null
+                var len = 0
+                while (len < 256 && buf[8 + len].toInt() != 0) len++
+                if (len < 4) return@runCatching null
+                EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
+            }.getOrNull()
+            if (titleScore != null &&
+                titleScore.gbkInvalid == 0 &&
+                titleScore.sjisKana == 0 &&
+                titleScore.gb2312L1 >= 2 &&
+                titleScore.gbkExt == 0
+            ) {
+                return true
+            }
+        }
+
+        // 2. Sample up to 3 loose AGE script `.BIN` files (magic SYS4/SYS3, inline strings XOR 0xFF)
+        val binCandidates = gameRoot.listFiles()
+            ?.filter { f ->
+                if (!f.isFile) return@filter false
+                val low = f.name.lowercase(Locale.ROOT)
+                low.endsWith(".bin") &&
+                    low != "sys4ini.bin" &&
+                    low != "sys3ini.bin" &&
+                    low != "sys4rk.bin" &&
+                    f.length() in 64L..(8L * 1024L * 1024L)
+            }
+            ?.sortedByDescending { it.length() }
+            ?.take(3)
+            .orEmpty()
+
+        if (binCandidates.isEmpty()) return false
+
+        val scriptScore = EncodingScore()
+        for (binFile in binCandidates) {
+            runCatching {
+                RandomAccessFile(binFile, "r").use { raf ->
+                    val magic = ByteArray(4)
+                    raf.readFully(magic)
+                    val isSys = magic[0] == 'S'.code.toByte() &&
+                        magic[1] == 'Y'.code.toByte() &&
+                        magic[2] == 'S'.code.toByte() &&
+                        (magic[3] == '4'.code.toByte() || magic[3] == '3'.code.toByte())
+                    if (!isSys) return@runCatching
+                    val fileLen = raf.length()
+                    val bodyStart = 0x3CL
+                    if (fileLen <= bodyStart + 16L) return@runCatching
+                    val sampleStart = maxOf(bodyStart, fileLen - 65536L)
+                    val sampleLen = (fileLen - sampleStart).toInt()
+                    val data = ByteArray(sampleLen)
+                    raf.seek(sampleStart)
+                    raf.readFully(data)
+                    for (i in data.indices) {
+                        data[i] = (data[i].toInt() xor 0xFF).toByte()
+                    }
+                    var runStart = -1
+                    for (i in 0..data.size) {
+                        val isZero = i == data.size || data[i].toInt() == 0
+                        if (!isZero) {
+                            if (runStart < 0) runStart = i
+                        } else if (runStart >= 0) {
+                            if (i - runStart >= 6) {
+                                scoreTextRun(data, runStart, i, scriptScore)
+                            }
+                            runStart = -1
+                        }
+                    }
+                }
+            }
+        }
+
+        return scriptScore.gb2312L1 >= 12 &&
+            scriptScore.gb2312L1 > scriptScore.sjisKana * 6 &&
+            scriptScore.gb2312L1 > scriptScore.gbkExt * 3 &&
+            scriptScore.sjisHalfKana > scriptScore.sjisKanji * 2
+    }
+
+    private fun scoreTextRun(buf: ByteArray, start: Int, end: Int, out: EncodingScore): Boolean {
+        var highBytes = 0
+        for (i in start until end) {
+            val b = buf[i].toInt() and 0xFF
+            if (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) return false
+            if (b == 0x7F) return false
+            if (b >= 0x80) highBytes++
+        }
+        if (highBytes < 4) return false
+
+        var gbL1 = 0
+        var gbL2 = 0
+        var gbPunct = 0
+        var gbkExt = 0
+        var gbkInv = 0
+        var i = start
+        while (i < end) {
+            val b0 = buf[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                i++
+            } else if (b0 in 0x81..0xFE && i + 1 < end) {
+                val b1 = buf[i + 1].toInt() and 0xFF
+                if (b1 in 0x40..0xFE && b1 != 0x7F) {
+                    when {
+                        b0 in 0xB0..0xD7 && b1 in 0xA1..0xFE && !(b0 == 0xD7 && b1 >= 0xFA) -> gbL1++
+                        b0 in 0xD8..0xF7 && b1 in 0xA1..0xFE -> gbL2++
+                        b0 in 0xA1..0xA9 && b1 in 0xA1..0xFE -> gbPunct++
+                        else -> gbkExt++
+                    }
+                    i += 2
+                } else {
+                    gbkInv++
+                    i++
+                }
+            } else {
+                gbkInv++
+                i++
+            }
+        }
+
+        var sjKana = 0
+        var sjKanji = 0
+        var sjHalf = 0
+        var sjInv = 0
+        i = start
+        while (i < end) {
+            val b0 = buf[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                i++
+            } else if (b0 in 0xA1..0xDF) {
+                sjHalf++
+                i++
+            } else if ((b0 in 0x81..0x9F || b0 in 0xE0..0xFC) && i + 1 < end) {
+                val b1 = buf[i + 1].toInt() and 0xFF
+                if (b1 in 0x40..0xFC && b1 != 0x7F) {
+                    when {
+                        b0 == 0x82 && b1 in 0x9F..0xF1 -> sjKana++
+                        b0 == 0x83 && b1 in 0x40..0x96 -> sjKana++
+                        b0 in 0x88..0x9F || b0 in 0xE0..0xEA -> sjKanji++
+                    }
+                    i += 2
+                } else {
+                    sjInv++
+                    i++
+                }
+            } else {
+                sjInv++
+                i++
+            }
+        }
+
+        if (gbkInv > 0 && sjInv > 0) return false
+        out.gb2312L1 += gbL1
+        out.gb2312L2 += gbL2
+        out.gb2312Punct += gbPunct
+        out.gbkExt += gbkExt
+        out.gbkInvalid += gbkInv
+        out.sjisKana += sjKana
+        out.sjisKanji += sjKanji
+        out.sjisHalfKana += sjHalf
+        out.sjisInvalid += sjInv
+        return true
     }
 
     fun findSys4GameRoot(dir: File, maxDepth: Int = 3): Pair<File, Sys4HeaderInfo>? {
         if (!dir.isDirectory) return null
         readSys4IniHeader(dir)?.let { return dir to it }
         if (maxDepth <= 0) return null
-        val children = dir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name } ?: return null
+        val children = dir.listFiles()
+            ?.filter { child ->
+                child.isDirectory &&
+                    !child.name.startsWith(".") &&
+                    child.name.lowercase(Locale.ROOT) !in NON_ROOT_SUBDIRS
+            }
+            ?.sortedBy { it.name }
+            ?: return null
         for (child in children) {
             findSys4GameRoot(child, maxDepth - 1)?.let { return it }
         }
@@ -112,11 +353,9 @@ object GameList {
                             iconFrameColor = 0xFF283244.toInt(),
                             monogram = "AGE"
                         )
-                        customEntries += InstalledGame(
-                            customDesc, root, header,
-                            detectChinesePatchHint(root),
-                            detectMaiPatch(root)
-                        )
+                        val hasMai = detectMaiPatch(root)
+                        val hasCn = detectChinesePatchHint(root, hasMai)
+                        customEntries += InstalledGame(customDesc, root, header, hasCn, hasMai)
                     }
                 }
             }
@@ -124,12 +363,15 @@ object GameList {
 
         val builtIn = GameCatalog.GAMES.map { desc ->
             val found = detectedById[desc.id]
+            val root = found?.first
+            val hasMai = root?.let { detectMaiPatch(it) } ?: false
+            val hasCn = root?.let { detectChinesePatchHint(it, hasMai) } ?: false
             InstalledGame(
                 descriptor = desc,
-                gameRoot = found?.first,
+                gameRoot = root,
                 header = found?.second,
-                hasChinesePatchHint = found?.first?.let { detectChinesePatchHint(it) } ?: false,
-                hasMaiPatch = found?.first?.let { detectMaiPatch(it) } ?: false
+                hasChinesePatchHint = hasCn,
+                hasMaiPatch = hasMai
             )
         }
 
@@ -158,8 +400,25 @@ object GameList {
         return if (idx < 0) 999 else idx
     }
 
-    fun findInstalledById(context: Context, id: String): InstalledGame? =
-        scanAll(context, GameSortMode.CATALOG).firstOrNull { it.descriptor.id == id }
+    fun findInstalledById(context: Context, id: String): InstalledGame? {
+        if (id.isBlank()) return null
+        val builtInDesc = GameCatalog.findById(id)
+        if (builtInDesc != null) {
+            for (gamesDir in AppStorage.gameRoots(context)) {
+                val candidate = File(gamesDir, id)
+                if (!candidate.isDirectory) continue
+                val found = findSys4GameRoot(candidate, maxDepth = 3) ?: continue
+                val (root, header) = found
+                val matched = GameCatalog.findByCatalog(header.revision, header.title)
+                if (matched == null || matched.id == id) {
+                    val hasMai = detectMaiPatch(root)
+                    val hasCn = detectChinesePatchHint(root, hasMai)
+                    return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
+                }
+            }
+        }
+        return scanAll(context, GameSortMode.CATALOG).firstOrNull { it.descriptor.id == id }
+    }
 
     fun deleteGame(context: Context, game: InstalledGame): Boolean {
         val root = game.gameRoot ?: return false
@@ -175,9 +434,6 @@ object GameList {
         }
         return root.deleteRecursively()
     }
-
-    private fun findFileIgnoreCase(dir: File, name: String): File? =
-        dir.listFiles()?.firstOrNull { it.isFile && it.name.equals(name, ignoreCase = true) }
 
     private fun decodeZeroTerm(buf: ByteArray, offset: Int, maxLen: Int, cs: Charset): String {
         var len = 0

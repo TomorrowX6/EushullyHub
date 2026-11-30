@@ -186,14 +186,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     stage.deleteRecursively()
                     runOnUiThread {
                         progress.dismiss()
-                        Toast.makeText(this, getString(R.string.import_encrypted_hint, root.absolutePath), Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, R.string.import_encrypted_hint, Toast.LENGTH_LONG).show()
                     }
                     return@execute
                 }
                 val payloadRoot = unwrapPatchDir(stage)
                 val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
                 var copied = 0
-                var looksLikeGbkPatch = false
                 var hasMaiPatch = GameList.detectMaiPatch(payloadRoot)
                 var hasBinOrAgf = false
                 var hasWinHookOnly = false
@@ -217,6 +216,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     return@execute
                 }
+                val patchLooksGbk = !hasMaiPatch && GameList.sampleLooksGbk(payloadRoot)
                 val addedSet = readAddedManifest(bdir).toMutableSet()
                 patchFiles.forEach { src ->
                     val low = src.name.lowercase()
@@ -235,9 +235,6 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     dst.parentFile?.mkdirs()
                     src.copyTo(dst, overwrite = true)
                     copied++
-                    if (!hasMaiPatch && (low.endsWith(".bin") || low == "jprun.dll" || low == "winhook.dll")) {
-                        looksLikeGbkPatch = true
-                    }
                 }
                 if (addedSet.isNotEmpty()) {
                     File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
@@ -245,9 +242,11 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 if (hasMaiPatch) {
                     File(root, CN_MARKER).delete()
                     AppSettings.setGameCodePage(this, gameId, 0)
-                } else if (looksLikeGbkPatch) {
+                } else if (patchLooksGbk) {
                     File(root, CN_MARKER).writeText("applied=${System.currentTimeMillis()}\n")
-                    AppSettings.setGameCodePage(this, gameId, 936)
+                    AppSettings.setGameCodePage(this, gameId, 0)
+                } else if (hasBinOrAgf) {
+                    AppSettings.setGameCodePage(this, gameId, 0)
                 }
                 stage.deleteRecursively()
                 runOnUiThread {

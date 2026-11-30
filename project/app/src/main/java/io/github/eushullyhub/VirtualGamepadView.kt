@@ -13,11 +13,17 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class VirtualGamepadView(context: Context) : View(context) {
+
+    companion object {
+        private val DPAD_LABELS = arrayOf("◀", "▶", "▲", "▼")
+        private const val STICK_VISUAL_EPS = 0.004f
+        private const val INITIAL_POINTER_CAPACITY = 16
+    }
 
     interface Listener {
         fun onControlTappedInEditor(control: VirtualControlSpec)
@@ -32,7 +38,8 @@ class VirtualGamepadView(context: Context) : View(context) {
         val cy: Float,
         val halfW: Float,
         val halfH: Float,
-        val radius: Float
+        val radius: Float,
+        val displayLabel: String
     ) {
         fun contains(x: Float, y: Float): Boolean {
             return if (spec.kind == VirtualControlKind.BUTTON && spec.shape != VirtualButtonShape.CIRCLE) {
@@ -40,20 +47,57 @@ class VirtualGamepadView(context: Context) : View(context) {
                 x >= cx - halfW - pad && x <= cx + halfW + pad &&
                     y >= cy - halfH - pad && y <= cy + halfH + pad
             } else {
-                hypot((x - cx).toDouble(), (y - cy).toDouble()) <= radius * 1.18
+                val dx = x - cx
+                val dy = y - cy
+                val hitR = radius * 1.18f
+                dx * dx + dy * dy <= hitR * hitR
             }
         }
     }
 
-    private data class ActiveTouch(
-        val controlId: String,
-        val kind: VirtualControlKind,
-        val startX: Float,
-        val startY: Float,
-        val origXNorm: Float,
-        val origYNorm: Float,
+    private class ActiveTouch {
+        var controlId: String = ""
+        var kind: VirtualControlKind = VirtualControlKind.BUTTON
+        var startX: Float = 0f
+        var startY: Float = 0f
+        var origXNorm: Float = 0f
+        var origYNorm: Float = 0f
         var dragging: Boolean = false
-    )
+
+        fun set(
+            controlId: String,
+            kind: VirtualControlKind,
+            startX: Float,
+            startY: Float,
+            origXNorm: Float,
+            origYNorm: Float
+        ): ActiveTouch {
+            this.controlId = controlId
+            this.kind = kind
+            this.startX = startX
+            this.startY = startY
+            this.origXNorm = origXNorm
+            this.origYNorm = origYNorm
+            this.dragging = false
+            return this
+        }
+    }
+
+    private class StickState {
+        var x: Float = 0f
+        var y: Float = 0f
+        var drawnX: Float = 0f
+        var drawnY: Float = 0f
+        var active: Boolean = false
+
+        fun reset() {
+            x = 0f
+            y = 0f
+            drawnX = 0f
+            drawnY = 0f
+            active = false
+        }
+    }
 
     var listener: Listener? = null
 
@@ -65,12 +109,18 @@ class VirtualGamepadView(context: Context) : View(context) {
      */
     var passthroughTargetProvider: (() -> View?)? = null
 
-    private val passthroughIds = LinkedHashSet<Int>()
-    private val passthroughLastPos = HashMap<Int, android.graphics.PointF>() // in target coords
+    private var passthroughCount = 0
+    private var passthroughPids = IntArray(INITIAL_POINTER_CAPACITY)
+    private var passthroughLastX = FloatArray(INITIAL_POINTER_CAPACITY)
+    private var passthroughLastY = FloatArray(INITIAL_POINTER_CAPACITY)
+    private var passthroughHasPos = BooleanArray(INITIAL_POINTER_CAPACITY)
     private var passthroughDownTime = 0L
     private var lastPassthroughDeviceId = 0
     private var lastPassthroughSource = android.view.InputDevice.SOURCE_TOUCHSCREEN
     private val tmpLoc = IntArray(2)
+    private var scratchPointerIndices = IntArray(INITIAL_POINTER_CAPACITY)
+    private var scratchPointerProps = Array(INITIAL_POINTER_CAPACITY) { MotionEvent.PointerProperties() }
+    private var scratchPointerCoords = Array(INITIAL_POINTER_CAPACITY) { MotionEvent.PointerCoords() }
 
     private var profile: GamepadProfile = GamepadProfile()
     private var editMode: Boolean = false
@@ -79,16 +129,24 @@ class VirtualGamepadView(context: Context) : View(context) {
     private var hiddenByMovie: Boolean = false
     private var editorAccentColor: Int = 0xFFA9B6FF.toInt()
 
+    private val cachedGeometries = ArrayList<ControlGeometry>()
+    private var geometriesDirty: Boolean = true
+    private var lastGeomWidth: Int = 0
+    private var lastGeomHeight: Int = 0
+
     fun setEditorAccentColor(color: Int) {
         editorAccentColor = color
         invalidate()
     }
 
     private val activeTouches = SparseArray<ActiveTouch>()
+    private val activeTouchPool = ArrayList<ActiveTouch>(8)
     private val pressedButtonIds = HashSet<String>()
     private val toggledLatchedIds = HashSet<String>()
-    private val stickPositions = HashMap<String, Pair<Float, Float>>() // id -> (-1..1, -1..1)
-    private var dpadDirs = BooleanArray(4) // L, R, U, D
+    private val stickStates = HashMap<String, StickState>(4)
+    private val stickStateList = ArrayList<StickState>(4)
+    private val dpadDirs = BooleanArray(4) // L, R, U, D
+    private val tmpDpadDirs = BooleanArray(4)
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
@@ -119,15 +177,108 @@ class VirtualGamepadView(context: Context) : View(context) {
     }
     private val tmpRect = RectF()
     private val tmpPath = Path()
+    private val tmpFontMetrics = Paint.FontMetrics()
 
     init {
         isClickable = false
         isFocusable = false
     }
 
+    private fun obtainActiveTouch(
+        controlId: String,
+        kind: VirtualControlKind,
+        startX: Float,
+        startY: Float,
+        origXNorm: Float,
+        origYNorm: Float
+    ): ActiveTouch {
+        val touch = if (activeTouchPool.isNotEmpty()) {
+            activeTouchPool.removeAt(activeTouchPool.size - 1)
+        } else {
+            ActiveTouch()
+        }
+        return touch.set(controlId, kind, startX, startY, origXNorm, origYNorm)
+    }
+
+    private fun recycleActiveTouch(touch: ActiveTouch) {
+        touch.controlId = ""
+        touch.dragging = false
+        if (activeTouchPool.size < 16) {
+            activeTouchPool.add(touch)
+        }
+    }
+
+    private fun clearActiveTouches() {
+        for (i in 0 until activeTouches.size()) {
+            recycleActiveTouch(activeTouches.valueAt(i))
+        }
+        activeTouches.clear()
+    }
+
+    private fun obtainStickState(id: String): StickState {
+        var st = stickStates[id]
+        if (st == null) {
+            st = StickState()
+            stickStates[id] = st
+            stickStateList.add(st)
+        }
+        return st
+    }
+
+    private fun ensurePointerScratch(needed: Int) {
+        if (needed <= scratchPointerProps.size) return
+        var newCap = scratchPointerProps.size * 2
+        while (newCap < needed) newCap *= 2
+        scratchPointerIndices = IntArray(newCap)
+        val oldProps = scratchPointerProps
+        val oldCoords = scratchPointerCoords
+        scratchPointerProps = Array(newCap) { idx ->
+            if (idx < oldProps.size) oldProps[idx] else MotionEvent.PointerProperties()
+        }
+        scratchPointerCoords = Array(newCap) { idx ->
+            if (idx < oldCoords.size) oldCoords[idx] else MotionEvent.PointerCoords()
+        }
+    }
+
+    private fun passthroughIndexOf(pid: Int): Int {
+        for (i in 0 until passthroughCount) {
+            if (passthroughPids[i] == pid) return i
+        }
+        return -1
+    }
+
+    private fun addPassthroughPid(pid: Int) {
+        if (passthroughIndexOf(pid) >= 0) return
+        if (passthroughCount == passthroughPids.size) {
+            val newCap = passthroughPids.size * 2
+            passthroughPids = passthroughPids.copyOf(newCap)
+            passthroughLastX = passthroughLastX.copyOf(newCap)
+            passthroughLastY = passthroughLastY.copyOf(newCap)
+            passthroughHasPos = passthroughHasPos.copyOf(newCap)
+        }
+        val idx = passthroughCount++
+        passthroughPids[idx] = pid
+        passthroughLastX[idx] = 0f
+        passthroughLastY[idx] = 0f
+        passthroughHasPos[idx] = false
+    }
+
+    private fun removePassthroughPid(pid: Int) {
+        val idx = passthroughIndexOf(pid)
+        if (idx < 0) return
+        val last = --passthroughCount
+        for (i in idx until last) {
+            passthroughPids[i] = passthroughPids[i + 1]
+            passthroughLastX[i] = passthroughLastX[i + 1]
+            passthroughLastY[i] = passthroughLastY[i + 1]
+            passthroughHasPos[i] = passthroughHasPos[i + 1]
+        }
+    }
+
     fun setProfile(newProfile: GamepadProfile) {
         releaseAllInputs()
         profile = newProfile
+        geometriesDirty = true
         updateVisibilityState()
         invalidate()
     }
@@ -139,6 +290,7 @@ class VirtualGamepadView(context: Context) : View(context) {
         releaseAllInputs()
         editMode = enabled
         selectedControlId = if (enabled) selectedId else null
+        geometriesDirty = true
         updateVisibilityState()
         invalidate()
     }
@@ -178,14 +330,29 @@ class VirtualGamepadView(context: Context) : View(context) {
         visibility = if (shouldShow) VISIBLE else GONE
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        geometriesDirty = true
+        if (w > 0 && h > 0) {
+            getGeometries()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        releaseAllInputs()
+        super.onDetachedFromWindow()
+    }
+
     fun releaseAllInputs() {
-        activeTouches.clear()
+        clearActiveTouches()
         cancelPassthrough()
         pressedButtonIds.clear()
         // Native reset clears toggle latches too; keep UI state in sync.
         toggledLatchedIds.clear()
-        stickPositions.clear()
-        dpadDirs = BooleanArray(4)
+        for (i in 0 until stickStateList.size) {
+            stickStateList[i].reset()
+        }
+        dpadDirs.fill(false)
         if (EushullyBridge.ensureLoaded()) {
             try {
                 GamepadBridge.nativeClearVirtualInputs()
@@ -195,14 +362,26 @@ class VirtualGamepadView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun computeGeometries(): List<ControlGeometry> {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return emptyList()
-        val shortEdge = min(w, h)
+    private fun getGeometries(): List<ControlGeometry> {
+        val w = width
+        val h = height
+        if (!geometriesDirty && w == lastGeomWidth && h == lastGeomHeight) {
+            return cachedGeometries
+        }
+        lastGeomWidth = w
+        lastGeomHeight = h
+        geometriesDirty = false
+        cachedGeometries.clear()
+        if (w <= 0 || h <= 0) return cachedGeometries
+
+        val wf = w.toFloat()
+        val hf = h.toFloat()
+        val shortEdge = min(wf, hf)
         val globalScale = profile.virtual.globalScalePct / 100f
-        val list = ArrayList<ControlGeometry>(profile.virtual.controls.size)
-        for (spec in profile.virtual.controls) {
+        val controls = profile.virtual.controls
+        cachedGeometries.ensureCapacity(controls.size)
+        for (i in 0 until controls.size) {
+            val spec = controls[i]
             if (!spec.visible && !editMode) continue
             val s = spec.scale * globalScale
             val baseRadius = when (spec.kind) {
@@ -221,23 +400,39 @@ class VirtualGamepadView(context: Context) : View(context) {
                 r
             }
             val hh = r
-            val cx = (spec.xNorm * w).coerceIn(hw + dp(4f), (w - hw - dp(4f)).coerceAtLeast(hw))
-            val cy = (spec.yNorm * h).coerceIn(hh + dp(4f), (h - hh - dp(4f)).coerceAtLeast(hh))
-            list.add(ControlGeometry(spec, cx, cy, hw, hh, r))
+            val cx = (spec.xNorm * wf).coerceIn(hw + dp(4f), (wf - hw - dp(4f)).coerceAtLeast(hw))
+            val cy = (spec.yNorm * hf).coerceIn(hh + dp(4f), (hf - hh - dp(4f)).coerceAtLeast(hh))
+            val label = when (spec.kind) {
+                VirtualControlKind.BUTTON -> GamepadBridge.displayLabel(context, spec).ifBlank { "?" }
+                VirtualControlKind.STICK -> GamepadBridge.displayLabel(context, spec)
+                VirtualControlKind.DPAD -> ""
+            }
+            cachedGeometries.add(ControlGeometry(spec, cx, cy, hw, hh, r, label))
         }
-        return list
+        return cachedGeometries
     }
 
     private fun hitTestControl(geoms: List<ControlGeometry>, x: Float, y: Float): ControlGeometry? {
-        for (i in geoms.indices.reversed()) {
-            if (geoms[i].contains(x, y)) return geoms[i]
+        var i = geoms.size - 1
+        while (i >= 0) {
+            val g = geoms[i]
+            if (g.contains(x, y)) return g
+            i--
+        }
+        return null
+    }
+
+    private fun findGeometryById(geoms: List<ControlGeometry>, id: String): ControlGeometry? {
+        for (i in 0 until geoms.size) {
+            val g = geoms[i]
+            if (g.spec.id == id) return g
         }
         return null
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (visibility != VISIBLE) return false
-        val geoms = computeGeometries()
+        val geoms = getGeometries()
         if (geoms.isEmpty() && !editMode) return false
 
         val action = event.actionMasked
@@ -256,14 +451,15 @@ class VirtualGamepadView(context: Context) : View(context) {
                 if (hit == null) {
                     if (action == MotionEvent.ACTION_DOWN) return false
                     // Extra finger outside every control: hand it to the game surface.
-                    if (passthroughIds.isEmpty()) passthroughDownTime = event.eventTime
-                    passthroughIds.add(pid)
+                    if (passthroughCount == 0) passthroughDownTime = event.eventTime
+                    addPassthroughPid(pid)
                     forwardPassthrough(event, pid, isDown = true)
                     return true
                 }
+                activeTouches.get(pid)?.let { recycleActiveTouch(it) }
                 activeTouches.put(
                     pid,
-                    ActiveTouch(
+                    obtainActiveTouch(
                         controlId = hit.spec.id,
                         kind = hit.spec.kind,
                         startX = x,
@@ -278,83 +474,98 @@ class VirtualGamepadView(context: Context) : View(context) {
                     } catch (_: Throwable) {
                     }
                 }
-                applyControlTouchUpdate(hit, x, y, true)
+                applyControlTouchUpdate(hit, x, y, pressed = true, isMove = false)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (passthroughIds.isNotEmpty()) forwardPassthrough(event, -1, isDown = false)
-                if (activeTouches.size() == 0) return passthroughIds.isNotEmpty()
+                if (passthroughCount > 0) forwardPassthrough(event, -1, isDown = false)
+                if (activeTouches.size() == 0) return passthroughCount > 0
+                var visualChanged = false
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
                     val active = activeTouches.get(pid) ?: continue
-                    val geom = geoms.firstOrNull { it.spec.id == active.controlId } ?: continue
+                    val geom = findGeometryById(geoms, active.controlId) ?: continue
                     if (geom.spec.kind == VirtualControlKind.DPAD || geom.spec.kind == VirtualControlKind.STICK) {
-                        applyControlTouchUpdate(geom, event.getX(i), event.getY(i), true)
+                        if (applyControlTouchUpdate(geom, event.getX(i), event.getY(i), pressed = true, isMove = true)) {
+                            visualChanged = true
+                        }
                     }
                 }
-                invalidate()
+                if (visualChanged) {
+                    invalidate()
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val pid = event.getPointerId(actionIndex)
-                if (passthroughIds.contains(pid)) {
+                if (passthroughIndexOf(pid) >= 0) {
                     forwardPassthrough(event, pid, isDown = false)
-                    passthroughIds.remove(pid)
-                    passthroughLastPos.remove(pid)
+                    removePassthroughPid(pid)
                     return true
                 }
                 val active = activeTouches.get(pid)
                 if (active != null) {
                     activeTouches.remove(pid)
-                    val geom = geoms.firstOrNull { it.spec.id == active.controlId }
+                    val geom = findGeometryById(geoms, active.controlId)
+                    recycleActiveTouch(active)
                     if (geom != null) {
                         applyControlTouchRelease(geom)
                     }
                     invalidate()
                     return true
                 }
-                return activeTouches.size() > 0 || passthroughIds.isNotEmpty()
+                return activeTouches.size() > 0 || passthroughCount > 0
             }
             MotionEvent.ACTION_CANCEL -> {
                 releaseAllInputs()
                 return false
             }
         }
-        return activeTouches.size() > 0 || passthroughIds.isNotEmpty()
+        return activeTouches.size() > 0 || passthroughCount > 0
     }
 
     /**
-     * Re-dispatches the pointers tracked in [passthroughIds] to the game surface as a
+     * Re-dispatches the pointers tracked in [passthroughPids] to the game surface as a
      * self-contained gesture. [actionPid] is the pointer going down/up (or -1 for MOVE).
      */
     private fun forwardPassthrough(event: MotionEvent, actionPid: Int, isDown: Boolean) {
         val target = passthroughTargetProvider?.invoke() ?: return
-        val indices = ArrayList<Int>(passthroughIds.size)
-        for (i in 0 until event.pointerCount) {
-            if (passthroughIds.contains(event.getPointerId(i))) indices.add(i)
+        val pointerCount = event.pointerCount
+        ensurePointerScratch(pointerCount)
+        var count = 0
+        for (i in 0 until pointerCount) {
+            if (passthroughIndexOf(event.getPointerId(i)) >= 0) {
+                scratchPointerIndices[count++] = i
+            }
         }
-        if (indices.isEmpty()) return
+        if (count == 0) return
         getLocationOnScreen(tmpLoc)
         val ox = tmpLoc[0]
         val oy = tmpLoc[1]
         target.getLocationOnScreen(tmpLoc)
         val dx = (ox - tmpLoc[0]).toFloat()
         val dy = (oy - tmpLoc[1]).toFloat()
-        val props = Array(indices.size) { MotionEvent.PointerProperties() }
-        val coords = Array(indices.size) { MotionEvent.PointerCoords() }
         var actionIdx = 0
-        for ((k, i) in indices.withIndex()) {
-            event.getPointerProperties(i, props[k])
-            event.getPointerCoords(i, coords[k])
-            coords[k].x += dx
-            coords[k].y += dy
-            if (props[k].id == actionPid) actionIdx = k
-            passthroughLastPos.getOrPut(props[k].id) { android.graphics.PointF() }.set(coords[k].x, coords[k].y)
+        for (k in 0 until count) {
+            val i = scratchPointerIndices[k]
+            val prop = scratchPointerProps[k]
+            val coord = scratchPointerCoords[k]
+            event.getPointerProperties(i, prop)
+            event.getPointerCoords(i, coord)
+            coord.x += dx
+            coord.y += dy
+            if (prop.id == actionPid) actionIdx = k
+            val pIdx = passthroughIndexOf(prop.id)
+            if (pIdx >= 0) {
+                passthroughLastX[pIdx] = coord.x
+                passthroughLastY[pIdx] = coord.y
+                passthroughHasPos[pIdx] = true
+            }
         }
         val outAction = when {
             actionPid < 0 -> MotionEvent.ACTION_MOVE
-            indices.size == 1 -> if (isDown) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
+            count == 1 -> if (isDown) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_UP
             else -> (if (isDown) MotionEvent.ACTION_POINTER_DOWN else MotionEvent.ACTION_POINTER_UP) or
                 (actionIdx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
         }
@@ -365,7 +576,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             android.view.InputDevice.SOURCE_TOUCHSCREEN
         }
         val out = MotionEvent.obtain(
-            passthroughDownTime, event.eventTime, outAction, indices.size, props, coords,
+            passthroughDownTime, event.eventTime, outAction, count, scratchPointerProps, scratchPointerCoords,
             event.metaState, event.buttonState, 1f, 1f, event.deviceId, 0, event.source, event.flags
         )
         try {
@@ -377,39 +588,41 @@ class VirtualGamepadView(context: Context) : View(context) {
     }
 
     private fun cancelPassthrough() {
-        if (passthroughIds.isEmpty()) return
+        if (passthroughCount == 0) return
         val target = passthroughTargetProvider?.invoke()
-        val ids = passthroughIds.filter { passthroughLastPos.containsKey(it) }
-        if (target != null && ids.isNotEmpty()) {
-            val now = android.os.SystemClock.uptimeMillis()
-            val props = Array(ids.size) { k ->
-                MotionEvent.PointerProperties().apply {
-                    id = ids[k]
-                    toolType = MotionEvent.TOOL_TYPE_FINGER
-                }
+        if (target != null) {
+            ensurePointerScratch(passthroughCount)
+            var count = 0
+            for (i in 0 until passthroughCount) {
+                if (!passthroughHasPos[i]) continue
+                val prop = scratchPointerProps[count]
+                prop.clear()
+                prop.id = passthroughPids[i]
+                prop.toolType = MotionEvent.TOOL_TYPE_FINGER
+
+                val coord = scratchPointerCoords[count]
+                coord.clear()
+                coord.x = passthroughLastX[i]
+                coord.y = passthroughLastY[i]
+                coord.pressure = 1f
+                coord.size = 1f
+                count++
             }
-            val coords = Array(ids.size) { k ->
-                MotionEvent.PointerCoords().apply {
-                    val pos = passthroughLastPos[ids[k]]!!
-                    x = pos.x
-                    y = pos.y
-                    pressure = 1f
-                    size = 1f
+            if (count > 0) {
+                val now = android.os.SystemClock.uptimeMillis()
+                val out = MotionEvent.obtain(
+                    passthroughDownTime, now, MotionEvent.ACTION_CANCEL, count, scratchPointerProps, scratchPointerCoords,
+                    0, 0, 1f, 1f, lastPassthroughDeviceId, 0, lastPassthroughSource, 0
+                )
+                try {
+                    target.dispatchTouchEvent(out)
+                } catch (_: Throwable) {
+                } finally {
+                    out.recycle()
                 }
-            }
-            val out = MotionEvent.obtain(
-                passthroughDownTime, now, MotionEvent.ACTION_CANCEL, ids.size, props, coords,
-                0, 0, 1f, 1f, lastPassthroughDeviceId, 0, lastPassthroughSource, 0
-            )
-            try {
-                target.dispatchTouchEvent(out)
-            } catch (_: Throwable) {
-            } finally {
-                out.recycle()
             }
         }
-        passthroughIds.clear()
-        passthroughLastPos.clear()
+        passthroughCount = 0
     }
 
     private fun handleEditorTouch(
@@ -434,9 +647,11 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
                 selectedControlId = hit.spec.id
+                val pid = event.getPointerId(0)
+                activeTouches.get(pid)?.let { recycleActiveTouch(it) }
                 activeTouches.put(
-                    event.getPointerId(0),
-                    ActiveTouch(
+                    pid,
+                    obtainActiveTouch(
                         controlId = hit.spec.id,
                         kind = hit.spec.kind,
                         startX = x,
@@ -478,12 +693,15 @@ class VirtualGamepadView(context: Context) : View(context) {
                 val active = activeTouches.get(pid)
                 activeTouches.remove(pid)
                 if (active != null) {
-                    if (active.dragging) {
+                    val wasDragging = active.dragging
+                    val cid = active.controlId
+                    recycleActiveTouch(active)
+                    if (wasDragging) {
                         listener?.onControlDragChangedInEditor(false)
                     }
-                    val current = profile.virtual.controls.firstOrNull { it.id == active.controlId }
+                    val current = profile.virtual.controls.firstOrNull { it.id == cid }
                     if (current != null) {
-                        if (active.dragging) {
+                        if (wasDragging) {
                             listener?.onControlMovedInEditor(current)
                         } else if (action == MotionEvent.ACTION_UP) {
                             listener?.onControlTappedInEditor(current)
@@ -502,9 +720,16 @@ class VirtualGamepadView(context: Context) : View(context) {
             if (spec.id == id) transform(spec) else spec
         }
         profile = profile.copy(virtual = profile.virtual.copy(controls = nextControls))
+        geometriesDirty = true
     }
 
-    private fun applyControlTouchUpdate(geom: ControlGeometry, x: Float, y: Float, pressed: Boolean) {
+    private fun applyControlTouchUpdate(
+        geom: ControlGeometry,
+        x: Float,
+        y: Float,
+        pressed: Boolean,
+        isMove: Boolean
+    ): Boolean {
         val spec = geom.spec
         when (spec.kind) {
             VirtualControlKind.BUTTON -> {
@@ -519,42 +744,69 @@ class VirtualGamepadView(context: Context) : View(context) {
                         }
                     }
                     sendButtonNative(spec, true)
+                    return true
                 }
+                return false
             }
             VirtualControlKind.DPAD -> {
                 val dx = x - geom.cx
                 val dy = y - geom.cy
-                val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-                val dirs = BooleanArray(4)
+                val dist = sqrt(dx * dx + dy * dy)
                 if (dist > geom.radius * 0.16f) {
                     val threshold = dist * 0.38f
-                    dirs[0] = dx < -threshold // Left
-                    dirs[1] = dx > threshold  // Right
-                    dirs[2] = dy < -threshold // Up
-                    dirs[3] = dy > threshold  // Down
+                    tmpDpadDirs[0] = dx < -threshold // Left
+                    tmpDpadDirs[1] = dx > threshold  // Right
+                    tmpDpadDirs[2] = dy < -threshold // Up
+                    tmpDpadDirs[3] = dy > threshold  // Down
+                } else {
+                    tmpDpadDirs[0] = false
+                    tmpDpadDirs[1] = false
+                    tmpDpadDirs[2] = false
+                    tmpDpadDirs[3] = false
                 }
-                dpadDirs = dirs
-                if (EushullyBridge.ensureLoaded()) {
+                val changed = dpadDirs[0] != tmpDpadDirs[0] ||
+                    dpadDirs[1] != tmpDpadDirs[1] ||
+                    dpadDirs[2] != tmpDpadDirs[2] ||
+                    dpadDirs[3] != tmpDpadDirs[3]
+                if (changed) {
+                    dpadDirs[0] = tmpDpadDirs[0]
+                    dpadDirs[1] = tmpDpadDirs[1]
+                    dpadDirs[2] = tmpDpadDirs[2]
+                    dpadDirs[3] = tmpDpadDirs[3]
+                }
+                if ((changed || !isMove) && EushullyBridge.ensureLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(
-                            spec.stickMode, dirs[0], dirs[1], dirs[2], dirs[3]
+                            spec.stickMode, dpadDirs[0], dpadDirs[1], dpadDirs[2], dpadDirs[3]
                         )
                     } catch (_: Throwable) {
                     }
                 }
+                return changed
             }
             VirtualControlKind.STICK -> {
                 val travel = (geom.radius * 0.68f).coerceAtLeast(1f)
                 var dx = x - geom.cx
                 var dy = y - geom.cy
-                val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                val dist = sqrt(dx * dx + dy * dy)
                 if (dist > travel) {
-                    dx = dx / dist * travel
-                    dy = dy / dist * travel
+                    val scale = travel / dist
+                    dx *= scale
+                    dy *= scale
                 }
                 val nx = (dx / travel).coerceIn(-1f, 1f)
                 val ny = (dy / travel).coerceIn(-1f, 1f)
-                stickPositions[spec.id] = nx to ny
+                val state = obtainStickState(spec.id)
+                val visualChanged = !state.active ||
+                    abs(nx - state.drawnX) >= STICK_VISUAL_EPS ||
+                    abs(ny - state.drawnY) >= STICK_VISUAL_EPS
+                state.x = nx
+                state.y = ny
+                state.active = true
+                if (visualChanged) {
+                    state.drawnX = nx
+                    state.drawnY = ny
+                }
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
                 if (EushullyBridge.ensureLoaded()) {
                     try {
@@ -562,6 +814,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                     } catch (_: Throwable) {
                     }
                 }
+                return visualChanged
             }
         }
     }
@@ -575,7 +828,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
             }
             VirtualControlKind.DPAD -> {
-                dpadDirs = BooleanArray(4)
+                dpadDirs.fill(false)
                 if (EushullyBridge.ensureLoaded()) {
                     try {
                         GamepadBridge.nativeSetVirtualDPad(spec.stickMode, false, false, false, false)
@@ -584,7 +837,7 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
             }
             VirtualControlKind.STICK -> {
-                stickPositions.remove(spec.id)
+                stickStates[spec.id]?.reset()
                 val stickIdx = if (spec.id == "stick_r") 1 else 0
                 if (EushullyBridge.ensureLoaded()) {
                     try {
@@ -619,10 +872,11 @@ class VirtualGamepadView(context: Context) : View(context) {
             drawEditorGrid(canvas)
         }
 
-        val geoms = computeGeometries()
+        val geoms = getGeometries()
         val globalOpacity = profile.virtual.globalOpacityPct / 100f
 
-        for (geom in geoms) {
+        for (i in 0 until geoms.size) {
+            val geom = geoms[i]
             val spec = geom.spec
             val baseAlpha = (globalOpacity * spec.opacity).coerceIn(0.15f, 1.0f)
             val alphaInt = when {
@@ -724,12 +978,10 @@ class VirtualGamepadView(context: Context) : View(context) {
         canvas.drawPath(tmpPath, strokePaint)
 
         // Direction highlight wedges + arrows
-        val labels = arrayOf("◀", "▶", "▲", "▼")
-        val offsetsX = floatArrayOf(-r * 0.62f, r * 0.62f, 0f, 0f)
-        val offsetsY = floatArrayOf(0f, 0f, -r * 0.62f, r * 0.62f)
+        val arrowOffset = r * 0.62f
         textPaint.textSize = (r * 0.30f).coerceIn(dp(10f), dp(18f))
-        val fm = textPaint.fontMetrics
-        val textCenterOffset = -(fm.ascent + fm.descent) * 0.5f
+        textPaint.getFontMetrics(tmpFontMetrics)
+        val textCenterOffset = -(tmpFontMetrics.ascent + tmpFontMetrics.descent) * 0.5f
 
         for (dirIdx in 0 until 4) {
             val active = dpadDirs[dirIdx]
@@ -743,8 +995,18 @@ class VirtualGamepadView(context: Context) : View(context) {
                 }
                 canvas.drawRoundRect(tmpRect, dp(4f), dp(4f), fillPaint)
             }
+            val ox = when (dirIdx) {
+                0 -> -arrowOffset
+                1 -> arrowOffset
+                else -> 0f
+            }
+            val oy = when (dirIdx) {
+                2 -> -arrowOffset
+                3 -> arrowOffset
+                else -> 0f
+            }
             textPaint.color = if (active) Color.WHITE else Color.argb((alphaInt * 0.9f).toInt(), 230, 238, 250)
-            canvas.drawText(labels[dirIdx], cx + offsetsX[dirIdx], cy + offsetsY[dirIdx] + textCenterOffset, textPaint)
+            canvas.drawText(DPAD_LABELS[dirIdx], cx + ox, cy + oy + textCenterOffset, textPaint)
         }
     }
 
@@ -752,10 +1014,10 @@ class VirtualGamepadView(context: Context) : View(context) {
         val r = geom.radius
         val cx = geom.cx
         val cy = geom.cy
-        val pos = stickPositions[geom.spec.id]
-        val nx = pos?.first ?: 0f
-        val ny = pos?.second ?: 0f
-        val active = pos != null
+        val state = stickStates[geom.spec.id]
+        val active = state != null && state.active
+        val nx = if (state != null && state.active) state.x else 0f
+        val ny = if (state != null && state.active) state.y else 0f
 
         // Outer ring
         fillPaint.color = Color.argb((alphaInt * 0.45f).toInt(), 16, 20, 30)
@@ -789,12 +1051,12 @@ class VirtualGamepadView(context: Context) : View(context) {
         strokePaint.strokeWidth = dp(1.4f)
         canvas.drawCircle(kx, ky, knobR, strokePaint)
 
-        val stickLabel = GamepadBridge.displayLabel(context, geom.spec)
+        val stickLabel = geom.displayLabel
         if (stickLabel.isNotBlank()) {
             subTextPaint.textSize = (r * 0.24f).coerceIn(dp(9f), dp(13f))
             subTextPaint.color = Color.argb((alphaInt * 0.85f).toInt(), 240, 246, 255)
-            val fm = subTextPaint.fontMetrics
-            canvas.drawText(stickLabel, kx, ky - (fm.ascent + fm.descent) * 0.5f, subTextPaint)
+            subTextPaint.getFontMetrics(tmpFontMetrics)
+            canvas.drawText(stickLabel, kx, ky - (tmpFontMetrics.ascent + tmpFontMetrics.descent) * 0.5f, subTextPaint)
         }
     }
 
@@ -829,7 +1091,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             canvas.drawRoundRect(tmpRect, cr, cr, strokePaint)
         }
 
-        val label = GamepadBridge.displayLabel(context, spec).ifBlank { "?" }
+        val label = geom.displayLabel
         val targetSize = if (spec.shape == VirtualButtonShape.PILL) {
             (geom.halfH * 0.76f).coerceIn(dp(7f), dp(15f))
         } else {
@@ -840,8 +1102,8 @@ class VirtualGamepadView(context: Context) : View(context) {
             if (isPressed) 255 else alphaInt.coerceAtLeast(170),
             255, 255, 255
         )
-        val fm = textPaint.fontMetrics
-        canvas.drawText(label, geom.cx, geom.cy - (fm.ascent + fm.descent) * 0.5f, textPaint)
+        textPaint.getFontMetrics(tmpFontMetrics)
+        canvas.drawText(label, geom.cx, geom.cy - (tmpFontMetrics.ascent + tmpFontMetrics.descent) * 0.5f, textPaint)
     }
 }
 
@@ -881,11 +1143,15 @@ class VirtualCursorOverlayView(context: Context) : View(context) {
         val ix = param and 0x3FFF
         val iy = (param ushr 14) and 0x3FFF
         val vis = ((param ushr 28) and 1) != 0
-        normX = (ix / 16383f).coerceIn(0f, 1f)
-        normY = (iy / 16383f).coerceIn(0f, 1f)
+        val nextX = (ix / 16383f).coerceIn(0f, 1f)
+        val nextY = (iy / 16383f).coerceIn(0f, 1f)
+        val changed = vis != cursorVisible || nextX != normX || nextY != normY
+        normX = nextX
+        normY = nextY
         cursorVisible = vis
-        visibility = if (vis) VISIBLE else GONE
-        if (vis) invalidate()
+        val targetVis = if (vis) VISIBLE else GONE
+        if (visibility != targetVis) visibility = targetVis
+        if (vis && changed) invalidate()
     }
 
     fun hide() {

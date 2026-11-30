@@ -22,6 +22,9 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
@@ -41,9 +44,24 @@ class FloatingModifierOverlay(
     private var rootOverlay: FrameLayout? = null
     private var floatingBtn: View? = null
     private var speedBadge: TextView? = null
+    private var speedBadgeBg: GradientDrawable? = null
     private var ctrlBtn: TextView? = null
+    private var ctrlBg: GradientDrawable? = null
     private var ctrlLatched: Boolean = false
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FloatingModifierIO").apply { isDaemon = true }
+    }
+
+    private fun runVmIo(task: () -> Unit): Boolean {
+        if (ioExecutor.isShutdown) return false
+        return try {
+            ioExecutor.execute(task)
+            true
+        } catch (_: RejectedExecutionException) {
+            false
+        }
+    }
 
     private fun tr(zh: String, ja: String, en: String): String =
         GamepadBridge.tr(activity, zh, ja, en)
@@ -105,6 +123,7 @@ class FloatingModifierOverlay(
     }
 
     fun detach() {
+        ioExecutor.shutdownNow()
         val copy = trackedDialogs.toList()
         trackedDialogs.clear()
         for (dlg in copy) {
@@ -112,8 +131,10 @@ class FloatingModifierOverlay(
         }
         GamepadConfigDialog.dismissForContext(activity)
         speedBadge = null
+        speedBadgeBg = null
         floatingBtn = null
         ctrlBtn = null
+        ctrlBg = null
         rootOverlay = null
     }
 
@@ -127,11 +148,14 @@ class FloatingModifierOverlay(
         val v = ctrlBtn ?: return
         val accent = gameAccent()
         v.setTextColor(if (latched) UiKit.contrastOn(accent) else Color.WHITE)
-        v.background = GradientDrawable().apply {
+        val bg = ctrlBg ?: GradientDrawable().apply {
             cornerRadius = dp(18).toFloat()
-            setColor(if (latched) accent else 0x88000000.toInt())
-            setStroke(dp(1), if (latched) 0xAAFFFFFF.toInt() else 0x55FFFFFF)
+        }.also {
+            ctrlBg = it
+            v.background = it
         }
+        bg.setColor(if (latched) accent else 0x88000000.toInt())
+        bg.setStroke(dp(1), if (latched) 0xAAFFFFFF.toInt() else 0x55FFFFFF)
     }
 
     fun refreshSpeedBadge(previewPct: Int? = null) {
@@ -146,11 +170,14 @@ class FloatingModifierOverlay(
         val accent = gameAccent()
         badge.text = AppSettings.formatGameSpeed(pct, compact = true)
         badge.setTextColor(UiKit.contrastOn(accent))
-        badge.background = GradientDrawable().apply {
+        val bg = speedBadgeBg ?: GradientDrawable().apply {
             cornerRadius = dp(8).toFloat()
-            setColor(accent)
             setStroke(dp(1).coerceAtLeast(1), 0xAA000000.toInt())
+        }.also {
+            speedBadgeBg = it
+            badge.background = it
         }
+        bg.setColor(accent)
         badge.visibility = View.VISIBLE
     }
 
@@ -391,10 +418,10 @@ class FloatingModifierOverlay(
     }
 
     private fun showLiveModifierDialog() {
+        if (activity.isFinishing || activity.isDestroyed) return
         val ctx = themedContext()
         val accent = gameAccent()
-        val desc = GameCatalog.descriptorFor(activity, gameId)
-        val presets = desc.modifierPresets
+        val presets = GameCatalog.findById(gameId)?.modifierPresets.orEmpty()
 
         val scroll = ScrollView(ctx)
         val box = LinearLayout(ctx).apply {
@@ -403,16 +430,22 @@ class FloatingModifierOverlay(
         }
         scroll.addView(box)
 
+        val dialogDismissed = AtomicBoolean(false)
+        var dialogRef: AlertDialog? = null
+        val presetBindings = ArrayList<Triple<Int, String, TextView>>(presets.size)
+
+        fun isDialogAlive(): Boolean =
+            !dialogDismissed.get() && !activity.isFinishing && !activity.isDestroyed && dialogRef?.isShowing == true
+
         for (preset in presets) {
-            val curVal = runCatching { EushullyBridge.nativeReadGlobalInt(preset.address) }.getOrDefault(Long.MIN_VALUE)
+            val prefix = "${preset.label(activity)}  [0x${preset.address.toString(16).uppercase(Locale.ROOT)}]"
             val label = TextView(ctx).apply {
-                text = "${preset.label(activity)}  [0x${preset.address.toString(16).uppercase(Locale.ROOT)}] = ${
-                    if (curVal == Long.MIN_VALUE) "?" else curVal.toString()
-                }"
+                text = "$prefix = ..."
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(ctx.getColor(R.color.ui_text_primary))
             }
+            presetBindings.add(Triple(preset.address, prefix, label))
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(5), 0, dp(12))
@@ -423,12 +456,24 @@ class FloatingModifierOverlay(
                     textSize = 12f
                     isAllCaps = false
                     UiKit.styleTonalAccentButton(this, accent)
-                    setOnClickListener {
-                        val ok = runCatching { EushullyBridge.nativeWriteGlobalInt(preset.address, qv) }.getOrDefault(false)
-                        if (ok) {
-                            label.text = "${preset.label(activity)}  [0x${preset.address.toString(16).uppercase(Locale.ROOT)}] = $qv"
-                            Toast.makeText(activity, "OK: $qv", Toast.LENGTH_SHORT).show()
+                    setOnClickListener { view ->
+                        view.isEnabled = false
+                        val targetAddr = preset.address
+                        val submitted = runVmIo {
+                            val ok = runCatching {
+                                EushullyBridge.nativeWriteGlobalInt(targetAddr, qv)
+                            }.getOrDefault(false)
+                            activity.runOnUiThread {
+                                view.isEnabled = true
+                                if (ok && !activity.isFinishing && !activity.isDestroyed) {
+                                    if (isDialogAlive()) {
+                                        label.text = "$prefix = $qv"
+                                    }
+                                    Toast.makeText(activity, "OK: $qv", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
+                        if (!submitted) view.isEnabled = true
                     }
                 }
                 row.addView(b, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
@@ -462,10 +507,19 @@ class FloatingModifierOverlay(
             text = tr("读取", "読込", "Read")
             isAllCaps = false
             UiKit.styleTonalAccentButton(this, accent)
-            setOnClickListener {
+            setOnClickListener { view ->
                 val addr = parseAddr(addrInput.text.toString()) ?: return@setOnClickListener
-                val v = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
-                if (v != Long.MIN_VALUE) valInput.setText(v.toString())
+                view.isEnabled = false
+                val submitted = runVmIo {
+                    val v = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
+                    activity.runOnUiThread {
+                        view.isEnabled = true
+                        if (isDialogAlive() && v != Long.MIN_VALUE) {
+                            valInput.setText(v.toString())
+                        }
+                    }
+                }
+                if (!submitted) view.isEnabled = true
             }
         }
         val btnWrite = Button(ctx).apply {
@@ -473,11 +527,20 @@ class FloatingModifierOverlay(
             isAllCaps = false
             background = UiKit.accentButtonBackground(ctx, accent, 12f)
             setTextColor(UiKit.contrastOn(accent))
-            setOnClickListener {
+            setOnClickListener { view ->
                 val addr = parseAddr(addrInput.text.toString()) ?: return@setOnClickListener
                 val v = valInput.text.toString().trim().toLongOrNull() ?: return@setOnClickListener
-                val ok = runCatching { EushullyBridge.nativeWriteGlobalInt(addr, v) }.getOrDefault(false)
-                Toast.makeText(activity, if (ok) "OK: $v" else "Write failed", Toast.LENGTH_SHORT).show()
+                view.isEnabled = false
+                val submitted = runVmIo {
+                    val ok = runCatching { EushullyBridge.nativeWriteGlobalInt(addr, v) }.getOrDefault(false)
+                    activity.runOnUiThread {
+                        view.isEnabled = true
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(activity, if (ok) "OK: $v" else "Write failed", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                if (!submitted) view.isEnabled = true
             }
         }
         btnRow.addView(btnRead, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
@@ -488,11 +551,30 @@ class FloatingModifierOverlay(
         box.addView(valInput)
         box.addView(btnRow)
 
-        dialogBuilder()
+        val dlg = dialogBuilder()
             .setTitle(R.string.ingame_modifier)
             .setView(scroll)
             .setPositiveButton(R.string.ok, null)
             .show()
+        dialogRef = dlg
+        dlg.setOnDismissListener { dialogDismissed.set(true) }
+
+        if (presetBindings.isNotEmpty()) {
+            runVmIo {
+                for ((addr, prefix, label) in presetBindings) {
+                    if (dialogDismissed.get() || ioExecutor.isShutdown || activity.isFinishing || activity.isDestroyed) {
+                        break
+                    }
+                    val curVal = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
+                    val valueText = if (curVal == Long.MIN_VALUE) "?" else curVal.toString()
+                    activity.runOnUiThread {
+                        if (isDialogAlive()) {
+                            label.text = "$prefix = $valueText"
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun parseAddr(s: String): Int? {

@@ -14,13 +14,17 @@ import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 
 class GameHubActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_GAME_ID = "GAME_ID"
         private const val STATE_HUB_GAME_ID = "STATE_HUB_GAME_ID"
-        private const val REQ_IMPORT_LOCAL = 2001
+        private const val REQ_IMPORT_ARCHIVE = 2001
+        private const val REQ_IMPORT_FOLDER = 2002
     }
 
     private var gameId: String = GameCatalog.ID_BG0
@@ -28,9 +32,18 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     private var currentGame: InstalledGame? = null
     private var progressDialog: Dialog? = null
     private val trackedDialogs = mutableListOf<Dialog>()
-    private val sizeExecutor = Executors.newSingleThreadExecutor()
+    private val sizeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GameHubSize").apply { isDaemon = true }
+    }
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GameHubScan").apply { isDaemon = true }
+    }
+    private val refreshGeneration = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sizeRefreshStarted = false
+    private var skipNextResumeRefresh = false
+    private var lastInstallingHere = false
+    private var lastStyledChromeKey: String? = null
 
     private val installListener: (InstallState) -> Unit = { st ->
         renderInstallState(st)
@@ -80,6 +93,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
         handleRestoreDialogIntent(intent)
         refreshState()
+        skipNextResumeRefresh = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -89,9 +103,16 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() }?.let { gameId = it }
+        val incomingId = intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() }
+        if (incomingId != null && incomingId != gameId) {
+            gameId = incomingId
+            currentGame = null
+            sizeRefreshStarted = false
+            lastStyledChromeKey = null
+        }
         handleRestoreDialogIntent(intent)
         refreshState()
+        skipNextResumeRefresh = true
         renderInstallState(InstallManager.state)
     }
 
@@ -114,7 +135,11 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     override fun onResume() {
         super.onResume()
         InstallManager.addListener(installListener)
-        refreshState()
+        if (skipNextResumeRefresh) {
+            skipNextResumeRefresh = false
+        } else {
+            refreshState()
+        }
         renderInstallState(InstallManager.state)
         refreshOnlineSizeIfNeeded()
     }
@@ -126,9 +151,11 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onDestroy() {
+        refreshGeneration.incrementAndGet()
         dismissProgressDialog()
         dismissTrackedDialogs()
         sizeExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -167,31 +194,122 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun refreshState() {
-        val g = GameList.findInstalledById(this, gameId) ?: run {
-            val desc = GameCatalog.descriptorFor(this, gameId)
-            InstalledGame(desc, null, null, false)
+        val targetId = gameId
+        val cached = currentGame?.takeIf { it.descriptor.id == targetId }
+        val knownDesc = GameCatalog.findById(targetId)
+        descriptor = cached?.descriptor ?: knownDesc ?: GameCatalog.GAMES.first()
+
+        if (cached != null) {
+            bindGameState(cached)
+        } else if (knownDesc != null) {
+            bindDescriptorPreview(knownDesc)
         }
-        currentGame = g
-        descriptor = g.descriptor
-        val desc = descriptor
 
+        val gen = refreshGeneration.incrementAndGet()
+        val appCtx = applicationContext
+        try {
+            ioExecutor.execute {
+                val resolved = runCatching {
+                    val lctx = AppSettings.wrapThemeContext(appCtx)
+                    GameList.findInstalledById(lctx, targetId) ?: run {
+                        val desc = GameCatalog.findById(targetId) ?: GameCatalog.GAMES.first()
+                        InstalledGame(desc, null, null, false)
+                    }
+                }.getOrNull() ?: return@execute
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || refreshGeneration.get() != gen || gameId != targetId) {
+                        return@post
+                    }
+                    currentGame = resolved
+                    descriptor = resolved.descriptor
+                    bindGameState(resolved)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private fun bindStaticChrome(desc: GameDescriptor, gameRoot: File?, installed: Boolean) {
         title = desc.localizedTitle(this)
-        invalidateOptionsMenu()
-
-        findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
-            this, desc.accentColor, R.dimen.ui_radius_card, clickable = false
-        )
+        findViewById<TextView>(R.id.hub_title).text = desc.localizedTitle(this)
         UiKit.bindGameIcon(
             frame = findViewById(R.id.hub_icon_frame),
             iconView = findViewById(R.id.hub_icon),
             desc = desc,
-            gameRoot = g.gameRoot,
-            installed = g.isInstalled,
+            gameRoot = gameRoot,
+            installed = installed,
             radiusDp = 20f
         )
-        findViewById<TextView>(R.id.hub_title).text = desc.localizedTitle(this)
+
+        val onlineBtn = findViewById<Button>(R.id.btn_hub_online_install)
+        val showOnlineRow = desc.supportsOnlineBaseInstall && AppSettings.isOnlineInstallEnabled(this)
+        onlineBtn.visibility = if (showOnlineRow) View.VISIBLE else View.GONE
+        onlineBtn.text = onlineInstallLabel()
+
+        val chromeKey = "${desc.id}:${UiKit.isNight(this)}:$showOnlineRow"
+        if (lastStyledChromeKey != chromeKey) {
+            lastStyledChromeKey = chromeKey
+            findViewById<View>(R.id.hub_hero_card).background = UiKit.accentCard(
+                this, desc.accentColor, R.dimen.ui_radius_card, clickable = false
+            )
+            // Action rows styled with AliceHub's 38dp tonal icons + trailing chevrons
+            val rowAccent = UiKit.accentOnSurface(this, desc.accentColor)
+            val localBtn = findViewById<Button>(R.id.btn_hub_local_install)
+            val modBtn = findViewById<Button>(R.id.btn_hub_mod_manager)
+            val saveBtn = findViewById<Button>(R.id.btn_hub_save_manager)
+            val modifierBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
+            val gamepadBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
+
+            UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
+            UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
+            UiKit.styleActionRow(modBtn, R.drawable.ic_extension, rowAccent)
+            UiKit.styleActionRow(saveBtn, R.drawable.ic_save, rowAccent)
+            UiKit.styleActionRow(modifierBtn, R.drawable.ic_tune, rowAccent)
+            UiKit.styleActionRow(gamepadBtn, R.drawable.ic_gamepad, rowAccent)
+        }
+    }
+
+    private fun bindDescriptorPreview(desc: GameDescriptor) {
+        bindStaticChrome(desc, gameRoot = null, installed = false)
 
         val isInstallingHere = InstallManager.isInstallingForGame(desc.id)
+        lastInstallingHere = isInstallingHere
+        val statusView = findViewById<TextView>(R.id.hub_status)
+        if (isInstallingHere) {
+            statusView.text = getString(R.string.game_status_installing)
+            UiKit.styleChip(statusView, UiKit.Tone.INFO, dot = true)
+            statusView.visibility = View.VISIBLE
+        } else {
+            statusView.visibility = View.INVISIBLE
+        }
+
+        val transView = findViewById<TextView>(R.id.hub_translation_badge)
+        val hasChinese = desc.hasChinese || desc.hasOnlineChinesePack
+        transView.text = getString(
+            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+        )
+        UiKit.styleChip(
+            transView,
+            if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
+            dot = false
+        )
+        transView.visibility = View.VISIBLE
+
+        findViewById<View>(R.id.hub_boot_entry_row).visibility = View.GONE
+
+        val playBtn = findViewById<Button>(R.id.btn_hub_play)
+        playBtn.setTextColor(Color.WHITE)
+        playBtn.text = ""
+        playBtn.background = UiKit.accentButtonBackground(this, desc.accentColor, 18f)
+    }
+
+    private fun bindGameState(g: InstalledGame) {
+        val desc = g.descriptor
+        invalidateOptionsMenu()
+        bindStaticChrome(desc, g.gameRoot, g.isInstalled)
+
+        val isInstallingHere = InstallManager.isInstallingForGame(desc.id)
+        lastInstallingHere = isInstallingHere
         val isRunning = g.isInstalled && AppSettings.getRunningGameId(this) == desc.id
 
         val statusView = findViewById<TextView>(R.id.hub_status)
@@ -203,6 +321,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
         statusView.text = statusText
         UiKit.styleChip(statusView, statusTone, dot = true)
+        statusView.visibility = View.VISIBLE
 
         val transView = findViewById<TextView>(R.id.hub_translation_badge)
         val hasChinese = GameCatalog.hasChineseTranslation(this, g)
@@ -249,26 +368,6 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             )
             playBtn.background = UiKit.accentButtonBackground(this, UiKit.withAlpha(desc.accentColor, 220), 18f)
         }
-
-        // Action rows styled with AliceHub's 38dp tonal icons + trailing chevrons
-        val rowAccent = UiKit.accentOnSurface(this, desc.accentColor)
-        val onlineBtn = findViewById<Button>(R.id.btn_hub_online_install)
-        val localBtn = findViewById<Button>(R.id.btn_hub_local_install)
-        val modBtn = findViewById<Button>(R.id.btn_hub_mod_manager)
-        val saveBtn = findViewById<Button>(R.id.btn_hub_save_manager)
-        val modifierBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
-        val gamepadBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
-
-        val showOnlineRow = desc.supportsOnlineBaseInstall && AppSettings.isOnlineInstallEnabled(this)
-        onlineBtn.visibility = if (showOnlineRow) View.VISIBLE else View.GONE
-        onlineBtn.text = onlineInstallLabel()
-
-        UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
-        UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
-        UiKit.styleActionRow(modBtn, R.drawable.ic_extension, rowAccent)
-        UiKit.styleActionRow(saveBtn, R.drawable.ic_save, rowAccent)
-        UiKit.styleActionRow(modifierBtn, R.drawable.ic_tune, rowAccent)
-        UiKit.styleActionRow(gamepadBtn, R.drawable.ic_gamepad, rowAccent)
     }
 
     private fun onlineInstallLabel(): String {
@@ -402,7 +501,10 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 } else {
                     dismissProgressDialog()
                 }
-                refreshState()
+                val installingHere = InstallManager.isInstallingForGame(gameId)
+                if (installingHere != lastInstallingHere) {
+                    refreshState()
+                }
             }
             is InstallState.Succeeded -> {
                 dismissProgressDialog()
@@ -514,6 +616,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 .setMessage(getString(R.string.delete_base_game_message, g.descriptor.localizedTitle(this)))
                 .setPositiveButton(R.string.confirm) { _, _ ->
                     GameList.deleteGame(this, g)
+                    currentGame = InstalledGame(g.descriptor, null, null, false)
                     refreshState()
                 }
                 .setNegativeButton(R.string.cancel, null)
@@ -526,22 +629,33 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, REQ_IMPORT_LOCAL)
+        trackDialog(
+            GameCatalog.showLocalGameImportDialog(
+                activity = this,
+                titleRes = R.string.action_local_install,
+                archiveReqCode = REQ_IMPORT_ARCHIVE,
+                dirReqCode = REQ_IMPORT_FOLDER,
+                accentColor = descriptor.accentColor
+            )
+        )
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_IMPORT_LOCAL && resultCode == RESULT_OK) {
+        if (resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            InstallForegroundService.requestNotificationPermissionIfNeeded(this)
-            InstallManager.startLocalArchiveImport(this, uri, targetGameId = gameId)
+            when (requestCode) {
+                REQ_IMPORT_ARCHIVE -> {
+                    InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+                    InstallManager.startLocalArchiveImport(this, uri, targetGameId = gameId)
+                }
+                REQ_IMPORT_FOLDER -> {
+                    InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+                    InstallManager.startLocalFolderImport(this, uri, targetGameId = gameId)
+                }
+            }
         }
     }
 }

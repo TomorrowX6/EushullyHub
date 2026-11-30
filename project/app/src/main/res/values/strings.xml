@@ -192,11 +192,17 @@
     <string name="import_no_space">Insufficient storage space</string>
     <string name="import_dialog_title">Local Install</string>
     <string name="import_option_archive">From Archive or Disc Image</string>
-    <string name="import_option_folder">Scan Games Folder</string>
+    <string name="import_option_folder">From Folder</string>
+    <string name="import_scanning_folder">Scanning folder…</string>
+    <string name="import_copy_progress">Copied %1$d / %2$d MB\n%3$s</string>
+    <string name="import_copy_progress_unknown">Copied %1$d MB\n%2$s</string>
+    <string name="directory_no_game">No valid game files found</string>
+    <string name="import_wrong_game">Selected files do not match this game</string>
+    <string name="picker_unavailable">No file picker app available on this device</string>
     <string name="import_extracting">Extracting…</string>
     <string name="import_success">Installation complete</string>
     <string name="import_failed">Import failed: %1$s</string>
-    <string name="import_encrypted_hint">This archive is password-protected. Extract it first, place the folder into %1$s, then scan.</string>
+    <string name="import_encrypted_hint">This archive is password-protected. Extract it on your device first, then choose “From Folder”.</string>
 
     <string name="encoding_dialog_title">Text Encoding</string>
     <string name="encoding_auto">Auto</string>
