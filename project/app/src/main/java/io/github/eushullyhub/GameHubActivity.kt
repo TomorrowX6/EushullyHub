@@ -390,8 +390,9 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         sizeExecutor.execute {
             runCatching {
                 val manifest = OnlineInstaller.fetchManifest(cdn)
-                if (manifest.totalBytes > 0L) {
-                    AppSettings.setCachedBaseGameSize(appCtx, cdn, manifest.totalBytes)
+                val baseBytes = OnlineInstaller.baseInstallTotalBytes(manifest)
+                if (baseBytes > 0L) {
+                    AppSettings.setCachedBaseGameSize(appCtx, cdn, baseBytes)
                     mainHandler.post {
                         if (!isFinishing && !isDestroyed) {
                             findViewById<Button>(R.id.btn_hub_online_install)?.text = onlineInstallLabel()

@@ -18,7 +18,6 @@ import java.util.Locale
 enum class GameSortMode(val key: String) {
     CATALOG("catalog"),
     NAME("name"),
-    INSTALLED("installed"),
     RELEASE_DATE("release_date");
 
     companion object {
@@ -75,7 +74,7 @@ object AppSettings {
     const val MIN_GAME_SPEED_PCT = 50
     const val MAX_GAME_SPEED_PCT = 800
 
-    const val DEFAULT_BG0_BYTES = 4_287_642_097L
+    const val DEFAULT_BG0_BYTES = 4_247_135_795L
 
     private val initialSystemLocale: Locale = try {
         Resources.getSystem()?.configuration?.locales?.takeIf { !it.isEmpty }?.get(0)

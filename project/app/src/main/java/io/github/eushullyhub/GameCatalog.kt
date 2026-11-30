@@ -216,8 +216,8 @@ object GameCatalog {
             monogram = "魔导",
             releaseYear = 2013,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
-            hasChinese = false,
+            hasOnlineChinesePack = true,
+            hasChinese = true,
             modifierPresets = listOf(
                 ModifierPreset("自国资金 (势力1)", "自国資金 (勢力1)", "Nation 1 Funds", 0x17121, 1, longArrayOf(50000, 200000, 999999)),
                 ModifierPreset("自国兵粮 (势力1)", "自国兵糧 (勢力1)", "Nation 1 Provisions", 0x1713F, 1, longArrayOf(50000, 200000, 999999)),
@@ -433,8 +433,8 @@ object GameCatalog {
             monogram = "迷宫",
             releaseYear = 2021,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
-            hasChinese = false,
+            hasOnlineChinesePack = true,
+            hasChinese = true,
             modifierPresets = listOf(
                 ModifierPreset("所持金", "所持金", "Gold", 0x80637, 1, longArrayOf(100000, 1000000, 9999999)),
                 ModifierPreset("玄磨点数", "玄磨ポイント", "Genma Points", 0x80E6C, 1, longArrayOf(500, 2000, 9999)),

@@ -731,14 +731,12 @@ class SettingsActivity : ThemedActivity() {
     private fun gameSortSummaryLabel(mode: GameSortMode): String = getString(when (mode) {
         GameSortMode.CATALOG -> R.string.game_sort_catalog_short
         GameSortMode.NAME -> R.string.game_sort_name_short
-        GameSortMode.INSTALLED -> R.string.game_sort_rating_short
         GameSortMode.RELEASE_DATE -> R.string.game_sort_release_date_short
     })
 
     private fun gameSortLabel(mode: GameSortMode): String = getString(when (mode) {
         GameSortMode.CATALOG -> R.string.game_sort_catalog
         GameSortMode.NAME -> R.string.game_sort_name
-        GameSortMode.INSTALLED -> R.string.game_sort_rating
         GameSortMode.RELEASE_DATE -> R.string.game_sort_release_date
     })
 

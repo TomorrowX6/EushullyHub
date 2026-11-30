@@ -388,12 +388,9 @@ object GameList {
                 compareByDescending<InstalledGame> { it.descriptor.releaseYear }
                     .thenBy { catalogIndex(it) }
             )
-            GameSortMode.INSTALLED -> all.sortedWith(
-                compareByDescending<InstalledGame> { it.isInstalled }
-                    .thenBy { catalogIndex(it) }
-            )
             GameSortMode.CATALOG -> all.sortedWith(
                 compareByDescending<InstalledGame> { it.isInstalled }
+                    .thenByDescending { GameCatalog.hasChineseTranslation(context, it) }
                     .thenBy { catalogIndex(it) }
             )
         }

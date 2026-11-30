@@ -79,6 +79,12 @@
     <!-- Mod / Patch manager -->
     <string name="mod_mgr_activity_title">Patch Manager</string>
     <string name="mod_mgr_btn_install_latest">Install Patch</string>
+    <string name="mod_mgr_btn_install_online_cn">Online CN Patch</string>
+    <string name="mod_mgr_online_fetching">Fetching online CN patch info…</string>
+    <string name="mod_mgr_online_not_found">No online CN patch found for this game</string>
+    <string name="mod_mgr_online_downloading">Downloading CN patch (%1$s / %2$s)…</string>
+    <string name="mod_mgr_online_verifying">Verifying patch integrity…</string>
+    <string name="mod_mgr_online_applying">Extracting and applying patch…</string>
     <string name="mod_mgr_restore_backup">Uninstall Patch</string>
     <string name="mod_mgr_empty">No patches installed</string>
     <string name="mod_mgr_status_none">No Patch</string>
@@ -156,13 +162,11 @@
     <string name="palette_violet">Soft Violet</string>
     <string name="palette_violet_short">Violet</string>
 
-    <string name="game_sort_catalog">Default (catalog order)</string>
+    <string name="game_sort_catalog">Default (installed &amp; translated first)</string>
     <string name="game_sort_name">Name (A–Z)</string>
-    <string name="game_sort_rating">Installed first</string>
     <string name="game_sort_release_date">Release date (newest first)</string>
     <string name="game_sort_catalog_short">Default</string>
     <string name="game_sort_name_short">Name</string>
-    <string name="game_sort_rating_short">Installed</string>
     <string name="game_sort_release_date_short">Release date</string>
 
     <!-- Onboarding & Storage -->
