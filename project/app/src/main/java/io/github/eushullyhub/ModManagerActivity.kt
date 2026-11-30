@@ -33,6 +33,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         private const val REQ_PICK_PATCH = 4001
         private const val BACKUP_DIR_NAME = ".eushullyhub_backup"
         private const val ADDED_MANIFEST = ".added_files.txt"
+        private const val PRESERVE_CN_MARKER = ".preserve_cn_marker"
         private const val CN_MARKER = "cn_patch.marker"
         private const val STATE_RUNNING = 0
         private const val STATE_CANCELLED = 1
@@ -151,7 +152,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val bdir = backupDir()
         backedUpFiles = if (bdir != null && bdir.isDirectory) {
             bdir.walkTopDown()
-                .filter { it.isFile && it.name != ADDED_MANIFEST }
+                .filter { it.isFile && it.name != ADDED_MANIFEST && it.name != PRESERVE_CN_MARKER }
                 .sortedBy { it.name }
                 .toList()
         } else emptyList()
@@ -183,8 +184,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun isLegacyBundledNonMaiCn(root: File): Boolean {
         if (GameList.detectMaiPatch(root) || !File(root, CN_MARKER).isFile) return false
-        val added = readAddedManifest(File(root, BACKUP_DIR_NAME))
-        return added.none { it.equals(CN_MARKER, ignoreCase = true) }
+        val bdir = File(root, BACKUP_DIR_NAME)
+        if (File(bdir, PRESERVE_CN_MARKER).isFile) return true
+        val hasBackups = bdir.isDirectory && bdir.walkTopDown().any {
+            it.isFile && it.name != ADDED_MANIFEST && it.name != PRESERVE_CN_MARKER
+        }
+        val hasAdded = readAddedManifest(bdir).isNotEmpty()
+        return !hasBackups && !hasAdded
     }
 
     private fun showLegacyBundledCnDialog() {
@@ -466,10 +472,14 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             return ApplyResult.WIN_ONLY
         }
         val patchLooksGbk = !hasMaiPatch && (hasCnMarkerFile || GameList.sampleLooksGbk(payloadRoot))
-        if (isLegacyBundledNonMaiCn(root) && (hasMaiPatch || patchLooksGbk)) {
+        val wasLegacyBundled = isLegacyBundledNonMaiCn(root)
+        if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
             return ApplyResult.LEGACY_BUNDLED_CN
         }
         val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
+        if (wasLegacyBundled) {
+            File(bdir, PRESERVE_CN_MARKER).writeText("1\n")
+        }
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
         val addedSet = readAddedManifest(bdir).toMutableSet()
@@ -606,7 +616,11 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     if (added.isEmpty() && hasMai) maiDir.deleteRecursively()
                 }
+                val preserveLegacyMarker = File(bdir, PRESERVE_CN_MARKER).isFile
                 bdir.deleteRecursively()
+                if (!preserveLegacyMarker) {
+                    File(root, CN_MARKER).delete()
+                }
                 AppSettings.setGameCodePage(this, gameId, 0)
                 refresh()
                 Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
