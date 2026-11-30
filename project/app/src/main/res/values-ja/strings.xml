@@ -245,10 +245,4 @@
     <string name="error_report_share">エラーレポートを共有</string>
     <string name="error_report_empty_toast">エラーログはありません</string>
     <string name="update_available_message">EushullyHub %1$s が利用可能です</string>
-    <string name="action_check_update_now">今すぐアップデートを確認</string>
-    <string name="update_checking_toast">アップデートを確認中…</string>
-    <string name="update_up_to_date_toast">最新バージョンです</string>
-    <string name="update_check_failed_toast">アップデートの確認に失敗しました</string>
-    <string name="update_dialog_title">新しいバージョンがあります</string>
-    <string name="update_dialog_download">ダウンロード</string>
 </resources>

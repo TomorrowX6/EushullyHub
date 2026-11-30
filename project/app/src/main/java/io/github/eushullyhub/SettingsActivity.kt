@@ -2,7 +2,6 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -129,12 +128,10 @@ class SettingsActivity : ThemedActivity() {
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
 
-        val btnCheckUpdate = findViewById<Button>(R.id.btn_settings_check_update_now)
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
         val btnErrorLogs = findViewById<Button>(R.id.btn_settings_error_logs)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
-        UiKit.styleActionRow(btnCheckUpdate, R.drawable.ic_download, accent)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
         UiKit.styleActionRow(btnErrorLogs, R.drawable.ic_error_report, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
@@ -158,7 +155,6 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_clear_cache).setOnClickListener { onClearCacheClicked() }
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
-        btnCheckUpdate.setOnClickListener { checkForUpdatesManually() }
         btnQqGroup.setOnClickListener { showQqGroupDialog() }
         btnErrorLogs.setOnClickListener {
             ErrorReportKit.showLatestOrEmpty(this)
@@ -1055,58 +1051,6 @@ class SettingsActivity : ThemedActivity() {
                 .setNegativeButton(R.string.cancel, null)
                 .show()
         )
-    }
-
-    private var checkingUpdate = false
-
-    private fun checkForUpdatesManually() {
-        if (checkingUpdate) return
-        checkingUpdate = true
-        Toast.makeText(this, R.string.update_checking_toast, Toast.LENGTH_SHORT).show()
-        try {
-            ioExecutor.execute {
-                val result = UpdateCheck.checkForUpdate(BuildConfig.GIT_COMMIT, BuildConfig.VERSION_NAME)
-                mainHandler.post {
-                    checkingUpdate = false
-                    if (isFinishing || isDestroyed) return@post
-                    when (result) {
-                        is UpdateCheck.CheckResult.UpdateAvailable -> {
-                            val rel = result.release
-                            val msg = buildString {
-                                append(getString(R.string.update_available_message, rel.tag))
-                                val notes = rel.body.trim()
-                                if (notes.isNotEmpty()) {
-                                    append("\n\n")
-                                    append(if (notes.length > 600) notes.take(600).trimEnd() + "…" else notes)
-                                }
-                            }
-                            trackDialog(
-                                AlertDialog.Builder(this)
-                                    .setTitle(R.string.update_dialog_title)
-                                    .setMessage(msg)
-                                    .setPositiveButton(R.string.update_dialog_download) { _, _ ->
-                                        try {
-                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl)))
-                                        } catch (_: ActivityNotFoundException) {
-                                            Toast.makeText(this, rel.htmlUrl, Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                    .setNegativeButton(R.string.cancel, null)
-                                    .show()
-                            )
-                        }
-                        is UpdateCheck.CheckResult.UpToDate -> {
-                            Toast.makeText(this, R.string.update_up_to_date_toast, Toast.LENGTH_SHORT).show()
-                        }
-                        UpdateCheck.CheckResult.Failed -> {
-                            Toast.makeText(this, R.string.update_check_failed_toast, Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-            checkingUpdate = false
-        }
     }
 
     private fun onOnlineInstallClicked() {

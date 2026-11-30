@@ -245,10 +245,4 @@
     <string name="error_report_share">Share Error Report</string>
     <string name="error_report_empty_toast">No error reports found</string>
     <string name="update_available_message">EushullyHub %1$s is available</string>
-    <string name="action_check_update_now">Check for Updates Now</string>
-    <string name="update_checking_toast">Checking for updates…</string>
-    <string name="update_up_to_date_toast">EushullyHub is up to date</string>
-    <string name="update_check_failed_toast">Unable to check for updates</string>
-    <string name="update_dialog_title">Update Available</string>
-    <string name="update_dialog_download">Download</string>
 </resources>
