@@ -541,7 +541,6 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (patchLooksGbk && !File(root, CN_MARKER).exists()) {
             addedSet.add(CN_MARKER)
         }
-        val addedLower = addedSet.map { it.lowercase(Locale.ROOT) }.toSet()
 
         // Write-ahead metadata: atomically persist added-files manifest (and legacy marker flag)
         // before mutating any game file so uninstall/restore can recover even after a mid-copy failure.
@@ -557,7 +556,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             val existedBefore = dst.exists()
             if (existedBefore) {
                 val bak = File(bdir, rel)
-                if (!bak.exists() && rel.lowercase(Locale.ROOT) !in addedLower && low != CN_MARKER) {
+                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
                         dst.copyTo(bak, overwrite = false)
@@ -676,13 +675,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         if (!dst.path.startsWith(canonPrefix)) return@forEach
                         dst.parentFile?.mkdirs()
                         bak.copyTo(dst, overwrite = true)
-                        restoredPaths.add(dst.path.lowercase(Locale.ROOT))
+                        restoredPaths.add(dst.path)
                     }
                     addedToRemove.forEach { rawRel ->
                         val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
                         val target = File(canonRoot, rel).canonicalFile
                         if (target.path.startsWith(canonPrefix) &&
-                            target.path.lowercase(Locale.ROOT) !in restoredPaths &&
+                            target.path !in restoredPaths &&
                             target.isFile
                         ) {
                             target.delete()
