@@ -476,99 +476,89 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
             return ApplyResult.LEGACY_BUNDLED_CN
         }
-        val hadExistingBdir = File(root, BACKUP_DIR_NAME).isDirectory
-        val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
+        val bdir = File(root, BACKUP_DIR_NAME)
+        if (bdir.exists() && !bdir.isDirectory) {
+            throw java.io.IOException("Backup path is not a directory: ${bdir.absolutePath}")
+        }
+        if (!bdir.isDirectory && !bdir.mkdirs()) {
+            throw java.io.IOException("Cannot create backup directory: ${bdir.absolutePath}")
+        }
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
         val addedSet = readAddedManifest(bdir).toMutableSet()
-        val newlyAddedThisRun = ArrayList<File>()
-        val newlyBackedUpThisRun = ArrayList<Pair<File, File>>()
-        val createdPreserveMarker = wasLegacyBundled && !File(bdir, PRESERVE_CN_MARKER).isFile
-        try {
-            if (createdPreserveMarker) {
-                File(bdir, PRESERVE_CN_MARKER).writeText("1\n")
+
+        val plannedOps = ArrayList<Triple<File, String, File>>(patchFiles.size)
+        for (src in patchFiles) {
+            val low = src.name.lowercase(Locale.ROOT)
+            if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) continue
+            val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
+            val dst = File(canonRoot, rel).canonicalFile
+            if (!dst.path.startsWith(canonPrefix)) continue
+            if (!dst.exists()) {
+                addedSet.add(rel)
             }
-            patchFiles.forEach { src ->
-                val low = src.name.lowercase(Locale.ROOT)
-                if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) return@forEach
-                val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: return@forEach
-                val dst = File(canonRoot, rel).canonicalFile
-                if (!dst.path.startsWith(canonPrefix)) return@forEach
-                val existedBefore = dst.exists()
-                if (existedBefore) {
-                    val bak = File(bdir, rel)
-                    if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
-                        bak.parentFile?.mkdirs()
-                        try {
-                            dst.copyTo(bak, overwrite = false)
-                        } catch (e: Throwable) {
-                            runCatching { bak.delete() }
-                            throw e
-                        }
-                        newlyBackedUpThisRun.add(bak to dst)
-                    }
-                } else {
-                    addedSet.add(rel)
-                    newlyAddedThisRun.add(dst)
-                }
-                dst.parentFile?.mkdirs()
-                if (existedBefore || !src.renameTo(dst)) {
-                    src.copyTo(dst, overwrite = true)
-                    src.delete()
-                }
-            }
-            if (hasMaiPatch) {
-                File(root, CN_MARKER).delete()
-                AppSettings.setGameCodePage(this, gameId, 0)
-            } else if (patchLooksGbk) {
-                val markerFile = File(root, CN_MARKER)
-                if (!markerFile.exists()) {
-                    addedSet.add(CN_MARKER)
-                    newlyAddedThisRun.add(markerFile)
-                }
-                markerFile.writeText("applied=${System.currentTimeMillis()}\n")
-                AppSettings.setGameCodePage(this, gameId, 0)
-            } else if (hasBinOrAgf) {
-                AppSettings.setGameCodePage(this, gameId, 0)
-            }
-            if (addedSet.isNotEmpty()) {
-                File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
-            }
-        } catch (t: Throwable) {
-            for (addedFile in newlyAddedThisRun) {
-                runCatching {
-                    if (addedFile.isFile) addedFile.delete()
-                    var p = addedFile.parentFile
-                    while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {
-                        if (p.list()?.isEmpty() == true) {
-                            p.delete()
-                            p = p.parentFile
-                        } else {
-                            break
-                        }
+            plannedOps.add(Triple(src, rel, dst))
+        }
+        if (patchLooksGbk && !File(root, CN_MARKER).exists()) {
+            addedSet.add(CN_MARKER)
+        }
+
+        // Write-ahead metadata: atomically persist added-files manifest (and legacy marker flag)
+        // before mutating any game file so uninstall/restore can recover even after a mid-copy failure.
+        if (wasLegacyBundled && !File(bdir, PRESERVE_CN_MARKER).isFile) {
+            writeFileAtomically(File(bdir, PRESERVE_CN_MARKER), "1\n")
+        }
+        if (addedSet.isNotEmpty()) {
+            writeFileAtomically(File(bdir, ADDED_MANIFEST), addedSet.sorted().joinToString("\n") + "\n")
+        }
+
+        for ((src, rel, dst) in plannedOps) {
+            val low = src.name.lowercase(Locale.ROOT)
+            val existedBefore = dst.exists()
+            if (existedBefore) {
+                val bak = File(bdir, rel)
+                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
+                    bak.parentFile?.mkdirs()
+                    try {
+                        dst.copyTo(bak, overwrite = false)
+                    } catch (e: Throwable) {
+                        runCatching { bak.delete() }
+                        throw e
                     }
                 }
             }
-            for ((bak, dst) in newlyBackedUpThisRun) {
-                runCatching {
-                    if (bak.isFile) {
-                        dst.parentFile?.mkdirs()
-                        if (!bak.renameTo(dst)) {
-                            bak.copyTo(dst, overwrite = true)
-                            bak.delete()
-                        }
-                    }
-                }
+            dst.parentFile?.mkdirs()
+            if (existedBefore || !src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
             }
-            if (createdPreserveMarker) {
-                runCatching { File(bdir, PRESERVE_CN_MARKER).delete() }
-            }
-            if (!hadExistingBdir) {
-                runCatching { bdir.deleteRecursively() }
-            }
-            throw t
+        }
+        if (hasMaiPatch) {
+            File(root, CN_MARKER).delete()
+            AppSettings.setGameCodePage(this, gameId, 0)
+        } else if (patchLooksGbk) {
+            writeFileAtomically(File(root, CN_MARKER), "applied=${System.currentTimeMillis()}\n")
+            AppSettings.setGameCodePage(this, gameId, 0)
+        } else if (hasBinOrAgf) {
+            AppSettings.setGameCodePage(this, gameId, 0)
         }
         return ApplyResult.APPLIED
+    }
+
+    private fun writeFileAtomically(target: File, content: String) {
+        val parent = target.parentFile ?: throw java.io.IOException("Missing parent for ${target.absolutePath}")
+        parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
     }
 
     private fun isPreservedPayloadDir(dir: File, gameRoot: File): Boolean {
