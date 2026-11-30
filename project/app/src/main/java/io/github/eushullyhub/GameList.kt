@@ -331,8 +331,12 @@ object GameList {
         val seenCustomIds = HashSet<String>()
 
         for (gamesDir in AppStorage.gameRoots(context)) {
-            gamesDir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.sortedBy { it.name }?.forEach { folder ->
-                val found = findSys4GameRoot(folder, maxDepth = 3) ?: return@forEach
+            val folders = gamesDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedWith(compareByDescending<File> { GameCatalog.isBuiltInGameId(it.name) }.thenBy { it.name })
+                ?: continue
+            for (folder in folders) {
+                val found = findSys4GameRoot(folder, maxDepth = 3) ?: continue
                 val (root, header) = found
                 val desc = GameCatalog.findByCatalog(header.revision, header.title)
                     ?: GameCatalog.findById(folder.name)
@@ -404,18 +408,40 @@ object GameList {
         if (id.isBlank()) return null
         val builtInDesc = GameCatalog.findById(id)
         if (builtInDesc != null) {
+            // Preserve the exact same precedence as scanAll(): public root before private root,
+            // and within each root check the exact ID-named directory first, then remaining folders sorted by name.
             for (gamesDir in AppStorage.gameRoots(context)) {
-                val candidate = File(gamesDir, id)
-                if (!candidate.isDirectory) continue
-                val found = findSys4GameRoot(candidate, maxDepth = 3) ?: continue
-                val (root, header) = found
-                val matched = GameCatalog.findByCatalog(header.revision, header.title)
-                if (matched == null || matched.id == id) {
-                    val hasMai = detectMaiPatch(root)
-                    val hasCn = detectChinesePatchHint(root, hasMai)
-                    return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
+                val exactDir = File(gamesDir, id)
+                if (exactDir.isDirectory) {
+                    val found = findSys4GameRoot(exactDir, maxDepth = 3)
+                    if (found != null) {
+                        val (root, header) = found
+                        val matched = GameCatalog.findByCatalog(header.revision, header.title)
+                            ?: GameCatalog.findById(exactDir.name)
+                        if (matched?.id == id) {
+                            val hasMai = detectMaiPatch(root)
+                            val hasCn = detectChinesePatchHint(root, hasMai)
+                            return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
+                        }
+                    }
+                }
+                val others = gamesDir.listFiles()
+                    ?.filter { it.isDirectory && !it.name.startsWith(".") && it.name != id }
+                    ?.sortedWith(compareByDescending<File> { GameCatalog.isBuiltInGameId(it.name) }.thenBy { it.name })
+                    ?: continue
+                for (folder in others) {
+                    val found = findSys4GameRoot(folder, maxDepth = 3) ?: continue
+                    val (root, header) = found
+                    val matched = GameCatalog.findByCatalog(header.revision, header.title)
+                        ?: GameCatalog.findById(folder.name)
+                    if (matched?.id == id) {
+                        val hasMai = detectMaiPatch(root)
+                        val hasCn = detectChinesePatchHint(root, hasMai)
+                        return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
+                    }
                 }
             }
+            return InstalledGame(builtInDesc, null, null, false, false)
         }
         return scanAll(context, GameSortMode.CATALOG).firstOrNull { it.descriptor.id == id }
     }

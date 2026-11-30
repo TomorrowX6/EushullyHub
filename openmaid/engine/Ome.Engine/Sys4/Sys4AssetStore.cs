@@ -301,18 +301,24 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
             throw;
         }
 
-        if (_disposed)
+        lock (_handleGate)
         {
-            created.Dispose();
-            throw new ObjectDisposedException(nameof(Sys4AssetStore));
-        }
-
-        if (_archiveHandles.TryAdd(archivePath, created))
+            if (_disposed)
+            {
+                created.Dispose();
+                throw new ObjectDisposedException(nameof(Sys4AssetStore));
+            }
+            if (_archiveHandles.TryGetValue(archivePath, out CachedArchive? raceWinner))
+            {
+                created.Dispose();
+                return raceWinner;
+            }
+            _archiveHandles[archivePath] = created;
             return created;
-
-        created.Dispose();
-        return _archiveHandles[archivePath];
+        }
     }
+
+    private readonly object _handleGate = new();
 
     private string ArchivePath(AssetEntry entry)
     {
@@ -337,12 +343,15 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        foreach (KeyValuePair<string, CachedArchive> pair in _archiveHandles)
+        lock (_handleGate)
         {
-            if (_archiveHandles.TryRemove(pair.Key, out CachedArchive? archive))
-                archive.Dispose();
+            if (_disposed) return;
+            _disposed = true;
+            foreach (KeyValuePair<string, CachedArchive> pair in _archiveHandles)
+            {
+                if (_archiveHandles.TryRemove(pair.Key, out CachedArchive? archive))
+                    archive.Dispose();
+            }
         }
     }
 

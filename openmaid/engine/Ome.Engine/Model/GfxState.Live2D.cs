@@ -428,7 +428,12 @@ public sealed partial class GfxState
                     int pointCount = System.Math.Min(points.Length, uvs.Count) >> 1;
                     if (pointCount > stackVertices.Length && (rented == null || rented.Length < pointCount))
                     {
-                        if (rented != null) System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(rented);
+                        if (rented != null)
+                        {
+                            FramePolygonVertex[] prevRented = rented;
+                            rented = null;
+                            System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(prevRented);
+                        }
                         rented = System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Rent(pointCount);
                     }
                     Span<FramePolygonVertex> transformed = pointCount <= stackVertices.Length

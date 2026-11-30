@@ -209,6 +209,14 @@ public sealed class ResourceMap
             return null;
         }
 
+        // Guard against oversized non-picture entries (e.g., 50–250 MB MPEG movies sharing the .AGF extension):
+        // check the 54-byte header before reading the full payload into RAM.
+        if (entry.Size > 16L * 1024L * 1024L)
+        {
+            PictureLoadFailure? oversizedFailure = CheckPictureLoad(resourceId);
+            if (oversizedFailure != null) return oversizedFailure;
+        }
+
         // Single-read path: read the AGF/BMP/PNG bytes once, validate header in RAM, and decode immediately.
         byte[] bytes;
         bool png;

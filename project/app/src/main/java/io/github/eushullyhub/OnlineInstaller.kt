@@ -295,12 +295,11 @@ object OnlineInstaller {
                 completedFiles.incrementAndGet()
                 reportProgress(entry.path, "extract", force = true)
             }
+            checkAbort()
         } catch (e: InstallCancelledException) {
             staging.deleteRecursively()
             throw e
         }
-
-        checkAbort()
 
         staging.listFiles()?.forEach { f ->
             if (f.isFile && (

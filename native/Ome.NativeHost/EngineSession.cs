@@ -295,6 +295,34 @@ internal sealed unsafe class EngineSession : IDisposable
             _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
         }
 
+        var rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        _assetStore = rawAssetStore;
+        string bootName = selectedProfile.Profile.NaturalBootScript;
+
+        // Content-based CP932 vs CP936 auto-detection when CodePage == 0 (Auto) and no mai/word.mai is active.
+        // Must run BEFORE SharedProfile.LoadRecovering (SAVE.DAT string cells) and BEFORE loading bootScript!
+        if (!wordMaiLoaded)
+        {
+            if (cfg.CodePage == 0)
+            {
+                CodePageDetectionResult detectedCp = ScriptCodePageDetector.Detect(
+                    catalog, rawAssetStore, opcodeTable, looseRoots, bootName, sys4IniPath);
+                codePage = detectedCp.CodePage;
+                Sys4TextEncoding.SetActiveCodePage(codePage);
+                Log(0, $"[eushully] auto-detected text codepage = CP{codePage} " +
+                       $"(scripts={detectedCp.ScriptsInspected}, sjisScore={detectedCp.SjisScore}, " +
+                       $"sjisKana={detectedCp.SjisKanaCount}, sjisInvalid={detectedCp.SjisInvalidCount}, " +
+                       $"gbkScore={detectedCp.GbkScore}, gbkCommon={detectedCp.GbkCommonCount}, " +
+                       $"gbkInvalid={detectedCp.GbkInvalidCount}, reason={detectedCp.Reason})");
+            }
+            else
+            {
+                codePage = cfg.CodePage == 936 ? 936 : 932;
+                Sys4TextEncoding.SetActiveCodePage(codePage);
+                Log(0, $"[eushully] explicit text codepage = CP{codePage}");
+            }
+        }
+
         var shared = new SharedProfile();
         var audioMixerSettings = new AudioMixerSettings();
         INativeDatStore? nativeSaveStore = null;
@@ -330,34 +358,6 @@ internal sealed unsafe class EngineSession : IDisposable
 
         _saves = new SavesAndSettings(shared, nativeSaveStore, settingsStore, noSaveDat: false);
         _shell = new ShellServices(settingsStore, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
-
-        var rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
-        _assetStore = rawAssetStore;
-        string bootName = selectedProfile.Profile.NaturalBootScript;
-
-        // Content-based CP932 vs CP936 auto-detection when CodePage == 0 (Auto) and no mai/word.mai is active.
-        // Must run BEFORE loading bootScript so script strings decode with the resolved code page!
-        if (!wordMaiLoaded)
-        {
-            if (cfg.CodePage == 0)
-            {
-                CodePageDetectionResult detectedCp = ScriptCodePageDetector.Detect(
-                    catalog, rawAssetStore, opcodeTable, looseRoots, bootName, sys4IniPath);
-                codePage = detectedCp.CodePage;
-                Sys4TextEncoding.SetActiveCodePage(codePage);
-                Log(0, $"[eushully] auto-detected text codepage = CP{codePage} " +
-                       $"(scripts={detectedCp.ScriptsInspected}, sjisScore={detectedCp.SjisScore}, " +
-                       $"sjisKana={detectedCp.SjisKanaCount}, sjisInvalid={detectedCp.SjisInvalidCount}, " +
-                       $"gbkScore={detectedCp.GbkScore}, gbkCommon={detectedCp.GbkCommonCount}, " +
-                       $"gbkInvalid={detectedCp.GbkInvalidCount}, reason={detectedCp.Reason})");
-            }
-            else
-            {
-                codePage = cfg.CodePage == 936 ? 936 : 932;
-                Sys4TextEncoding.SetActiveCodePage(codePage);
-                Log(0, $"[eushully] explicit text codepage = CP{codePage}");
-            }
-        }
 
         shared.ConfigureCatalogUnlockSlots(
             catalog.RawSlots.Count,

@@ -292,6 +292,9 @@ object InstallManager {
 
                 val found = GameList.findSys4GameRoot(staging, 3)
                     ?: throw IOException(lctx.getString(R.string.directory_no_game))
+                if (!hasRunnableGameAssets(found.first)) {
+                    throw IOException(lctx.getString(R.string.directory_no_game))
+                }
                 val (destId, _) = resolveImportTarget(lctx, found.second.revision, found.second.title, targetGameId)
                 if (cancelled.get()) throw InstallCancelledException()
                 val finalDir = File(gamesDir, destId)
@@ -325,11 +328,30 @@ object InstallManager {
     private const val MAX_SAF_COPY_DEPTH = 16
 
     private val SKIP_DIR_NAMES = setOf(
-        "__macosx", "directx", "redist", "savedata", ".eushullyhub_backup", ".git"
+        "__macosx", "directx", "redist", "savedata", ".git"
     )
     private val SKIP_FILE_NAMES = setOf(
         ".ds_store", "thumbs.db", "desktop.ini"
     )
+    private val CATALOG_ONLY_BINS = setOf(
+        "sys4ini.bin", "sys3ini.bin", "sys4rk.bin", "sys3rk.bin"
+    )
+
+    private fun isRunnablePayloadFileName(fileName: String): Boolean {
+        val low = fileName.lowercase(Locale.ROOT)
+        if (low.endsWith(".alf")) return true
+        if (low.endsWith(".bin") && low !in CATALOG_ONLY_BINS) return true
+        return false
+    }
+
+    private fun hasRunnableGameAssets(rootDir: File): Boolean {
+        val topFiles = rootDir.listFiles() ?: return false
+        if (topFiles.any { it.isFile && isRunnablePayloadFileName(it.name) }) return true
+        val maiDir = topFiles.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
+        val maiSc = maiDir?.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("sc", ignoreCase = true) }
+        if (maiSc?.listFiles()?.any { it.isFile && isRunnablePayloadFileName(it.name) } == true) return true
+        return false
+    }
 
     private data class SafDocument(
         val docId: String,
@@ -593,7 +615,14 @@ object InstallManager {
                     }
                 }
                 walkSaf(gameRoot.children, emptyList(), 0)
-                if (items.isEmpty()) {
+                val hasRunnablePayload = items.any { item ->
+                    val inTopOrMaiSc = item.relParts.size == 1 ||
+                        (item.relParts.size == 3 &&
+                            item.relParts[0].equals("mai", ignoreCase = true) &&
+                            item.relParts[1].equals("sc", ignoreCase = true))
+                    inTopOrMaiSc && isRunnablePayloadFileName(item.displayName)
+                }
+                if (items.isEmpty() || !hasRunnablePayload) {
                     throw IOException(lctx.getString(R.string.directory_no_game))
                 }
 
@@ -701,7 +730,8 @@ object InstallManager {
                 }
 
                 if (cancelled.get()) throw InstallCancelledException()
-                if (GameList.findSys4GameRoot(stageDir, 3) == null) {
+                val stagedFound = GameList.findSys4GameRoot(stageDir, 3)
+                if (stagedFound == null || !hasRunnableGameAssets(stagedFound.first)) {
                     throw IOException(lctx.getString(R.string.directory_no_game))
                 }
 
@@ -808,7 +838,9 @@ object InstallManager {
             val onColor = UiKit.accentOnSurface(activity, accentColor ?: UiKit.primaryColor(activity))
             findViewById<ProgressBar>(R.id.progress_bar)?.indeterminateTintList = ColorStateList.valueOf(onColor)
         }
-        dlg.show()
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            dlg.show()
+        }
         return dlg
     }
 }

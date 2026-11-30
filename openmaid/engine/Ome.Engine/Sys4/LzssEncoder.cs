@@ -59,8 +59,9 @@ public static class LzssEncoder
                 if (chunkPos > OutputChunkSize - MaxGroupBytes)
                 {
                     completedChunks ??= new List<(byte[] Buffer, int Length)>(Math.Max(4, (srcLen / OutputChunkSize) + 1));
+                    byte[] nextChunk = ArrayPool<byte>.Shared.Rent(OutputChunkSize);
                     completedChunks.Add((chunk, chunkPos));
-                    chunk = ArrayPool<byte>.Shared.Rent(OutputChunkSize);
+                    chunk = nextChunk;
                     chunkPos = 0;
                 }
 
