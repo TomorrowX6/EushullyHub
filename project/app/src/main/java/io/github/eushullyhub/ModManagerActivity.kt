@@ -476,49 +476,97 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
             return ApplyResult.LEGACY_BUNDLED_CN
         }
+        val hadExistingBdir = File(root, BACKUP_DIR_NAME).isDirectory
         val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
-        if (wasLegacyBundled) {
-            File(bdir, PRESERVE_CN_MARKER).writeText("1\n")
-        }
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
         val addedSet = readAddedManifest(bdir).toMutableSet()
-        patchFiles.forEach { src ->
-            val low = src.name.lowercase(Locale.ROOT)
-            if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) return@forEach
-            val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: return@forEach
-            val dst = File(canonRoot, rel).canonicalFile
-            if (!dst.path.startsWith(canonPrefix)) return@forEach
-            if (dst.exists()) {
-                val bak = File(bdir, rel)
-                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
-                    bak.parentFile?.mkdirs()
-                    dst.copyTo(bak, overwrite = false)
+        val newlyAddedThisRun = ArrayList<File>()
+        val newlyBackedUpThisRun = ArrayList<Pair<File, File>>()
+        val createdPreserveMarker = wasLegacyBundled && !File(bdir, PRESERVE_CN_MARKER).isFile
+        try {
+            if (createdPreserveMarker) {
+                File(bdir, PRESERVE_CN_MARKER).writeText("1\n")
+            }
+            patchFiles.forEach { src ->
+                val low = src.name.lowercase(Locale.ROOT)
+                if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) return@forEach
+                val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: return@forEach
+                val dst = File(canonRoot, rel).canonicalFile
+                if (!dst.path.startsWith(canonPrefix)) return@forEach
+                val existedBefore = dst.exists()
+                if (existedBefore) {
+                    val bak = File(bdir, rel)
+                    if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
+                        bak.parentFile?.mkdirs()
+                        try {
+                            dst.copyTo(bak, overwrite = false)
+                        } catch (e: Throwable) {
+                            runCatching { bak.delete() }
+                            throw e
+                        }
+                        newlyBackedUpThisRun.add(bak to dst)
+                    }
+                } else {
+                    addedSet.add(rel)
+                    newlyAddedThisRun.add(dst)
                 }
-            } else {
-                addedSet.add(rel)
+                dst.parentFile?.mkdirs()
+                if (existedBefore || !src.renameTo(dst)) {
+                    src.copyTo(dst, overwrite = true)
+                    src.delete()
+                }
             }
-            dst.parentFile?.mkdirs()
-            if (dst.exists() || !src.renameTo(dst)) {
-                src.copyTo(dst, overwrite = true)
-                src.delete()
+            if (hasMaiPatch) {
+                File(root, CN_MARKER).delete()
+                AppSettings.setGameCodePage(this, gameId, 0)
+            } else if (patchLooksGbk) {
+                val markerFile = File(root, CN_MARKER)
+                if (!markerFile.exists()) {
+                    addedSet.add(CN_MARKER)
+                    newlyAddedThisRun.add(markerFile)
+                }
+                markerFile.writeText("applied=${System.currentTimeMillis()}\n")
+                AppSettings.setGameCodePage(this, gameId, 0)
+            } else if (hasBinOrAgf) {
+                AppSettings.setGameCodePage(this, gameId, 0)
             }
-        }
-        if (hasMaiPatch) {
-            File(root, CN_MARKER).delete()
-            AppSettings.setGameCodePage(this, gameId, 0)
-        } else if (patchLooksGbk) {
-            val markerFile = File(root, CN_MARKER)
-            if (!markerFile.exists()) {
-                addedSet.add(CN_MARKER)
+            if (addedSet.isNotEmpty()) {
+                File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
             }
-            markerFile.writeText("applied=${System.currentTimeMillis()}\n")
-            AppSettings.setGameCodePage(this, gameId, 0)
-        } else if (hasBinOrAgf) {
-            AppSettings.setGameCodePage(this, gameId, 0)
-        }
-        if (addedSet.isNotEmpty()) {
-            File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
+        } catch (t: Throwable) {
+            for (addedFile in newlyAddedThisRun) {
+                runCatching {
+                    if (addedFile.isFile) addedFile.delete()
+                    var p = addedFile.parentFile
+                    while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {
+                        if (p.list()?.isEmpty() == true) {
+                            p.delete()
+                            p = p.parentFile
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            for ((bak, dst) in newlyBackedUpThisRun) {
+                runCatching {
+                    if (bak.isFile) {
+                        dst.parentFile?.mkdirs()
+                        if (!bak.renameTo(dst)) {
+                            bak.copyTo(dst, overwrite = true)
+                            bak.delete()
+                        }
+                    }
+                }
+            }
+            if (createdPreserveMarker) {
+                runCatching { File(bdir, PRESERVE_CN_MARKER).delete() }
+            }
+            if (!hadExistingBdir) {
+                runCatching { bdir.deleteRecursively() }
+            }
+            throw t
         }
         return ApplyResult.APPLIED
     }
