@@ -613,11 +613,25 @@
             android:showDividers="middle">
 
             <Button
+                android:id="@+id/btn_settings_check_update_now"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_check_update_now" />
+
+            <Button
                 android:id="@+id/btn_settings_qq_group"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/action_qq_group" />
+
+            <Button
+                android:id="@+id/btn_settings_error_logs"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_error_logs" />
 
             <Button
                 android:id="@+id/btn_settings_licenses"

@@ -108,14 +108,26 @@
             android:exported="false" />
 
         <activity
-            android:name="io.github.eushullyhub.LicensesActivity"
+            android:name="io.github.eushullyhub.LicensesMenuActivity"
             android:label="@string/action_licenses"
             android:parentActivityName="io.github.eushullyhub.SettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.eushullyhub.LicensesActivity"
+            android:label="@string/action_licenses"
+            android:parentActivityName="io.github.eushullyhub.LicensesMenuActivity"
             android:exported="false" />
 
         <service
             android:name="io.github.eushullyhub.InstallForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
+
+        <provider
+            android:name="io.github.eushullyhub.ErrorReportProvider"
+            android:authorities="${applicationId}.errorreport"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

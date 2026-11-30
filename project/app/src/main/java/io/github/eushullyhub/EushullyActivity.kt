@@ -1,22 +1,48 @@
 package io.github.eushullyhub
 
+import android.app.Dialog
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.util.TypedValue
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import org.libsdl.app.SDLActivity
+import java.io.File
+import java.util.Locale
 
 /**
  * Native SDL2 + OpenMaidEngine runtime activity running in the isolated `:game` process.
  * Carries AliceHub's draggable floating modifier/speed overlay, CTRL fast-forward button,
- * full customizable VirtualGamepadView, and Bluetooth/USB physical gamepad routing.
+ * full customizable VirtualGamepadView, Bluetooth/USB physical gamepad routing,
+ * Material 3 exit confirmation dialog, and crash report integration.
  */
 class EushullyActivity : SDLActivity() {
     companion object {
+        private const val TAG = "EushullyActivity"
         const val EXTRA_GAME_ID = "GAME_ID"
         const val EXTRA_GAME_ROOT = "GAME_ROOT"
         const val EXTRA_SAVE_DIR = "SAVE_DIR"
@@ -28,7 +54,11 @@ class EushullyActivity : SDLActivity() {
     private var gamepadView: VirtualGamepadView? = null
     private var floatingOverlay: FloatingModifierOverlay? = null
     private var gamepadConfigDialog: android.app.AlertDialog? = null
+    private var exitConfirmDialog: Dialog? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
+    private var backInvokedCallback: Any? = null
+    private var backHandledInCurrentGesture = false
+    private var lastBackDispatchMs = 0L
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppSettings.wrapThemeContext(newBase))
@@ -46,21 +76,28 @@ class EushullyActivity : SDLActivity() {
     override fun getArguments(): Array<String> {
         val selftest = intent?.getBooleanExtra(EXTRA_SELFTEST, false) ?: false
         val fontDir = AppStorage.fontsDir(this).absolutePath
+        val crashLogPath = File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
+        SDLActivity.nativeSetenv("EUSHULLY_CRASH_LOG_PATH", crashLogPath)
         if (selftest) {
             return arrayOf(
                 "--selftest",
                 "--codepage", "936",
-                "--font-dir", fontDir
+                "--font-dir", fontDir,
+                "--crash-log", crashLogPath
             )
         }
         val root = intent?.getStringExtra(EXTRA_GAME_ROOT) ?: ""
         val saveDir = intent?.getStringExtra(EXTRA_SAVE_DIR) ?: AppStorage.gameSaveDir(this, gameId).absolutePath
         val cp = intent?.getIntExtra(EXTRA_CODE_PAGE, 0) ?: 0
+        val savedPct = AppSettings.getGameSpeedPercent(this, gameId)
+        val speedArg = String.format(Locale.US, "%.2f", savedPct / 100f)
         val args = mutableListOf(
             "--game-root", root,
             "--save-dir", saveDir,
             "--codepage", cp.toString(),
-            "--font-dir", fontDir
+            "--speed", speedArg,
+            "--font-dir", fontDir,
+            "--crash-log", crashLogPath
         )
         if (gameId.isNotBlank() && !gameId.startsWith("custom_")) {
             args += listOf("--game", gameId)
@@ -69,16 +106,16 @@ class EushullyActivity : SDLActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ErrorReportKit.installUncaughtExceptionHandler(this)
+        ErrorReportKit.ensureSeenBaselineInitialized(this, offsetMs = -1000L)
         gameId = intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() } ?: GameCatalog.ID_BG0
         super.onCreate(savedInstanceState)
+        applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         AppSettings.setRunningGameId(this, gameId)
 
-        // Apply saved game speed
-        val savedPct = AppSettings.getGameSpeedPercent(this, gameId)
-        runCatching { EushullyBridge.nativeSetSpeed(savedPct / 100f) }
-
         attachOverlays()
+        registerModernBackCallback()
     }
 
     override fun onResume() {
@@ -88,15 +125,339 @@ class EushullyActivity : SDLActivity() {
         reloadGamepadProfile()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isFinishing && !isDestroyed) {
+            applyImmersiveFullscreen()
+        }
+    }
+
     override fun onDestroy() {
+        unregisterModernBackCallback()
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
         GamepadBridge.nativeClearVirtualInputs()
+        try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
+        exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         gamepadConfigDialog = null
         floatingOverlay?.detach()
         AppSettings.setRunningGameId(this, null)
-        super.onDestroy()
+        try {
+            // Let SDL stop and join its native thread before terminating the isolated :game process.
+            super.onDestroy()
+        } finally {
+            Process.killProcess(Process.myPid())
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (ErrorReportKit.handleActivityResult(this, requestCode, resultCode, data)) {
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun applyImmersiveFullscreen() {
+        val win = window ?: return
+        if (Build.VERSION.SDK_INT >= 28) {
+            val lp = win.attributes
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                win.attributes = lp
+            }
+        }
+        @Suppress("DEPRECATION")
+        val flags = View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        @Suppress("DEPRECATION")
+        run {
+            win.decorView.systemUiVisibility = flags
+            win.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            win.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
+        }
+        mFullscreenModeActive = true
+    }
+
+    private fun registerModernBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback == null) {
+            val cb = OnBackInvokedCallback {
+                handleGameBackPressed()
+            }
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+            backInvokedCallback = cb
+        }
+    }
+
+    private fun unregisterModernBackCallback() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val cb = backInvokedCallback as? OnBackInvokedCallback ?: return
+            try {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            } catch (_: Throwable) {
+            }
+            backInvokedCallback = null
+        }
+    }
+
+    private fun handleGameBackPressed() {
+        if (exitConfirmDialog?.isShowing == true) {
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBackDispatchMs < 350L) {
+            return
+        }
+        lastBackDispatchMs = now
+        showExitConfirmDialog()
+    }
+
+    private fun showExitConfirmDialog() {
+        if (isFinishing || isDestroyed) return
+        if (exitConfirmDialog?.isShowing == true) return
+
+        // Release CTRL fast-forward via the authoritative bridge so gamepad & overlay stay in sync.
+        GamepadBridge.setCtrlSkipLatched(false)
+        floatingOverlay?.setCtrlLatched(false)
+        gamepadView?.setCtrlToggleLatched(false)
+
+        val uiCtx = ContextThemeWrapper(
+            AppSettings.wrapThemeContext(this),
+            AppSettings.resolveThemeRes(this)
+        )
+        fun dp(v: Int): Int = UiKit.dpInt(uiCtx, v)
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        exitConfirmDialog = dialog
+
+        val dm = uiCtx.resources.displayMetrics
+        val cardWidth = dp(332).coerceAtMost((dm.widthPixels - dp(48)).coerceAtLeast(dp(260)))
+        val cardRadius = uiCtx.resources.getDimension(R.dimen.ui_radius_dialog)
+
+        val card = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            val padH = dp(24)
+            setPadding(padH, dp(22), padH, dp(20))
+            elevation = dp(20).toFloat()
+            background = GradientDrawable().apply {
+                cornerRadius = cardRadius
+                setColor(UiKit.surfaceDialogColor(uiCtx))
+                setStroke(dp(1), uiCtx.getColor(R.color.ui_outline))
+            }
+            clipToOutline = true
+            isClickable = true
+        }
+
+        val titleView = TextView(uiCtx).apply {
+            text = uiCtx.getString(R.string.game_exit_title)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+        }
+        card.addView(
+            titleView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val messageView = TextView(uiCtx).apply {
+            text = uiCtx.getString(R.string.game_exit_message)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(uiCtx.getColor(R.color.ui_text_secondary))
+            setLineSpacing(dp(3).toFloat(), 1.18f)
+        }
+        val msgScroll = ScrollView(uiCtx).apply {
+            isVerticalScrollBarEnabled = true
+            addView(
+                messageView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        card.addView(
+            msgScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(12)
+            }
+        )
+
+        val mediumFont = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val btnRow = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+
+        val cancelBtn = Button(uiCtx).apply {
+            text = uiCtx.getString(R.string.cancel)
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = mediumFont
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            elevation = 0f
+            stateListAnimator = null
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = uiCtx.getDrawable(R.drawable.bg_btn_tonal)?.mutate()
+            setTextColor(uiCtx.getColor(R.color.ui_text_primary))
+            setOnClickListener {
+                dialog.dismiss()
+            }
+        }
+
+        val confirmBtn = Button(uiCtx).apply {
+            text = uiCtx.getString(R.string.game_exit_title)
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = mediumFont
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            minimumHeight = dp(42)
+            elevation = 0f
+            stateListAnimator = null
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = uiCtx.getDrawable(R.drawable.bg_btn_filled)?.mutate()
+            setTextColor(UiKit.onPrimaryColor(uiCtx))
+            setOnClickListener {
+                if (exitConfirmDialog === dialog) {
+                    exitConfirmDialog = null
+                }
+                try {
+                    dialog.dismiss()
+                } catch (_: Throwable) {
+                }
+                runCatching { EushullyBridge.nativeRequestQuit() }
+                finish()
+            }
+        }
+
+        btnRow.addView(
+            cancelBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        btnRow.addView(
+            confirmBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            }
+        )
+        card.addView(
+            btnRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(22)
+            }
+        )
+
+        val backdrop = FrameLayout(this).apply {
+            setOnClickListener {
+                dialog.dismiss()
+            }
+            addView(
+                card,
+                FrameLayout.LayoutParams(
+                    cardWidth,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+        }
+
+        dialog.setContentView(backdrop)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener {
+            if (exitConfirmDialog === dialog) {
+                exitConfirmDialog = null
+            }
+            if (!isFinishing && !isDestroyed) {
+                applyImmersiveFullscreen()
+                window.decorView.post {
+                    if (!isFinishing && !isDestroyed) {
+                        applyImmersiveFullscreen()
+                    }
+                }
+            }
+        }
+        dialog.setOnKeyListener { _, keyCode, event ->
+            when (keyCode) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        cancelBtn.performClick()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setGravity(Gravity.CENTER)
+            setDimAmount(0.55f)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
+
+        card.alpha = 0f
+        card.scaleX = 0.96f
+        card.scaleY = 0.96f
+
+        if (isFinishing || isDestroyed) {
+            if (exitConfirmDialog === dialog) {
+                exitConfirmDialog = null
+            }
+            return
+        }
+        try {
+            dialog.show()
+        } catch (e: WindowManager.BadTokenException) {
+            Log.w(TAG, "Cannot show exit confirm dialog: invalid window token", e)
+            if (exitConfirmDialog === dialog) {
+                exitConfirmDialog = null
+            }
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to show exit confirm dialog", e)
+            if (exitConfirmDialog === dialog) {
+                exitConfirmDialog = null
+            }
+            return
+        }
+
+        dialog.window?.let { dlgWin ->
+            @Suppress("DEPRECATION")
+            dlgWin.decorView.systemUiVisibility = window.decorView.systemUiVisibility
+            dlgWin.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        }
+
+        card.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(140L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
     }
 
     private fun attachOverlays() {
@@ -115,8 +476,7 @@ class EushullyActivity : SDLActivity() {
             activity = this,
             gameId = gameId,
             onToggleCtrlSkip = { held ->
-                runCatching { EushullyBridge.nativeSetCtrlSkip(held) }
-                gamepadView?.setCtrlToggleLatched(held)
+                GamepadBridge.setCtrlSkipLatched(held)
             },
             onSpeedChanged = { pct ->
                 runCatching { EushullyBridge.nativeSetSpeed(pct / 100f) }
@@ -129,10 +489,7 @@ class EushullyActivity : SDLActivity() {
                 }
             },
             onReturnToTitle = { runCatching { EushullyBridge.nativeReturnToTitle() } },
-            onSaveAndExit = {
-                runCatching { EushullyBridge.nativeRequestQuit() }
-                finish()
-            }
+            onExitGame = { showExitConfirmDialog() }
         )
         floatingOverlay = overlay
         overlay.attach(root)
@@ -167,7 +524,7 @@ class EushullyActivity : SDLActivity() {
 
     private fun openGamepadConfigDialog() {
         val desc = GameCatalog.descriptorFor(this, gameId)
-        val ctx = android.view.ContextThemeWrapper(
+        val ctx = ContextThemeWrapper(
             AppSettings.wrapThemeContext(this),
             AppSettings.resolveThemeRes(this)
         )
@@ -241,8 +598,37 @@ class EushullyActivity : SDLActivity() {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK &&
+            (event.source and InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE &&
+            !GamepadBridge.isGamepadKeyEvent(event)
+        ) {
+            if (event.repeatCount == 0) {
+                backHandledInCurrentGesture = false
+            }
+            event.startTracking()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK &&
+            (event.source and InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE &&
+            !GamepadBridge.isGamepadKeyEvent(event)
+        ) {
+            if (!event.isCanceled && !backHandledInCurrentGesture) {
+                backHandledInCurrentGesture = true
+                handleGameBackPressed()
+            }
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        floatingOverlay?.openMainMenu()
+        backHandledInCurrentGesture = true
+        handleGameBackPressed()
     }
 }

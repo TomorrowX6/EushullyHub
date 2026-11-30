@@ -35,6 +35,7 @@ internal sealed record ProbeResultDto(
 internal sealed unsafe class EngineSession : IDisposable
 {
     private const int EngineThreadStackBytes = 8 << 20;
+    internal const int MaxErrorChars = 3072;
 #if EUSHULLY_ANDROID
     private const long DecodedImageBudgetBytes = 96L << 20;
     private const long GpuTextureBudgetBytes   = 128L << 20;
@@ -69,7 +70,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly bool _selftest;
     private volatile bool _done;
     private volatile Exception? _vmFailure;
-    private string _lastError = "";
+    private volatile string _lastError = "";
     private bool _disposed;
 
     public int CanvasWidth => _canvas.Width;
@@ -487,7 +488,7 @@ internal sealed unsafe class EngineSession : IDisposable
             catch (Exception ex)
             {
                 _vmFailure = ex;
-                _lastError = ex.ToString();
+                _lastError = FormatBoundedError(ex.ToString());
                 Log(2, $"[vm] exception: {ex}");
             }
             finally
@@ -532,18 +533,21 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             if (_vmFailure != null)
             {
-                _lastError = _vmFailure.Message;
+                _lastError = FormatBoundedError(_vmFailure.ToString());
                 return -2;
             }
             if (_vm.CompatibilityFailure is { } compat)
             {
-                _lastError = compat.ToString();
+                string formatted = FormatBoundedError(compat.ToString());
+                _lastError = formatted;
+                Log(2, $"[vm] compatibility failure: {formatted}");
                 return -2;
             }
             if (_vm.HaltReason is { } halt && halt != "exit" && halt != "exit-request")
             {
-                _lastError = halt;
-                Log(2, $"[vm] halted: {halt}");
+                string formatted = FormatBoundedError(halt);
+                _lastError = formatted;
+                Log(2, $"[vm] halted: {formatted}");
                 return -2;
             }
             return -1;
@@ -580,6 +584,24 @@ internal sealed unsafe class EngineSession : IDisposable
     public bool IsWaiting => _waits.IsWaiting;
     public long Steps => _vm.Steps;
     public string LastError => _lastError;
+
+    internal void SetLastError(string? text)
+    {
+        _lastError = FormatBoundedError(text);
+    }
+
+    internal static string FormatBoundedError(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return "";
+        if (text.Length <= MaxErrorChars)
+            return text;
+        const string suffix = "\n... (truncated)";
+        int limit = MaxErrorChars - suffix.Length;
+        if (limit > 0 && char.IsHighSurrogate(text[limit - 1]))
+            limit--;
+        return string.Concat(text.AsSpan(0, Math.Max(0, limit)), suffix);
+    }
 
     public bool TryReadGlobalInt(int addr, out long value)
     {

@@ -2,6 +2,7 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -48,6 +49,10 @@ import java.io.File
 import java.util.concurrent.Executors
 
 class SettingsActivity : ThemedActivity() {
+
+    private companion object {
+        const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
+    }
 
     private data class CacheScanResult(
         val routineTargets: List<File>,
@@ -111,7 +116,7 @@ class SettingsActivity : ThemedActivity() {
         findViewById<ImageView>(R.id.icon_settings_online)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
-            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_tune, accent))
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
@@ -122,12 +127,16 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
-        findViewById<View>(R.id.row_settings_updates).visibility = View.GONE
+        UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
 
+        val btnCheckUpdate = findViewById<Button>(R.id.btn_settings_check_update_now)
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
+        val btnErrorLogs = findViewById<Button>(R.id.btn_settings_error_logs)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
+        UiKit.styleActionRow(btnCheckUpdate, R.drawable.ic_download, accent)
         UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
+        UiKit.styleActionRow(btnErrorLogs, R.drawable.ic_error_report, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
 
@@ -139,15 +148,23 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_language).setOnClickListener { showLanguageDialog() }
         findViewById<View>(R.id.row_settings_game_sort).setOnClickListener { showGameSortDialog() }
         findViewById<View>(R.id.row_settings_online_install).setOnClickListener { onOnlineInstallClicked() }
+        findViewById<View>(R.id.row_settings_updates).setOnClickListener {
+            AppSettings.setUpdateCheckEnabled(this, !AppSettings.isUpdateCheckEnabled(this))
+            refreshSettingsUi()
+        }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener { showDownloadConcurrencyDialog() }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
         }
         findViewById<View>(R.id.row_settings_clear_cache).setOnClickListener { onClearCacheClicked() }
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
+        btnCheckUpdate.setOnClickListener { checkForUpdatesManually() }
         btnQqGroup.setOnClickListener { showQqGroupDialog() }
+        btnErrorLogs.setOnClickListener {
+            ErrorReportKit.showLatestOrEmpty(this)
+        }
         btnLicenses.setOnClickListener {
-            startActivity(Intent(this, LicensesActivity::class.java))
+            startActivity(Intent(this, LicensesMenuActivity::class.java))
         }
         btnGithub.setOnClickListener {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GameCatalog.GITHUB_URL)))
@@ -166,7 +183,7 @@ class SettingsActivity : ThemedActivity() {
         super.onRequestPermissionsResult(code, permissions, grantResults)
         if (code == STORAGE_PERMISSION_REQUEST) {
             refreshStorageLabel()
-            maybeMigrateToPublicStorage()
+            maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
         }
     }
 
@@ -176,7 +193,7 @@ class SettingsActivity : ThemedActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == STORAGE_PERMISSION_REQUEST) {
             refreshStorageLabel()
-            maybeMigrateToPublicStorage()
+            maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
         }
     }
 
@@ -223,19 +240,26 @@ class SettingsActivity : ThemedActivity() {
                     refreshStorageLabel()
                     if (usePublic) {
                         if (!requestSharedStorageAccess()) {
-                            maybeMigrateToPublicStorage()
+                            maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
                         }
+                    } else {
+                        ErrorReportKit.markExistingCrashesSeen(this)
                     }
                 }
                 .show()
         )
     }
 
-    private fun maybeMigrateToPublicStorage() {
+    private fun maybeMigrateToPublicStorage(markSeenIfNoMigration: Boolean = false) {
         if (migratingStorage || InstallManager.isInstalling()) return
         if (AppStorage.publicRoot(this) == null) return
         AppStorage.ensurePublicDirectories(this)
-        if (!AppStorage.hasPrivateDataToMigrate(this)) return
+        if (!AppStorage.hasPrivateDataToMigrate(this)) {
+            if (markSeenIfNoMigration) {
+                ErrorReportKit.markExistingCrashesSeen(this)
+            }
+            return
+        }
         migratingStorage = true
         val progress = InstallManager.showIndefiniteDialog(
             this,
@@ -255,6 +279,7 @@ class SettingsActivity : ThemedActivity() {
             } finally {
                 migratingStorage = false
             }
+            ErrorReportKit.markExistingCrashesSeen(appCtx)
             mainHandler.post {
                 try { progress.dismiss() } catch (_: Throwable) {}
                 if (!isFinishing && !isDestroyed) {
@@ -509,6 +534,8 @@ class SettingsActivity : ThemedActivity() {
 
         findViewById<Switch>(R.id.switch_online_install).isChecked =
             AppSettings.isOnlineInstallEnabled(this)
+        findViewById<Switch>(R.id.switch_updates).isChecked =
+            AppSettings.isUpdateCheckEnabled(this)
         refreshStorageLabel()
 
         val concurrencyLabel = downloadConcurrencyLabel(AppSettings.getDownloadConcurrency(this))
@@ -657,13 +684,31 @@ class SettingsActivity : ThemedActivity() {
     private fun formatCacheSize(bytes: Long): String =
         if (bytes <= 0L) "0 B" else OnlineInstaller.formatSize(bytes).ifEmpty { "0 B" }
 
+    private fun collectCacheRootChildren(cacheRoot: File?, nowMs: Long, out: MutableSet<File>) {
+        val children = cacheRoot?.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory && child.name == "shared_reports") {
+                val reports = child.listFiles().orEmpty()
+                for (rep in reports) {
+                    val modified = rep.lastModified()
+                    if (modified <= 0L || nowMs - modified >= RECENT_SHARED_REPORT_PROTECT_MS) {
+                        out.add(rep)
+                    }
+                }
+            } else {
+                out.add(child)
+            }
+        }
+    }
+
     private fun scanCacheTargets(context: Context): CacheScanResult {
+        val nowMs = System.currentTimeMillis()
         val routine = LinkedHashSet<File>()
         val resumable = LinkedHashSet<File>()
 
-        context.cacheDir?.listFiles()?.forEach { routine.add(it) }
+        collectCacheRootChildren(context.cacheDir, nowMs, routine)
         context.externalCacheDirs?.filterNotNull()?.forEach { dir ->
-            dir.listFiles()?.forEach { routine.add(it) }
+            collectCacheRootChildren(dir, nowMs, routine)
         }
         for (root in AppStorage.gameRoots(context)) {
             root.listFiles()?.forEach { f ->
@@ -1010,6 +1055,58 @@ class SettingsActivity : ThemedActivity() {
                 .setNegativeButton(R.string.cancel, null)
                 .show()
         )
+    }
+
+    private var checkingUpdate = false
+
+    private fun checkForUpdatesManually() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        Toast.makeText(this, R.string.update_checking_toast, Toast.LENGTH_SHORT).show()
+        try {
+            ioExecutor.execute {
+                val result = UpdateCheck.checkForUpdate(BuildConfig.GIT_COMMIT, BuildConfig.VERSION_NAME)
+                mainHandler.post {
+                    checkingUpdate = false
+                    if (isFinishing || isDestroyed) return@post
+                    when (result) {
+                        is UpdateCheck.CheckResult.UpdateAvailable -> {
+                            val rel = result.release
+                            val msg = buildString {
+                                append(getString(R.string.update_available_message, rel.tag))
+                                val notes = rel.body.trim()
+                                if (notes.isNotEmpty()) {
+                                    append("\n\n")
+                                    append(if (notes.length > 600) notes.take(600).trimEnd() + "…" else notes)
+                                }
+                            }
+                            trackDialog(
+                                AlertDialog.Builder(this)
+                                    .setTitle(R.string.update_dialog_title)
+                                    .setMessage(msg)
+                                    .setPositiveButton(R.string.update_dialog_download) { _, _ ->
+                                        try {
+                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl)))
+                                        } catch (_: ActivityNotFoundException) {
+                                            Toast.makeText(this, rel.htmlUrl, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    .setNegativeButton(R.string.cancel, null)
+                                    .show()
+                            )
+                        }
+                        is UpdateCheck.CheckResult.UpToDate -> {
+                            Toast.makeText(this, R.string.update_up_to_date_toast, Toast.LENGTH_SHORT).show()
+                        }
+                        UpdateCheck.CheckResult.Failed -> {
+                            Toast.makeText(this, R.string.update_check_failed_toast, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            checkingUpdate = false
+        }
     }
 
     private fun onOnlineInstallClicked() {

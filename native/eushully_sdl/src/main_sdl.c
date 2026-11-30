@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "ome_abi.h"
 #include "audio_mixer.h"
 #include "font_ft.h"
@@ -5,9 +9,21 @@
 #include "keymap_vk.h"
 
 #include <SDL.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#if !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <unistd.h>
+#endif
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -19,6 +35,11 @@
 #define LOGW(...) do { fprintf(stderr, "[W] " __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } while (0)
 #define LOGE(...) do { fprintf(stderr, "[E] " __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } while (0)
 #endif
+
+#define CRASH_PATH_CAP        1024u
+#define CRASH_ID_CAP          256u
+#define CRASH_LOG_RING_SLOTS  64u
+#define CRASH_LOG_RING_LINE   256u
 
 static SDL_Window* g_window = NULL;
 static SDL_GLContext g_gl_ctx = NULL;
@@ -38,8 +59,526 @@ static volatile int g_needs_present = 0;
 static volatile int g_metrics_dirty = 0;
 static int g_headless = 0;
 
+/* Static crash metadata & lock-free recent-log ring buffer (async-signal-safe). */
+static char g_crash_log_path[CRASH_PATH_CAP];
+static char g_crash_save_dir[CRASH_PATH_CAP];
+static char g_crash_game_root[CRASH_PATH_CAP];
+static char g_crash_game_id[CRASH_ID_CAP];
+static int  g_crash_abi_version = 2;
+
+static char g_log_ring[CRASH_LOG_RING_SLOTS][CRASH_LOG_RING_LINE];
+#if !defined(_WIN32)
+static atomic_int g_quit_requested = 0;
+static atomic_uint g_log_ring_next = 0;
+static atomic_uint g_log_ring_gen[CRASH_LOG_RING_SLOTS];
+_Alignas(16) static unsigned char g_crash_alt_stack[65536];
+static atomic_int g_in_crash_handler = 0;
+static atomic_uintptr_t g_crash_owner_thread = 0;
+static const int g_crash_signals[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
+#define NR_CRASH_SIGNALS (sizeof(g_crash_signals) / sizeof(g_crash_signals[0]))
+static struct sigaction g_old_sigactions[NR_CRASH_SIGNALS];
+static struct sigaction g_crash_sigaction;
+#else
+static volatile int g_quit_requested = 0;
+static volatile unsigned int g_log_ring_next = 0;
+#endif
+
+static size_t crash_strlen(const char* s) {
+    if (!s) return 0;
+    size_t n = 0;
+    while (s[n] != '\0') n++;
+    return n;
+}
+
+static void crash_copy_str(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src || !src[0]) return;
+    size_t len = crash_strlen(src);
+    if (len + 1 > cap) return;
+    for (size_t i = 0; i < len; i++) {
+        dst[i] = src[i];
+    }
+    dst[len] = '\0';
+}
+
+static void crash_log_ring_push(int level, const char* msg) {
+    if (!msg || !msg[0]) return;
+    char tmp[CRASH_LOG_RING_LINE];
+    const char* prefix = (level >= 2) ? "[E] " : ((level == 1) ? "[W] " : "[I] ");
+    size_t pos = 0;
+    while (prefix[pos] != '\0' && pos + 1 < CRASH_LOG_RING_LINE) {
+        tmp[pos] = prefix[pos];
+        pos++;
+    }
+    size_t i = 0;
+    for (; msg[i] != '\0' && pos + 1 < CRASH_LOG_RING_LINE; i++) {
+        char ch = msg[i];
+        if (ch == '\r' || ch == '\n') ch = ' ';
+        tmp[pos++] = ch;
+    }
+    if (msg[i] != '\0' && (((unsigned char)msg[i] & 0xC0u) == 0x80u)) {
+        while (pos > 0 && (((unsigned char)tmp[pos - 1] & 0xC0u) == 0x80u)) {
+            pos--;
+        }
+        if (pos > 0 && (((unsigned char)tmp[pos - 1] & 0xC0u) == 0xC0u)) {
+            pos--;
+        }
+    }
+    tmp[pos] = '\0';
+#if !defined(_WIN32)
+    unsigned int seq = atomic_fetch_add_explicit(&g_log_ring_next, 1u, memory_order_acq_rel);
+    unsigned int slot = seq % CRASH_LOG_RING_SLOTS;
+    unsigned int gen = atomic_fetch_add_explicit(&g_log_ring_gen[slot], 1u, memory_order_acq_rel);
+    atomic_thread_fence(memory_order_release);
+    char* dst = g_log_ring[slot];
+    memcpy(dst, tmp, pos + 1);
+    dst[CRASH_LOG_RING_LINE - 1] = '\0';
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&g_log_ring_gen[slot], (gen + 2u) & ~1u, memory_order_release);
+#else
+    unsigned int seq = g_log_ring_next++;
+    char* dst = g_log_ring[seq % CRASH_LOG_RING_SLOTS];
+    memcpy(dst, tmp, pos + 1);
+    dst[CRASH_LOG_RING_LINE - 1] = '\0';
+#endif
+}
+
+#if !defined(_WIN32)
+static int crash_streq(const char* a, const char* b) {
+    if (!a || !b) return 0;
+    size_t i = 0;
+    while (a[i] != '\0' && b[i] != '\0') {
+        if (a[i] != b[i]) return 0;
+        i++;
+    }
+    return a[i] == b[i];
+}
+
+static int crash_ends_with(const char* s, size_t len, const char* suffix, size_t suffix_len) {
+    if (len < suffix_len) return 0;
+    for (size_t i = 0; i < suffix_len; i++) {
+        if (s[len - suffix_len + i] != suffix[i]) return 0;
+    }
+    return 1;
+}
+
+static void crash_join_path(char* dst, size_t dst_cap, const char* dir, const char* file) {
+    if (!dst || dst_cap == 0) return;
+    dst[0] = '\0';
+    if (!dir || !dir[0] || !file || !file[0]) return;
+    size_t dlen = crash_strlen(dir);
+    while (dlen > 1 && dir[dlen - 1] == '/') {
+        dlen--;
+    }
+    size_t flen = crash_strlen(file);
+    int need_slash = (dlen > 0 && dir[dlen - 1] != '/') ? 1 : 0;
+    if (dlen + (size_t)need_slash + flen + 1 > dst_cap) return;
+    size_t pos = 0;
+    for (size_t i = 0; i < dlen; i++) dst[pos++] = dir[i];
+    if (need_slash) dst[pos++] = '/';
+    for (size_t i = 0; i < flen; i++) dst[pos++] = file[i];
+    dst[pos] = '\0';
+}
+
+static int crash_path_in_list(char paths[][CRASH_PATH_CAP], int count, const char* candidate) {
+    for (int i = 0; i < count; i++) {
+        if (crash_streq(paths[i], candidate)) return 1;
+    }
+    return 0;
+}
+
+static int crash_write_all(int fd, const char* buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int crash_write_str(int fd, const char* s) {
+    if (!s || !s[0]) return 0;
+    return crash_write_all(fd, s, crash_strlen(s));
+}
+
+static void crash_write_str_bounded(int fd, const char* s, size_t max_len) {
+    if (!s || max_len == 0) return;
+    size_t len = 0;
+    while (len < max_len && s[len] != '\0') len++;
+    if (len > 0) {
+        (void)crash_write_all(fd, s, len);
+    }
+}
+
+static void crash_write_uint(int fd, uint64_t val) {
+    char tmp[24];
+    size_t pos = sizeof(tmp);
+    do {
+        tmp[--pos] = (char)('0' + (val % 10u));
+        val /= 10u;
+    } while (val != 0u && pos > 0);
+    (void)crash_write_all(fd, tmp + pos, sizeof(tmp) - pos);
+}
+
+static void crash_write_hex(int fd, uintptr_t val) {
+    static const char hex_digits[] = "0123456789abcdef";
+    char tmp[2 + sizeof(uintptr_t) * 2];
+    tmp[0] = '0';
+    tmp[1] = 'x';
+    for (size_t i = sizeof(uintptr_t) * 2; i > 0; i--) {
+        tmp[1 + i] = hex_digits[val & 0xFu];
+        val >>= 4;
+    }
+    (void)crash_write_all(fd, tmp, sizeof(tmp));
+}
+
+static const char* crash_signal_name(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGABRT: return "SIGABRT";
+        case SIGBUS:  return "SIGBUS";
+        case SIGFPE:  return "SIGFPE";
+        case SIGILL:  return "SIGILL";
+        default:      return "UNKNOWN";
+    }
+}
+
+static int crash_build_history_path(const char* crash_path, char* out, size_t out_cap) {
+    if (!crash_path || !crash_path[0] || !out || out_cap == 0) return -1;
+    out[0] = '\0';
+    size_t len = crash_strlen(crash_path);
+    static const char crash_suffix[] = "crash.log";
+    static const char hist_suffix[]  = "crash_history.log";
+    static const char log_suffix[]   = ".log";
+    static const char repl_suffix[]  = "_history.log";
+    static const char add_suffix[]   = "_history";
+    const size_t crash_suffix_len = sizeof(crash_suffix) - 1;
+    const size_t hist_suffix_len  = sizeof(hist_suffix) - 1;
+    const size_t log_suffix_len   = sizeof(log_suffix) - 1;
+    const size_t repl_suffix_len  = sizeof(repl_suffix) - 1;
+    const size_t add_suffix_len   = sizeof(add_suffix) - 1;
+
+    if (crash_ends_with(crash_path, len, crash_suffix, crash_suffix_len)) {
+        size_t prefix_len = len - crash_suffix_len;
+        if (prefix_len + hist_suffix_len + 1 > out_cap) return -1;
+        for (size_t i = 0; i < prefix_len; i++) out[i] = crash_path[i];
+        for (size_t i = 0; i < hist_suffix_len; i++) out[prefix_len + i] = hist_suffix[i];
+        out[prefix_len + hist_suffix_len] = '\0';
+        return 0;
+    }
+    if (len > log_suffix_len && crash_path[len - log_suffix_len - 1] != '/' &&
+        crash_ends_with(crash_path, len, log_suffix, log_suffix_len)) {
+        size_t prefix_len = len - log_suffix_len;
+        if (prefix_len + repl_suffix_len + 1 > out_cap) return -1;
+        for (size_t i = 0; i < prefix_len; i++) out[i] = crash_path[i];
+        for (size_t i = 0; i < repl_suffix_len; i++) out[prefix_len + i] = repl_suffix[i];
+        out[prefix_len + repl_suffix_len] = '\0';
+        return 0;
+    }
+    if (len + add_suffix_len + 1 > out_cap) return -1;
+    for (size_t i = 0; i < len; i++) out[i] = crash_path[i];
+    for (size_t i = 0; i < add_suffix_len; i++) out[len + i] = add_suffix[i];
+    out[len + add_suffix_len] = '\0';
+    return 0;
+}
+
+static uint64_t crash_now_epoch_sec(void) {
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 0) {
+        return (uint64_t)ts.tv_sec;
+    }
+    time_t now_sec = time(NULL);
+    return now_sec > 0 ? (uint64_t)now_sec : 0u;
+}
+
+static void crash_write_game_label(int fd) {
+    if (g_crash_game_id[0]) {
+        (void)crash_write_str(fd, g_crash_game_id);
+        return;
+    }
+    if (g_crash_game_root[0]) {
+        size_t end = crash_strlen(g_crash_game_root);
+        while (end > 0 && (g_crash_game_root[end - 1] == '/' || g_crash_game_root[end - 1] == '\\')) {
+            end--;
+        }
+        size_t start = end;
+        while (start > 0 && g_crash_game_root[start - 1] != '/' && g_crash_game_root[start - 1] != '\\') {
+            start--;
+        }
+        if (end > start) {
+            (void)crash_write_all(fd, g_crash_game_root + start, end - start);
+            return;
+        }
+        (void)crash_write_str(fd, g_crash_game_root);
+        return;
+    }
+    (void)crash_write_str(fd, "unknown");
+}
+
+static int crash_emit_report(int fd,
+                             int is_signal, int sig, uintptr_t fault_addr,
+                             const char* summary, const char* detail,
+                             uint64_t epoch_sec) {
+    if (crash_write_str(fd, "=== EushullyHub Crash Report ===\n") != 0) return -1;
+    (void)crash_write_str(fd, "Timestamp   : epoch:");
+    crash_write_uint(fd, epoch_sec);
+    (void)crash_write_str(fd, "\nEngine      : OpenMaidEngine (OME ABI v");
+    crash_write_uint(fd, g_crash_abi_version > 0 ? (uint64_t)g_crash_abi_version : 2u);
+    (void)crash_write_str(fd, ")\nGame        : ");
+    crash_write_game_label(fd);
+    (void)crash_write_str(fd, "\nGame Root   : ");
+    (void)crash_write_str(fd, g_crash_game_root[0] ? g_crash_game_root : "(unset)");
+    (void)crash_write_str(fd, "\nSave Dir    : ");
+    (void)crash_write_str(fd, g_crash_save_dir[0] ? g_crash_save_dir : "(unset)");
+    (void)crash_write_str(fd, "\nCrash Type  : ");
+    if (is_signal) {
+        (void)crash_write_str(fd, "FATAL SIGNAL\nSignal      : ");
+        (void)crash_write_str(fd, crash_signal_name(sig));
+        (void)crash_write_str(fd, " (");
+        crash_write_uint(fd, sig > 0 ? (uint64_t)sig : 0u);
+        (void)crash_write_str(fd, ")\nFault Addr  : ");
+        crash_write_hex(fd, fault_addr);
+        (void)crash_write_str(fd, "\n");
+    } else {
+        (void)crash_write_str(fd, "FATAL ERROR\nMessage     : ");
+        if (summary && summary[0]) {
+            (void)crash_write_str(fd, summary);
+            if (detail && detail[0]) {
+                (void)crash_write_str(fd, ": ");
+                (void)crash_write_str(fd, detail);
+                size_t dlen = crash_strlen(detail);
+                if (detail[dlen - 1] != '\n') {
+                    (void)crash_write_str(fd, "\n");
+                }
+            } else {
+                size_t slen = crash_strlen(summary);
+                if (summary[slen - 1] != '\n') {
+                    (void)crash_write_str(fd, "\n");
+                }
+            }
+        } else if (detail && detail[0]) {
+            (void)crash_write_str(fd, detail);
+            size_t dlen = crash_strlen(detail);
+            if (detail[dlen - 1] != '\n') {
+                (void)crash_write_str(fd, "\n");
+            }
+        } else {
+            (void)crash_write_str(fd, "Unknown fatal error\n");
+        }
+    }
+
+    (void)crash_write_str(fd, "\n[Recent Engine Log]\n");
+    unsigned int total = atomic_load_explicit(&g_log_ring_next, memory_order_acquire);
+    unsigned int count = (total < CRASH_LOG_RING_SLOTS) ? total : CRASH_LOG_RING_SLOTS;
+    unsigned int start = (total > CRASH_LOG_RING_SLOTS) ? (total - CRASH_LOG_RING_SLOTS) : 0u;
+    if (count == 0u) {
+        (void)crash_write_str(fd, "(none)\n");
+    } else {
+        int emitted_any = 0;
+        char snap[CRASH_LOG_RING_LINE];
+        for (unsigned int i = 0; i < count; i++) {
+            unsigned int target_seq = start + i;
+            unsigned int slot = target_seq % CRASH_LOG_RING_SLOTS;
+            unsigned int g1 = atomic_load_explicit(&g_log_ring_gen[slot], memory_order_acquire);
+            if (g1 == 0u || (g1 & 1u) != 0u) {
+                continue;
+            }
+            memcpy(snap, g_log_ring[slot], CRASH_LOG_RING_LINE);
+            atomic_thread_fence(memory_order_acquire);
+            unsigned int g2 = atomic_load_explicit(&g_log_ring_gen[slot], memory_order_acquire);
+            if (g1 != g2) {
+                continue;
+            }
+            snap[CRASH_LOG_RING_LINE - 1] = '\0';
+            if (snap[0] != '\0') {
+                crash_write_str_bounded(fd, snap, CRASH_LOG_RING_LINE - 1);
+                (void)crash_write_str(fd, "\n");
+                emitted_any = 1;
+            }
+        }
+        if (!emitted_any) {
+            (void)crash_write_str(fd, "(none)\n");
+        }
+    }
+    return crash_write_str(fd, "=== End of Report ===\n\n");
+}
+
+static int crash_write_to_path(const char* path,
+                               int is_signal, int sig, uintptr_t fault_addr,
+                               const char* summary, const char* detail,
+                               uint64_t epoch_sec) {
+    if (!path || !path[0]) return -1;
+    int wrote = 0;
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    if (fd >= 0) {
+        if (crash_emit_report(fd, is_signal, sig, fault_addr, summary, detail, epoch_sec) == 0) {
+            wrote = 1;
+        }
+        (void)fsync(fd);
+        (void)close(fd);
+    }
+
+    char hist_path[CRASH_PATH_CAP];
+    if (crash_build_history_path(path, hist_path, sizeof(hist_path)) == 0 &&
+        !crash_streq(path, hist_path)) {
+        int hfd = open(hist_path, O_CREAT | O_WRONLY | O_APPEND, 0600);
+        if (hfd >= 0) {
+            (void)crash_emit_report(hfd, is_signal, sig, fault_addr, summary, detail, epoch_sec);
+            (void)fsync(hfd);
+            (void)close(hfd);
+        }
+    }
+    return wrote ? 0 : -1;
+}
+
+static void crash_write_all_targets(int is_signal, int sig, uintptr_t fault_addr,
+                                    const char* summary, const char* detail,
+                                    uint64_t epoch_sec) {
+    char targets[4][CRASH_PATH_CAP];
+    int target_count = 0;
+
+    if (g_crash_log_path[0]) {
+        crash_copy_str(targets[target_count++], CRASH_PATH_CAP, g_crash_log_path);
+    }
+    if (g_crash_save_dir[0]) {
+        char p[CRASH_PATH_CAP];
+        crash_join_path(p, sizeof(p), g_crash_save_dir, "crash.log");
+        if (p[0] && !crash_path_in_list(targets, target_count, p)) {
+            crash_copy_str(targets[target_count++], CRASH_PATH_CAP, p);
+        }
+    }
+    if (g_crash_game_root[0]) {
+        char p[CRASH_PATH_CAP];
+        crash_join_path(p, sizeof(p), g_crash_game_root, "crash.log");
+        if (p[0] && !crash_path_in_list(targets, target_count, p)) {
+            crash_copy_str(targets[target_count++], CRASH_PATH_CAP, p);
+        }
+    }
+#ifdef __ANDROID__
+    if (!g_crash_log_path[0]) {
+        static const char android_fallback[] =
+            "/storage/emulated/0/Android/data/io.github.eushullyhub/files/crash.log";
+        if (!crash_path_in_list(targets, target_count, android_fallback)) {
+            crash_copy_str(targets[target_count++], CRASH_PATH_CAP, android_fallback);
+        }
+    }
+#endif
+
+    for (int i = 0; i < target_count; i++) {
+        (void)crash_write_to_path(targets[i], is_signal, sig, fault_addr, summary, detail, epoch_sec);
+    }
+}
+
+static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
+    uintptr_t self = (uintptr_t)pthread_self();
+    if (atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) != 0) {
+        if (atomic_load_explicit(&g_crash_owner_thread, memory_order_acquire) != self) {
+            /* Another thread is flushing crash.log; wait briefly so we don't truncate it. */
+            (void)poll(NULL, 0, 500);
+            (void)poll(NULL, 0, 500);
+        }
+        signal(sig, SIG_DFL);
+        raise(sig);
+        _exit(128 + sig);
+    }
+    atomic_store_explicit(&g_crash_owner_thread, self, memory_order_release);
+
+    uintptr_t fault_addr = info ? (uintptr_t)info->si_addr : 0u;
+    uint64_t epoch_sec = crash_now_epoch_sec();
+    crash_write_all_targets(1, sig, fault_addr, NULL, NULL, epoch_sec);
+    (void)crash_emit_report(STDERR_FILENO, 1, sig, fault_addr, NULL, NULL, epoch_sec);
+
+    for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
+        if (g_crash_signals[i] != sig) continue;
+        const struct sigaction* prev = &g_old_sigactions[i];
+        (void)sigaction(sig, prev, NULL);
+        if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction &&
+            prev->sa_sigaction != crash_signal_handler) {
+            prev->sa_sigaction(sig, info, ucontext);
+            /* Only re-arm if the chained handler kept itself installed (recoverable fault).
+               Fatal handlers like Android debuggerd install SIG_DFL and queue redelivery before returning. */
+            struct sigaction cur;
+            memset(&cur, 0, sizeof(cur));
+            if (sigaction(sig, NULL, &cur) == 0 &&
+                (cur.sa_flags & SA_SIGINFO) &&
+                cur.sa_sigaction == prev->sa_sigaction) {
+                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+                atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            }
+            return;
+        }
+        if (!(prev->sa_flags & SA_SIGINFO) &&
+            prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN &&
+            prev->sa_handler != NULL) {
+            prev->sa_handler(sig);
+            struct sigaction cur;
+            memset(&cur, 0, sizeof(cur));
+            if (sigaction(sig, NULL, &cur) == 0 &&
+                !(cur.sa_flags & SA_SIGINFO) &&
+                cur.sa_handler == prev->sa_handler) {
+                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+                atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            }
+            return;
+        }
+        break;
+    }
+
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    (void)sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+    signal(sig, SIG_DFL);
+    raise(sig);
+    _exit(128 + sig);
+}
+
+static void install_crash_signal_handlers(void) {
+    stack_t ss;
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = g_crash_alt_stack;
+    ss.ss_size = sizeof(g_crash_alt_stack);
+    ss.ss_flags = 0;
+    (void)sigaltstack(&ss, NULL);
+
+    memset(&g_crash_sigaction, 0, sizeof(g_crash_sigaction));
+    g_crash_sigaction.sa_sigaction = crash_signal_handler;
+    sigemptyset(&g_crash_sigaction.sa_mask);
+    g_crash_sigaction.sa_flags = SA_ONSTACK | SA_SIGINFO;
+
+    for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
+        (void)sigaction(g_crash_signals[i], &g_crash_sigaction, &g_old_sigactions[i]);
+    }
+}
+#endif /* !defined(_WIN32) */
+
+static void write_fatal_error_report(const char* summary, const char* detail) {
+#if !defined(_WIN32)
+    if (atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) != 0) return;
+    atomic_store_explicit(&g_crash_owner_thread, (uintptr_t)pthread_self(), memory_order_release);
+    uint64_t epoch_sec = crash_now_epoch_sec();
+    crash_write_all_targets(0, 0, 0u, summary, detail, epoch_sec);
+    atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+    atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+#else
+    (void)summary;
+    (void)detail;
+#endif
+}
+
 static void cb_log_msg(int level, const char* msg) {
     if (!msg) return;
+    crash_log_ring_push(level, msg);
     if (level >= 2) LOGE("%s", msg);
     else if (level == 1) LOGW("%s", msg);
     else LOGI("%s", msg);
@@ -332,9 +871,11 @@ static int init_video_window(int force_software) {
                 g_use_gpu = 1;
                 SDL_GL_SetSwapInterval(1);
                 LOGI("[render] hardware OpenGL GPU renderer initialized");
+                crash_log_ring_push(0, "[render] hardware OpenGL GPU renderer initialized");
                 return 0;
             }
             LOGW("[render] GL context/init failed (%s); falling back to software renderer", SDL_GetError());
+            crash_log_ring_push(1, "[render] GL context/init failed; falling back to software renderer");
             if (g_gl_ctx) {
                 gpu_gl_shutdown();
                 SDL_GL_DeleteContext(g_gl_ctx);
@@ -344,6 +885,7 @@ static int init_video_window(int force_software) {
             g_window = NULL;
         } else {
             LOGW("[render] OpenGL window creation failed (%s); falling back to software renderer", SDL_GetError());
+            crash_log_ring_push(1, "[render] OpenGL window creation failed; falling back to software renderer");
         }
     }
 
@@ -351,7 +893,10 @@ static int init_video_window(int force_software) {
     g_window = SDL_CreateWindow("EushullyHub", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                 g_canvas_w, g_canvas_h, base_flags);
     if (!g_window) {
-        LOGE("SDL_CreateWindow failed: %s", SDL_GetError());
+        const char* sdl_err = SDL_GetError();
+        LOGE("SDL_CreateWindow failed: %s", sdl_err);
+        crash_log_ring_push(2, (sdl_err && sdl_err[0]) ? sdl_err : "SDL_CreateWindow failed");
+        write_fatal_error_report("SDL_CreateWindow failed", sdl_err);
         return -1;
     }
     g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -359,14 +904,33 @@ static int init_video_window(int force_software) {
         g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_SOFTWARE);
     }
     if (!g_renderer) {
-        LOGE("SDL_CreateRenderer failed: %s", SDL_GetError());
+        const char* sdl_err = SDL_GetError();
+        LOGE("SDL_CreateRenderer failed: %s", sdl_err);
+        crash_log_ring_push(2, (sdl_err && sdl_err[0]) ? sdl_err : "SDL_CreateRenderer failed");
+        write_fatal_error_report("SDL_CreateRenderer failed", sdl_err);
+        SDL_DestroyWindow(g_window);
+        g_window = NULL;
         return -1;
     }
     LOGI("[render] software ReferenceRenderer + SDL_Renderer active");
+    crash_log_ring_push(0, "[render] software ReferenceRenderer + SDL_Renderer active");
     return 0;
 }
 
+static int is_quit_requested(void) {
+#if !defined(_WIN32)
+    return atomic_load_explicit(&g_quit_requested, memory_order_acquire) != 0;
+#else
+    return g_quit_requested != 0;
+#endif
+}
+
 void eushully_sdl_request_quit(void) {
+#if !defined(_WIN32)
+    atomic_store_explicit(&g_quit_requested, 1, memory_order_release);
+#else
+    g_quit_requested = 1;
+#endif
     g_running = 0;
 }
 
@@ -376,6 +940,7 @@ int main(int argc, char** argv) {
     cfg.code_page = 932;
     cfg.initial_speed = 1.0f;
 
+    const char* crash_log_arg = NULL;
     const char* shot_path = NULL;
     const char* shot_dir = NULL;
     int shot_every = 30;
@@ -389,6 +954,7 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--game-root") == 0 && i + 1 < argc) cfg.game_root = argv[++i];
         else if (strcmp(argv[i], "--save-dir") == 0 && i + 1 < argc) cfg.save_dir = argv[++i];
         else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc) cfg.game_id = argv[++i];
+        else if (strcmp(argv[i], "--crash-log") == 0 && i + 1 < argc) crash_log_arg = argv[++i];
         else if (strcmp(argv[i], "--font-dir") == 0 && i + 1 < argc) cfg.font_dirs = argv[++i];
         else if (strcmp(argv[i], "--codepage") == 0 && i + 1 < argc) cfg.code_page = atoi(argv[++i]);
         else if (strcmp(argv[i], "--speed") == 0 && i + 1 < argc) cfg.initial_speed = (float)atof(argv[++i]);
@@ -407,22 +973,49 @@ int main(int argc, char** argv) {
         else if (argv[i][0] != '-' && !cfg.game_root) cfg.game_root = argv[i];
     }
 
-    LOGI("EushullyHub Native SDL2 Runner (OME ABI v%d)", ome_version());
+    if (!crash_log_arg || !crash_log_arg[0]) {
+        crash_log_arg = getenv("EUSHULLY_CRASH_LOG_PATH");
+    }
+    crash_copy_str(g_crash_log_path, sizeof(g_crash_log_path), crash_log_arg);
+    crash_copy_str(g_crash_save_dir, sizeof(g_crash_save_dir), cfg.save_dir);
+    crash_copy_str(g_crash_game_root, sizeof(g_crash_game_root), cfg.game_root);
+    crash_copy_str(g_crash_game_id, sizeof(g_crash_game_id), cfg.game_id);
+
+#if !defined(_WIN32)
+    if (!probe_only) {
+        install_crash_signal_handlers();
+    }
+#endif
+
+    g_crash_abi_version = ome_version();
+    {
+        char boot_msg[128];
+        snprintf(boot_msg, sizeof(boot_msg), "EushullyHub Native SDL2 Runner (OME ABI v%d)", g_crash_abi_version);
+        crash_log_ring_push(0, boot_msg);
+        LOGI("%s", boot_msg);
+    }
 
     if (probe_only) {
         if (!cfg.game_root) {
             LOGE("--probe requires --game-root <dir>");
             return 2;
         }
-        char json[2048];
+        char json[2048] = { 0 };
         int rc = ome_probe_game(cfg.game_root, json, sizeof(json));
         printf("%s\n", json);
         return rc == 0 ? 0 : 1;
     }
 
+    if (is_quit_requested()) {
+        return 0;
+    }
+
     Uint32 sdl_flags = g_headless ? SDL_INIT_EVENTS : (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER);
     if (SDL_Init(sdl_flags) != 0) {
-        LOGE("SDL_Init failed: %s", SDL_GetError());
+        const char* sdl_err = SDL_GetError();
+        LOGE("SDL_Init failed: %s", sdl_err);
+        crash_log_ring_push(2, (sdl_err && sdl_err[0]) ? sdl_err : "SDL_Init failed");
+        write_fatal_error_report("SDL initialization failed", sdl_err);
         return 1;
     }
 
@@ -465,11 +1058,24 @@ int main(int argc, char** argv) {
         cbs.gpu_submit_frame = gpu_gl_submit_frame;
     }
 
-    char err_buf[2048] = { 0 };
-    if (ome_create(&cfg, &cbs, err_buf, sizeof(err_buf)) != 0) {
-        LOGE("ome_create failed: %s", err_buf);
+    char err_buf[4096] = { 0 };
+    if (ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf)) != 0) {
+        char last_err[4096] = { 0 };
+        ome_get_last_error(last_err, (int)sizeof(last_err));
+        const char* detail = last_err[0] ? last_err : err_buf;
+        LOGE("ome_create failed: %s", detail);
+        crash_log_ring_push(2, detail[0] ? detail : "ome_create failed");
+        write_fatal_error_report("Engine initialization failed", detail);
         if (!g_headless) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "EushullyHub", err_buf, g_window);
+#if !defined(__ANDROID__) && !defined(_WIN32)
+            const char* disp = getenv("DISPLAY");
+            const char* wayland = getenv("WAYLAND_DISPLAY");
+            if ((disp && disp[0]) || (wayland && wayland[0])) {
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "EushullyHub", detail, g_window);
+            }
+#elif defined(_WIN32)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "EushullyHub", detail, g_window);
+#endif
         }
         if (g_use_gpu) {
             gpu_gl_shutdown();
@@ -503,7 +1109,7 @@ int main(int argc, char** argv) {
         refresh_window_metrics();
     }
 
-    g_running = 1;
+    g_running = is_quit_requested() ? 0 : 1;
     g_needs_present = 0;
     int frame_count = 0;
     int shot_saved = 0;
@@ -516,7 +1122,7 @@ int main(int argc, char** argv) {
     const Uint64 max_cap_wait_ticks = (perf_freq * 20) / 1000;
     Uint64 last_present_ticks = SDL_GetPerformanceCounter();
 
-    while (g_running) {
+    while (g_running && !is_quit_requested()) {
         if (!g_headless && g_app_paused) {
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
@@ -612,9 +1218,11 @@ int main(int argc, char** argv) {
             g_needs_present = 1;
         } else if (rc < 0) {
             if (rc == -2) {
-                char err[1024] = { 0 };
-                ome_get_last_error(err, sizeof(err));
+                char err[4096] = { 0 };
+                ome_get_last_error(err, (int)sizeof(err));
                 LOGE("VM halted with error: %s", err);
+                crash_log_ring_push(2, err[0] ? err : "VM halted with error");
+                write_fatal_error_report("VM runtime error", err);
             } else {
                 LOGI("VM exited cleanly");
             }

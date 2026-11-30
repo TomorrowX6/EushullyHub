@@ -183,6 +183,7 @@ class OnboardingActivity : ThemedActivity() {
                 ).show()
             }
         }
+        ErrorReportKit.markExistingCrashesSeen(this)
         page = 2
         showPage()
     }
@@ -230,6 +231,7 @@ class OnboardingActivity : ThemedActivity() {
                 next.setText(R.string.onboarding_finish)
                 next.setOnClickListener {
                     AppSettings.completeOnboarding(this, onlineEnabled)
+                    ErrorReportKit.markExistingCrashesSeen(this)
                     setResult(RESULT_OK)
                     finish()
                 }
