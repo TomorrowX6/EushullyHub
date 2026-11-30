@@ -331,9 +331,168 @@ public static class EngineBuilds
         },
     };
 
+    /// <summary>AGE 4.60B, 天結いキャッスルマイスター's (its version resource; docs/engine-re.md, "Comparing engine
+    /// builds"). Its changes are the real rows of the revision diff against 4.48I; each joins this definition as it is
+    /// ported, and the ones the port does not have yet are in the game's item in docs/backlog.md. The opcodes it adds
+    /// need no rule: no older build's script runs them.</summary>
+    public static EngineBuild Age460B { get; } = Age448I with
+    {
+        Id = "4.60B",
+        AbiId = "SYS4450",
+        Rules = Age448I.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "460B", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
+                                  floatSectionsFromMinor: 20),
+            // AGERC.DLL exports _SetNameLenMax@20, the full-width characters dialog 10's comment holds, which SAVE sets
+            // to 18 (the running game's DLL, +0x1b10 and the dialog's procedure +0x2200; docs/engine-re.md, "珊海王の円環
+            // against 天結いキャッスルマイスター, triaged", the shell).
+            Shell = Age448I.Rules.Shell with { NameLengthExport = true },
+        },
+    };
+
+    /// <summary>AGE 4.13C, 蒼海の皇女たち's (Anastasia 2008). Same base SYS4 generation as 4.15D with its own ABI
+    /// snapshot (<c>SYS4413</c>) and <c>413C</c> save version stamp.</summary>
+    public static EngineBuild Age413C { get; } = Age415D with
+    {
+        Id = "4.13C",
+        AbiId = "SYS4413",
+        Rules = Age415D.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "413C", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 4.24N (永焔の戦姫 variant): identical AGE 4.24N executable to VERITA with its five extra observed
+    /// opcodes (<c>SYS4424-eien</c>).</summary>
+    public static EngineBuild Age424NEien { get; } = Age424N with
+    {
+        Id = "4.24N-eien",
+        AbiId = "SYS4424-eien",
+    };
+
+    /// <summary>AGE 4.24J (蒼海のヴァルキュリア variant, Anastasia 2009): ships <c>S4IC424</c>/<c>SYS4424</c> with
+    /// <c>OUTERFRAMEMODE</c>/<c>AUTOFREETEX</c> and its extended ABI (<c>SYS4424-soukai2</c>).</summary>
+    public static EngineBuild Age424JSoukai2 { get; } = Age424N with
+    {
+        Id = "4.24J-soukai2",
+        AbiId = "SYS4424-soukai2",
+        Rules = Age424N.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "424J", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 4.72, 封緘のグラセスタ's (2018): XAudio2/.XWM audio, 1600×900 canvas, <c>WindowFlexible</c> INI key,
+    /// extended AGERC map/scout AI, and 9 new opcodes (<c>SYS4472</c>) over AGE 4.60B.</summary>
+    public static EngineBuild Age472 { get; } = Age460B with
+    {
+        Id = "4.72",
+        AbiId = "SYS4472",
+        Rules = Age460B.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "472 ", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
+                                  floatSectionsFromMinor: 20),
+            Settings = Age460B.Rules.Settings
+                .BindingAfter("MultiSample", new Sys4RegIniKey("display", "WindowFlexible", "0")),
+            Shell = Age460B.Rules.Shell with { ExtendedAgercMap = true },
+        },
+    };
+
+    /// <summary>AGE 4.82J, 天冥のコンキスタ's (2020): D3D11/D2D1/DWrite layer, XInput mode, .XWM/.MP4 media,
+    /// <c>SYS4482</c>.</summary>
+    public static EngineBuild Age482J { get; } = Age472 with
+    {
+        Id = "4.82J",
+        AbiId = "SYS4482",
+        Rules = Age472.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "482J", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
+                                  floatSectionsFromMinor: 20),
+        },
+    };
+
+    /// <summary>AGE 4.85S, 天結いラビリンスマイスター's (2021): D2D1/DWrite + Cubism 3/4 + audio metering,
+    /// <c>SYS4485</c>.</summary>
+    public static EngineBuild Age485S { get; } = Age482J with
+    {
+        Id = "4.85S",
+        AbiId = "SYS4485",
+        Rules = Age482J.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "485S", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
+                                  floatSectionsFromMinor: 20),
+        },
+    };
+
+    /// <summary>AGE 3.37C, 戦女神2's (2002 / 2007 廉価版, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age337C { get; } = Age415D with
+    {
+        Id = "3.37C",
+        AbiId = "SYS3288",
+        Rules = Age415D.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "337C", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 3.09H, 幻燐の姫将軍2's (2003, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age309H { get; } = Age337C with
+    {
+        Id = "3.09H",
+        AbiId = "SYS3309",
+        Rules = Age337C.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "309H", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 3.21F, 空帝戦騎's (2004, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age321F { get; } = Age337C with
+    {
+        Id = "3.21F",
+        AbiId = "SYS3321",
+        Rules = Age337C.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "321F", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 3.30D, 冥色の隷姫's (2005, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age330D { get; } = Age337C with
+    {
+        Id = "3.30D",
+        AbiId = "SYS3324",
+        Rules = Age337C.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "330D", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 3.32I, 峰深き瀬にたゆたう唄's (2006, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age332I { get; } = Age330D with
+    {
+        Id = "3.32I",
+        AbiId = "SYS3324",
+        Rules = Age330D.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "332I", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
+    /// <summary>AGE 3.32A, 魔法が世界を救います！'s (Anastasia 2006, SYS3 DirectDraw 2D).</summary>
+    public static EngineBuild Age332A { get; } = Age330D with
+    {
+        Id = "3.32A",
+        AbiId = "SYS3324",
+        Rules = Age330D.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "332A", numberedGfxRecordSize: NativeGfxSaveLayout.BaseRecordSize),
+        },
+    };
+
     /// <summary>Every build, parents first.</summary>
     public static IReadOnlyList<EngineBuild> All { get; } =
-        [Age424J, Age415D, Age424N, Age433G, Age438D, Age443B, Age445D, Age446E, Age448I];
+        [Age424J, Age415D, Age413C, Age424N, Age424NEien, Age424JSoukai2, Age433G, Age438D, Age443B, Age445D, Age446E, Age448I, Age460B, Age472, Age482J, Age485S, Age337C, Age309H, Age321F, Age330D, Age332I, Age332A];
 
     public static EngineBuild? Find(string id)
         => All.FirstOrDefault(build => string.Equals(build.Id, id, StringComparison.Ordinal));

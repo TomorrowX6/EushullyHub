@@ -1,0 +1,32 @@
+{
+  "id": "verita-gaiden",
+  "displayTitle": "Ikusa Megami VERITA Gaiden",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC424",
+      "title": "戦女神VERITA外伝"
+    }
+  ],
+  "scriptRevisions": ["SYS4424"],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.24N",
+  "engineAbiId": "SYS4424",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": { "play": "P3", "modding": "none" },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "verita-gaiden",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "戦女神VERITA外伝",
+    "expectedPackedSaveVersion": 320,
+    "bankDimensions": {
+      "integerGlobals": 2524861,
+      "floatGlobals": 13,
+      "stringGlobals": 434,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

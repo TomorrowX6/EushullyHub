@@ -1,0 +1,53 @@
+{
+  "id": "tenmei",
+  "displayTitle": "Tenmei no Conquista",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC482",
+      "title": "天冥のコンキスタ"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS4482"
+  ],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.82J",
+  "engineAbiId": "SYS4482",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "textEntry": {
+    "limit": "width",
+    "doubleByteWidth": 18,
+    "singleByteWidth": 9,
+    "maxWidth": 324,
+    "text": {
+      "ja": {
+        "name-entry.title": "コメント編集",
+        "name-entry.prompt": "コメントを入力してください。(最大全角{max}文字)"
+      },
+      "en": {
+        "name-entry.title": "Edit the comment",
+        "name-entry.prompt": "Enter a comment (at most {max} full-width characters)."
+      }
+    }
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "tenmei",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "天冥のコンキスタ",
+    "expectedPackedSaveVersion": 330,
+    "bankDimensions": {
+      "integerGlobals": 887236,
+      "floatGlobals": 1,
+      "stringGlobals": 1010,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

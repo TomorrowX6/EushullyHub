@@ -283,7 +283,9 @@ public sealed partial class GfxState
                                         (o.OneShotAnimationControlFlags & 1) == 0 &&
                                         HasRunningChannels(o, nowMs)) ||
                // A running polygon fade sets the flag the service polls (manager +0xb594), as a channel does.
-               _scene.Polygons.Values.Any(polygon => PolygonFadeRunning(polygon, nowMs));
+               _scene.Polygons.Values.Any(polygon => PolygonFadeRunning(polygon, nowMs)) ||
+               // So does a drawn Live2D record's timed translation (4.60B's +0xb5b4).
+               Live2DTimedTransformRunning(nowMs);
     }
 
     /// <summary>Whether anything finite still animates at <paramref name="nowMs"/>: what
@@ -444,6 +446,7 @@ public sealed partial class GfxState
             completed += CountOneShotChannels(o);
         }
         completed += _scene.Polygons.Values.Count(polygon => polygon.Made && polygon.FadeEnabled);
+        completed += ForceCompleteLive2DTimedTransforms();
         ForceCompleteOneShotChannels();
 
         if (AnimClockDurationTicks != 0) completed++;
@@ -601,7 +604,8 @@ public sealed partial class GfxState
                  (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
                  (o.RotationEnabled && o.RotationPeriodMs > 0) ||
                  (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0))) ||
-            _scene.Polygons.Values.Any(polygon => polygon.Made && polygon.FadeEnabled))
+            _scene.Polygons.Values.Any(polygon => polygon.Made && polygon.FadeEnabled) ||
+            Live2DAnimating())
             reasons |= GfxPresentationReason.ContinuousChannel;
 
         foreach (var o in _scene.Objects.Values)
@@ -673,13 +677,15 @@ public sealed partial class GfxState
                 rangeRotation.X, rangeRotation.Y, rangeRotation.Z, rangeRotation.Angle));
         }
         // gfx_render_frame walks the objects' map and the polygons' together: the object comes first while its handle
-        // is below the polygon's, so a polygon whose handle an object shares is drawn before that object.
+        // is below the polygon's, so a polygon whose handle an object shares is drawn before that object. AGE 4.60B's
+        // walks (0x4b06d0) merge the Live2D map too, and a Live2D record comes before a polygon of its handle.
         List<long> polygons = _scene.OrderedPolygonHandles;
         int nextPolygon = 0;
+        List<long> live2D = OrderedLive2DHandles();
+        int nextLive2D = 0;
         foreach (long handle in _scene.OrderedObjectHandles)
         {
-            while (nextPolygon < polygons.Count && polygons[nextPolygon] <= handle)
-                SnapshotPolygon(polygons[nextPolygon++], nowMs, list);
+            SnapshotUpTo(handle);
             var o = _scene.Objects[handle];
             if (!o.Visible) continue;
             bool hadOneShot = o.OneShotColorEnabled || o.ScaleEnabled ||
@@ -876,6 +882,20 @@ public sealed partial class GfxState
                                           cycleTranslationZ), patternedTransition,
                                       CopiesIntoAlphaTarget: o.StaticColorMode == 2));
         }
-        while (nextPolygon < polygons.Count) SnapshotPolygon(polygons[nextPolygon++], nowMs, list);
+        SnapshotUpTo(long.MaxValue);
+
+        // The polygons and Live2D records whose handles are at most handle, in the walk's order.
+        void SnapshotUpTo(long handle)
+        {
+            while (true)
+            {
+                bool model = nextLive2D < live2D.Count && live2D[nextLive2D] <= handle;
+                bool polygon = nextPolygon < polygons.Count && polygons[nextPolygon] <= handle;
+                if (model && (!polygon || live2D[nextLive2D] <= polygons[nextPolygon]))
+                    SnapshotLive2D(live2D[nextLive2D++], nowMs, list);
+                else if (polygon) SnapshotPolygon(polygons[nextPolygon++], nowMs, list);
+                else return;
+            }
+        }
     }
 }

@@ -1,0 +1,37 @@
+{
+  "id": "mahou",
+  "displayTitle": "Mahou ga Sekai wo Sukuimasu!",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC324",
+      "title": "魔法が世界を救います！"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3324"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.32A",
+  "engineAbiId": "SYS3324",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "mahou",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "魔法が世界を救います！",
+    "expectedPackedSaveVersion": 210,
+    "bankDimensions": {
+      "integerGlobals": 3248,
+      "floatGlobals": 1,
+      "stringGlobals": 102,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

@@ -72,18 +72,47 @@ public sealed class AgercMap
         ["_SetChParams@20"] = static (map, cells) => map.SetChParams(cells),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
+    // AGE 4.72+ (fukan/tenmei/labyrinth) symbol-encounter & scout-AI AGERC.DLL exports.
+    private static readonly FrozenDictionary<string, Export> ExtendedMapExports = new Dictionary<string, Export>(StringComparer.Ordinal)
+    {
+        ["_CalcSymParams@20"] = static (map, cells) => map.CalcSymParams(cells),
+        ["_SetScoutSight@20"] = static (map, cells) => CopyLenient(cells, map._scoutSight),
+        ["_SetScoutType@20"] = static (map, cells) => CopyLenient(cells, map._scoutType),
+        ["_SetScoutOption@20"] = static (map, cells) => CopyLenient(cells, map._scoutOption),
+        ["_SetScoutTrackWait@20"] = static (map, cells) => CopyLenient(cells, map._scoutTrackWait),
+        ["_SetScoutMv@20"] = static (map, cells) => CopyLenient(cells, map._scoutMv),
+        ["_SetScoutMvType@20"] = static (map, cells) => CopyLenient(cells, map._scoutMvType),
+        ["_SetScoutMvWait@20"] = static (map, cells) => CopyLenient(cells, map._scoutMvWait),
+        ["_SetScoutWallThrough@20"] = static (map, cells) => CopyLenient(cells, map._scoutWallThrough),
+        ["_SetLandEnMvLimit@20"] = static (map, cells) => CopyLenient(cells, map._landEnMvLimit),
+        ["_SetMapWallThrough@20"] = static (map, cells) => CopyLenient(cells, map._mapWallThrough),
+        ["_SetMapHntPN@20"] = static (map, cells) => CopyLenient(cells, map._mapHntPN),
+        ["_SetMapHntPX@20"] = static (map, cells) => CopyLenient(cells, map._mapHntPX),
+        ["_SetMapHntPY@20"] = static (map, cells) => CopyLenient(cells, map._mapHntPY),
+        ["_SetSymHnt@20"] = static (map, cells) => CopyLenient(cells, map._symHnt),
+        ["_SetSymScout@20"] = static (map, cells) => CopyLenient(cells, map._symScout),
+        ["_SetSymBase@20"] = static (map, cells) => CopyLenient(cells, map._symBase),
+        ["_SetSymStX@20"] = static (map, cells) => CopyLenient(cells, map._symStX),
+        ["_SetSymStY@20"] = static (map, cells) => CopyLenient(cells, map._symStY),
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
     private static readonly FrozenSet<string> ShellExports =
         new[] { "_GetInstance@0", "_OperateMenu@16", "_ShowDialog@12" }.ToFrozenSet(StringComparer.Ordinal);
 
+    /// <summary>AGE 4.60B's AGERC export that sets the full-width characters dialog 10's comment holds
+    /// (<c>ShellRules.NameLengthExport</c>): it stores its first cell in the DLL's statics and returns 0. SAVE calls it
+    /// with 18, the DLL's own value.</summary>
+    public const string NameLengthExportName = "_SetNameLenMax@20";
+
     // One polygon set's statics: its points as the setters copy them, InitRect's interleaved copy of them (x, y of
     // point k of polygon p at 2(100p + k)), and its boxes (min x, min y, max x, max y).
-    private sealed class PolygonSet
+    private sealed class PolygonSet(int polygons)
     {
-        public readonly int[] X = new int[PointCells];
-        public readonly int[] Y = new int[PointCells];
-        public readonly int[] PointCounts = new int[Polygons];
-        public readonly int[] Points = new int[2 * PointCells];
-        public readonly int[] Boxes = new int[4 * Polygons];
+        public readonly int[] X = new int[polygons * PointsPerPolygon];
+        public readonly int[] Y = new int[polygons * PointsPerPolygon];
+        public readonly int[] PointCounts = new int[polygons];
+        public readonly int[] Points = new int[2 * polygons * PointsPerPolygon];
+        public readonly int[] Boxes = new int[4 * polygons];
         public int Count;
 
         public bool BoxHolds(int polygon, int x, int y)
@@ -93,16 +122,77 @@ public sealed class AgercMap
         }
     }
 
-    private readonly PolygonSet _walls = new();
-    private readonly PolygonSet _lands = new();
-    private readonly PolygonSet _events = new();
-    private readonly int[] _wallCollides = new int[Polygons];   // _SetMapWallCr: a wall stops a move when its entry is 1
-    private readonly int[] _landIndices = new int[Polygons];    // _SetMapLandIdx: what _GetLand returns for each land
+    private bool _extendedLayout;
+    private PolygonSet _walls = new(Polygons);
+    private PolygonSet _lands = new(Polygons);
+    private PolygonSet _events = new(Polygons);
+    private int[] _wallCollides = new int[Polygons];   // _SetMapWallCr: a wall stops a move when its entry is 1
+    private int[] _landIndices = new int[Polygons];    // _SetMapLandIdx: what _GetLand returns for each land
     private int _fromX, _fromY, _toX, _toY, _radius, _radiusSquared;   // _SetChParams
 
-    /// <summary>Whether AGERC.DLL exports <paramref name="name"/>, as GetProcAddress finds it: the map functions and the
-    /// shell's three.</summary>
-    public static bool HasExport(string name) => MapExports.ContainsKey(name) || ShellExports.Contains(name);
+    // AGE 4.72+ scout / symbol-encounter tables (allocated lazily when extended layout is enabled).
+    private int[] _scoutSight = [];
+    private int[] _scoutType = [];
+    private int[] _scoutOption = [];
+    private int[] _scoutTrackWait = [];
+    private int[] _scoutMv = [];
+    private int[] _scoutMvType = [];
+    private int[] _scoutMvWait = [];
+    private int[] _scoutWallThrough = [];
+    private int[] _landEnMvLimit = [];
+    private int[] _mapWallThrough = [];
+    private int[] _mapHntPN = [];
+    private int[] _mapHntPX = [];
+    private int[] _mapHntPY = [];
+    private int[] _symHnt = [];
+    private int[] _symScout = [];
+    private int[] _symBase = [];
+    private int[] _symStX = [];
+    private int[] _symStY = [];
+    private uint _rngSeed = 1;
+
+    /// <summary>Switch AGERC.DLL tables to AGE 4.72+ expanded polygon capacities (1000 walls, 100 lands, 200 events)
+    /// and allocate symbol-encounter/scout-AI tables.</summary>
+    public void EnableExtendedLayout()
+    {
+        if (_extendedLayout) return;
+        _extendedLayout = true;
+        _walls = new PolygonSet(1000);
+        _lands = new PolygonSet(100);
+        _events = new PolygonSet(200);
+        _wallCollides = new int[1000];
+        _landIndices = new int[100];
+        _scoutSight = new int[200];
+        _scoutType = new int[100];
+        _scoutOption = new int[100];
+        _scoutTrackWait = new int[100];
+        _scoutMv = new int[100];
+        _scoutMvType = new int[100];
+        _scoutMvWait = new int[100];
+        _scoutWallThrough = new int[100];
+        _landEnMvLimit = new int[200];
+        _mapWallThrough = new int[1000];
+        _mapHntPN = new int[100];
+        _mapHntPX = new int[10_000];
+        _mapHntPY = new int[10_000];
+        _symHnt = new int[10];
+        _symScout = new int[10];
+        _symBase = new int[10];
+        _symStX = new int[10];
+        _symStY = new int[10];
+    }
+
+    /// <summary>What <see cref="NameLengthExportName"/> last stored: the full-width characters dialog 10's comment holds,
+    /// or null while the DLL holds its own value.</summary>
+    public int? NameLengthMax { get; private set; }
+
+    /// <summary>Whether AGERC.DLL exports <paramref name="name"/>, as GetProcAddress finds it: the map functions, the
+    /// shell's three and, in a DLL that has it (<paramref name="nameLengthExport"/> / <paramref name="extendedMap"/>),
+    /// the newer exports.</summary>
+    public static bool HasExport(string name, bool nameLengthExport = false, bool extendedMap = false)
+        => MapExports.ContainsKey(name) || ShellExports.Contains(name)
+           || (nameLengthExport && string.Equals(name, NameLengthExportName, StringComparison.Ordinal))
+           || (extendedMap && ExtendedMapExports.ContainsKey(name));
 
     /// <summary>The map exports' names, as a script binds them (FIELD.BIN binds all 17).</summary>
     public static IEnumerable<string> MapExportNames => MapExports.Keys;
@@ -115,7 +205,15 @@ public sealed class AgercMap
         ArgumentNullException.ThrowIfNull(cells);
         if (ShellExports.Contains(export))
             return new(AgercCallStatus.ShellExport, Detail: $"{export} is the shell's, which the port's menus stand for");
-        if (!MapExports.TryGetValue(export, out Export? run))
+        if (string.Equals(export, NameLengthExportName, StringComparison.Ordinal))
+        {
+            if (cells.Length < 1)
+                return new(AgercCallStatus.CellsTooShort, Detail: $"{export} reads cell 0 of {cells.Length}");
+            NameLengthMax = cells[0];
+            return new(AgercCallStatus.Done);
+        }
+        if (!MapExports.TryGetValue(export, out Export? run)
+            && !(_extendedLayout && ExtendedMapExports.TryGetValue(export, out run)))
             throw new ArgumentException($"AGERC has no export {export}.", nameof(export));
         try
         {
@@ -146,6 +244,15 @@ public sealed class AgercMap
         return 0;
     }
 
+    // Extended AGE 4.72+ setters tolerate script-provided counts (e.g. _SetLandEnMvLimit / _SetMapWallThrough
+    // where native DLL swapped the 1000/200 copy limits).
+    private static int CopyLenient(Cells cells, int[] table)
+    {
+        int n = Math.Min(cells.Length, table.Length);
+        for (int i = 0; i < n; i++) table[i] = cells[i];
+        return 0;
+    }
+
     // _SetMapParams: the wall, land and event polygon counts.
     private int SetMapParams(Cells cells)
     {
@@ -173,13 +280,13 @@ public sealed class AgercMap
     // its maximums start from the box's last values, so a box only grows; one with no points keeps only the reset.
     private int InitRect()
     {
-        InitRects(_walls);
-        InitRects(_lands);
-        InitRects(_events);
+        InitRects(_walls, _extendedLayout);
+        InitRects(_lands, _extendedLayout);
+        InitRects(_events, _extendedLayout);
         return 0;
     }
 
-    private static void InitRects(PolygonSet set)
+    private static void InitRects(PolygonSet set, bool resetMax)
     {
         for (int p = 0; p < set.Count; p++)
         {
@@ -187,6 +294,11 @@ public sealed class AgercMap
             int box = 4 * p;
             set.Boxes[box] = int.MaxValue;
             set.Boxes[box + 1] = int.MaxValue;
+            if (resetMax)
+            {
+                set.Boxes[box + 2] = int.MinValue;
+                set.Boxes[box + 3] = int.MinValue;
+            }
             if (count <= 0) continue;
             int minX = int.MaxValue, minY = int.MaxValue, maxX = set.Boxes[box + 2], maxY = set.Boxes[box + 3];
             for (int k = 0; k < count; k++)
@@ -210,12 +322,443 @@ public sealed class AgercMap
     // ---- the queries ----
 
     // _GetLand (x, y): the land index of the first land polygon whose box and outline hold the point; 0 for none.
-    private int GetLand(Cells cells)
+    private int GetLand(Cells cells) => GetLandPoint(cells[0], cells[1]);
+
+    private int GetLandPoint(int x, int y)
     {
-        int x = cells[0], y = cells[1];
         for (int i = 0; i < _lands.Count; i++)
             if (_lands.BoxHolds(i, x, y) && PointInPolygon(_lands, i, x, y)) return _landIndices[i];
         return 0;
+    }
+
+    // ---- AGE 4.72+ _CalcSymParams@20 symbol-encounter / scout AI ----
+
+    private static int GetBit(int val, int bit) => (val & (1 << bit)) != 0 ? 1 : 0;
+    private static int ClearBit(int val, int bit) => val & ~(1 << bit);
+    private static int SetBit(int val, int bit) => val | (1 << bit);
+
+    private int RandMod(int n)
+    {
+        _rngSeed = unchecked(_rngSeed * 0x343fd + 0x269ec3);
+        int r = (int)((_rngSeed >> 16) & 0x7fff);
+        return r % n;
+    }
+
+    private static int DirFromDelta(float dx, float dy)
+    {
+        if (dx < 0f)
+        {
+            if (dy > 0f) return 0;
+            if (dy == 0f) return 1;
+            if (dy < 0f) return 2;
+        }
+        if (dx == 0f && dy < 0f) return 3;
+        if (dx > 0f)
+        {
+            if (dy < 0f) return 4;
+            if (dy == 0f) return 5;
+            if (dy > 0f) return 6;
+        }
+        if (dx == 0f && dy > 0f) return 7;
+        return 0;
+    }
+
+    private int CalcSymParams(Cells cells)
+    {
+        unchecked
+        {
+            int fps       = cells[0];
+            int mapOffX   = cells[1];
+            int mapOffY   = cells[2];
+            int playerX   = cells[3];
+            int playerY   = cells[4];
+            int radius    = cells[5];
+            int symIdx    = cells[6];
+            int hntPtIdx  = cells[7];
+            int flags     = cells[8];
+            int origFlags = flags;
+            float symX    = (float)cells[9] / 100f;
+            float symY    = (float)cells[10] / 100f;
+            int dir       = cells[11];
+            int targetX   = cells[12];
+            int targetY   = cells[13];
+            int waitTimer = cells[14];
+            int newlySpotted = 0;
+
+            int scoutIdx = _symScout[symIdx];
+            int hntIdx   = _symHnt[symIdx];
+            int spotted  = 0;
+
+            void GetReturnTarget(out int rx, out int ry)
+            {
+                if (_symBase[symIdx] == 0 && _mapHntPN[hntIdx] > 1 && _scoutMvType[scoutIdx] > 0)
+                {
+                    int idx = 100 * hntIdx + hntPtIdx;
+                    rx = _mapHntPX[idx] + mapOffX;
+                    ry = _mapHntPY[idx] + mapOffY;
+                }
+                else
+                {
+                    rx = _symStX[symIdx];
+                    ry = _symStY[symIdx];
+                }
+            }
+
+            int CheckWallClash(int fromX, int fromY, int toX, int toY, out int hitPoly)
+            {
+                _fromX = fromX;
+                _fromY = fromY;
+                _toX = toX;
+                _toY = toY;
+                _radius = radius;
+                _radiusSquared = radius * radius;
+                int[] buf = new int[8];
+                int res = FindClash(new Cells(buf));
+                hitPoly = buf[0];
+                return res;
+            }
+
+            int detectSight = _scoutSight[2 * scoutIdx];
+            if (detectSight > 0 && (flags & 2) == 0)
+            {
+                float dx = (float)playerX - symX;
+                float dy = (float)playerY - symY;
+                float dist = (float)Math.Sqrt((double)(dy * dy + dx * dx));
+                if ((float)detectSight > dist)
+                {
+                    if ((_scoutOption[scoutIdx] & 2) != 0)
+                    {
+                        spotted = 1;
+                    }
+                    else
+                    {
+                        spotted = dir switch
+                        {
+                            0 => (symX - symY) > (float)(playerX - playerY) ? 1 : 0,
+                            1 => symX > (float)playerX ? 1 : 0,
+                            2 => (symY + symX) > (float)(playerX + playerY) ? 1 : 0,
+                            3 => symY > (float)playerY ? 1 : 0,
+                            4 => (float)(playerX - playerY) > (symX - symY) ? 1 : 0,
+                            5 => (float)playerX > symX ? 1 : 0,
+                            6 => (float)(playerX + playerY) > (symY + symX) ? 1 : 0,
+                            7 => (float)playerY > symY ? 1 : 0,
+                            _ => 0,
+                        };
+                    }
+
+                    int playerLand = GetLandPoint(playerX - mapOffX, playerY - mapOffY);
+                    if (playerLand > 0 && playerLand < _landEnMvLimit.Length && _landEnMvLimit[playerLand] != 0)
+                        spotted = 0;
+
+                    int mv = _scoutMv[scoutIdx];
+                    if (mv <= 0) mv = 4;
+                    float step = (float)((60 / fps) * mv);
+                    float stepX = dx, stepY = dy;
+                    if (dist >= step)
+                    {
+                        stepY = (stepY * step) / dist;
+                        stepX = (stepX * step) / dist;
+                    }
+                    int nextLand = GetLandPoint(
+                        TruncateToInt((symX - (float)mapOffX) + stepX),
+                        TruncateToInt((symY - (float)mapOffY) + stepY));
+                    if (nextLand <= 0 && spotted != 0)
+                    {
+                        int mvType = _scoutMvType[scoutIdx];
+                        flags = SetBit(flags, (mvType == 5 || mvType == 7) ? 15 : 1);
+                    }
+                }
+            }
+
+            int trackSight = _scoutSight[2 * scoutIdx + 1];
+            if (trackSight > 0 && (flags & 2) != 0)
+            {
+                int scoutType = _scoutType[scoutIdx];
+                int refX = scoutType == 2 ? _symStX[symIdx] : TruncateToInt(symX);
+                int refY = scoutType == 2 ? _symStY[symIdx] : TruncateToInt(symY);
+                float ddx = (float)(playerX - refX);
+                float ddy = (float)(playerY - refY);
+                float trackDist = (float)Math.Sqrt((double)(ddy * ddy + ddx * ddx));
+
+                int lost;
+                if ((float)trackSight > trackDist)
+                {
+                    if ((_scoutOption[scoutIdx] & 1) != 0)
+                    {
+                        lost = 0;
+                    }
+                    else
+                    {
+                        lost = CheckWallClash(
+                            TruncateToInt(symX - (float)mapOffX),
+                            TruncateToInt(symY - (float)mapOffY),
+                            playerX - mapOffX,
+                            playerY - mapOffY,
+                            out int wallPoly);
+                        if (lost > 0 && (uint)wallPoly < (uint)_mapWallThrough.Length)
+                        {
+                            int wt = _mapWallThrough[wallPoly];
+                            if (wt != 0 && wt == _scoutWallThrough[scoutIdx])
+                                lost = 0;
+                        }
+                    }
+                }
+                else
+                {
+                    lost = 1;
+                }
+
+                if (scoutType == 2)
+                {
+                    if (lost > 0)
+                    {
+                        flags = ClearBit(flags, 1);
+                        if ((origFlags & 2) != 0)
+                        {
+                            GetReturnTarget(out int retX, out int retY);
+                            int clashRet = CheckWallClash(
+                                TruncateToInt(symX - (float)mapOffX),
+                                TruncateToInt(symY - (float)mapOffY),
+                                retX - mapOffX,
+                                retY - mapOffY,
+                                out _);
+                            if (clashRet > 0)
+                            {
+                                flags = SetBit(flags, 3);
+                                targetX = TruncateToInt(symX);
+                                targetY = TruncateToInt(symY);
+                            }
+                            else
+                            {
+                                flags = SetBit(flags, 2);
+                                int tw = _scoutTrackWait[scoutIdx];
+                                if (tw > 0)
+                                    waitTimer = tw;
+                                else
+                                {
+                                    targetX = retX;
+                                    targetY = retY;
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    if (lost <= 0)
+                    {
+                        flags = SetBit(flags, 2);
+                        flags = SetBit(flags, 3);
+                        targetX = playerX;
+                        targetY = playerY;
+                    }
+                    else
+                    {
+                        GetReturnTarget(out int retX, out int retY);
+                        int fromX = TruncateToInt(symX - (float)mapOffX);
+                        int fromY = TruncateToInt(symY - (float)mapOffY);
+                        flags = ClearBit(flags, 1);
+                        int clashRet = CheckWallClash(fromX, fromY, retX - mapOffX, retY - mapOffY, out _);
+                        if (clashRet > 0)
+                        {
+                            flags = SetBit(flags, 2);
+                            flags = SetBit(flags, 3);
+                        }
+                        else
+                        {
+                            flags = ClearBit(flags, 3);
+                            int tw = _scoutTrackWait[scoutIdx];
+                            if (tw > 0)
+                                waitTimer = tw;
+                            else
+                            {
+                                targetX = retX;
+                                targetY = retY;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ((flags & 0x0e) == 0)
+            {
+                bool timerExpired = true;
+                if (waitTimer >= 0)
+                {
+                    waitTimer += (-1000) / fps;
+                    if (waitTimer >= 0)
+                        timerExpired = false;
+                }
+
+                if (timerExpired)
+                {
+                    int hntCount = _mapHntPN[hntIdx];
+                    int mvType = _scoutMvType[scoutIdx];
+                    if (_symBase[symIdx] == 0 && hntCount > 1 && mvType > 0)
+                    {
+                        int delta;
+                        if (mvType == 1)
+                        {
+                            delta = 1;
+                        }
+                        else if (mvType == 2)
+                        {
+                            if ((flags & 0x20) != 0)
+                            {
+                                if (hntPtIdx == 0) flags = ClearBit(flags, 5);
+                            }
+                            else
+                            {
+                                if (hntPtIdx == hntCount - 1) flags = SetBit(flags, 5);
+                            }
+                            delta = (flags & 0x20) == 0 ? 1 : -1;
+                        }
+                        else if (mvType == 4 || mvType == 5)
+                        {
+                            if (mvType == 5 && GetBit(flags, 15) == 0)
+                                goto Epilogue;
+                            if ((hntPtIdx + 1) % hntCount == 0)
+                            {
+                                hntPtIdx = 0;
+                                int sx = _symStX[symIdx], sy = _symStY[symIdx];
+                                targetX = sx;
+                                targetY = sy;
+                                symX = (float)sx;
+                                symY = (float)sy;
+                                goto Epilogue;
+                            }
+                            delta = 1;
+                        }
+                        else if (mvType == 6)
+                        {
+                            if ((hntPtIdx + 1) % hntCount == 0)
+                                goto Epilogue;
+                            delta = 1;
+                        }
+                        else if (mvType == 7)
+                        {
+                            if (GetBit(flags, 15) == 0)
+                                goto Epilogue;
+                            if ((hntPtIdx + 1) % hntCount == 0)
+                                goto Epilogue;
+                            delta = 1;
+                        }
+                        else
+                        {
+                            delta = RandMod(hntCount - 1) + 1;
+                        }
+
+                        hntPtIdx = (hntPtIdx + delta) % hntCount;
+                        flags = SetBit(flags, 2);
+                        flags = SetBit(flags, 4);
+                        int idx = 100 * hntIdx + hntPtIdx;
+                        targetX = _mapHntPX[idx] + mapOffX;
+                        targetY = _mapHntPY[idx] + mapOffY;
+                    }
+                    else if ((_scoutOption[scoutIdx] & 4) != 0)
+                    {
+                        dir = (dir + 1 + RandMod(7)) % 8;
+                        waitTimer = 3000;
+                    }
+                }
+            }
+
+            if ((flags & 6) != 0)
+            {
+                if ((origFlags & 2) == 0)
+                    newlySpotted = (flags & 2) != 0 ? 1 : 0;
+
+                int destX, destY;
+                if ((flags & 2) != 0)
+                {
+                    if ((_scoutOption[scoutIdx] & 1) == 0)
+                    {
+                        int clash = CheckWallClash(
+                            TruncateToInt(symX - (float)mapOffX),
+                            TruncateToInt(symY - (float)mapOffY),
+                            playerX - mapOffX,
+                            playerY - mapOffY,
+                            out int wallPoly);
+                        if (clash > 0 && (uint)wallPoly < (uint)_mapWallThrough.Length)
+                        {
+                            int wt = _mapWallThrough[wallPoly];
+                            if (wt == 0 || wt != _scoutWallThrough[scoutIdx])
+                                goto Epilogue;
+                        }
+                    }
+                    destX = playerX;
+                    destY = playerY;
+                }
+                else
+                {
+                    destX = targetX;
+                    destY = targetY;
+                }
+
+                float moveDx = (float)destX - symX;
+                float moveDy = (float)destY - symY;
+                float dist = (float)Math.Sqrt((double)(moveDy * moveDy + moveDx * moveDx));
+
+                int mv = _scoutMv[scoutIdx];
+                if (mv <= 0) mv = 4;
+                float step = (float)((60 / fps) * mv);
+
+                if (dist >= step)
+                {
+                    moveDy = (step * moveDy) / dist;
+                    moveDx = (step * moveDx) / dist;
+                    dir = DirFromDelta(moveDx, moveDy);
+                }
+                else
+                {
+                    int mvType = _scoutMvType[scoutIdx];
+                    if (mvType == 5 || mvType == 7)
+                        flags = ClearBit(flags, 15);
+                    flags = ClearBit(flags, 2);
+                    if ((flags & 0x10) != 0)
+                    {
+                        flags = ClearBit(flags, 4);
+                        waitTimer = _scoutMvWait[scoutIdx];
+                    }
+                }
+
+                int nextLand = GetLandPoint(
+                    TruncateToInt((symX - (float)mapOffX) + moveDx),
+                    TruncateToInt((symY - (float)mapOffY) + moveDy));
+                if (nextLand > 0 && nextLand < _landEnMvLimit.Length && _landEnMvLimit[nextLand] != 0)
+                {
+                    flags = ClearBit(flags, 1);
+                    flags = ClearBit(flags, 3);
+                    int tw = _scoutTrackWait[scoutIdx];
+                    if (tw > 0)
+                    {
+                        flags = ClearBit(flags, 2);
+                        waitTimer = tw;
+                    }
+                    else
+                    {
+                        GetReturnTarget(out targetX, out targetY);
+                    }
+                }
+                else
+                {
+                    symX = moveDx + symX;
+                    symY = moveDy + symY;
+                }
+            }
+
+        Epilogue:
+            cells[7]  = hntPtIdx;
+            cells[8]  = flags;
+            cells[9]  = TruncateToInt(symX * 100f);
+            cells[10] = TruncateToInt(symY * 100f);
+            cells[11] = dir;
+            cells[12] = targetX;
+            cells[13] = targetY;
+            cells[14] = waitTimer;
+            cells[15] = newlySpotted;
+            return 0;
+        }
     }
 
     // _GetEv (x, y): the number of the first event polygon whose box and outline hold the point; 0 for none, so

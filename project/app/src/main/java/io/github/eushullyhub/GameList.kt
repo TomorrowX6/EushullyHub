@@ -34,7 +34,9 @@ object GameList {
     }
 
     fun readSys4IniHeader(dir: File): Sys4HeaderInfo? {
-        val ini = findFileIgnoreCase(dir, "SYS4INI.BIN") ?: return null
+        val ini = findFileIgnoreCase(dir, "SYS4INI.BIN")
+            ?: findFileIgnoreCase(dir, "SYS3INI.BIN")
+            ?: return null
         if (!ini.isFile || ini.length() < 264L) return null
         return try {
             val buf = ByteArray(264)
@@ -42,7 +44,7 @@ object GameList {
                 raf.readFully(buf)
             }
             val rev = decodeZeroTerm(buf, 0, 8, Charsets.US_ASCII).trim()
-            if (!rev.startsWith("S4IC")) return null
+            if (!rev.startsWith("S4IC") && !rev.startsWith("S3IC")) return null
             val title = decodeZeroTerm(buf, 8, 256, CP932).trim()
             Sys4HeaderInfo(rev, title, ini)
         } catch (_: Exception) {
@@ -66,8 +68,8 @@ object GameList {
     fun detectChinesePatchHint(gameRoot: File): Boolean {
         if (detectMaiPatch(gameRoot)) return true
         val names = gameRoot.list()?.map { it.lowercase() }?.toSet() ?: return false
-        if ("jprun.dll" in names || "winhook.dll" in names || "cn_patch.marker" in names) return true
-        if (names.any { it.contains("汉化") || it.contains("chs") }) return true
+        if ("jprun.dll" in names || "winhook.dll" in names || "cn_patch.marker" in names || "age_cn.exe" in names || "age_chs.exe" in names || "maihh.dll" in names) return true
+        if (names.any { it.contains("汉化") || it.contains("chs") || it.contains("_cn.") }) return true
         return false
     }
 

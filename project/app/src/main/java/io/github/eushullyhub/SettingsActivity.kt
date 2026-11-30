@@ -108,13 +108,12 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
-        UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
+        findViewById<View>(R.id.row_settings_updates).visibility = View.GONE
 
-        val btnSelfTest = findViewById<Button>(R.id.btn_settings_qq_group)
+        val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
-        btnSelfTest.setText(R.string.action_engine_selftest)
-        UiKit.styleActionRow(btnSelfTest, R.drawable.ic_play_arrow, accent)
+        btnQqGroup.visibility = View.GONE
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
 
@@ -126,21 +125,12 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_language).setOnClickListener { showLanguageDialog() }
         findViewById<View>(R.id.row_settings_game_sort).setOnClickListener { showGameSortDialog() }
         findViewById<View>(R.id.row_settings_online_install).setOnClickListener { onOnlineInstallClicked() }
-        findViewById<View>(R.id.row_settings_updates).setOnClickListener {
-            AppSettings.setAutoDetectEncodingEnabled(this, !AppSettings.isAutoDetectEncodingEnabled(this))
-            refreshSettingsUi()
-        }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener { showDownloadConcurrencyDialog() }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
         }
         findViewById<View>(R.id.row_settings_clear_cache).setOnClickListener { onClearCacheClicked() }
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
-        btnSelfTest.setOnClickListener {
-            startActivity(Intent(this, EushullyActivity::class.java).apply {
-                putExtra(EushullyActivity.EXTRA_SELFTEST, true)
-            })
-        }
         btnLicenses.setOnClickListener {
             startActivity(Intent(this, LicensesActivity::class.java))
         }
@@ -244,8 +234,6 @@ class SettingsActivity : ThemedActivity() {
 
         findViewById<Switch>(R.id.switch_online_install).isChecked =
             AppSettings.isOnlineInstallEnabled(this)
-        findViewById<Switch>(R.id.switch_updates).isChecked =
-            AppSettings.isAutoDetectEncodingEnabled(this)
         refreshStorageLabel()
 
         val concurrencyLabel = downloadConcurrencyLabel(AppSettings.getDownloadConcurrency(this))

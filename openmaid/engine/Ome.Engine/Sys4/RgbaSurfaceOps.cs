@@ -169,4 +169,250 @@ public static class RgbaSurfaceOps
         float half = quotient + 0.5f;
         return (byte)System.Math.Clamp((int)half, 0, 255);
     }
+
+    /// <summary>SYS3 DirectDraw blit with source alpha / colorkey transparency (op 0x011 when useKey != 0).</summary>
+    public static bool BlitRectAlphaOrKey(RgbaImage source, RgbaImage destination,
+                                          int sourceX, int sourceY, int width, int height,
+                                          int destinationX, int destinationY, long colorKey)
+    {
+        long sx = sourceX, sy = sourceY, dx = destinationX, dy = destinationY;
+        long w = width, h = height;
+        if (w <= 0 || h <= 0) return false;
+
+        if (sx < 0) { long n = -sx; sx = 0; dx += n; w -= n; }
+        if (sy < 0) { long n = -sy; sy = 0; dy += n; h -= n; }
+        if (dx < 0) { long n = -dx; dx = 0; sx += n; w -= n; }
+        if (dy < 0) { long n = -dy; dy = 0; sy += n; h -= n; }
+        w = System.Math.Min(w, source.Width - sx);
+        h = System.Math.Min(h, source.Height - sy);
+        w = System.Math.Min(w, destination.Width - dx);
+        h = System.Math.Min(h, destination.Height - dy);
+        if (w <= 0 || h <= 0) return false;
+
+        int cw = checked((int)w);
+        int ch = checked((int)h);
+        bool hasKey = Ome.Engine.Model.BlendMath.HasColorKey(colorKey);
+        // Snapshot source rect when blitting inside the same buffer.
+        byte[] srcBuf = ReferenceEquals(source.Pixels, destination.Pixels)
+            ? (byte[])source.Pixels.Clone()
+            : source.Pixels;
+        byte[] dstBuf = destination.Pixels;
+
+        for (int row = 0; row < ch; row++)
+        {
+            int sOff = checked(((int)sy + row) * source.Width * 4 + (int)sx * 4);
+            int dOff = checked(((int)dy + row) * destination.Width * 4 + (int)dx * 4);
+            for (int col = 0; col < cw; col++, sOff += 4, dOff += 4)
+            {
+                byte sr = srcBuf[sOff], sg = srcBuf[sOff + 1], sb = srcBuf[sOff + 2], sa = srcBuf[sOff + 3];
+                if (sa == 0) continue;
+                if (hasKey && Ome.Engine.Model.BlendMath.ColorKeyMatches(sr, sg, sb, colorKey)) continue;
+                if (sa == 255)
+                {
+                    dstBuf[dOff] = sr;
+                    dstBuf[dOff + 1] = sg;
+                    dstBuf[dOff + 2] = sb;
+                    dstBuf[dOff + 3] = 255;
+                }
+                else
+                {
+                    int inv = 255 - sa;
+                    dstBuf[dOff] = (byte)((sr * sa + dstBuf[dOff] * inv + 127) / 255);
+                    dstBuf[dOff + 1] = (byte)((sg * sa + dstBuf[dOff + 1] * inv + 127) / 255);
+                    dstBuf[dOff + 2] = (byte)((sb * sa + dstBuf[dOff + 2] * inv + 127) / 255);
+                    dstBuf[dOff + 3] = (byte)System.Math.Min(255, sa + (dstBuf[dOff + 3] * inv + 127) / 255);
+                }
+            }
+        }
+        return true;
+    }
+
+    /// <summary>SYS3 DirectDraw scaled blit with alpha / colorkey (op 0x00b when useKey != 0).</summary>
+    public static bool ScaleBlitRectAlphaOrKey(RgbaImage source, RgbaImage destination,
+                                               int sx, int sy, int sw, int sh,
+                                               int dx, int dy, int dw, int dh, long colorKey)
+    {
+        if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return false;
+        long left = System.Math.Max(0L, dx);
+        long top = System.Math.Max(0L, dy);
+        long right = System.Math.Min((long)destination.Width, (long)dx + dw);
+        long bottom = System.Math.Min((long)destination.Height, (long)dy + dh);
+        if (right <= left || bottom <= top) return false;
+
+        bool hasKey = Ome.Engine.Model.BlendMath.HasColorKey(colorKey);
+        byte[] srcBuf = ReferenceEquals(source.Pixels, destination.Pixels)
+            ? (byte[])source.Pixels.Clone()
+            : source.Pixels;
+        byte[] dstBuf = destination.Pixels;
+
+        for (int y = (int)top; y < (int)bottom; y++)
+        {
+            int srcY = sy + (int)((long)(y - dy) * sh / dh);
+            if ((uint)srcY >= (uint)source.Height) continue;
+            int dRow = y * destination.Width;
+            int sRow = srcY * source.Width;
+            for (int x = (int)left; x < (int)right; x++)
+            {
+                int srcX = sx + (int)((long)(x - dx) * sw / dw);
+                if ((uint)srcX >= (uint)source.Width) continue;
+                int sOff = (sRow + srcX) * 4;
+                byte sr = srcBuf[sOff], sg = srcBuf[sOff + 1], sb = srcBuf[sOff + 2], sa = srcBuf[sOff + 3];
+                if (sa == 0) continue;
+                if (hasKey && Ome.Engine.Model.BlendMath.ColorKeyMatches(sr, sg, sb, colorKey)) continue;
+                int dOff = (dRow + x) * 4;
+                if (sa == 255)
+                {
+                    dstBuf[dOff] = sr;
+                    dstBuf[dOff + 1] = sg;
+                    dstBuf[dOff + 2] = sb;
+                    dstBuf[dOff + 3] = 255;
+                }
+                else
+                {
+                    int inv = 255 - sa;
+                    dstBuf[dOff] = (byte)((sr * sa + dstBuf[dOff] * inv + 127) / 255);
+                    dstBuf[dOff + 1] = (byte)((sg * sa + dstBuf[dOff + 1] * inv + 127) / 255);
+                    dstBuf[dOff + 2] = (byte)((sb * sa + dstBuf[dOff + 2] * inv + 127) / 255);
+                    dstBuf[dOff + 3] = 255;
+                }
+            }
+        }
+        return true;
+    }
+
+    /// <summary>SYS3 DirectDraw rect tint/darken (op 0x01e): blend source toward rgb by alpha (0..16 or 0..255).</summary>
+    public static bool TintRect(RgbaImage source, RgbaImage destination,
+                                int x, int y, int width, int height, int alpha, long rgb)
+    {
+        if (width <= 0 || height <= 0) return false;
+        int left = System.Math.Max(0, x);
+        int top = System.Math.Max(0, y);
+        int right = System.Math.Min(System.Math.Min(source.Width, destination.Width), x + width);
+        int bottom = System.Math.Min(System.Math.Min(source.Height, destination.Height), y + height);
+        if (right <= left || bottom <= top) return false;
+
+        int a256 = alpha <= 16
+            ? System.Math.Clamp(alpha, 0, 16) * 16
+            : System.Math.Clamp(alpha, 0, 255);
+        int inv = 256 - a256;
+        byte tr = (byte)((rgb >> 16) & 0xff);
+        byte tg = (byte)((rgb >> 8) & 0xff);
+        byte tb = (byte)(rgb & 0xff);
+        byte[] srcBuf = source.Pixels;
+        byte[] dstBuf = destination.Pixels;
+
+        for (int row = top; row < bottom; row++)
+        {
+            int sOff = (row * source.Width + left) * 4;
+            int dOff = (row * destination.Width + left) * 4;
+            for (int col = left; col < right; col++, sOff += 4, dOff += 4)
+            {
+                dstBuf[dOff] = (byte)((srcBuf[sOff] * inv + tr * a256) >> 8);
+                dstBuf[dOff + 1] = (byte)((srcBuf[sOff + 1] * inv + tg * a256) >> 8);
+                dstBuf[dOff + 2] = (byte)((srcBuf[sOff + 2] * inv + tb * a256) >> 8);
+                dstBuf[dOff + 3] = 255;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>SYS3 DirectDraw alpha-blended blit of <paramref name="source"/> over <paramref name="background"/>
+    /// into <paramref name="destination"/> (ops 0x01f and 0x034).</summary>
+    public static bool AlphaBlendOver(RgbaImage source, RgbaImage background, RgbaImage destination,
+                                      int sx, int sy, int sw, int sh,
+                                      int dx, int dy, int alpha, long srcColorKey)
+    {
+        if (sw <= 0 || sh <= 0) return false;
+        long sX = sx, sY = sy, dX = dx, dY = dy, w = sw, h = sh;
+        if (sX < 0) { long n = -sX; sX = 0; dX += n; w -= n; }
+        if (sY < 0) { long n = -sY; sY = 0; dY += n; h -= n; }
+        if (dX < 0) { long n = -dX; dX = 0; sX += n; w -= n; }
+        if (dY < 0) { long n = -dY; dY = 0; sY += n; h -= n; }
+        w = System.Math.Min(w, source.Width - sX);
+        h = System.Math.Min(h, source.Height - sY);
+        w = System.Math.Min(w, System.Math.Min(background.Width, destination.Width) - dX);
+        h = System.Math.Min(h, System.Math.Min(background.Height, destination.Height) - dY);
+        if (w <= 0 || h <= 0) return false;
+
+        int cw = checked((int)w);
+        int ch = checked((int)h);
+        int globalA = alpha <= 16
+            ? System.Math.Clamp(alpha, 0, 16) * 255 / 16
+            : System.Math.Clamp(alpha, 0, 255);
+        bool hasKey = Ome.Engine.Model.BlendMath.HasColorKey(srcColorKey);
+        byte[] srcBuf = source.Pixels;
+        byte[] bgBuf = ReferenceEquals(background.Pixels, destination.Pixels)
+            ? (byte[])background.Pixels.Clone()
+            : background.Pixels;
+        byte[] dstBuf = destination.Pixels;
+
+        for (int row = 0; row < ch; row++)
+        {
+            int sOff = (((int)sY + row) * source.Width + (int)sX) * 4;
+            int bOff = (((int)dY + row) * background.Width + (int)dX) * 4;
+            int dOff = (((int)dY + row) * destination.Width + (int)dX) * 4;
+            for (int col = 0; col < cw; col++, sOff += 4, bOff += 4, dOff += 4)
+            {
+                byte sr = srcBuf[sOff], sg = srcBuf[sOff + 1], sb = srcBuf[sOff + 2], sa = srcBuf[sOff + 3];
+                if (sa == 0 || (hasKey && Ome.Engine.Model.BlendMath.ColorKeyMatches(sr, sg, sb, srcColorKey)))
+                {
+                    dstBuf[dOff] = bgBuf[bOff];
+                    dstBuf[dOff + 1] = bgBuf[bOff + 1];
+                    dstBuf[dOff + 2] = bgBuf[bOff + 2];
+                    dstBuf[dOff + 3] = 255;
+                    continue;
+                }
+                int effA = sa * globalA / 255;
+                int inv = 255 - effA;
+                dstBuf[dOff] = (byte)((sr * effA + bgBuf[bOff] * inv + 127) / 255);
+                dstBuf[dOff + 1] = (byte)((sg * effA + bgBuf[bOff + 1] * inv + 127) / 255);
+                dstBuf[dOff + 2] = (byte)((sb * effA + bgBuf[bOff + 2] * inv + 127) / 255);
+                dstBuf[dOff + 3] = 255;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>SYS3 ACIF alpha-masked blit (op 0x02d, e.g. SO023.ACI in 戦女神2).</summary>
+    public static bool MaskedBlendOver(AciMask mask, RgbaImage source, RgbaImage background, RgbaImage destination,
+                                       int sx, int sy, int sw, int sh, int dx, int dy)
+    {
+        if (sw <= 0 || sh <= 0) return false;
+        long sX = sx, sY = sy, dX = dx, dY = dy, w = sw, h = sh;
+        if (sX < 0) { long n = -sX; sX = 0; dX += n; w -= n; }
+        if (sY < 0) { long n = -sY; sY = 0; dY += n; h -= n; }
+        if (dX < 0) { long n = -dX; dX = 0; sX += n; w -= n; }
+        if (dY < 0) { long n = -dY; dY = 0; sY += n; h -= n; }
+        w = System.Math.Min(w, System.Math.Min(source.Width, mask.Width) - sX);
+        h = System.Math.Min(h, System.Math.Min(source.Height, mask.Height) - sY);
+        w = System.Math.Min(w, System.Math.Min(background.Width, destination.Width) - dX);
+        h = System.Math.Min(h, System.Math.Min(background.Height, destination.Height) - dY);
+        if (w <= 0 || h <= 0) return false;
+
+        int cw = checked((int)w);
+        int ch = checked((int)h);
+        byte[] srcBuf = source.Pixels;
+        byte[] bgBuf = ReferenceEquals(background.Pixels, destination.Pixels)
+            ? (byte[])background.Pixels.Clone()
+            : background.Pixels;
+        byte[] dstBuf = destination.Pixels;
+
+        for (int row = 0; row < ch; row++)
+        {
+            int mRow = ((int)sY + row) * mask.Width + (int)sX;
+            int sOff = (((int)sY + row) * source.Width + (int)sX) * 4;
+            int bOff = (((int)dY + row) * background.Width + (int)dX) * 4;
+            int dOff = (((int)dY + row) * destination.Width + (int)dX) * 4;
+            for (int col = 0; col < cw; col++, mRow++, sOff += 4, bOff += 4, dOff += 4)
+            {
+                int a = mask.Alpha[mRow];
+                int inv = 255 - a;
+                dstBuf[dOff] = (byte)((srcBuf[sOff] * a + bgBuf[bOff] * inv + 127) / 255);
+                dstBuf[dOff + 1] = (byte)((srcBuf[sOff + 1] * a + bgBuf[bOff + 1] * inv + 127) / 255);
+                dstBuf[dOff + 2] = (byte)((srcBuf[sOff + 2] * a + bgBuf[bOff + 2] * inv + 127) / 255);
+                dstBuf[dOff + 3] = 255;
+            }
+        }
+        return true;
+    }
 }

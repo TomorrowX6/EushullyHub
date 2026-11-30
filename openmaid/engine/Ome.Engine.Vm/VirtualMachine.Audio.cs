@@ -77,6 +77,22 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
+    // 0x1d7 (out)(list): reset or make one of the sound manager's numbered lists (op_0x1d7_handler@0x42e800, the PCM's
+    // vtable +0x2c; Audio.ResetSoundList).
+    private StepResult OpResetSoundList(Instruction ins, int pc)
+    {
+        Write(ins.Args[0], _audio.ResetSoundList(unchecked((int)Read(ins.Args[1]))));
+        return StepResult.Next;
+    }
+
+    // 0x1d8 (out)(list)(file): add a sound file to a numbered list (op_0x1d8_handler@0x42e850, the PCM's vtable +0x3c;
+    // Audio.AddToSoundList).
+    private StepResult OpAddToSoundList(Instruction ins, int pc)
+    {
+        Write(ins.Args[0], _audio.AddToSoundList(unchecked((int)Read(ins.Args[1])), unchecked((int)Read(ins.Args[2]))));
+        return StepResult.Next;
+    }
+
     // 0x1d5: the next 0xc4 voice plays at volume 0
     private StepResult OpMuteNextVoice(Instruction ins, int pc)
     {

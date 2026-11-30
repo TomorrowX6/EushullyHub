@@ -109,7 +109,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val btnGamepad = header.findViewById<Button>(R.id.btn_mod_gamepad)
 
         btnSpeed.text = tr("默认倍速", "既定速度", "Default Speed")
-        btnPresets.text = tr("实时内存预设", "メモリプリセット", "Live Presets")
+        btnPresets.text = tr("修改预设", "プリセット", "Presets")
         btnSaves.text = getString(R.string.action_save_manager)
         btnEncoding.text = getString(R.string.hub_boot_entry)
         btnGamepad.text = getString(R.string.settings_gamepad)
@@ -187,9 +187,9 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
         findViewById<TextView>(R.id.mod_target_title)?.text = descriptor.localizedTitle(this)
         findViewById<TextView>(R.id.mod_target_summary)?.text = tr(
-            "默认倍速：$speedStr · 内置内存预设：$presetCount 项 · 存档文件：${saveFiles.size} 个",
-            "既定速度：$speedStr · メモリプリセット：$presetCount 件 · セーブ：${saveFiles.size} 件",
-            "Default Speed: $speedStr · Live Presets: $presetCount · Saves: ${saveFiles.size}"
+            "默认倍速：$speedStr · 预设：$presetCount 项",
+            "既定速度：$speedStr · プリセット：$presetCount 件",
+            "Speed: $speedStr · Presets: $presetCount"
         )
 
         findViewById<Button>(R.id.btn_mod_full_unlock)?.text =
@@ -202,9 +202,9 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                     emptyView,
                     R.drawable.ic_tune,
                     tr(
-                        "进入游戏后点击左上角悬浮图标即可实时调速与读写全局内存。",
-                        "ゲーム中に左上のフローティングアイコンから倍速やメモリ変更が可能です。",
-                        "Tap the floating icon in-game to adjust speed and edit live memory."
+                        "游戏内点击悬浮图标即可调速或修改数值",
+                        "ゲーム中のフローティングアイコンから速度変更や改造ができます",
+                        "Tap the floating icon in-game to adjust speed or values"
                     )
                 )
                 emptyView.visibility = View.VISIBLE
@@ -271,19 +271,19 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val sb = StringBuilder()
         if (descriptor.modifierPresets.isNotEmpty()) {
             descriptor.modifierPresets.forEach { p ->
-                sb.append("• ${p.label(this)}  [0x${p.address.toString(16).uppercase(Locale.ROOT)}]\n")
+                sb.append("• ${p.label(this)}\n")
             }
             sb.append("\n")
         }
         sb.append(
             tr(
-                "启动游戏后，点击左上角悬浮窗图标 → 「实时修改器」即可实时读写以上属性及任意自定义 16 进制全局变量地址。",
-                "ゲーム起動後、左上のフローティングアイコン →「ライブ改造」からリアルタイムに値を変更できます。",
-                "Launch the game and tap the floating overlay icon → Live Modifier to edit presets or any custom hex global address."
+                "游戏内点击悬浮图标即可实时修改以上属性。",
+                "ゲーム中のフローティングアイコンからリアルタイムに変更できます。",
+                "Tap the floating icon in-game to edit these presets live."
             )
         )
         AlertDialog.Builder(this)
-            .setTitle(tr("实时内存预设", "メモリプリセット", "Live Memory Presets"))
+            .setTitle(tr("修改预设", "プリセット", "Presets"))
             .setMessage(sb.toString())
             .setPositiveButton(R.string.ok, null)
             .show()

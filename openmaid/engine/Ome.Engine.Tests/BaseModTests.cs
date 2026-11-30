@@ -61,8 +61,8 @@ public sealed class BaseModTests : IDisposable
     public void TheEngineShipsABaseModForEachGameWithARegistryAndItIsTheRepositorysFolder()
     {
         // The base mods, and ome-records, the library they apply record tables with (data patches spec §6.4).
-        Assert.Equal(["arterial-base", "bg0-base", "himegari-base", "kamidori-base", "koukaku-base", "ladea-base",
-            "ome-records", "rhapsody-base", "sankai-base", "verita-base"], ShippedPackages.Ids);
+        Assert.Equal(["amayui-base", "arterial-base", "bg0-base", "himegari-base", "kamidori-base", "koukaku-base",
+            "ladea-base", "ome-records", "rhapsody-base", "sankai-base", "verita-base"], ShippedPackages.Ids);
         foreach (string id in ShippedPackages.Ids.Where(id => id.EndsWith("-base", StringComparison.Ordinal)))
         {
             using ModPackage shipped = ShippedPackages.Open(id)!;
@@ -80,18 +80,17 @@ public sealed class BaseModTests : IDisposable
             Assert.Equal(ModManifest.ToolchainOmpVersion, shipped.Manifest.OmpVersion);
             Assert.NotNull(shipped.Layout.Toolchain!.Globals);
             Assert.Equal(["adv.oms"], shipped.Layout.Toolchain.Modules.Select(module => module.Name));
-            // A game below M3 has no Lua parts yet (docs/adding-a-game.md, step 10): it requires nothing and accepts no
-            // data file. Below M2 it has its toolchain alone, since its registry waits for step 9, so its layout names
-            // nothing; from M2 the layout names the registry's cells.
+            // A recorded level is a floor (docs/adding-a-game.md, section 1): from M2 the layout names the registry's
+            // cells, and at M3 the base mod has its Lua parts. Step 10 may build a level's parts before step 11
+            // records it (M3's wait for P3), so a game below M3 that has them is held to M3's checks below; one that
+            // has none yet requires nothing.
             ModdingLevel modding = GameProfileRegistry.BuiltIn.Find(game)!.Support.Modding;
-            if (modding < ModdingLevel.BaseMod)
+            if (modding >= ModdingLevel.Data)
+                Assert.NotEmpty(shipped.BaseLayout.Globals);
+            if (shipped.Manifest.Accepts.Count == 0)
             {
-                if (modding < ModdingLevel.Data)
-                    Assert.Empty(shipped.BaseLayout.Globals);
-                else
-                    Assert.NotEmpty(shipped.BaseLayout.Globals);
+                Assert.True(modding < ModdingLevel.BaseMod, $"{id} is at M3 and accepts no data kind");
                 Assert.Empty(shipped.Manifest.Requires);
-                Assert.Empty(shipped.Manifest.Accepts);
                 continue;
             }
             // Each requires the library, which the engine ships too.
@@ -104,7 +103,8 @@ public sealed class BaseModTests : IDisposable
             // map's part after a load of a save made in a scene after it at data.ready. 魔導巧殻's scope is a
             // battlefield map, whose part comes at battlefield.loaded. 天秤のLa DEA。's are a dungeon floor and a town
             // place, whose parts come at floor.loaded and town.place_loaded. 珊海王の円環's are a world and a battle
-            // field, whose parts come at world.loaded and field.loaded.
+            // field, whose parts come at world.loaded and field.loaded. 天結いキャッスルマイスター's are a stage, a shop and a
+            // training ground pupil, whose parts come at stage.loaded, shop.loaded and drill.loaded.
             ModKind kind = Assert.Single(shipped.Manifest.Accepts);
             Assert.Equal($"{game}.tables", kind.Kind);
             (string, string)[] at = game switch
@@ -121,6 +121,8 @@ public sealed class BaseModTests : IDisposable
                             ("ladea.town.place_loaded", "tables.lua:apply_place")],
                 "sankai" => [("sankai.data.layered", "tables.lua:apply_boot"), ("sankai.world.loaded", "tables.lua:apply_world"),
                              ("sankai.field.loaded", "tables.lua:apply_field")],
+                "amayui" => [("amayui.data.layered", "tables.lua:apply_boot"), ("amayui.stage.loaded", "tables.lua:apply_stage"),
+                             ("amayui.shop.loaded", "tables.lua:apply_shop"), ("amayui.drill.loaded", "tables.lua:apply_drill")],
                 _ => [($"{game}.data.layered", "tables.lua:apply_boot"), ($"{game}.stage.loaded", "tables.lua:apply_stage")],
             };
             if (game == "kamidori") at = [.. at, ("kamidori.stage.previewed", "tables.lua:apply_stage")];

@@ -41,6 +41,7 @@ public sealed class SidecarNativeDatStore : INativeDatStore
     public ReadTextDatabaseSnapshot? LoadReadText() => _inner.LoadReadText();
     public void SaveReadText(ReadTextDatabaseSnapshot snapshot) => _inner.SaveReadText(snapshot);
     public NativeSaveMetadata? QueryNumberedMetadata(int slot) => _inner.QueryNumberedMetadata(slot);
+    public bool HasNumberedSave(int slot) => _inner.HasNumberedSave(slot);
     public byte[]? LoadNumberedThumbnail(int slot) => _inner.LoadNumberedThumbnail(slot);
     public bool HasNumberedThumbnail(int slot) => _inner.HasNumberedThumbnail(slot);
     public void SaveNumberedThumbnail(int slot, ReadOnlySpan<byte> data) => _inner.SaveNumberedThumbnail(slot, data);

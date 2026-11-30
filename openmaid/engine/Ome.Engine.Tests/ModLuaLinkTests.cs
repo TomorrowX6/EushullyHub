@@ -2532,4 +2532,177 @@ public sealed class ModLuaLinkTests : IDisposable
         Assert.Contains(expected, value => value != 0);                 // the material yields something
         Assert.Equal(expected, gained);
     }
+
+    // ------------------------------------------------------------------------------------- 天結いキャッスルマイスター
+
+    private static readonly InstalledGame Amayui =
+        new("amayui", OpcodeTableJson.Load(Paths.OpcodesJson, "SYS4450"), EngineBuilds.Age460B);
+
+    [Fact]
+    [Trait("Category", "Workspace")]
+    [Trait("Profile", "amayui")]
+    public void AmayuisBaseModRaisesEachOfItsEventsAtTheInstalledScripts()
+    {
+        // The M3 gate (docs/adding-a-game.md): each event binds on the install the guide lists.
+        var (linkBase, scripts) = InstallBase(Amayui);
+        string[] events = ["data.layered", "data.ready", "stage.loaded", "stage.ready", "stage.round", "stage.close",
+                           "shop.loaded", "drill.loaded", "experience.award"];
+        ModLinkResult linked = ModLinker.Link(linkBase, Subscriber(Amayui, events, "maid.log.info(e.event)"), []);
+        Assert.True(linked.Succeeded, linked.Report.Render());
+        Assert.DoesNotContain(linked.Report.Lines, line => line.Message.Contains("not raised in this install", StringComparison.Ordinal));
+        // The boot's two points; the exits after SETSTAGE's walk of the STINIT chain and SETDRILL's of the DRINIT chain.
+        Assert.Equal([0x24f, 0x2f5], Offsets(linked, "INIT2"));
+        Assert.Equal([0x184], Offsets(linked, "SETSTAGE"));
+        Assert.Equal([0x78], Offsets(linked, "SETDRILL"));
+        // After the floor's ready, round and close handlers; after the shop's walk of the SHINIT chain; ADDEXP before it
+        // applies the award.
+        Assert.Equal([0xe01, 0xb776, 0x10abf], Offsets(linked, "FIELD").Order());
+        Assert.Equal([0x1dc], Offsets(linked, "SHOP"));
+        Assert.Equal([0xe9], Offsets(linked, "ADDEXP"));
+
+        GameEvent close = linked.Lua.Stack.Event("amayui.stage.close")!;
+        Assert.Equal(["stage", "result", "turn"], close.Fields.Select(field => field.Name));
+        Assert.Equal(new FieldLocation.Global(CellKind.Integer, 0xb222, "current_stage_id"), close.Field("stage")!.Location);
+        Assert.Equal(new FieldLocation.Global(CellKind.Integer, 0x51004c, "stage_result"), close.Field("result")!.Location);
+        Assert.Equal(["stage", "turn"], linked.Lua.Stack.Event("amayui.stage.round")!.Fields.Select(field => field.Name));
+        Assert.Equal(new FieldLocation.Global(CellKind.Integer, 0x6c60e9, "shop_in_play"),
+                     Assert.Single(linked.Lua.Stack.Event("amayui.shop.loaded")!.Fields).Location);
+        Assert.Equal(new FieldLocation.Global(CellKind.Integer, 0xf8c44, "character_in_play"),
+                     Assert.Single(linked.Lua.Stack.Event("amayui.drill.loaded")!.Fields).Location);
+        GameEvent award = linked.Lua.Stack.Event("amayui.experience.award")!;
+        Assert.Equal(["amount", "slot", "unit", "character", "level", "experience", "mode", "skill"],
+                     award.Fields.Select(item => item.Name));
+        Assert.Equal(new FieldLocation.Global(CellKind.Integer, 0x0, "system_mode"), award.Field("mode")!.Location);
+
+        // At a fresh boot each data event comes once, and no stage is rebuilt: INIT2 runs SETSTAGE only on a load made
+        // inside a stage.
+        var (_, log) = RunInit2(Amayui, linked, scripts);
+        Assert.Equal(["amayui.data.layered", "amayui.data.ready"],
+                     log.Where(text => text.StartsWith("amayui.", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Runs amayui's <paramref name="name"/> in <paramref name="session"/> with <paramref name="linked"/>'s Lua, up
+    /// to <paramref name="maxSteps"/> steps (a menu that waits stops there), and adds its log's texts that start
+    /// "amayui." to <paramref name="log"/>.</summary>
+    private void RunAmayuiScene(ModLinkResult linked, Sys4ScriptProvider scripts, GameSession session, string name,
+                                int maxSteps, List<string> log)
+    {
+        using var scripting = new Scripting(new ScriptMemory(), new ScriptingSetup
+        {
+            Runtime = _runtime, Stack = linked.Lua.Stack, Plan = linked.Lua.Plan, Errors = LuaErrorPolicy.Halt,
+        });
+        session.RunScene(scripts.RequireByName(name), Amayui.Table, new HeadlessWaits(), new VmOptions(MaxSteps: maxSteps),
+                         provider: scripts, build: Amayui.Build, scripting: scripting);
+        Assert.DoesNotContain(scripting.RecentLog, line => line.Contains(" error ", StringComparison.Ordinal));
+        log.AddRange(scripting.RecentLog.Select(line => line[(line.LastIndexOf(": ", StringComparison.Ordinal) + 2)..])
+                                        .Where(text => text.StartsWith("amayui.", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    [Trait("Category", "Workspace")]
+    [Trait("Profile", "amayui")]
+    public void AmayuisStageShopAndDrillPartsAreWrittenAfterTheirLoaders()
+    {
+        // A data file's three scoped parts, each written after its loaders: SETSTAGE for stage 1 (the STINIT chain),
+        // SHOP for shop 1 (the SHINIT chain, as SHOP starts; its menu then waits and the run stops at the step budget),
+        // and SETDRILL for pupil 50 (the DRINIT chain). A first run with no data file gives the loaders' own cells.
+        var (linkBase, scripts) = InstallBase(Amayui);
+        int stage = LayoutAddress(Amayui, "current_stage_id"), tileX = LayoutAddress(Amayui, "stage_object_tile_x");
+        int shop = LayoutAddress(Amayui, "shop_in_play"), offers = LayoutAddress(Amayui, "shop_offer_items");
+        int pupil = LayoutAddress(Amayui, "character_in_play"), skills = LayoutAddress(Amayui, "drill_skills");
+
+        GameSession Run(IReadOnlyList<ModPackage> packages, List<string> log)
+        {
+            ModLinkResult linked = ModLinker.Link(linkBase, packages, []);
+            Assert.True(linked.Succeeded, linked.Report.Render());
+            var session = new GameSession();
+            void Scene(string name, int maxSteps) => RunAmayuiScene(linked, scripts, session, name, maxSteps, log);
+            Scene("INIT2.BIN", 5_000_000);
+            session.Globals[stage] = 1;
+            Scene("SETSTAGE.BIN", 200_000);
+            session.Globals[shop] = 1;
+            Scene("SHOP.BIN", 200_000);
+            session.Globals[pupil] = 50;
+            Scene("SETDRILL.BIN", 200_000);
+            return session;
+        }
+
+        string[] events = ["stage.loaded", "shop.loaded", "drill.loaded"];
+        const string body = "maid.log.info(e.event .. \" \" .. (e.stage or e.shop or e.character))";
+        GameSession control = Run(Subscriber(Amayui, events, body), []);
+        Assert.Equal(3, control.Globals[tileX + 1]);                    // STINIT: stage 1's object 1 is at column 3
+        Assert.Equal(0, control.Globals.GetValueOrDefault(offers + 2)); // SHINIT offers item 205 from degree 6 on
+        Assert.Equal(0x14d, control.Globals[skills + 1]);               // DRINIT: pupil 50's first drill
+
+        List<string> log = [];
+        ModPackage file = DataFile(Amayui, "[stage.1.object.1]\ntile_x = 5\n\n[shop.1.offer.2]\nitem = 205\n\n"
+                                           + "[drill_trainee.50.drill.1]\nskill = 334\n");
+        GameSession edited = Run([file, .. Subscriber(Amayui, events, body)], log);
+        Assert.Equal(5, edited.Globals[tileX + 1]);
+        Assert.Equal(205, edited.Globals[offers + 2]);
+        Assert.Equal(334, edited.Globals[skills + 1]);
+        Assert.Equal(control.Globals[tileX + 3], edited.Globals[tileX + 3]);   // STINIT's own, unchanged
+        Assert.Equal(control.Globals[offers + 1], edited.Globals[offers + 1]);
+        Assert.Equal(["amayui.stage.loaded 1", "amayui.shop.loaded 1", "amayui.drill.loaded 50"], log.Distinct());
+    }
+
+    [Fact]
+    [Trait("Category", "Workspace")]
+    [Trait("Profile", "amayui")]
+    public void AmayuisHelperRunsTheGamesAddItemAndPutsItsCellsBack()
+    {
+        // Item 205, 治癒の水・大, is a consumable (category 2) that sells for 60: two gifts of 60 keep 99 and sell the
+        // other 21 into the money. Item 1, 青銅の導鍵, is a key item (category 1): the stock keeps 1, and ADDITEM sets
+        // its story flag, cell 9001 of scene_played_flags. No floor is in play at boot, so CHECKMISSION does not run.
+        var (linkBase, scripts) = InstallBase(Amayui);
+        ModLinkResult linked = ModLinker.Link(linkBase, Subscriber(Amayui, ["data.ready"], """
+            local names = { "item_in_work", "item_count_in_work" }
+            local before = {}
+            for i, name in ipairs(names) do before[i] = game.g[name] end
+            local money = game.g.money
+            local first, second = game.give_item(205, 60), game.give_item(205, 60)
+            local key, again = game.give_item(1), game.give_item(1, 2)
+            maid.log.info("stocks " .. first .. " " .. second .. " key " .. key .. " " .. again
+                          .. " money " .. (game.g.money - money))
+            for i, name in ipairs(names) do
+                if game.g[name] ~= before[i] then error(name .. " changed") end
+            end
+            """), []);
+        Assert.True(linked.Succeeded, linked.Report.Render());
+        var (session, log) = RunInit2(Amayui, linked, scripts);
+        long price = session.Globals.GetValueOrDefault(LayoutAddress(Amayui, "item_prices") + 1 * 3 + 1);
+        Assert.Contains($"stocks 60 99 key 1 1 money {21 * 60 + 2 * price}", log);
+        Assert.Equal(1, session.Globals[LayoutAddress(Amayui, "item_known_flags") + 205]);
+        Assert.Equal(1, session.Globals[LayoutAddress(Amayui, "scene_played_flags") + 9001]);
+    }
+
+    [Fact]
+    [Trait("Category", "Workspace")]
+    [Trait("Profile", "amayui")]
+    public void AmayuisExamplesNameAndOfferTheItemAndLogTheEvents()
+    {
+        // The two base mod examples together, as tools/drive/scenarios/port/amayui-base-events.steps runs them:
+        // example.amayui-shop-edits names item 205 at the boot and offers it in shop 1 at the visit, and
+        // example.amayui-event-log logs each event and gives one of the item at amayui.data.ready.
+        var (linkBase, scripts) = InstallBase(Amayui);
+        string examples = Path.Combine(Paths.Repo, "oms", "examples", "mods");
+        ModPackage edits = ModPackage.Open(Path.Combine(examples, "example.amayui-shop-edits"));
+        ModPackage events = ModPackage.Open(Path.Combine(examples, "example.amayui-event-log"));
+        _opened.AddRange([edits, events]);
+        IReadOnlyList<ModPackage> shipped = ShippedPackages.Required([edits, events], new ModLinkReport());
+        _opened.AddRange(shipped);
+        ModLinkResult linked = ModLinker.Link(linkBase, [edits, events, .. shipped], []);
+        Assert.True(linked.Succeeded, linked.Report.Render());
+
+        var session = new GameSession();
+        List<string> log = [];
+        RunAmayuiScene(linked, scripts, session, "INIT2.BIN", 5_000_000, log);
+        Assert.Equal(["amayui.data.layered", "amayui.data.ready item205=1"], log);
+        Assert.Equal("[MOD] 治癒の水・大", session.GlobalStrings[LayoutAddress(Amayui, "item_names") + 205]);
+        Assert.Equal(1, session.Globals[LayoutAddress(Amayui, "item_stock") + 205]);
+        session.Globals[LayoutAddress(Amayui, "shop_in_play")] = 1;
+        RunAmayuiScene(linked, scripts, session, "SHOP.BIN", 200_000, log);
+        Assert.Equal(205, session.Globals[LayoutAddress(Amayui, "shop_offer_items") + 2]);
+        Assert.Equal("amayui.shop.loaded shop=1", log[2]);
+    }
 }

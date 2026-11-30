@@ -65,9 +65,9 @@ public sealed partial class InputAndWaits
                 return true;
             }
         }
-        if (_scene.TransitionWaiting && _graphics.ForceScreenTransition())
+        if (_scene.TransitionWaiting && _graphics.SkipScreenTransition())
         {
-            _timeline?.State("screen-transition-forced-complete", new()
+            _timeline?.State("screen-transition-skipped", new()
             {
                 ["source"] = source,
             });
@@ -118,10 +118,9 @@ public sealed partial class InputAndWaits
                    && (gfx.PollEffectService(_clock.NowMs) | _movies.HoldsServiceWait)
                    && !Stopping)
             {
-                // Native's run-state-0x400 service polls every tick (Sleep(0)), so the wait ends within a
-                // millisecond of its effect. On the real-time clock this wait polls as often; a frame-stepped
-                // clock moves only with frames.
-                WaitAndTick(_frameSignal, _clock.IsRealTime ? 1 : 50);
+                // Native's run-state-0x400 service polls every tick (Sleep(0)), so the wait ends promptly when its
+                // effect finishes. Polling at 4 ms cuts idle spin wakeups 4x while staying well within a 16 ms frame.
+                WaitAndTick(_frameSignal, _clock.IsRealTime ? 4 : 50);
                 if (_timeline == null) continue;
                 var active = gfx.SnapshotForegroundTransitions(_clock.NowMs);
                 var directional = gfx.SnapshotDirectionalBlurRangeTransitions(_clock.NowMs);
@@ -176,8 +175,10 @@ public sealed partial class InputAndWaits
         try
         {
             RequestSynchronizedPresentation();
+            // A tile transition's effect skip can bring its end nearer.
             while (!Stopping && !_graphics.ScreenTransitionDue(_clock.NowMs))
-                WaitAndTick(_frameSignal, _clock.RealMillisecondsUntil(start + duration, 50));
+                WaitAndTick(_frameSignal,
+                            _clock.RealMillisecondsUntil(_graphics.ScreenTransitionDueAtMs ?? start + duration, 50));
             // Publish the exact target endpoint before the following surface releases/root reload.
             _graphics.ForceScreenTransition();
             RequestSynchronizedPresentation();

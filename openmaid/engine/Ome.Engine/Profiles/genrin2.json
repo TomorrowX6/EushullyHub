@@ -1,0 +1,37 @@
+{
+  "id": "genrin2",
+  "displayTitle": "Genrin no Hime Shogun II",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC309",
+      "title": "幻燐の姫将軍2"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3309"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.09H",
+  "engineAbiId": "SYS3309",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "genrin2",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "幻燐の姫将軍2",
+    "expectedPackedSaveVersion": 200,
+    "bankDimensions": {
+      "integerGlobals": 140110,
+      "floatGlobals": 1,
+      "stringGlobals": 1404,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

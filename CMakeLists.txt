@@ -7,6 +7,11 @@ endif()
 project(eushullyhub-android)
 
 include(ExternalProject)
+include(ProcessorCount)
+ProcessorCount(BUILD_NPROC)
+if(NOT BUILD_NPROC OR BUILD_NPROC EQUAL 0)
+  set(BUILD_NPROC 4)
+endif()
 
 set(stagingDir ${CMAKE_CURRENT_BINARY_DIR}/stage)
 set(androidProjectDir ${CMAKE_CURRENT_LIST_DIR}/project)
@@ -130,6 +135,74 @@ ExternalProject_Add(
 )
 ExternalProject_Add_StepDependencies(archive_jni configure libarchive)
 
+get_filename_component(NDK_LLVM_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+get_filename_component(NDK_LLVM_ROOT "${NDK_LLVM_BIN}" DIRECTORY)
+string(REGEX REPLACE "^android-" "" FFMPEG_ANDROID_API "${ANDROID_PLATFORM}")
+if(NOT FFMPEG_ANDROID_API)
+  set(FFMPEG_ANDROID_API "26")
+endif()
+
+if(CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  set(FFMPEG_ARCH "aarch64")
+  set(FFMPEG_TRIPLE "aarch64-linux-android")
+elseif(CMAKE_ANDROID_ARCH_ABI STREQUAL "armeabi-v7a")
+  set(FFMPEG_ARCH "arm")
+  set(FFMPEG_TRIPLE "armv7a-linux-androideabi")
+elseif(CMAKE_ANDROID_ARCH_ABI STREQUAL "x86_64")
+  set(FFMPEG_ARCH "x86_64")
+  set(FFMPEG_TRIPLE "x86_64-linux-android")
+else()
+  message(FATAL_ERROR "Unsupported ABI for ffmpeg_wma: ${CMAKE_ANDROID_ARCH_ABI}")
+endif()
+
+set(FFMPEG_CC "${NDK_LLVM_BIN}/${FFMPEG_TRIPLE}${FFMPEG_ANDROID_API}-clang")
+set(FFMPEG_SYSROOT "${NDK_LLVM_ROOT}/sysroot")
+
+ExternalProject_Add(
+  ffmpeg_wma
+  URL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+  URL_HASH SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+  CONFIGURE_COMMAND <SOURCE_DIR>/configure
+    --prefix=${stagingDir}
+    --enable-cross-compile
+    --arch=${FFMPEG_ARCH}
+    --target-os=android
+    --cc=${FFMPEG_CC}
+    --as=${FFMPEG_CC}
+    --ld=${FFMPEG_CC}
+    --ar=${NDK_LLVM_BIN}/llvm-ar
+    --ranlib=${NDK_LLVM_BIN}/llvm-ranlib
+    --nm=${NDK_LLVM_BIN}/llvm-nm
+    --strip=${NDK_LLVM_BIN}/llvm-strip
+    --sysroot=${FFMPEG_SYSROOT}
+    --enable-static
+    --disable-shared
+    --enable-pic
+    --disable-everything
+    --disable-programs
+    --disable-doc
+    --disable-avdevice
+    --disable-avformat
+    --disable-avfilter
+    --disable-swscale
+    --disable-swresample
+    --disable-network
+    --disable-autodetect
+    --disable-zlib
+    --disable-bzlib
+    --disable-lzma
+    --disable-iconv
+    --disable-vulkan
+    --enable-avcodec
+    --enable-avutil
+    --enable-decoder=wmav2
+    --enable-decoder=wmav1
+    --enable-decoder=wmapro
+    "--extra-cflags=-fPIC -O2 -ffunction-sections -fdata-sections"
+  BUILD_COMMAND make -j${BUILD_NPROC}
+  INSTALL_COMMAND make install
+)
+
 ExternalProject_Add(
   eushully_sdl
   SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/native/eushully_sdl
@@ -137,7 +210,7 @@ ExternalProject_Add(
              -DOME_ENGINE_LIB=${OME_ENGINE_LIB}
   BUILD_ALWAYS YES
 )
-ExternalProject_Add_StepDependencies(eushully_sdl configure SDL2 freetype libvorbis)
+ExternalProject_Add_StepDependencies(eushully_sdl configure SDL2 freetype libvorbis ffmpeg_wma)
 
 install(
   FILES ${stagingDir}/lib/libeushully_sdl.so

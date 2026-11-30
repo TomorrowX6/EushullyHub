@@ -205,15 +205,15 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         UiKit.styleChip(statusView, statusTone, dot = true)
 
         val transView = findViewById<TextView>(R.id.hub_translation_badge)
-        val (transLabel, transTone) = when {
-            g.isInstalled && g.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
-            g.isInstalled && g.effectiveCodePage(this) == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
-            g.isInstalled -> getString(R.string.badge_jp_sjis) to UiKit.Tone.WARNING
-            desc.hasOnlineChinesePack -> getString(R.string.game_translation_cn) to UiKit.Tone.PRIMARY
-            else -> desc.engineBuild to UiKit.Tone.NEUTRAL
-        }
-        transView.text = transLabel
-        UiKit.styleChip(transView, transTone, dot = false)
+        val hasChinese = GameCatalog.hasChineseTranslation(this, g)
+        transView.text = getString(
+            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+        )
+        UiKit.styleChip(
+            transView,
+            if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
+            dot = false
+        )
         transView.visibility = View.VISIBLE
 
         // Encoding selector row (shown when installed)
@@ -221,13 +221,12 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         val encodingValue = findViewById<TextView>(R.id.hub_boot_entry_value)
         if (g.isInstalled) {
             encodingRow.visibility = View.VISIBLE
-            val cp = g.effectiveCodePage(this)
             val prefCp = AppSettings.getGameCodePage(this, desc.id)
             encodingValue.text = when {
-                g.hasMaiPatch -> "mai/word.mai · ${getString(R.string.badge_cn_mai)}"
                 prefCp == 936 -> getString(R.string.encoding_gbk)
                 prefCp == 932 -> getString(R.string.encoding_sjis)
-                else -> "${getString(R.string.encoding_auto)} (CP$cp)"
+                g.hasMaiPatch -> getString(R.string.encoding_cn_patch)
+                else -> getString(R.string.encoding_auto)
             }
             UiKit.styleTonalAccentButton(findViewById(R.id.btn_hub_switch_boot_entry), desc.accentColor)
         } else {
@@ -315,12 +314,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
         val options = mutableListOf<Pair<String, () -> Unit>>()
         if (descriptor.supportsOnlineBaseInstall) {
-            val label = if (AppSettings.isOnlineInstallEnabled(this)) {
-                onlineInstallLabel()
-            } else {
-                "${getString(R.string.action_online_install)} (${GamepadBridge.tr(this, "需同意条款", "規約同意が必要", "Requires terms")})"
-            }
-            options += label to { onOnlineInstallClicked() }
+            options += onlineInstallLabel() to { onOnlineInstallClicked() }
         }
         options += getString(R.string.action_local_install) to { launchLocalImportPicker() }
 

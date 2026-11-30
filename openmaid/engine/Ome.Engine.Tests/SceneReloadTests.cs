@@ -87,6 +87,8 @@ public class SceneReloadTests
             "_duckReleaseArmed", "_duckRestoreLevel",
             // Whether anything is timed: the reset works it out again (UpdateTimedWork).
             "_timedWork",
+            // AGE 4.60B's sound lists are the PCM's (ctx+0xaaa14), which no reset touches.
+            "_soundLists",
         ],
         [typeof(EngineTick)] = [],
         [typeof(Graphics)] =
@@ -95,6 +97,8 @@ public class SceneReloadTests
             // target's snapshot (op 0x9 releases them only under set:AutoFreeTex).
             "_images", "_surfaceImages", "_surfaceColorKeys", "_surfaceResources", "_surfaceCopySources", "_slotDims",
             "_renderTargetSnapshots", "_alphaRenderTargets", "_opaqueRenderTargets",
+            // AGE 4.60B's Live2D models and motions as read, by file: a file never changes in a run.
+            "_live2DModels", "_live2DMotions",
             // The front end's frames and the presentation request (the reset makes one).
             "_frames", "_frameObjects", "_frameScreenTransitions", "_nextFrame", "_presentRequested", "_terminalSample",
             // Op 0x252's flags: native's graphics manager zeroes the field when it is built, and only the opcode
@@ -120,6 +124,11 @@ public class SceneReloadTests
             "TiledSurfaceEdgeLength",
             // AGE 4.48I's cull mode is the device's render state, which lasts the process.
             "CullMode",
+            // AGE 4.60B's Live2D slots: op 0x9 clears the Live2D map and keeps the models loaded. The screen the
+            // models are drawn on is the device's, and the handle list a snapshot's walk rebuilds each time.
+            "_live2DSlots", "Live2DScreen", "_live2DOrder",
+            // The Live2D lowering's scratch vertex list, which each mesh empties before it fills it.
+            "_live2DVertices",
             // The animation clock: the reset runs the object clear's part (ClearAnimationServiceForObjectClear), which
             // keeps the persistent flags and counts the generation on.
             "AnimClockDurationTicks", "AnimClockGeneration", "_animClockStartMs", "AnimationServiceFlags",

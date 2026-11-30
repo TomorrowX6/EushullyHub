@@ -59,3 +59,8 @@ public enum SurfacePatternTransitionMode
 
 public readonly record struct SurfacePatternTransitionRequest(
     int Surface, long IntervalMilliseconds, int Divisions, SurfacePatternTransitionMode Mode);
+
+/// <summary>Op 0x2b's tile transition (<see cref="LegacyTileReveal"/>): the surface, the timer's period, the tiles'
+/// side, the tiles a period copies and the style, 0 to 4.</summary>
+public readonly record struct SurfaceTileTransitionRequest(
+    int Surface, long IntervalMilliseconds, int Tile, int Step, int Style);

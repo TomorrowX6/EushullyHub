@@ -51,6 +51,7 @@ public sealed partial class Graphics
         _screenWidth = canvas.Width;
         _screenHeight = canvas.Height;
         if (_screenWidth > 0 && _screenHeight > 0) _slotDims[0] = (_screenWidth, _screenHeight);
+        State.Live2DScreen = (_screenWidth, _screenHeight);
         CreateCompositeSurfaces();
     }
 
@@ -67,6 +68,9 @@ public sealed partial class Graphics
 
     /// <summary>The logical screen.</summary>
     public Sys4LogicalCanvas Canvas => new(_screenWidth, _screenHeight);
+
+    /// <summary>AGE startup <c>DRAWMODE</c> (1 for SYS4 D3D9 retained objects, 0 for SYS3 DirectDraw 2D surfaces).</summary>
+    public int DrawMode { get; init; } = 1;
 
     /// <summary>The movie native, which answers which surfaces a movie shows (it attaches itself).</summary>
     public void AttachMovies(IGraphicsMovies movies) => _movies = movies ?? NoGraphicsMovies.Instance;

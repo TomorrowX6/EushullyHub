@@ -95,6 +95,11 @@ LOOP_INDEXED = {
     ("sankai", 0x2EF): (2, {2: ["address"], 3: ["address"], 4: ["read"], 5: ["read"], 6: ["read"],
                             7: ["address"], 8: ["address"], 9: ["read"], 10: ["read"], 11: ["read"]}),
     ("sankai", 0x2F1): (2, {2: ["address"], 3: ["read"], 4: ["read"], 5: ["address"], 6: ["read"], 7: ["read"]}),
+    # 4.60B's op_0x2ef_handler@0x431270 and op_0x2f1_handler@0x4316e0 are 4.48I's: the revision diff calls both
+    # "same" (build/revision-diff/sankai-amayui.json).
+    ("amayui", 0x2EF): (2, {2: ["address"], 3: ["address"], 4: ["read"], 5: ["read"], 6: ["read"],
+                            7: ["address"], 8: ["address"], 9: ["read"], 10: ["read"], 11: ["read"]}),
+    ("amayui", 0x2F1): (2, {2: ["address"], 3: ["read"], 4: ["read"], 5: ["address"], 6: ["read"], 7: ["read"]}),
 }
 TYPE_NAMES = {0x0: "imm", 0x1: "float", 0x2: "string", 0x3: "g-int", 0x4: "g-float",
               0x5: "g-str", 0x6: "g-ptr", 0x8: "g-str-ptr", 0x9: "l-int", 0xa: "l-float",
@@ -311,6 +316,25 @@ _SANKAI_ACCESSORS = {
     0x418340: Accessor("cell", 1, "vm_operand_lvalue"),
     0x42AE10: Accessor("address", 1, "vm_operand_resolve_float_address"),
 }
+# 天結いキャッスルマイスター's 4.60B: 珊海王の円環's 15 accessors, aligned against 珊海王の円環 and against 神のラプソディ,
+# every alignment unanimous (2026-11-29).
+_AMAYUI_ACCESSORS = {
+    0x41BF50: Accessor("read", 1, "vm_operand_fetch"),
+    0x41C300: Accessor("read-float", 1, "vm_operand_fetch_float"),
+    0x41B640: Accessor("read-string", 1, "vm_operand_read_string_buffer"),
+    0x42A420: Accessor("read-string", 2, "vm_operand_read_std_string"),
+    0x41B9B0: Accessor("read-string", 1, "vm_operand_format_as_string"),
+    0x42B4B0: Accessor("write", 1, "vm_operand_write"),
+    0x433310: Accessor("write-string", 1, "vm_operand_write_string"),
+    0x42BA00: Accessor("write-float", 1, "vm_operand_write_float"),
+    0x418CC0: Accessor("bind", 1, "vm_pointer_operand_bind_element"),
+    0x418B90: Accessor("bind", 1, "vm_pointer_operand_write"),
+    0x42AEA0: Accessor("address", 1, "vm_operand_resolve_address"),
+    0x418AE0: Accessor("string-cell", 1, "vm_operand_global_string_cell"),
+    0x4189B0: Accessor("ref-slot", 1, "vm_pointer_operand_slot"),
+    0x418A30: Accessor("cell", 1, "vm_operand_lvalue"),
+    0x42BF60: Accessor("address", 1, "vm_operand_resolve_float_address"),
+}
 
 REFERENCE_PROFILE = "himegari"
 ENGINES: dict[str, EngineFacts] = {
@@ -355,6 +379,11 @@ ENGINES: dict[str, EngineFacts] = {
     # (default handler 0x418740; 523 handlers, 4.46E's and 0x2fe to 0x307 and 0x340). The C runtime starts at the
     # operator new thunk 0x5f4aa8, whose bytes and the 32 before them match 神のラプソディ's 0x5f2d18.
     "sankai": EngineFacts(0x415150, 0xA5004, _SANKAI_ACCESSORS, runtime_start=0x5F4AA8, version="4.48I"),
+    # 天結いキャッスルマイスター, AGE 4.60B, dumped 2026-11-29 (a profile since the same day). The ctx constructor at
+    # 0x415640, with 珊海王の円環's 0x415150's prologue and its table fill 0x7b6 bytes in, fills the opcode table at
+    # ctx+0xa509c (default handler 0x418e30; 544 handlers). The C runtime starts at the operator new thunk 0x4e6db8,
+    # whose 16 bytes before match 珊海王の円環's 0x5f4aa8's; the module is smaller (2,551,808 bytes, code to 0x51d000).
+    "amayui": EngineFacts(0x415640, 0xA509C, _AMAYUI_ACCESSORS, runtime_start=0x4E6DB8, version="4.60B"),
 }
 
 

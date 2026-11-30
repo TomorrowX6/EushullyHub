@@ -58,6 +58,8 @@ public sealed partial class InputAndWaits : IFastForwardListener
         public bool ModalMovieSkippable;       // the waiting movie is a service movie (MovieFlagBits.IsServiceMovie)
         public GfxState? ForegroundGfx;
         public long TransitionStartedAtMs = -1;
+        public long LastImmediateSleepPresentTimestamp;
+        public long LastImmediateSleepMutationGen = -1;
     }
 
     // Volatile: the front end reads the wait flags from its own thread (spec §5.3's table).

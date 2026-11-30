@@ -11,7 +11,8 @@ public static class Sys4Loader
     public static Script Parse(byte[] data, OpcodeTable table, string name = "", uint packedId = 0)
     {
         if (data.Length < HeaderSize) throw new InvalidDataException($"{name}: too small");
-        if (!(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S' && data[3] == (byte)'4'))
+        if (!(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S'
+              && (data[3] == (byte)'4' || data[3] == (byte)'3')))
             throw new InvalidDataException($"{name}: bad magic");
         if (data.Length % 4 != 0) throw new InvalidDataException($"{name}: not dword-aligned");
         string engineRevision = Encoding.ASCII.GetString(data, 0, 8).TrimEnd('\0', ' ');
@@ -86,7 +87,7 @@ public static class Sys4Loader
                 // and leave the original inline string pool orphaned between the final bytecode
                 // terminator (0x01/0x02/0x05) and F8. Native AGE stops at control-flow terminators
                 // and never decodes orphaned dead string bytes.
-                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05)
+                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09)
                     break;
                 throw new Sys4OpcodeDecodeException(
                     Sys4OpcodeDecodeFailure.OpcodeAbsentFromAbi, table.AbiId, engineRevision,
@@ -95,7 +96,7 @@ public static class Sys4Loader
             int baseI = i + 1;
             if (baseI + 2 * argc > codeEnd)
             {
-                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05)
+                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09)
                     break;
                 throw new Sys4OpcodeDecodeException(
                     Sys4OpcodeDecodeFailure.TruncatedOperands, table.AbiId, engineRevision,

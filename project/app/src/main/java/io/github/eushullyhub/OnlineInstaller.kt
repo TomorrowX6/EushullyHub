@@ -51,20 +51,21 @@ class InstallPausedException : IOException("Paused")
 class InstallCancelledException : IOException("Cancelled")
 
 /**
- * AliceHub-compatible Cloudflare R2 online game installer for EushullyHub.
- * Downloads manifest.json from https://eushully.000.moe/<game>/manifest.json,
+ * AliceHub-compatible online game installer for EushullyHub.
+ * Downloads manifest.json from https://eushully.000.moe/<game>/manifest.json
+ * (Cloudflare Worker streaming proxy backed by Hugging Face Dataset storage),
  * downloads files concurrently (honoring AppSettings.getDownloadConcurrency),
  * resumes partial downloads via HTTP Range, verifies SHA-256 of every file,
- * and safely extracts zip bundles (e.g. official_patch.zip + mai_cn_patch.zip).
+ * and safely extracts zip bundles (e.g. official_patch.zip + mai_cn_patch.zip / patch_cn.zip).
  */
 object OnlineInstaller {
     const val CDN_ROOT = "https://eushully.000.moe"
     private const val USER_AGENT = "EushullyHub/1.0 (Android)"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
-    fun cdnUrlForGame(gameId: String): String? = when (gameId.lowercase(Locale.ROOT)) {
-        GameCatalog.ID_BG0 -> "$CDN_ROOT/bg0"
-        else -> null
+    fun cdnUrlForGame(gameId: String): String? {
+        val clean = gameId.trim().lowercase(Locale.ROOT)
+        return if (GameCatalog.isBuiltInGameId(clean)) "$CDN_ROOT/$clean" else null
     }
 
     fun formatSize(bytes: Long): String {

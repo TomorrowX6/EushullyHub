@@ -95,12 +95,21 @@ public sealed partial class Graphics
                     screen.Patterned = true;
                     screen.Alpha = screen.Reveal.Count == 0 ? 0 : 256;
                 }
+                else if (transition.Tiles is { } tiles)
+                {
+                    // Op 0x2b: the target shows in the tiles the tick has copied so far.
+                    tiles.Rects(transition.TilesShown, screen.Reveal);
+                    screen.Patterned = true;
+                    screen.Alpha = screen.Reveal.Count == 0 ? 0 : 256;
+                }
                 else screen.Alpha = LegacyScreenTransitionComposite.Alpha(transition.Progress);
                 if (screen.Alpha != 0)
                     LowerObjects(transition.Target, screen.Target, perf, decisions, sceneEffects: true);
             }
             frame.ScreenTransition = screen;
         }
+        else if (DrawMode == 0 && _frameObjects.Count == 0)
+            LowerDirectDrawPrimarySurface(frame.Items);
         else
             LowerObjects(_frameObjects, frame.Items, perf, decisions, sceneEffects: true,
                          walkEnd: WalkEnd(_scene.BackbufferRange.First, _scene.BackbufferRange.Count));
@@ -133,6 +142,15 @@ public sealed partial class Graphics
             RenderObject v = visible[index];
             effects.At(v.Handle, items);
             perf?.RecordObject(v.TimeVarying);
+            if (v.Live2D is { } model)
+            {
+                // A model in a blur's source range is drawn here, unblurred, as a polygon is (docs/backlog.md).
+                int drawn = LowerLive2D(model, 1f, items);
+                if (drawn == 0) perf?.RecordSkippedLayer();
+                if (decisions != null) decisions[v.Handle] = $"z{z} LIVE2D meshes={drawn}";
+                z++;
+                continue;
+            }
             if (v.Polygon is { } polygon)
             {
                 // A polygon in a blur's source range is drawn here, unblurred (docs/backlog.md).
@@ -166,7 +184,9 @@ public sealed partial class Graphics
             float strength = v.TintStrength / 255f;   // tint-blend / fill strength
             started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            int? rawSlot = State.TryGetSourceSlot(v.Handle, out int slot) ? slot : null;
+            int? rawSlot = State.TryGetSourceSlot(v.Handle, out int slot) ? slot
+                : v.Handle <= DirectDrawSyntheticHandleBase ? checked((int)(DirectDrawSyntheticHandleBase - v.Handle))
+                : null;
             perf?.RecordGpuObjectLookup(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -303,6 +323,12 @@ public sealed partial class Graphics
                 if (LowerPolygon(polygon, (float)transition.Progress, items)) lowered++;
                 continue;
             }
+            if (source.Live2D is { } model)
+            {
+                // And its Live2D models, which the same walk draws (live2d design §2.1).
+                if (LowerLive2D(model, (float)transition.Progress, items) > 0) lowered++;
+                continue;
+            }
             Affine2D matrix = ObjectMatrix(source);
             float opacity = source.Alpha / 255f * (float)transition.Progress;
             int? rawSlot = State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null;
@@ -369,7 +395,7 @@ public sealed partial class Graphics
             RenderObject source = visible[index];
             bool contains = directional?.Contains(source.Handle) ?? radial!.Value.Contains(source.Handle);
             if (!contains || source.DirectionalBlurTransition != null || source.RadialBlurTransition != null
-                || source.Polygon != null)
+                || source.Polygon != null || source.Live2D != null)
                 continue;
             perf?.RecordObject(source.TimeVarying);
             Affine2D baseMatrix = ObjectMatrix(source);
@@ -458,6 +484,12 @@ public sealed partial class Graphics
                 if (LowerPolygon(polygon, 1f, items)) lowered++;
                 continue;
             }
+            if (item.Live2D is { } model)
+            {
+                // gfx_present_object_range@0x4b4460 walks the Live2D map with the objects (live2d design §2.1).
+                if (LowerLive2D(model, 1f, items) > 0) lowered++;
+                continue;
+            }
             Affine2D matrix = ObjectMatrix(item);
             int? rawSlot = State.TryGetSourceSlot(item.Handle, out int slot) ? slot : null;
             SurfaceTexture? texture = rawSlot != null
@@ -540,6 +572,25 @@ public sealed partial class Graphics
             => state.Slot < 0 ? null : ResolveSurfaceTexture(state.Slot, state.ResourceId);
     }
 
+    // A Live2D model as one textured polygon item for each mesh, in draw order (live2d design §3.4), at an opacity the
+    // caller gives (a transition's progress, else 1). A mesh whose picture is missing is drawn untextured, as Direct3D
+    // draws a mesh with no texture bound: its vertex colour alone.
+    private int LowerLive2D(Live2DRenderState model, float opacity, List<FrameItem> items)
+    {
+        int drawn = 0;
+        foreach (Live2DMeshRenderState mesh in model.Meshes)
+        {
+            if (mesh.Geometry.Vertices.Length == 0) continue;
+            SurfaceTexture? texture = mesh.TextureResourceId >= 0 ? ResolveLive2DTexture(mesh.TextureResourceId) : null;
+            items.Add(texture is { } picture
+                ? FrameItem.PolygonItem(mesh.Geometry, opacity, picture.Image, picture.AssetId, picture.IsDynamic,
+                                        picture.AssetId, -1)
+                : FrameItem.PolygonItem(mesh.Geometry, opacity));
+            drawn++;
+        }
+        return drawn;
+    }
+
     private static Affine2D ObjectMatrix(in RenderObject item)
     {
         Affine2D matrix = Transform2DMath.Build(item.Transform, item.Rotation, item.ScaleCycle, item.TranslationCycle)
@@ -553,6 +604,33 @@ public sealed partial class Graphics
         => new(FrameItemKind.Texture, texture.Image, texture.AssetId, texture.IsDynamic, rawSlot ?? item.Handle,
                item.ColorKey, item.SrcX, item.SrcY, item.W, item.H, matrix, opacity, item.Tint, item.TintStrength,
                item.MultiplyTint, blend);
+
+    // SYS3 DirectDraw (DrawMode=0): present the primary composited surface (slot 0, falling back to the last written
+    // DirectDraw display surface such as slot 3) as a single full-canvas opaque quad for both CPU and GLES 3.0 renderers.
+    private void LowerDirectDrawPrimarySurface(List<FrameItem> items)
+    {
+        int displaySlot = 0;
+        SurfaceTexture? texture = ResolveSurfaceTexture(0, 0);
+        if (texture == null && _scene.DirectDrawLastWrittenSlot > 0)
+        {
+            displaySlot = _scene.DirectDrawLastWrittenSlot;
+            texture = ResolveSurfaceTexture(displaySlot, 0);
+        }
+        if (texture == null)
+        {
+            displaySlot = 3;
+            texture = ResolveSurfaceTexture(3, 0);
+        }
+        if (texture is not { } resolved) return;
+        RgbaImage img = resolved.Image;
+        if (img.Width <= 0 || img.Height <= 0) return;
+        items.Add(new FrameItem(
+            FrameItemKind.Texture, img, resolved.AssetId, Dynamic: true,
+            DynamicKey: displaySlot, ColorKey: -1,
+            SourceX: 0, SourceY: 0, Width: img.Width, Height: img.Height,
+            Matrix: new Affine2D(1, 0, 0, 1, 0, 0), Opacity: 1f,
+            Tint: 0xffffff, TintStrength: 0, MultiplyTint: false, Blend: BlendKind.Opaque));
+    }
 
     private static (int X, int Y) Projected(Affine2D matrix)
     {

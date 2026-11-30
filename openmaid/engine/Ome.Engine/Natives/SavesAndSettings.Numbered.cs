@@ -16,8 +16,9 @@ namespace Ome.Engine.Natives;
 /// <param name="releaseSurfacesOnLoad">(CreateObject &amp; 2) &amp;&amp; (AutoFreeTex &amp; 2): a load releases every
 /// surface before it restores the saved ones (docs/engine-re.md, "AutoFreeTex").</param>
 /// <param name="scripting">The scripting native, or null for a VM given none: its saves carry no mod state.</param>
-/// <param name="clearPolygonsOnLoad">CreateObject &amp; 2: a load clears the polygon objects, which only AGE 4.38D has
-/// (docs/engine-re.md, "Kamidori against Arterial, triaged", Saves).</param>
+/// <param name="clearPolygonsOnLoad">CreateObject &amp; 2: a load clears the polygon objects (docs/engine-re.md, "Kamidori
+/// against Arterial, triaged", Saves) and AGE 4.60B's Live2D models and slots ("珊海王の円環 against
+/// 天結いキャッスルマイスター, triaged").</param>
 public sealed class NumberedSaveRecords(
     ScriptMemory memory, Audio audio, Graphics graphics, TextManager text,
     Func<NativeSavedScriptFrame[]> captureFrames, bool releaseSurfacesOnLoad, Scripting? scripting = null,
@@ -73,7 +74,7 @@ public sealed partial class SavesAndSettings
             NativeSystemTime timestamp = NativeSystemTime.FromLocalDateTime(DateTime.Now);
             uint playSeconds = AccumulatedPlaySeconds;
             NativeNumberedSaveState state = CaptureNumbered(_store, records);
-            byte[] payload = NativeNumberedSaveCodec.Encode(state);
+            byte[] payload = NativeNumberedSaveCodec.Encode(state, _store.Identity.SaveVersion1);
             byte[] history = records.Text.WriteHistoryTail();
             if (records.Scripting is { } scripting)
                 _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds,
@@ -105,7 +106,7 @@ public sealed partial class SavesAndSettings
             NativeNumberedSaveFile? file = _store.LoadNumberedFile(slot);
             if (file == null) return NumberedLoad.Missing;
             NativeNumberedSaveState state = NativeNumberedSaveCodec.Decode(
-                file.Document.Payload, _store.Identity.NumberedGfxRecordSize);
+                file.Document.Payload, _store.Identity.NumberedGfxRecordSize, _store.Identity.SaveVersion1);
             GfxPersistenceSnapshot gfxSnapshot = NativeGfxPersistenceCodec.Decode(state);
             NativeTextHistoryCodec.Decoded? history = restoreHistory && file.HistoryTail.Length != 0
                 ? NativeTextHistoryCodec.Decode(file.HistoryTail)
@@ -136,6 +137,9 @@ public sealed partial class SavesAndSettings
             return NumberedLoad.Failed;
         }
     }
+
+    /// <summary>Op 0x354 (AGE 4.72): whether <c>SAVE##.DAT</c> exists on disk.</summary>
+    public bool HasNumberedSave(int slot) => _store != null && _store.HasNumberedSave(slot);
 
     /// <summary>Op 0x1a0: 0 with the slot's metadata, 1 when there is no store or no save or the file fails, 2 when
     /// the save is damaged. Any slot names a file (<see cref="DirectoryNativeDatStore.NumberedFileName"/>).</summary>
@@ -205,9 +209,12 @@ public sealed partial class SavesAndSettings
                 "The selected native persistence identity has no numbered-save bank dimensions.");
         NativeSavedScriptFrame[] frames = records.CaptureFrames();
         int gfxRecordSize = store.Identity.NumberedGfxRecordSize;
+        // Native's header word +4 is the cutoff frame's parent context (context_state_serialize, Himegari's 0x40d320
+        // and 4.60B's 0x40cd10: the frame record's first field, read at the cutoff).
         NativeNumberedSaveState state = (_retained ?? NativeNumberedSaveCodec.Empty(frames, gfxRecordSize)) with
         {
             Frames = frames,
+            SavedFrameOwner = frames[^1].ParentContext,
         };
         state = records.Audio.WriteSaveRecords(state);
         state = records.Memory.WriteSaveRecords(state, dimensions, store.Identity.NumberedSaveKeepsFloats);

@@ -140,18 +140,17 @@ object InstallManager {
                     val permille = if (p.totalBytes > 0L) {
                         ((p.doneBytes * 1000L) / p.totalBytes).toInt().coerceIn(0, 1000)
                     } else 0
-                    val doneMb = p.doneBytes / (1024.0 * 1024.0)
-                    val totalMb = p.totalBytes / (1024.0 * 1024.0)
+                    val doneMb = (p.doneBytes / (1024L * 1024L)).toInt()
+                    val totalMb = (p.totalBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
                     val phaseLabel = when (p.phase) {
                         "verify" -> GamepadBridge.tr(lctx, "校验中", "検証中", "Verifying")
                         "extract" -> GamepadBridge.tr(lctx, "解压中", "展開中", "Extracting")
-                        "skip" -> GamepadBridge.tr(lctx, "已校验跳过", "検証済スキップ", "Verified")
+                        "skip" -> GamepadBridge.tr(lctx, "已校验", "検証済", "Verified")
                         else -> OnlineInstaller.formatSpeed(p.speedBps)
                     }
                     val pct = permille / 10
-                    val msg = String.format(
-                        Locale.US,
-                        "[%d/%d] %d%% · %s\n%.1f / %.1f MB · %s",
+                    val msg = lctx.getString(
+                        R.string.online_base_download_progress,
                         p.fileIndex, p.fileCount, pct, phaseLabel, doneMb, totalMb, p.currentFile
                     )
                     InstallForegroundService.updateProgress(
@@ -242,8 +241,8 @@ object InstallManager {
             val staging = File(gamesDir, ".import_${System.currentTimeMillis()}")
             try {
                 val res = ArchiveExtractor.extractUriToDirectory(appCtx, uri, staging) { bytes, files ->
-                    val mb = bytes / (1024L * 1024L)
-                    val msg = "${lctx.getString(R.string.import_extracting)} $files files (${mb} MB)"
+                    val mb = (bytes / (1024L * 1024L)).toInt()
+                    val msg = lctx.getString(R.string.import_extract_progress, mb, files)
                     InstallForegroundService.updateProgress(
                         context = appCtx,
                         text = msg,

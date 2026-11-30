@@ -1,0 +1,37 @@
+{
+  "id": "eien",
+  "displayTitle": "Eien no Senki",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC424",
+      "title": "永焔の戦姫"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS4424"
+  ],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.24N-eien",
+  "engineAbiId": "SYS4424-eien",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "eien",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "永焔の戦姫",
+    "expectedPackedSaveVersion": 310,
+    "bankDimensions": {
+      "integerGlobals": 16061,
+      "floatGlobals": 1,
+      "stringGlobals": 1425,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

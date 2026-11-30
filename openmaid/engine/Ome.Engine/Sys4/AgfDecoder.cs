@@ -47,7 +47,24 @@ public static class AgfDecoder
 
         ReadOnlySpan<byte> palette = default;
         if (sourceBpp <= 8)
-            palette = Slice(info, 0x38, checked((1 << sourceBpp) * 4), name, "palette");
+        {
+            int expectedPaletteBytes = checked((1 << sourceBpp) * 4);
+            if (info.Length < 0x38)
+                throw new InvalidDataException($"{name}: palette is truncated");
+            int avail = info.Length - 0x38;
+            if (avail >= expectedPaletteBytes)
+            {
+                palette = info.AsSpan(0x38, expectedPaletteBytes);
+            }
+            else
+            {
+                // Translation patch tools often write trimmed 8-bit palettes containing only used entries.
+                // Native AGE loads into a zero-initialized 1024-byte palette table.
+                var padded = new byte[expectedPaletteBytes];
+                info.AsSpan(0x38, avail).CopyTo(padded);
+                palette = padded;
+            }
+        }
 
         int dataOffset = checked(OuterHeaderSize + infoPacked);
         ReadOnlySpan<byte> dataHeader = Slice(file, dataOffset, 12, name, "pixel section header");

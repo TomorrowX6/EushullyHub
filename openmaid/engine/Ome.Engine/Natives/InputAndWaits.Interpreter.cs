@@ -35,9 +35,15 @@ public sealed partial class InputAndWaits : IInputAndWaits
     public void FadeSurfaceToWhite(GfxState gfx, int surface, long intervalArgument, bool forceEndpoint = false)
         => WaitForScreenTransition(_graphics.StartSurfaceWhiteFade(surface, intervalArgument, forceEndpoint));
 
+    public void FadeSurfaceFromWhite(GfxState gfx, int surface, long intervalArgument, bool forceEndpoint = false)
+        => WaitForScreenTransition(_graphics.StartSurfaceFadeInFromWhite(surface, intervalArgument, forceEndpoint));
+
     public void RevealSurfaceWithPattern(
         GfxState gfx, SurfacePatternTransitionRequest request, bool forceEndpoint = false)
         => WaitForScreenTransition(_graphics.StartSurfacePatternReveal(request, forceEndpoint));
+
+    public void RevealSurfaceInTiles(GfxState gfx, SurfaceTileTransitionRequest request, bool forceEndpoint = false)
+        => WaitForScreenTransition(_graphics.StartSurfaceTileReveal(request, forceEndpoint));
 
     public void MosaicSurfaces(
         GfxState gfx, int sourceSurface, int targetSurface, long intervalMilliseconds, bool forceEndpoint = false)

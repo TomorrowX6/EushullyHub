@@ -1,0 +1,2329 @@
+# What 天結いキャッスルマイスター's scripts do, in words (game data export spec §8.2): hand-written notes that
+# tools/reference_bundle.py merges with the committed script index, docs/script-index-amayui.json, into the
+# reference bundle's games/amayui/scripts.json. The format is vm-map/scripts-kamidori.toml's. Every note here comes
+# from docs/amayui-data-tables.md, or from the patch points of vm-map/patch-points-amayui.toml its source names.
+#
+# The install has five appends, whose $1$ to $5$ layers get the base script's note on the site (the bundle's
+# `layer_of`). A layer has its own note below only where it does something else; an empty layer's note says it is
+# empty.
+
+# ---- the boot
+
+[[script]]
+name = "SYSTEM4"
+summary = """Boots and runs the game. On each root run it stops the voices and sets up the text layouts, runs \
+LOADCONFIG and LOADCHARM where the shared profile has options_stored set and otherwise INITCONFIG and INITCHARM (and \
+then sets options_stored), and CHECKCONFIG; it fills sound_channels and joystick_buttons, sets the input actions and \
+the touch settings, runs INIT2 and sets up the message font. On a load the engine copies the saved prefix back and \
+runs it from its entry up to op 0xae, so INIT2 runs with the save's cells in place and the options come back from the \
+shared profile. On the first root run it plays LOGO; then, on every run, INIT and TITLE. After the title it runs one \
+mode a pass, from system_mode: 1 a scene, 2 ALLMAP, 3 REIGN, 4 FIELD, 6 NOVEL, 7 STUDIO and 8 DEAL."""
+source = "docs/amayui-data-tables.md (Boot; The boot order)"
+
+[[script]]
+name = "INITCONFIG"
+summary = """The options' defaults: it runs its six parts, INITCONFIG0 to INITCONFIG5, and each stores its cells in \
+the shared profile: autosave_off, choice_cursor_follow, save_comment_kept, live2d_off, map_switches_off, \
+hp_gauge_ticks_off, effects_off_bits, confirm_save_load, confirm_commands, the five fonts, speaker_full_name_option, \
+text_edge_on, speaker_colour_bits, the message window's alphas and colour, novel_background_alpha, \
+voice_continues_past_page, male_voice_off, the background sound and voice switches, drag_to_move, field_keys_off and \
+the 1000-cell voice_mute_switches, voice_volumes and voice_name_colors. SYSTEM4 runs it once for a shared profile and \
+LOADCONFIG reads the cells back afterwards; CONFIG1's full reset runs it with INITREGMES, INITREGSOUND and \
+INITREGINPUT."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG0"
+summary = """The first part of the options' defaults, which INITCONFIG runs and CONFIG1's reset button for tab 0 runs \
+again: autosave_off, save_comment_kept and live2d_off at 0, choice_cursor_follow at 1, confirm_save_load at 3, \
+confirm_commands at 31 and the five fonts (メイリオ, ＭＳ ゴシック, 游ゴシック), each stored in the shared profile."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG1"
+summary = """The second part of the options' defaults, which INITCONFIG runs and CONFIG1's reset button for tab 1 \
+runs again: map_switches_off, hp_gauge_ticks_off, effects_off_bits and G[0x139b] at 0, each stored in the shared \
+profile."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG2"
+summary = """The third part of the options' defaults, which INITCONFIG runs and CONFIG1's reset button for tab 2 runs \
+again with INITREGMES: text_edge_on at 1, speaker_colour_bits at 2, message_window_colour and \
+speaker_full_name_option at 0, the window alphas 0xc0 and 0xa0 and novel_background_alpha 0x80, each stored in the \
+shared profile, and font_setup_state at 0, which it does not store."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG3"
+summary = """The fourth part of the options' defaults: voice_continues_past_page at 1 and male_voice_off, \
+background_voice_off and background_sound_off at 0, each stored in the shared profile. INITCONFIG runs it, and \
+CONFIG1's reset button for tab 3 runs it again with INITREGSOUND."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG4"
+summary = """The fifth part of the options' defaults: it clears the 1000 voice_mute_switches, sets the 1000 \
+voice_volumes to 10000 and copies each CVINIT setting's colour into voice_name_colors, −1 where it is 0, storing them \
+in the shared profile. INITCONFIG runs it, and CONFIG2 runs it to reset the voice page."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCONFIG5"
+summary = """The sixth part of the options' defaults: drag_to_move and field_keys_off at 0, stored in the shared \
+profile. INITCONFIG runs it, and CONFIG1's reset button for tab 5 runs it again with INITREGINPUT."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "LOADCONFIG"
+summary = """Loads the options INITCONFIG stored back from the shared profile, the five fonts and the three 1000-cell \
+voice arrays included. SYSTEM4 runs it on each root run once options_stored is set, so on a load too: there the \
+profile's options win over the save's."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "CHECKCONFIG"
+summary = """Puts ＭＳ 明朝 or ＭＳ ゴシック back for a saved font that is not installed, and sets the text's colours and \
+render mode (text_colour, text_effect_colour, text_render_mode, text_effect_offset): with text_edge_on set, render \
+mode 3 and offset 1; without it, mode 1, offset 0 and the effect colour equal to the text colour. Bit 0 of \
+speaker_colour_bits puts the speaker's voice_name_colors into the effect colour, bit 1 into the text colour. It sets \
+font_setup_state to 0."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "INITREGMES"
+summary = """Sets the engine's message settings, not globals: a glyph delay of 25, auto times of 1500 and 2500, \
+pitches of 150 and 150, option 0 and the wheel's advance 3. The boot runs no INITREG script: CONFIG1's reset button \
+for tab 2 and its full reset do."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITREGSOUND"
+summary = """Sets the engine's sound settings, not globals: the volumes 10000, 6500, 5000 and 10000 and audio routes \
+1 to 3 on. It loops the page's sound G[0x4fd8] on channel 9, or releases the channel while background_sound_off is \
+set, and plays the background voice only while background_voice_off is 0. CONFIG1's reset button for tab 3 and its \
+full reset run it."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITREGINPUT"
+summary = """Sets the engine's input setting, not a global: set-effect-skip-on-click with 1 (op 0x307). CONFIG1's \
+reset button for tab 5 and its full reset run it."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INITCHARM"
+summary = """Copies 1, 11, 12, 2, 3, 4, 5, 6 and 7 into G[0x13b0] to G[0x13b8] and stores them in the shared \
+profile. SYSTEM4 runs it once for a shared profile and CHARMEDIT to reset them; LOADCHARM loads them back. What the \
+cells do is not decoded."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "LOADCHARM"
+summary = """Loads INITCHARM's cells back from the shared profile. SYSTEM4 runs it on each root run once \
+options_stored is set."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INITCONFIG)"
+
+[[script]]
+name = "CONFIG1"
+summary = """The options screen: it lists OPINIT1's items, reads and writes each item's option cell (INITCONFIG's) by \
+its page and item, and stores a change. Its reset button resets the tab in view: INITCONFIG0 (tab 0), INITCONFIG1 \
+(tab 1), INITCONFIG2 and INITREGMES (tab 2), INITCONFIG3 and INITREGSOUND (tab 3), INITCONFIG5 and INITREGINPUT (tab \
+5), each followed by CHECKCONFIG, and its full reset INITCONFIG and all three INITREG scripts. Some items are the \
+engine's own settings: the window mode, the auto mode, the audio routes and the sliders of pages 6, 7 and 10."""
+source = "docs/amayui-data-tables.md (Boot; INITCONFIG)"
+
+[[script]]
+name = "INIT"
+summary = """Runs on every root run, before TITLE: it sets G[0xb1bc], G[0xb235], G[0x56941], G[0x9346c], G[0x93467], \
+G[0xa2052] and G[0xa2053], cells of ALLMAP, REIGN, FIELD and the plant menu (not decoded), fills G[0x3f3e] to \
+G[0x3f46] with 1, sets G[0x8ca65] to 3000 and G[0xa40e1] to 1, which a scene copies into a save slot's entry, and \
+puts placeholders in chapter_title and chapter_subtitle. A save keeps them all."""
+source = "docs/amayui-data-tables.md (Boot; The boot order; INIT and INITGAME)"
+
+[[script]]
+name = "INITGAME"
+summary = """A new game's set-up, which TITLE and GAMESTART run: when system_mode is 1 it clears G[0x70801f], sets \
+G[0x708020] and G[0x708021] and runs SHOWPOP; then it sets G[0x546ddf], G[0x546de7] and G[0x546dff] and runs \
+UNITECH. Not decoded further."""
+source = "docs/amayui-data-tables.md (Boot; INIT and INITGAME)"
+
+[[script]]
+name = "INIT2"
+summary = """Builds the game's data on every boot and on every load (SYSTEM4 runs it before the restore's op 0xae, \
+with the save's cells already back on a load). It writes its constants (scene_graphic_element_numbers, a quad's \
+vertices, the rarities, sexes, elements and item categories, direction_step_x and direction_step_y, two rows of stat \
+bounds and a row of minimums, and five colours BTL draws), calls the 40 base tables (SCINIT first, BTANINIT2 last), \
+puts the base game's scripts in slot 0 of the 19 hook chains, and fills facility_kind_scripts (SHOP and REACH), \
+cg_tab_sheets, replay_page_sheets and music_page_sheet. Op 0x143 then runs $1$AUTORUN to $5$AUTORUN. After it INIT2 \
+gives voice_name_colors CVINIT's colour where the shared profile has none; on a load inside a stage it rebuilds the \
+stage (SETSTAGE, SETMAPTEX, SETHALLTEX, SETOBJ, DRAWMAP, RESETMAPAN), on a load in the castle its textures \
+(SETREIGNTEX, RESETREIGNAN), on a load inside a scene the weather (SETWEATHER), and it sets G[0xf7ff1]."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; INIT2; Hook chains)"
+
+[[script]]
+name = "$1$AUTORUN"
+summary = """The first append's driver, which op 0x143 at INIT2's end runs: it calls its 39 $1$ table layers in \
+INIT2's order with no test (17 of them write nothing), puts its scripts in slot 1 of the 19 hook chains, sets \
+G[0x708816]'s slot 1 to $1$SO017.AGF, which BTL loads, and cg_tab_sheets' tab 20 to $1$SO041A, and sets its bit of \
+installed_appends_mask (bit-set with 1)."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "$2$AUTORUN"
+summary = """The second append's driver, which op 0x143 runs after $1$AUTORUN: it calls its 39 $2$ table layers in \
+INIT2's order with no test (24 of them write nothing), puts its scripts in slot 2 of the 19 hook chains and sets its \
+bit of installed_appends_mask (bit-set with 2)."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "$3$AUTORUN"
+summary = """The third append's driver, which op 0x143 runs after $2$AUTORUN: it calls its 39 $3$ table layers in \
+INIT2's order with no test (13 of them write nothing), puts its scripts in slot 3 of the 19 hook chains, \
+$3$AGENCY in facility_kind_scripts for kind 7 and its pictures at cg_tab_sheets' tab 22 and replay_page_sheets' page \
+22, runs reset-sound-list and add-to-sound-list once each (ops 0x1d7 and 0x1d8), and sets its bit of \
+installed_appends_mask (bit-set with 3)."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "$4$AUTORUN"
+summary = """The fourth append's driver, which op 0x143 runs after $3$AUTORUN: it calls its 39 $4$ table layers in \
+INIT2's order with no test (22 of them write nothing), puts its scripts in slot 4 of the 19 hook chains and its \
+pictures at cg_tab_sheets' tab 23 and replay_page_sheets' page 23, and sets its bit of installed_appends_mask \
+(bit-set with 4)."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+[[script]]
+name = "$5$AUTORUN"
+summary = """The fifth append's driver, which op 0x143 runs after $4$AUTORUN: it calls its 39 $5$ table layers in \
+INIT2's order with no test (16 of them write nothing), puts its scripts in slot 5 of the 19 hook chains and its \
+pictures at cg_tab_sheets' tab 24 and replay_page_sheets' page 24, and sets its bit of installed_appends_mask \
+(bit-set with 5)."""
+source = "docs/amayui-data-tables.md (How the data gets into memory; Boot; The appends' drivers; Hook chains)"
+
+# ---- scenes, extras and progression
+
+[[script]]
+name = "SCINIT"
+summary = """The scenes, keyed by scene number (884 of them, 0 to 6876: 741 in the base, 31 from $1$SCINIT, 6 from \
+$2$SCINIT, 70 from $3$SCINIT, 14 from $4$SCINIT and 22 from $5$SCINIT): the script that plays each \
+(scene_script_ids, a packed script id, an append's with its selector in the top byte; the scene pass copies it into \
+current_scene_script_id), the SCJUMP context whose rules offer it (scene_offer_contexts, which no script reads), \
+whether it plays over the screen of the mode that chose it (scene_over_screen_flags, which ALLMAP, REIGN and FIELD \
+copy into scene_over_screen), and for 174 scenes a character and an icon REIGN draws on the castle map \
+(scene_marks). One scene script holds several numbers: the tables name 175 scripts."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SCINIT (scenes); The mode loop and the scene pass (SYSTEM4))"
+
+[[script]]
+name = "SCJUMP"
+summary = """The scene dispatch, slot 0 of scjump_chain_script_ids, whose slots 1 to 5 hold $1$SCJUMP to $5$SCJUMP. \
+ALLMAP (contexts 1 and 11), FIELD (2 to 11), SELSTAGE (11), REIGN (12 to 15) and STUDIO (15) set scjump_context_id, \
+run SETADVFLAG and walk the chain (ALLMAP and REIGN not while debug_reign_active is set). It dispatches on the \
+context to a block of rules of three forms: in contexts 1 to 11 and 14 the rule of lowest priority that holds \
+chooses the one scene SYSTEM4 plays next (scjump_priority, current_scene_id, system_mode 1); in 12 and 13 each rule \
+keeps a scene for a castle facility's or character's slot (scjump_facility_scenes, scjump_character_scenes, by their \
+priorities), which REIGN offers; in 15 every rule that holds queues its scene in scene_queue, in rule order. The \
+base has 958 rules, 1781 of their 3594 tests on scene_played_flags; the layers add 34, 6, 110, 15 and 28."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SCJUMP (the scene dispatch); The mode loop and the scene pass (SYSTEM4))"
+
+[[script]]
+name = "SETADVFLAG"
+summary = """Prepares a SCJUMP walk: it runs every script of ready_chain_script_ids (READY and its layers), sets \
+scjump_priority to 0x7fffffff and scene_queue_count to 0, and for context 12 fills scjump_facility_scenes with -1 \
+and scjump_facility_priorities with 0x7fffffff, for context 13 scjump_character_scenes and \
+scjump_character_priorities the same way. ALLMAP, REIGN, FIELD, SELSTAGE and STUDIO run it before each walk."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SCJUMP (the scene dispatch); SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "READY"
+summary = """Slot 0 of ready_chain_script_ids, which SETADVFLAG walks before each SCJUMP walk: once played flag 505 \
+is set, each time G[0x8ca64] (which ADDPROG adds to) differs from flag 8007 it copies it there, clears flag 8009 and \
+adds 1 to flag 8008; at 2 it sets flag 8009, at 3 or more it sets flag 8009 and clears flag 8008. $5$READY sets flag \
+7146; $1$READY to $4$READY are empty stubs."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain; The played and seen flags)"
+
+[[script]]
+name = "$5$READY"
+summary = """The fifth append's slot 5 of the READY chain: when played flag 8001 is 1, flag 7146 is 0 and the movie \
+ED2.MPG is unlocked in the catalog, it sets flag 7146."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "EUINIT"
+summary = """The extras room's guides, ids 1 to 3 (1 in the base, 2 from $1$EUINIT, 3 from $3$EUINIT; $2$, $4$ and \
+$5$EUINIT are empty): the character (room_guide_character_ids), the chance ROOM draws the guide by \
+(room_guide_weights), its picture and five voices."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; EUINIT (the extras room's guides))"
+
+[[script]]
+name = "ROOM"
+summary = """The extras room: it sets extras_room_active, so nothing played there is marked seen, picks one of \
+EUINIT's guides (a draw by room_guide_weights among those with a character when game_cleared_bits is set, otherwise \
+guide 1), runs SETMEMOIR, and draws the guide's picture and plays one of its voices unless the character's voice \
+setting mutes it."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; EUINIT (the extras room's guides); The mode loop and the scene pass (SYSTEM4))"
+
+[[script]]
+name = "SETMEMOIR"
+summary = """Builds the three rooms' lists from the catalog's unlocked resources, since no flag bank holds a CG, a \
+replay or a track: the CG gallery's grid by tab, page and slot (cg_gallery_grid; an entry counts when its CG or its \
+alternative picture is unlocked), the page counts, cg_seen_count, cg_entry_count and cg_seen_percent; \
+replay_seen_flags and the replay counts and percent; music_unlocked_tracks and the music counts and percent. ROOM \
+runs it."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CGINIT (the CG gallery); SPINIT (the scene replays); MUINIT (the music room))"
+
+[[script]]
+name = "CGINIT"
+summary = """The CG gallery's entries, ids 1 to 1270 (1138 in the base, 11 from $1$CGINIT, 43 from $3$CGINIT, 23 \
+from $4$CGINIT and 55 from $5$CGINIT; $2$CGINIT is empty): each entry's CG, thumbnail and save picture \
+(cg_gallery_pictures; SAVE and the scene scripts make a slot's thumbnail from the save picture while that CG is on \
+screen), its tab, page and place (cg_gallery_tabs, cg_gallery_pages, cg_gallery_slots), CGVIEWER's vertical offset \
+for one entry, and for six entries a second picture that unlocks it (cg_gallery_alt_unlocks). SETMEMOIR files the \
+entries into cg_gallery_grid."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CGINIT (the CG gallery))"
+
+[[script]]
+name = "CGMODE"
+summary = """The CG gallery's pages: it draws the tabs' pictures (cg_tab_sheets) and the counts SETMEMOIR made \
+(cg_seen_count, cg_entry_count, cg_seen_percent)."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CGINIT (the CG gallery))"
+
+[[script]]
+name = "CGVIEWER"
+summary = """Shows a CG gallery entry: its CG and thumbnail (cg_gallery_pictures' columns 0 and 1), placed at minus \
+cg_view_offset_x and cg_view_offset_y."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CGINIT (the CG gallery))"
+
+[[script]]
+name = "SPINIT"
+summary = """The replay room's entries, keyed by 8 x page + slot (29: 23 in the base on pages 0 to 2 and 30, 2 from \
+$3$SPINIT on page 22, 1 from $4$SPINIT on 23 and 3 from $5$SPINIT on 24; $1$ and $2$SPINIT are empty): a replay \
+script or a movie (replay_entries) and which it is (replay_kinds)."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SPINIT (the scene replays))"
+
+[[script]]
+name = "HMODE"
+summary = """The replay room: it draws a page's picture (replay_page_sheets), the entries SETMEMOIR found unlocked \
+(replay_seen_flags) and the replay counts, and plays a movie entry, or runs a script entry as a scene: system_mode \
+1, scene_run_mode -1, then 0 and the call."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SPINIT (the scene replays))"
+
+[[script]]
+name = "MUINIT"
+summary = """The music room's tracks, ids 1 to 36 (the five layers are empty): the catalog resource whose unlocking \
+unlocks the track (music_unlock_resources), the BGM MMODE plays (music_bgm_numbers) and a title no script reads \
+(music_titles)."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "MMODE"
+summary = """The music room: it pages through music_unlocked_tracks by music_track_count, draws its page picture \
+(music_page_sheet) and plays a track's BGM (music_bgm_numbers)."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "OPINIT1"
+summary = """The options screen's items, keyed by 100 x page + item (63 items on pages 1 to 4, 6 to 13 and 31; the \
+layers are empty): the tab it shows on, its order in the page, its name and, at 200 x page + 2 x item, two help \
+lines; keyed by 200 x page + item, the control CONFIG1 draws (a switch, a slider, the master volume, a volume slider \
+or a font choice), the slider's picture row, its highest value and its step. Page 31's items are CONFIGCV's. Which \
+cell an item changes is CONFIG1's code, not the table's."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "OPINIT2"
+summary = """The options screen's page order: option_page_orders for pages 1 to 4 and 6 to 13, which CONFIG1 sorts \
+the items by (the layers are empty)."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "GSINIT"
+summary = """The new-game screen's options (1 難易度, 11 ユニット・城砦, 12 アイテム・所持金, 21 クローンモード, 22 周回イベント, 23 敵ＬＶ上限解除; the \
+layers are empty): the kind (the difficulty, a carry-over, a switch), the help script (GSMES for all six) and the \
+name. GAMESTART lists them and keeps the choices in new_game_difficulty, new_game_carry_over_bits and \
+new_game_switch_bits, which INFOFA shows."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "GSMES"
+summary = """The new-game screen's help: it writes two lines for the option and the value under GAMESTART's cursor \
+(new_game_cursor_option, new_game_cursor_value). GAMESTART runs it, through new_game_option_help_scripts, when the \
+cursor moves."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "INFO"
+summary = """The information book: it loads scene_seen_flags from the shared profile, rebuilds \
+glossary_unlocked_flags and profile_unlocked_flags from VIINIT's and CIINIT's conditions (every entry while \
+debug_reign_active is set), and runs a tab's page, among them INFOVO for tab 0, INFOCH for 1 and INFOBA for 7."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary); CIINIT (the character profiles); BIINIT (the information topics))"
+
+[[script]]
+name = "VIINIT"
+summary = """The glossary (INFOVO), entries 1 to 31 without 20 (the layers are empty): a title padded to its \
+category tag, a picture, ten lines and six scene-seen conditions a line; an entry opens when its first line's \
+conditions hold."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "INFOVO"
+summary = """The glossary, tab 0 of INFO's book: it lists VIINIT's entries in glossary_sort_keys order and shows an \
+open entry's picture and each line whose conditions hold, a condition v meaning scene v - 1 is in scene_seen_flags."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary); The played and seen flags)"
+
+[[script]]
+name = "CIINIT"
+summary = """The character profiles (INFOCH), ids 1 to 35 (31 in the base, 32 and 33 from $1$CIINIT, 34 from \
+$3$CIINIT, 35 from $5$CIINIT; $2$ and $4$CIINIT are empty): the name, two labels (a race and a standing), the \
+character's picture, up to six lines with three scene-seen conditions each, and the character whose cell G[0xa40e2 + \
+c] must be set for the profile to open."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CIINIT (the character profiles))"
+
+[[script]]
+name = "INFOCH"
+summary = """The character profiles, tab 1 of INFO's book: it lists CIINIT's profiles by profile_sort_keys, which no \
+record writes, shows ？？？？？？？？？ for a closed one, and for an open one its picture, labels and each line whose \
+conditions hold."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CIINIT (the character profiles))"
+
+[[script]]
+name = "BIINIT"
+summary = """The information topics (INFOBA), 116 of them, ids 1 to 127 (no append has a layer): the order, the name \
+with its category in 【】, a picture and up to ten lines."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; BIINIT (the information topics))"
+
+[[script]]
+name = "INFOBA"
+summary = """The information topics, tab 7 of INFO's book: it lists every BIINIT topic with a name in \
+battle_info_sort_keys order and shows a topic's picture and lines. It loads a cell a topic from the shared profile, \
+G[0xe9792 + id], whose use is not decoded."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; BIINIT (the information topics))"
+
+[[script]]
+name = "FAINIT"
+summary = """The objectives (INFOFA), 137 of them, ids 1 to 242 (102 in the base, 10 from $1$FAINIT, 12 from \
+$3$FAINIT, 6 from $4$FAINIT, 7 from $5$FAINIT; $2$FAINIT is empty): the name, the order INFOFA lists them in, and \
+three sets of up to three played flags, for bit 0 (open), bit 2 (complete) and bit 1 of objective_states; the \
+forbidding flags beside each set are written by no record."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; FAINIT and SETFATE (the objectives))"
+
+[[script]]
+name = "SETFATE"
+summary = """Works out objective_states from FAINIT for each objective with a name: while bits 1 and 2 are clear, \
+bit 0 is set when every required flag holds and no forbidding flag does; while only bit 0 is set, bit 1 is set when \
+its flags hold, or else bit 2 when its flags hold. A condition v names played flag v - 1. SYSTEM4 runs it after each \
+scene pass and GAMESTART at a new game."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; FAINIT and SETFATE (the objectives); The played and seen flags)"
+
+[[script]]
+name = "INFOFA"
+summary = """The objectives page: it lists the objectives whose bit 0 is set in objective_states, from the highest \
+objective_sort_keys down (every objective while debug_reign_active is set), marks one as new while it is not in \
+objective_read_flags and has neither bit 1 nor bit 2, stamps bit 1 and bit 2 with pictures of their own, and sets \
+the read flag of each it listed on leaving. It also shows the new-game settings by GSINIT's options: \
+new_game_difficulty, new_game_carry_over_bits and new_game_switch_bits."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; FAINIT and SETFATE (the objectives); GSINIT (the new-game options))"
+
+# ---- scenes, extras and progression: the empty layers
+
+[[script]]
+name = "$1$READY"
+summary = """The first append's slot 1 of the READY chain: an empty stub."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "$2$READY"
+summary = """The second append's slot 2 of the READY chain: an empty stub."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "$3$READY"
+summary = """The third append's slot 3 of the READY chain: an empty stub."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "$4$READY"
+summary = """The fourth append's slot 4 of the READY chain: an empty stub."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SETADVFLAG and the READY chain)"
+
+[[script]]
+name = "$2$EUINIT"
+summary = """The second append's layer of EUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; EUINIT (the extras room's guides))"
+
+[[script]]
+name = "$4$EUINIT"
+summary = """The fourth append's layer of EUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; EUINIT (the extras room's guides))"
+
+[[script]]
+name = "$5$EUINIT"
+summary = """The fifth append's layer of EUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; EUINIT (the extras room's guides))"
+
+[[script]]
+name = "$2$CGINIT"
+summary = """The second append's layer of CGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CGINIT (the CG gallery))"
+
+[[script]]
+name = "$1$SPINIT"
+summary = """The first append's layer of SPINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SPINIT (the scene replays))"
+
+[[script]]
+name = "$2$SPINIT"
+summary = """The second append's layer of SPINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; SPINIT (the scene replays))"
+
+[[script]]
+name = "$1$MUINIT"
+summary = """The first append's layer of MUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "$2$MUINIT"
+summary = """The second append's layer of MUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "$3$MUINIT"
+summary = """The third append's layer of MUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "$4$MUINIT"
+summary = """The fourth append's layer of MUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "$5$MUINIT"
+summary = """The fifth append's layer of MUINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; MUINIT (the music room))"
+
+[[script]]
+name = "$1$OPINIT1"
+summary = """The first append's layer of OPINIT1: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$2$OPINIT1"
+summary = """The second append's layer of OPINIT1: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$3$OPINIT1"
+summary = """The third append's layer of OPINIT1: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$4$OPINIT1"
+summary = """The fourth append's layer of OPINIT1: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$5$OPINIT1"
+summary = """The fifth append's layer of OPINIT1: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$1$OPINIT2"
+summary = """The first append's layer of OPINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$2$OPINIT2"
+summary = """The second append's layer of OPINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$3$OPINIT2"
+summary = """The third append's layer of OPINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$4$OPINIT2"
+summary = """The fourth append's layer of OPINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$5$OPINIT2"
+summary = """The fifth append's layer of OPINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; OPINIT1 and OPINIT2 (the options screen))"
+
+[[script]]
+name = "$1$GSINIT"
+summary = """The first append's layer of GSINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "$2$GSINIT"
+summary = """The second append's layer of GSINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "$3$GSINIT"
+summary = """The third append's layer of GSINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "$4$GSINIT"
+summary = """The fourth append's layer of GSINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "$5$GSINIT"
+summary = """The fifth append's layer of GSINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; GSINIT (the new-game options))"
+
+[[script]]
+name = "$1$VIINIT"
+summary = """The first append's layer of VIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "$2$VIINIT"
+summary = """The second append's layer of VIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "$3$VIINIT"
+summary = """The third append's layer of VIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "$4$VIINIT"
+summary = """The fourth append's layer of VIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "$5$VIINIT"
+summary = """The fifth append's layer of VIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; VIINIT (the glossary))"
+
+[[script]]
+name = "$2$CIINIT"
+summary = """The second append's layer of CIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CIINIT (the character profiles))"
+
+[[script]]
+name = "$4$CIINIT"
+summary = """The fourth append's layer of CIINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; CIINIT (the character profiles))"
+
+[[script]]
+name = "$2$FAINIT"
+summary = """The second append's layer of FAINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Scenes, extras and progression; FAINIT and SETFATE (the objectives))"
+
+# ---- people: units, speakers, voices, class changes and degrees
+
+[[script]]
+name = "EBINIT"
+summary = """The units, keyed by unit id (395 records, ids 1 to 998: 284 in the base): the name and starting title, \
+sort key, bestiary listing, race, sex (1 男, 2 女, 3 無), element, resistances, equipment, eight skills, party cost, \
+start level, level cap and auto-level divisor, thirteen base stats with their growth and (for the 23 units who join) \
+caps, experience reward, five drops with their chances and story flags, seventeen pictures, a Live2D model and motion, \
+up to 34 voices and the move and battle routines. Two story variants name the character they stand for \
+(unit_character_ids: 98 → 1). The story units also write a CT picture (unit_ct_pictures), and the script ends by \
+setting bits of an item array that INFOIT reads. UNITECH copies a character's part of it into saved state on the \
+first join, SETEN a battle slot's each time it builds one."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "$1$EBINIT"
+summary = """The first append's layer of EBINIT: 15 units, ids 21 to 915, among them 21 リリィ and 22 ヴァレフォル, \
+who join (with party costs and stat caps); it writes no cell the base wrote."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "$2$EBINIT"
+summary = """The second append's layer of EBINIT: 18 units, unit 97 (a second フィア, which stands for character 2 \
+through unit_character_ids) and 761 to 777; it writes no cell the base wrote."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "$3$EBINIT"
+summary = """The third append's layer of EBINIT: 49 units, ids 25 to 965, among them 25 ユエラ, who joins, and 95 \
+ミクシュアナ and 96 ユエラ; it writes no cell the base wrote."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "$4$EBINIT"
+summary = """The fourth append's layer of EBINIT: units 971 to 980, and the CT picture of 94, a speaker with no unit \
+(ＢｕｇＢｕｇ); it writes no cell the base wrote."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "$5$EBINIT"
+summary = """The fifth append's layer of EBINIT: 19 units, ids 26 to 998, among them 26 フィア＝イブラム, who joins; it \
+writes no cell the base wrote."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT)"
+
+[[script]]
+name = "CNINIT"
+summary = """The speakers, keyed by speaker id, which is a unit id (85 records, ids 1 to 985: 73 in the base): the \
+full name (speaker_full_names, on the name plate in name form 0 while bit 0 of speaker_full_name_option is set), six \
+name forms (speaker_name_forms: 0 the short name, 1 to 4 a description before the name is known, 5 ？？？？), the \
+voice character the speaker speaks as (speaker_voice_characters, through which the ADV page takes the voice setting) \
+and two pictures for the text history."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "$1$CNINIT"
+summary = """The first append's layer of CNINIT: speakers 21 リリィ, 22 ヴァレフォル and 129 まおーさま (names only)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT)"
+
+[[script]]
+name = "$2$CNINIT"
+summary = """The second append's layer of CNINIT: speaker 97 フィア, who speaks with voice character 2."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT)"
+
+[[script]]
+name = "$3$CNINIT"
+summary = """The third append's layer of CNINIT: speakers 25, 95, 96 and 131; 95 speaks with voice character 9 and 96 \
+with 25."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT)"
+
+[[script]]
+name = "$4$CNINIT"
+summary = """The fourth append's layer of CNINIT: speaker 94 ＢｕｇＢｕｇ, which is not a unit."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT)"
+
+[[script]]
+name = "$5$CNINIT"
+summary = """The fifth append's layer of CNINIT: speakers 26 フィア＝イブラム, 93 ガイドブック and 985 絶天縁, with 985's \
+history pictures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CNINIT)"
+
+[[script]]
+name = "CVINIT"
+summary = """The voice settings, the rows of the 設定 voice page (26 in the base, ids 0 to 25: 0 ナレーション, 1 to 3 \
+the generic male, female and other voices, then the cast): the default name colour (voice_setting_name_colors, which \
+INITCONFIG4 and INIT2 copy into voice_name_colors), the order, three labels (the name, a description shown before the \
+speaker is named, the cast credit), a sample voice, two pictures and the speaker whose named flag shows the row. It \
+also writes, keyed by voice character, the setting each voice character speaks with (voice_settings_by_character)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT; The ADV page's speaker cells)"
+
+[[script]]
+name = "$1$CVINIT"
+summary = """The first append's layer of CVINIT: settings 26 リリィ and 27 ヴァレフォル."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT)"
+
+[[script]]
+name = "$2$CVINIT"
+summary = """The second append's layer of CVINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT)"
+
+[[script]]
+name = "$3$CVINIT"
+summary = """The third append's layer of CVINIT: setting 28 ユエラ."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT)"
+
+[[script]]
+name = "$4$CVINIT"
+summary = """The fourth append's layer of CVINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT)"
+
+[[script]]
+name = "$5$CVINIT"
+summary = """The fifth append's layer of CVINIT: setting 29 イブラム."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CVINIT)"
+
+[[script]]
+name = "DGINIT"
+summary = """The 女神's degrees, ids 1 to 16 (怪しい自称女神 … 天縁を極めし神): the name, the points each needs \
+(degree_thresholds; degree 1 none), a story flag CALCDR sets when the points reach it, the column of フィア's class \
+change state it unlocks (CHECKDEGREE) and an amount ORGANIZE and CALCOCC take as a cost limit."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "$1$DGINIT"
+summary = """The first append's layer of DGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "$2$DGINIT"
+summary = """The second append's layer of DGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "$3$DGINIT"
+summary = """The third append's layer of DGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "$4$DGINIT"
+summary = """The fourth append's layer of DGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "$5$DGINIT"
+summary = """The fifth append's layer of DGINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "CCINIT"
+summary = """The class change rules, slot 0 of ccinit_chain_script_ids, which CALCCC runs for current_character_id: \
+99 rules, each for one character and one column of character_class_change_state. A level rule fires when \
+character_levels reaches its level (アヴァロ at 15 鉱床達人 … at 99 鍛梁を極めし神傑), an event rule once bit 1 is set \
+(フィア's fifteen, set by CHECKDEGREE); a rule fires once (bit 0), takes the title when its level beats the level so \
+far, and adds its stat, cap, resistance and cost deltas, skill slots and learned skills to CALCCC's block."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+[script.arguments]
+current_character_id = "the character, below 100"
+
+[[script]]
+name = "$1$CCINIT"
+summary = """The first append's slot of ccinit_chain_script_ids: ten level rules, five each for characters 21 リリィ \
+and 22 ヴァレフォル."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+[script.arguments]
+current_character_id = "the character, below 100"
+
+[[script]]
+name = "$2$CCINIT"
+summary = """The second append's slot of ccinit_chain_script_ids: a bare exit."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+
+[[script]]
+name = "$3$CCINIT"
+summary = """The third append's slot of ccinit_chain_script_ids: four level rules for character 25 ユエラ (60 to 99)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+[script.arguments]
+current_character_id = "the character, below 100"
+
+[[script]]
+name = "$4$CCINIT"
+summary = """The fourth append's slot of ccinit_chain_script_ids: a bare exit."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+
+[[script]]
+name = "$5$CCINIT"
+summary = """The fifth append's slot of ccinit_chain_script_ids: three level rules for character 26 フィア＝イブラム (75, \
+90 and 99)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+[script.arguments]
+current_character_id = "the character, below 100"
+
+[[script]]
+name = "CALCCC"
+summary = """Works a class change out for current_character_id: it zeroes the class change block, runs every slot of \
+ccinit_chain_script_ids, and, when a rule fired, keeps the old title, level, cost, stats and skill flags \
+(class_change_previous_*), adds the block's deltas to the character's cost, stats, caps (held at the global cap row) \
+and resistances, writes its skill slots and learned skills (and, for a character with a unit in the roster, \
+skill_known_flags in the shared profile) and gives the character the new title."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; CCINIT (class change rules) and CALCCC)"
+[script.arguments]
+current_character_id = "the character, below 100"
+
+[[script]]
+name = "CHECKDEGREE"
+summary = """Gives フィア (unit 2, or the character it stands for) bit 1 of her class change state in each column \
+DGINIT's degree_class_change_columns names for the degrees up to current_degree, where bit 0 is still clear, and runs \
+CALCCC when it set one."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "CALCDR"
+summary = """Works the 女神's degree out of degree_points: current_degree becomes the highest degree whose threshold \
+the points reach, each such degree's story flag is set, the points are held at the highest threshold, and while \
+G[0xb226] is set the change of degree_cost_limits is added to G[0x56d6b]."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; DGINIT)"
+
+[[script]]
+name = "SETL2DMOC"
+summary = """Slot 0 of setl2dmoc_chain_script_ids: for live2d_model_file_arg equal to one of its 238 model files, \
+loads that .MOC into Live2D slot live2d_slot_arg and its one to three .PNG textures, then exits. BTL, INFOEN and TITLE \
+walk the chain after setting the two arguments (a unit's file from unit_live2d_models)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "$1$SETL2DMOC"
+summary = """The first append's slot of setl2dmoc_chain_script_ids: branches for its 9 model files with 12 \
+textures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "$2$SETL2DMOC"
+summary = """The second append's slot of setl2dmoc_chain_script_ids: branches for its 18 model files with 24 \
+textures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "$3$SETL2DMOC"
+summary = """The third append's slot of setl2dmoc_chain_script_ids: branches for its 43 model files with 44 \
+textures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "$4$SETL2DMOC"
+summary = """The fourth append's slot of setl2dmoc_chain_script_ids: branches for its 10 model files with 10 \
+textures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "$5$SETL2DMOC"
+summary = """The fifth append's slot of setl2dmoc_chain_script_ids: branches for its 17 model files with 25 \
+textures."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; SETL2DMOC (the Live2D models))"
+[script.arguments]
+live2d_model_file_arg = "the model file to load, a .MOC resource id"
+live2d_slot_arg = "the Live2D slot, 0 to 9 (0 to 2 in battle)"
+
+[[script]]
+name = "UNITECH"
+summary = """Adds the units of join_unit_ids (join_count of them) to the party: for each it takes the character \
+(unit_character_ids, else the unit) and, on the character's first join (character_levels 0), copies the unit's party \
+cost, start level, base stats, stat caps, resistances and skills into the character's saved arrays, zeroes its \
+experience, sets its learned skill flags and its title (unit_titles)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; The characters' state)"
+
+[[script]]
+name = "SETEN"
+summary = """Builds battle slot current_battle_slot from its unit (slot_unit_ids) and stage enemy record \
+(slot_stage_enemies): the title, party cost, move and battle routines (the stage enemy's own winning), the seventeen \
+pictures, the base stats and the level (a unit keeps its own, raised to its start level; a stage enemy takes its \
+start level, raised by the auto-level step, the stage enemy's own divisor winning)."""
+source = "docs/amayui-data-tables.md (People: units, speakers, voices, class changes and degrees; EBINIT; The characters' state)"
+
+# ---- items, skills and the battle
+
+[[script]]
+name = "ITINIT"
+summary = """Fills the item table at boot, called by INIT2: 732 items keyed by item id (1 to 3185), with their names, texts, \
+categories, ranks, ranges, elements, affinity changes, wearers, conditions, granted skills, stat rows, recoveries, \
+battle animations, prices, refining stones and defence units."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "SKINIT"
+summary = """Fills the skill table at boot, called by INIT2: 388 skills keyed by skill id (1 to 803), with their names, texts, \
+categories, ranges, area fields, conditions, stat rows, recoveries, costs, bundled skills and battle animations."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "ILINIT"
+summary = """Fills the condition table at boot, called by INIT2: 27 conditions (1 to 29), each with a name per level, a race \
+group, a ward skill, an icon, turns, stat changes and a per-turn recovery."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "AFINIT"
+summary = """Writes the races and their percents per condition group, the affinity levels' names and percents, and the item and \
+skill categories' names, icons and equipment slots, at boot, called by INIT2."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "OFINIT"
+summary = """Fills the equipment link (装備リンク) table at boot, called by INIT2: 83 links keyed by link id, each the slots and \
+items it wants and the stats, affinities, conditions and skill it gives."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "LKINIT"
+summary = """Fills the 結陣 formation table at boot, called by INIT2: six formations, each a name, what it raises, a stat row and \
+up to four shape patterns."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "BTANINIT2"
+summary = """Fills the battle animation table at boot, called by INIT2: 129 animations keyed by animation id, each the effects \
+and times of six parts and a length."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "RTINIT"
+summary = """Fills the unit routine table at boot, called by INIT2: 261 routines keyed by routine id, each up to 50 move steps \
+(provider, chance, parameters) and battle steps (provider, chance, skill)."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "BTANINIT"
+summary = """Fills the parts of the battle animation in play: for each part 0 to 5 it reads the part's effect in \
+battle_animation_part_effects and writes that effect's parameters into the part cells. It is the first slot of \
+btaninit_chain_script_ids, which BTL walks; the base has 231 effects (1 to 720), $1$BTANINIT 8 more and $4$BTANINIT \
+723 to 730."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+[script.arguments]
+battle_animation_in_play = "the animation, a BTANINIT2 id"
+
+[[script]]
+name = "$1$ITINIT"
+summary = """The first append's layer of ITINIT: it adds 30 items (1031..1035, 1041, 2031..2035, 2151..2153, 2451..2453, 2852, \
+2907..2909, 3097, 3105, 3110..3116); it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "$2$ITINIT"
+summary = """The second append's layer of ITINIT: it adds 24 items (1011, 1213, 2119, 2120, 2417, 2616, 2910, 3129..3145); it \
+changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "$3$ITINIT"
+summary = """The third append's layer of ITINIT: it adds 112 items (35..40, 752..775, two to five in each equipment block from \
+1114 to 2722, 2921..2930, 3151, 3152, 3154..3174); it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "$4$ITINIT"
+summary = """The fourth append's layer of ITINIT: it adds 14 items (41..44, 776..778, 3175..3180, 3185); it changes no record an \
+earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "$5$ITINIT"
+summary = """The fifth append's layer of ITINIT: it adds 11 items (45, 1036..1039, 2166, 2464, 3181..3184); it changes no record \
+an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "$1$SKINIT"
+summary = """The first append's layer of SKINIT: it adds 13 skills (99, 219, 335..337, 392, 393, 535, 544, 545, 559, 671, 672); \
+it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "$2$SKINIT"
+summary = """The second append's layer of SKINIT: it adds 2 skills (503, 708); it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "$3$SKINIT"
+summary = """The third append's layer of SKINIT: it adds 22 skills (349, 350, 352, 354..357, 396..400, 609..616, 777, 778); it \
+changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "$4$SKINIT"
+summary = """The fourth append's layer of SKINIT: it adds 14 skills (431..436, 621..623, 703..705, 744, 745); it changes no \
+record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "$5$SKINIT"
+summary = """The fifth append's layer of SKINIT: it adds 11 skills (437..442, 624, 709, 710, 717, 747); it changes no record an \
+earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "$1$ILINIT"
+summary = """The first append's layer of ILINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "$2$ILINIT"
+summary = """The second append's layer of ILINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "$3$ILINIT"
+summary = """The third append's layer of ILINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "$4$ILINIT"
+summary = """The fourth append's layer of ILINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "$5$ILINIT"
+summary = """The fifth append's layer of ILINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+
+[[script]]
+name = "$1$AFINIT"
+summary = """The first append's layer of AFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "$2$AFINIT"
+summary = """The second append's layer of AFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "$3$AFINIT"
+summary = """The third append's layer of AFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "$4$AFINIT"
+summary = """The fourth append's layer of AFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "$5$AFINIT"
+summary = """The fifth append's layer of AFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; AFINIT)"
+
+[[script]]
+name = "$1$OFINIT"
+summary = """The first append's layer of OFINIT: it adds equipment link 85; it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "$2$OFINIT"
+summary = """The second append's layer of OFINIT: it adds equipment links 86..88; it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "$3$OFINIT"
+summary = """The third append's layer of OFINIT: it adds equipment links 91..95; it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "$4$OFINIT"
+summary = """The fourth append's layer of OFINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "$5$OFINIT"
+summary = """The fifth append's layer of OFINIT: it adds equipment link 97; it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "$1$LKINIT"
+summary = """The first append's layer of LKINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "$2$LKINIT"
+summary = """The second append's layer of LKINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "$3$LKINIT"
+summary = """The third append's layer of LKINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "$4$LKINIT"
+summary = """The fourth append's layer of LKINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "$5$LKINIT"
+summary = """The fifth append's layer of LKINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; LKINIT)"
+
+[[script]]
+name = "$1$RTINIT"
+summary = """The first append's layer of RTINIT: it adds 8 routines (501..508); it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "$2$RTINIT"
+summary = """The second append's layer of RTINIT: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "$3$RTINIT"
+summary = """The third append's layer of RTINIT: it adds 42 routines (509..513, 515..536, 545..553, 555..560); it changes no \
+record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "$4$RTINIT"
+summary = """The fourth append's layer of RTINIT: it adds 2 routines (543, 544); it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "$5$RTINIT"
+summary = """The fifth append's layer of RTINIT: it adds 11 routines (514, 537..542, 554, 561..563); it changes no record an \
+earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "$1$BTANINIT2"
+summary = """The first append's layer of BTANINIT2: it adds animations 16, 217, 701, 721 and 722; it changes no record an \
+earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$2$BTANINIT2"
+summary = """The second append's layer of BTANINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$3$BTANINIT2"
+summary = """The third append's layer of BTANINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$4$BTANINIT2"
+summary = """The fourth append's layer of BTANINIT2: it adds animations 741..744; it changes no record an earlier layer wrote."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$5$BTANINIT2"
+summary = """The fifth append's layer of BTANINIT2: it writes nothing."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$1$BTANINIT"
+summary = """The first append's part of BTANINIT, in its slot of btaninit_chain_script_ids: it adds the effects 129, 130, 337, \
+338, 433, 434, 721 and 722."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$2$BTANINIT"
+summary = """The second append's part of BTANINIT, in its slot of btaninit_chain_script_ids: it has no effect case and only \
+returns."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$3$BTANINIT"
+summary = """The third append's part of BTANINIT, in its slot of btaninit_chain_script_ids: it has no effect case and only \
+returns."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$4$BTANINIT"
+summary = """The fourth append's part of BTANINIT, in its slot of btaninit_chain_script_ids: it adds the effects 723 to 730."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "$5$BTANINIT"
+summary = """The fifth append's part of BTANINIT, in its slot of btaninit_chain_script_ids: it has no effect case and only \
+returns."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; BTANINIT2 and BTANINIT)"
+
+[[script]]
+name = "ADDITEM"
+summary = """Gives the player an item: nothing of category 0; otherwise it adds the count to item_stock, at most 99 (1 for \
+category 1), selling what is beyond at the item's sell price into the money, sets the item's obtained flags \
+(item_known_flags, stored in the shared profile outside two cases), marks the skill the item gives and its bundled \
+skills learned in skill_known_flags, and runs CHECKMISSION when G[0x5cd87] is 1."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+[script.arguments]
+item_in_work = "the item, an ITINIT id"
+item_count_in_work = "how many"
+
+[[script]]
+name = "ADDSKILL"
+summary = """Teaches a unit a skill: it sets the unit's learned cell, writes a skill with skill_set_on_learn_flags into column 3 \
+of the unit's entries, and marks the skill and its bundled skills in skill_known_flags, stored in the shared profile \
+outside two cases."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; SKINIT)"
+
+[[script]]
+name = "CALCARM"
+summary = """Works out an item's bonus for a unit: its stat row, extra bonus, granted skill and affinity changes, with IMINIT's \
+growth rows for its level, into the item work cells."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ITINIT)"
+
+[[script]]
+name = "CALCOUTFIT"
+summary = """Finds the equipment link a unit's five slots make: it walks the links from the highest list order down and keeps in \
+outfit_link_in_work the first whose every slot passes (the item wanted, an empty slot, or a category of the mask)."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; OFINIT)"
+
+[[script]]
+name = "ADDILLSUB"
+summary = """Gives a unit a level of a condition, unless its race's percent for the condition's group is 0 or it has the \
+condition's ward skill."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; ILINIT)"
+[script.arguments]
+condition_in_work = "the condition, an ILINIT id"
+condition_level_in_work = "the level to add"
+
+[[script]]
+name = "MVRTN"
+summary = """Runs a unit's move routine: for each step of routine_in_work it rolls the step's chance, tests the step and calls \
+the provider RTN_M<p> the step names, until a step with provider 0."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "BTRTN"
+summary = """Runs a unit's battle routine: for each step it compares the step's chance with the unit's pre-rolled number, tests \
+the step and calls the provider RTN_B<p> the step names."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; RTINIT)"
+
+[[script]]
+name = "COMMITBTL"
+summary = """Settles a fight, called by BTL as the fight ends and by FIELD for each target of an area attack. It sets battle_outcome_bits from the two slots' ＨＰ (1 the target down, 2 the actor, 4 neither). When one slot is on side 1, the other's side is hostile and the side-1 slot did not go down, it works out battle_exp_award from the other unit's unit_exp_rewards and the level gap, and in a fight (system_mode 5) gives it to the side-1 slot through ADDEXP. For a kill it then rolls the unit's drops."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; Experience; People: units, speakers, voices, class changes and degrees; EBINIT)"
+[script.arguments]
+battle_actor_slot = "the battle slot that acted"
+battle_target_slot = "the battle slot it acted on"
+
+[[script]]
+name = "ADDEXP"
+summary = """Adds experience to the character of a battle slot, or to the owner of a kind-2 dependant, when the character is below its level cap and the amount above 0. It makes the amount half again for a slot with skill 50 (努力家), counts the character's experience up a point each 33 ms on its gauge, with a level and its stat growth (SHOWGROW) each 100, up to the cap, and sets the amount to 0. After a level it gives the level to the character's kind-2 dependants and runs CALCCC, SHOWCC and COMMITGROW. COMMITBTL calls it after a fight, FIELD for an area attack's sum and for a skill's skill_exp_rewards; the patch point amayui.experience.after_calculation is just before the count."""
+source = "docs/amayui-data-tables.md (Items, skills and the battle; Experience)"
+[script.arguments]
+current_battle_slot = "the battle slot the experience goes to"
+experience_award_amount = "the experience to add"
+
+# ---- the castle, alchemy and the shops
+
+[[script]]
+name = "CTINIT"
+summary = """The castle's board and its regions, a boot table (INIT2@0x12f). It copies four 34 x 34 grids keyed by \
+cell 34 x y + x, a row at a time: castle_cell_kinds (0 no cell, 2 a placeable cell, 3 a unit's spot), \
+castle_cell_regions, castle_cell_fixed_facilities (the cells of the twelve fixed facilities) and \
+castle_cell_unit_spots. Then it writes the 20 base regions, ids 1..16, 18 and 24..26: the order, the item or \
+facility that opens one, its place and its picture. REIGN builds its slots from the grids and opens a region with a \
+picture once its tests hold."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "$1$CTINIT"
+summary = """The first append's layer of CTINIT: it adds region 23, which facility 15 opens, turns five cells from \
+(9, 17) to (10, 19) into placeable cells of region 23 and (10, 17) and (8, 19) into units' spots, and stands \
+facility 15 at (9, 17)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "$2$CTINIT"
+summary = """The second append's layer of CTINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "$3$CTINIT"
+summary = """The third append's layer of CTINIT: it adds regions 19 to 22, turns 21 cells into placeable cells of \
+them and (27, 19) and (16, 26) into units' spots (unit spot 25 at (16, 26)), and stands facility 16 at (14, 3)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "$4$CTINIT"
+summary = """The fourth append's layer of CTINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "$5$CTINIT"
+summary = """The fifth append's layer of CTINIT: it adds region 27 and turns (24, 27) into a unit's spot, unit spot \
+26."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT)"
+
+[[script]]
+name = "PLINIT"
+summary = """The facilities, a boot table (INIT2@0x132): 83 base facilities of ids 1..123, each with its name and \
+lines, order, book flag, grade, ground flag, kind (facility_kinds: 1 the workshop, 2 the stage select, 3 a shop, 6 \
+the training ground, 4 the rest), the kind's argument, footprint, fixed flag, 結陣 bits, picture and animation, the \
+bonuses a placed copy gives (income, 指揮力, gathering and digging levels, capture, defence, skill rate and power, \
+resistances, recovery, most of them ten times), the production period and product, and the goddess rank each of up \
+to nine copies needs. facility_upkeep, facility_unwritten_bonuses and facility_placed_story_flags are read and never \
+written."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "$1$PLINIT"
+summary = """The first append's layer of PLINIT: it adds eleven facilities, 14, 15, 99, 104, 106, 111 to 113, 115, \
+116 and 124."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "$2$PLINIT"
+summary = """The second append's layer of PLINIT: it adds facility 126, of kind 4."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "$3$PLINIT"
+summary = """The third append's layer of PLINIT: it adds facility 16, of kind 7 (whose script $3$AUTORUN sets), and \
+facilities 127 to 136."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "$4$PLINIT"
+summary = """The fourth append's layer of PLINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "$5$PLINIT"
+summary = """The fifth append's layer of PLINIT: it adds facilities 137 to 143."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "DPINIT"
+summary = """The facility kinds' names, a boot table (INIT2@0x13e), keyed by facility_kinds' value: for kinds 1 to 6 \
+a value (facility_kind_values, 91 to 95), a name (facility_kind_names) and what clicking does \
+(facility_kind_actions). No script reads its arrays by their bases."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "$1$DPINIT"
+summary = """The first append's layer of DPINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "$2$DPINIT"
+summary = """The second append's layer of DPINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "$4$DPINIT"
+summary = """The fourth append's layer of DPINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "$5$DPINIT"
+summary = """The fifth append's layer of DPINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "$3$DPINIT"
+summary = """The third append's layer of DPINIT: it writes kind 7's name alone."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DPINIT)"
+
+[[script]]
+name = "WDINIT"
+summary = """The world map's ornaments, a boot table (INIT2@0x138): 37 base ornaments, each with its picture, size, \
+frames, animation length, scale, order, layer, draw mode, place, the move it makes and the pause between runs, and \
+the story flags that show it (ornament_required_flags) or hide it (ornament_barring_flags). SETORN lists those shown \
+for the world map and DRAWORN draws them."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "$1$WDINIT"
+summary = """The first append's layer of WDINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "$2$WDINIT"
+summary = """The second append's layer of WDINIT: it adds ornament 14."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "$3$WDINIT"
+summary = """The third append's layer of WDINIT: it adds ornament 16."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "$4$WDINIT"
+summary = """The fourth append's layer of WDINIT: it adds ornament 18."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "$5$WDINIT"
+summary = """The fifth append's layer of WDINIT: it adds ornament 19."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "ALINIT"
+summary = """The recipes, a boot table (INIT2@0x141): 346 base recipes of ids 1..913, 269 making an item and 77 a \
+facility (recipe_kinds), each with its output, the ingredients and their counts, the least goddess rank, the items \
+to hold, the story flags that must be set or bar it, the listed-first and not-carried flags and the first make's \
+女神力. It ends with a bit-set of bit 3 of item_source_bits for each item a recipe makes. The counter, chance, facility \
+and mutation arrays are read and never written, so no recipe mutates."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "$1$ALINIT"
+summary = """The first append's layer of ALINIT: it adds 17 recipes (ids 164..734): 8 items and 9 facilities, and \
+sets bit 3 of item_source_bits for the items they make."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "$2$ALINIT"
+summary = """The second append's layer of ALINIT: it adds 4 recipes (185, 695, 838 and 914): 3 items and a facility, \
+and sets bit 3 of item_source_bits for the items they make."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "$3$ALINIT"
+summary = """The third append's layer of ALINIT: it adds 75 recipes (ids 41..975): 66 items and 9 facilities, and \
+sets bit 3 of item_source_bits for the items they make."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "$4$ALINIT"
+summary = """The fourth append's layer of ALINIT: it adds 4 recipes (47..50), all items, and sets bit 3 of \
+item_source_bits for the items they make."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "$5$ALINIT"
+summary = """The fifth append's layer of ALINIT: it adds 12 recipes (ids 201..986): 6 items and 6 facilities, and \
+sets bit 3 of item_source_bits for the items they make."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "IMINIT"
+summary = """Equipment growth, a boot table (INIT2@0x144), keyed by item id on ITINIT's 4000 grid: for 234 base \
+items of ids 1001..2827, a 1 in equipment_growth_levels for each level the item has, the level's thirteen values \
+(equipment_growth_param_bonuses), for 17 items a value a level (equipment_growth_extra_values), and for 61 a skill \
+from a level on (equipment_growth_skills). ALCHEMY strengthens by it and CALCARM adds the levels reached. Three \
+arrays are read and never written: eight stat values a level, the item a strengthened item turns into and its flag."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "$1$IMINIT"
+summary = """The first append's layer of IMINIT: it adds the growth of 16 items (ids 1031..2453), 6 of them with \
+skills."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "$2$IMINIT"
+summary = """The second append's layer of IMINIT: it adds the growth of item 2616, with a skill."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "$3$IMINIT"
+summary = """The third append's layer of IMINIT: it adds the growth of 58 items (ids 1114..2930), 26 of them with \
+skills."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "$5$IMINIT"
+summary = """The fifth append's layer of IMINIT: it adds the growth of 6 items (ids 1036..2464), 3 of them with \
+skills."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "$4$IMINIT"
+summary = """The fourth append's layer of IMINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; IMINIT)"
+
+[[script]]
+name = "RCINIT"
+summary = """The training ground's pupils, a boot table (INIT2@0x147), keyed by character id: characters 50 to 53, \
+55 and 56, each with a picture (trainee_pictures) and five voices (trainee_voices). REACH draws them, and CALCREVISE \
+loads a unit's drills only when its character has a picture."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "$1$RCINIT"
+summary = """The first append's layer of RCINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "$2$RCINIT"
+summary = """The second append's layer of RCINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "$3$RCINIT"
+summary = """The third append's layer of RCINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "$4$RCINIT"
+summary = """The fourth append's layer of RCINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "$5$RCINIT"
+summary = """The fifth append's layer of RCINIT: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT)"
+
+[[script]]
+name = "SHINIT2"
+summary = """The shop mark, a boot table (INIT2@0x14a): 81 bit-sets of bit 4 of item_source_bits, one for each item \
+SHINIT offers, which INFOIT shows."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$1$SHINIT2"
+summary = """The first append's layer of SHINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$2$SHINIT2"
+summary = """The second append's layer of SHINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$3$SHINIT2"
+summary = """The third append's layer of SHINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$4$SHINIT2"
+summary = """The fourth append's layer of SHINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$5$SHINIT2"
+summary = """The fifth append's layer of SHINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "SHINIT"
+summary = """The shops, run on demand: slot 0 of shinit_chain_script_ids, which SHOP walks each visit. It clears its \
+cells, then the branch of shop_in_play (1 or 2) writes the background, the keeper's character, figure and voices \
+(shop 1's), and the 81 offers shop_offer_items, items 204..2819, the same list in both shops, each gated by the \
+goddess rank and story flags as it is written."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[script.arguments]
+shop_in_play = "the shop whose settings and offers it writes"
+
+[[script]]
+name = "$1$SHINIT"
+summary = """The first append's layer of SHINIT: it writes nothing (a bare exit), in slot 1 of \
+shinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$2$SHINIT"
+summary = """The second append's layer of SHINIT: it writes nothing (a bare exit), in slot 2 of \
+shinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$3$SHINIT"
+summary = """The third append's layer of SHINIT: it writes nothing (a bare exit), in slot 3 of \
+shinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$4$SHINIT"
+summary = """The fourth append's layer of SHINIT: it writes nothing (a bare exit), in slot 4 of \
+shinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "$5$SHINIT"
+summary = """The fifth append's layer of SHINIT: it writes nothing (a bare exit), in slot 5 of \
+shinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "DRINIT"
+summary = """The training ground's drills, run on demand: slot 0 of drinit_chain_script_ids, which SETDRILL walks. \
+One branch for each of characters 50..53, 55 and 56 writes that character's 54 drills: the order, the drill to do \
+first, how many units it takes and their race, sex, element and least rank, the text that says so, and the \
+resistances, thirteen stats or skill it gives."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[script.arguments]
+character_in_play = "the character whose drills it writes"
+
+[[script]]
+name = "$1$DRINIT"
+summary = """The first append's layer of DRINIT: it writes nothing (a bare exit), in slot 1 of \
+drinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[[script]]
+name = "$2$DRINIT"
+summary = """The second append's layer of DRINIT: it writes nothing (a bare exit), in slot 2 of \
+drinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[[script]]
+name = "$4$DRINIT"
+summary = """The fourth append's layer of DRINIT: it writes nothing (a bare exit), in slot 4 of \
+drinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[[script]]
+name = "$5$DRINIT"
+summary = """The fifth append's layer of DRINIT: it writes nothing (a bare exit), in slot 5 of \
+drinit_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[[script]]
+name = "$3$DRINIT"
+summary = """The third append's layer of DRINIT, in slot 3 of drinit_chain_script_ids: it writes drills 55 to 80 for \
+characters 50..53 and 55 to 60 for 55 and 56, by the same branches as DRINIT."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[script.arguments]
+character_in_play = "the character whose drills it writes"
+
+[[script]]
+name = "SUNSET"
+summary = """Slot 0 of sunset_chain_script_ids, which ADDPROG walks after days pass: a comment and an exit, so a \
+day's end runs nothing of the base game's."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$1$SUNSET"
+summary = """The first append's layer of SUNSET: it writes nothing (a bare exit), in slot 1 of \
+sunset_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$2$SUNSET"
+summary = """The second append's layer of SUNSET: it writes nothing (a bare exit), in slot 2 of \
+sunset_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$3$SUNSET"
+summary = """The third append's layer of SUNSET: it writes nothing (a bare exit), in slot 3 of \
+sunset_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$4$SUNSET"
+summary = """The fourth append's layer of SUNSET: it writes nothing (a bare exit), in slot 4 of \
+sunset_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$5$SUNSET"
+summary = """The fifth append's layer of SUNSET: it writes nothing (a bare exit), in slot 5 of \
+sunset_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "CLOSE"
+summary = """Slot 0 of close_chain_script_ids, which ALLMAP walks on entering the world map. It clears story flag \
+7007, then, once flag 281 is set, sets flags 8263 to 8266 for each of G[0xba5c], G[0xbaa9], G[0xbaaa] and G[0xbad4] \
+that is 0."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$1$CLOSE"
+summary = """The first append's layer of CLOSE: it writes nothing (a bare exit), in slot 1 of \
+close_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$2$CLOSE"
+summary = """The second append's layer of CLOSE: it writes nothing (a bare exit), in slot 2 of \
+close_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$3$CLOSE"
+summary = """The third append's layer of CLOSE: it writes nothing (a bare exit), in slot 3 of \
+close_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$4$CLOSE"
+summary = """The fourth append's layer of CLOSE: it writes nothing (a bare exit), in slot 4 of \
+close_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$5$CLOSE"
+summary = """The fifth append's layer of CLOSE: it writes nothing (a bare exit), in slot 5 of \
+close_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "START"
+summary = """Slot 0 of start_chain_script_ids, which REIGN walks on entering the castle: a bare exit."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$1$START"
+summary = """The first append's layer of START: it writes nothing (a bare exit), in slot 1 of \
+start_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$2$START"
+summary = """The second append's layer of START: it writes nothing (a bare exit), in slot 2 of \
+start_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$3$START"
+summary = """The third append's layer of START: it writes nothing (a bare exit), in slot 3 of \
+start_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$4$START"
+summary = """The fourth append's layer of START: it writes nothing (a bare exit), in slot 4 of \
+start_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "$5$START"
+summary = """The fifth append's layer of START: it writes nothing (a bare exit), in slot 5 of \
+start_chain_script_ids."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "REIGN"
+summary = """The castle, system mode 3. On entering it walks start_chain_script_ids, runs COUNTLINK, numbers every \
+castle cell of CTINIT's board as a slot on a 38 x 38 board (castle_slot_x, castle_slot_y, castle_cell_slot_indexes), \
+opens region 1 and every region with a picture whose goddess rank, item and facility tests hold \
+(castle_region_open_flags), and marks the placeable cells of open regions and the units' spots (castle_cell_flags, \
+castle_unit_slots). A clicked facility runs by its kind: 1 system mode 7 (STUDIO), 2 CHECKSTAGE and SELSTAGE with \
+the kind's argument as the stage group, any other with a script in facility_kind_scripts system mode 8 (DEAL), with \
+deal_facility and shop_in_play set."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; How a facility is used; CTINIT; PLINIT)"
+
+[[script]]
+name = "STUDIO"
+summary = """The workshop, system mode 7: it runs ALCHEMY (STUDIO@0xd4)."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; How a facility is used)"
+
+[[script]]
+name = "DEAL"
+summary = """System mode 8: it runs the script facility_kind_scripts holds for deal_facility's kind, or SHOP when \
+there is none."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; How a facility is used)"
+
+[script.arguments]
+deal_facility = "the facility whose kind picks the script"
+
+[[script]]
+name = "ALCHEMY"
+summary = """The workshop's screen. It runs CHECKRECIPE, lists the unlocked recipes by recipe_listed_first_flags and \
+the output's order, makes one (takes the ingredients, raises recipe_made_counts and recipes_made_total, gives the \
+item through ADDITEM or the facility through ADDPLANT, and gives the first make's 女神力 through ADDDP), and \
+strengthens an equipment item to a level IMINIT gives it (equipment_growth_levels_reached), marking a skill so \
+gained seen. On leaving it keeps recipe_unlocked_when_left and counts recipes_unlocked_and_made. Its mutation branch \
+reads ALINIT arrays that are never written."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT; IMINIT)"
+
+[[script]]
+name = "CHECKRECIPE"
+summary = """Unlocks recipes: it copies recipe_unlocked_flags to recipe_unlocked_snapshot, tests each locked recipe \
+with an output against its least goddess rank, held items, facilities and story flags, unlocks those that pass \
+(setting recipe_unlock_notice and marking their ingredients in item_known_flags), and copies recipe_made_counts \
+to recipe_made_snapshot."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; ALINIT)"
+
+[[script]]
+name = "ADDPLANT"
+summary = """Gives facility_count_change copies of facility_in_play, ignoring a facility of kind 0: a fixed facility \
+is capped at one copy, any other at the leading columns of facility_copy_goddess_ranks at or below the goddess rank. \
+It raises facility_owned_counts and sets facility_seen_flags."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[script.arguments]
+facility_in_play = "the facility to give"
+facility_count_change = "how many copies to add"
+
+[[script]]
+name = "ADDPROG"
+summary = """The castle's day: for each placed facility with a production period it adds the days G[0xf8c43] to \
+facility_production_progress and gives the product for each period passed, times the placed copies, keeping the \
+remainder; then it adds castle_income / 10 a day to the money G[0x8ca65] and walks sunset_chain_script_ids. FIELD \
+and SELSTAGE run it when days pass."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT; SUNSET, CLOSE and START)"
+
+[[script]]
+name = "COUNTLINK"
+summary = """Sums the castle's bonuses, run by REIGN on entering: every placed facility's bonus columns into \
+castle_income (less facility_upkeep), castle_command_power, castle_gather_dig_levels, castle_capture_bonus, \
+castle_defense_level, castle_skill_rate_bonus and the other castle_ cells, then the 結陣: for each LKINIT link, each 3 \
+x 3 window of castle cells matching one of its patterns by facility_link_bits marks castle_cell_link_marks and \
+counts in castle_link_counts, which add LKINIT's bonuses into castle_link_stat_bonuses and castle_link_bonus. It \
+does nothing while the money is below 0."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT (facilities); Items, skills and the battle; LKINIT (結陣: formations))"
+
+[[script]]
+name = "SETGARDEN"
+summary = """Rebuilds the castle from the layout in play (castle_layout_in_play, castle_layouts): it puts CTINIT's \
+fixed facilities into the layout's slots (every one until castle_layout_flags' bit 0 is set), then rebuilds \
+facility_placed_counts and, over each facility's footprint, castle_cell_facilities and castle_cell_facility_slots, \
+and sets facility_seen_flags for each placed facility."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "SETREIGNTEX"
+summary = """Loads the castle's textures: each open region's picture as texture 0x52 + region, each placed \
+facility's as 300 + facility, and the picture of each of castle_units as 600 + index."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; CTINIT; PLINIT)"
+
+[[script]]
+name = "DRAWPLANT"
+summary = """Draws the placed facilities on the castle's cells by castle_cell_facility_slots, at their drawn size \
+and animated by their frame count and loop length; ground facilities (facility_ground_flags) are drawn under the \
+rest."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; PLINIT)"
+
+[[script]]
+name = "SHOP"
+summary = """The shop screen. Each visit it walks shinit_chain_script_ids for shop_in_play, puts the keeper in \
+character_in_play, draws the background, figure and voices SHINIT gives, and lists in buy mode the items of \
+shop_offer_items and in sell mode the player's stock, sorted by G[0x558745] and priced by ITINIT's three columns an \
+item. A purchase leaves no record of its own. Its caller sets shop_in_play, which SHINIT reads."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; SHINIT and SHINIT2)"
+
+[[script]]
+name = "REACH"
+summary = """The training ground. It runs SETDRILL for the character on the screen, lists its drills by drill_orders \
+(setting bit 0 of drill_states), opens one whose prerequisite is done, shows the materials, stats, resistances and \
+skill it gives, and when the player has picked enough of the units CHECKFIT finds for drill_in_play, takes them from \
+the stock, sets bit 1 of the drill's drill_states and teaches its skill through ADDSKILL."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; RCINIT; DRINIT)"
+
+[[script]]
+name = "SETDRILL"
+summary = """Loads the drills of character_in_play: it clears DRINIT's integer arrays and walks \
+drinit_chain_script_ids. REACH and CALCREVISE run it."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[[script]]
+name = "CHECKFIT"
+summary = """Finds the units of the stock that fit drill_in_play: rank at least drill_material_min_ranks, and the \
+race, sex and element where the drill sets them; it counts them in drill_fitting_units."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; DRINIT)"
+
+[script.arguments]
+drill_in_play = "the drill whose materials it matches"
+
+[[script]]
+name = "SETORN"
+summary = """Lists the world map's ornaments: it sorts the 100 ids by ornament_orders and keeps in ornament_list \
+each one with a picture whose required story flags are all set and whose barring flags are all clear, loading its \
+picture as texture 400 + index. ALLMAP, SHOWALLMAP and MOVERUIN run it."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+[[script]]
+name = "DRAWORN"
+summary = """Draws and animates the ornaments of ornament_list each frame: at their place, size, scale, layer and \
+draw mode, through their frames, and moving to their move-to place after a random pause (ornament_timers); with bit \
+8 of G[0xa9d6] set, a moving ornament is hidden. SYSTEM4 preloads it into script slot 0x1c."""
+source = "docs/amayui-data-tables.md (The castle, alchemy and the shops; WDINIT)"
+
+# ---- stages and their maps
+
+[[script]]
+name = "STINIT2"
+summary = """The stage catalog, at boot: the labyrinths' names (labyrinth_names), then each stage's name, labyrinth \
+and floor, its picture on the stage select, its progress cost, the stage that must be cleared before it, the story \
+flags it needs and forbids, a number SELSTAGE draws, its sort key, and its cleared, event and second point group \
+flags; and, by unit and stage, which units appear on it (unit_stage_appearance_flags). 102 stages in the base, ids 1 \
+to 918; each append's layer adds its own stages and labyrinths and rewrites none of the base's."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT2 (the stage catalog))"
+
+[[script]]
+name = "STINIT"
+summary = """The stage in play's settings, branch by branch on current_stage_id: the background picture and tile \
+pictures, the BGM, the turn limit and what reaching it does, the victory and defeat conditions and their texts, the \
+sides' alliances, and the stage's object slots, enemy slots, deployment points and a second group of points. 102 \
+stages in the base (1 to 918). SETSTAGE clears its cells and walks the chain (stinit_chain_script_ids), base first, \
+at every floor entry."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT (the stage in play))"
+
+[[script]]
+name = "$1$STINIT"
+summary = """Append 1's stages for the stage loader: ten new ones (20, 31, 321 to 326, 341, 342) and ten that \
+rewrite base stages (11, 41, 81, 101, 363, 364, 381, 382, 801, 908); as it runs after STINIT, a rewritten stage keeps \
+the base's cells only where this branch does not write. It also repeats 92 of the base's guards with empty bodies."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT (the stage in play))"
+
+[[script]]
+name = "MPINIT"
+summary = """The floor in play's map, branch by branch on current_labyrinth_id and current_floor_number: the width \
+and height (floor_width, floor_height) and the rows of floor_map_template, in doubled coordinates, each value a \
+terrain id. 89 floors in the base; each append's layer adds its own (130 in all) and rewrites none. SETFIELD clears \
+the template and walks the chain (mpinit_chain_script_ids); FIELD copies it into floor_map on a fresh entry."""
+source = "docs/amayui-data-tables.md (Stages and their maps; MPINIT (a floor's map))"
+
+[[script]]
+name = "LAINIT"
+summary = """The terrain kinds, at boot: for 35 ids from 1 to 39 the name, tile graphic, layer, movement cost, the \
+skills a unit needs to enter, the battle picture and its draw mode, and three columns not decoded; then the default \
+tile pictures by tile graphic (terrain_tile_default_picture_ids)."""
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "$1$LAINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "$2$LAINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "$3$LAINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "$4$LAINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "$5$LAINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; LAINIT (terrain))"
+
+[[script]]
+name = "OBINIT"
+summary = """The map object kinds, at boot: for 51 kinds from 1 to 96 the name and two description lines, the \
+picture, its size and frame count, the mode, the uses and who may use the object (a flag, side 1, listed units, a \
+skill), the skills that spare a unit, the bonus and per-turn HP, SP and FS it gives, the points it adds to its \
+holder, whether it bars the way, and two pictures by state."""
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "$1$OBINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "$2$OBINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "$3$OBINIT"
+summary = "Adds one map object kind, 68 (ユエラEV), an event point only ユエラ uses."
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "$4$OBINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "$5$OBINIT"
+summary = "Empty: it writes nothing."
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "HAINIT"
+summary = """The hall art, at boot: 157 records, each a labyrinth, floor and cell, a picture, whether it belongs to \
+the cell or the cell's room and is drawn centred on it, and the story flags it needs and forbids. Each append's layer \
+adds its own records and rewrites none."""
+source = "docs/amayui-data-tables.md (Stages and their maps; HAINIT (hall art))"
+
+[[script]]
+name = "SETSTAGE"
+summary = """The stage loader: clears STINIT's arrays, reads two of the stage catalog's flags (setting G[0x510911] \
+from stage_second_point_group_flags), and walks stinit_chain_script_ids slot by slot for current_stage_id. FIELD runs \
+it at every floor entry, after SETFIELD, and INIT2 at boot."""
+source = "docs/amayui-data-tables.md (Stages and their maps)"
+
+[[script]]
+name = "SETFIELD"
+summary = """The floor loader: clears floor_map_template and the floor's size, then walks mpinit_chain_script_ids \
+slot by slot for current_labyrinth_id and current_floor_number. FIELD runs it at every floor entry."""
+source = "docs/amayui-data-tables.md (Stages and their maps)"
+
+[[script]]
+name = "SETROOM"
+summary = """Numbers the floor's rooms, each a connected run of cells of floor_map, into floor_room_map and \
+floor_room_count; then places every hall_art record of the floor in play whose flags allow it, on its cell \
+(floor_cell_hall_art_ids) or on its cell's room (floor_room_hall_art_ids)."""
+source = "docs/amayui-data-tables.md (Stages and their maps; HAINIT (hall art))"
+
+[[script]]
+name = "SETHALLTEX"
+summary = """Loads the pictures of the hall art SETROOM placed, rooms first and then cells, at most ten distinct on \
+textures 0x98 to 0xa1."""
+source = "docs/amayui-data-tables.md (Stages and their maps; HAINIT (hall art))"
+
+[[script]]
+name = "SETMAPTEX"
+summary = """Loads the stage's pictures: the background (stage_background_picture_id) on texture 0x48, the \
+tile graphics 1 to 19 on textures 0x52 + k from stage_tile_picture_ids or the terrain defaults, and the \
+object kinds' pictures; it sets the polygon colour from stage_map_tint_color."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT (the stage in play); OBINIT (map object kinds))"
+
+[[script]]
+name = "SETOBJ"
+summary = """Sets the floor's objects up: copies stage_object_type_ids into field_object_type_ids (a used kind \
+41 to 44 shows as kind + 4) and, for each slot in the difficulty whose story flags allow it, sets \
+field_object_state_bits: present, not used up, and a bit by its kind's mode."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT (the stage in play))"
+
+[[script]]
+name = "CHECKOBJ"
+summary = """Whether the unit in hand may use the object at hand: its uses against object_type_use_limits, the kind's \
+story flag, and (unless G[0xb224] bit 0x400 is set) side 1 only, the allowed units, the needed skill and the sparing \
+skills; a 転移門 only when no unit stands on its destination."""
+source = "docs/amayui-data-tables.md (Stages and their maps; OBINIT (map object kinds))"
+
+[[script]]
+name = "CHECKSTAGE"
+summary = """Whether a stage is open: its required story flags all set and none of its forbidden ones, and its \
+prerequisite stage cleared; it keeps the result in stage_availability_bits."""
+source = "docs/amayui-data-tables.md (Stages and their maps; STINIT2 (the stage catalog))"
+
+[[script]]
+name = "STAGEREADY"
+summary = """A floor's events on entry, branch by branch on current_labyrinth_id and current_floor_number (57 \
+floors): with the stage's cleared state it changes terrain (SETLAND, DELLAND), objects (SETOCC) and the BGM \
+(stage_bgm_id). FIELD walks the chain stageready_chain_script_ids."""
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "$2$STAGEREADY"
+summary = "Empty: a bare exit."
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "STAGECLOSE"
+summary = """A floor's events at its end, branch by branch on the labyrinth and floor (52 floors): it counts units \
+(COUNTUNIT) and sets story flags."""
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "STAGEROUND"
+summary = """A floor's events each round, branch by branch on the labyrinth and floor (24 floors): it adds enemies \
+(ADDEN), redraws the map (RENDERMAP), restores terrain (RESETLAND) and changes the BGM."""
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "$2$STAGEROUND"
+summary = "Empty: a bare exit."
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "$4$STAGEROUND"
+summary = "Empty: a bare exit."
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "STAGERAID"
+summary = """A floor's raid events, branch by branch on the labyrinth and floor (23 floors): it adds and removes \
+enemies (ADDEN, DELENMASS, DELEN), restores terrain and shows the change (LOOK, MES)."""
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "$1$STAGERAID"
+summary = "Empty: a bare exit."
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "SETSTAGEFLAG"
+summary = """Sets story flags when a floor's condition holds, branch by branch on the labyrinth and floor (19 \
+floors): the turn, the sides' unit counts, COUNTUNIT's counts."""
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+[[script]]
+name = "$2$SETSTAGEFLAG"
+summary = "Empty: a bare exit."
+source = "docs/amayui-data-tables.md (Stages and their maps; The stage chains)"
+
+# ---- the field: digging, cards, missions and the world map
+
+[[script]]
+name = "AMINIT2"
+summary = """The world areas (45, ids 1 to 71: 39 in the base): the name, the picture, the kind (1 a labyrinth, 2 a \
+town, 3 the castle, 4 水闘獣の針団) and the position on the world map. Areas 1 to 10 are the castle, グアラクーナ城砦, \
+one for each part of the story; 21 to 23 are 水闘獣の針団."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "$1$AMINIT2"
+summary = """The first append's world areas: 61 弱き者の遺跡 and 62 歪精域の森, both labyrinths."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "$2$AMINIT2"
+summary = """The second append's layer of AMINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "$3$AMINIT2"
+summary = """The third append's world areas: 66 結騎の里, 67 導きの扉 and 68 眩耀の宝物庫, all labyrinths."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "$4$AMINIT2"
+summary = """The fourth append's layer of AMINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "$5$AMINIT2"
+summary = """The fifth append's world area: 71 鯨顎岬, a labyrinth."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2)"
+
+[[script]]
+name = "AMINIT"
+summary = """Slot 0 of aminit_chain_script_ids, which ALLMAP walks: it clears all but bit 0 of each of \
+world_area_states, then writes each base area's sort key and destination (a labyrinth, or the shop for 21 to 23) and \
+sets the state to 3 where the area's story flags hold. One castle area is open at a time, from the story flag of its \
+part until the next one's; most other areas also need story flag 2215 unset."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "$1$AMINIT"
+summary = """The first append's slot of aminit_chain_script_ids: the destinations of areas 61 and 62 (labyrinths 17 \
+and 18), each opened by its own story flag while story flag 2215 is unset; no sort keys."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "$2$AMINIT"
+summary = """The second append's slot of aminit_chain_script_ids: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "$3$AMINIT"
+summary = """The third append's slot of aminit_chain_script_ids: the destinations of areas 66 to 68 (labyrinths 29, \
+30 and 32) and their story-flag tests; no sort keys."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "$4$AMINIT"
+summary = """The fourth append's slot of aminit_chain_script_ids: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "$5$AMINIT"
+summary = """The fifth append's slot of aminit_chain_script_ids: area 71's destination (labyrinth 31), opened by one \
+story flag; no sort key."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT)"
+
+[[script]]
+name = "ALLMAP"
+summary = """The world map, system_mode 2. It clears all but bit 0 of world_area_states and walks \
+aminit_chain_script_ids; on arrival it looks for a scene for each area open now and not yet arrived at (a labyrinth's \
+first open stage, or a town), through SCJUMP, and sets bit 2 when one is queued. It lists the opened areas in the \
+order of their sort keys (the castle and 水闘獣の針団 only while open now), scrolls the map, and on a choice sets \
+system_mode 3, REIGN, for the castle, or sets the labyrinth in play from the area's destination and runs SELSTAGE."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; AMINIT2; AMINIT)"
+
+[[script]]
+name = "DIINIT"
+summary = """The dig tables (106: payloads 1 to 53 for both the 採取 and 発掘 points), up to six slots each of a \
+threshold and an item (three slots also need a story flag); table = (object kind - 31) x 100 + the gathering \
+point's payload. It also sets bit 0 or 1 of item_source_bits for each item a table drops."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "$1$DIINIT"
+summary = """The first append's dig tables: payloads 54 to 62 for both kinds (18 tables), with their items' \
+item_source_bits."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "$2$DIINIT"
+summary = """The second append's dig tables: payloads 63, 66 and 67 for both kinds (6 tables), with their items' \
+item_source_bits."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "$3$DIINIT"
+summary = """The third append's dig tables: payloads 68 to 81 for both kinds (28 tables), with their items' \
+item_source_bits."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "$4$DIINIT"
+summary = """The fourth append's dig tables: payloads 64 and 65 for both kinds (4 tables), with their items' \
+item_source_bits."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "$5$DIINIT"
+summary = """The fifth append's dig tables: payloads 82 to 85 for both kinds (8 tables), with their items' \
+item_source_bits."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "DIG"
+summary = """Rolls a stage's gathering after the field: for each pending roll of each of the 200 dig tables it tries \
+the slots in order, and the first whose item's level, story flags and roll pass adds one of its item to \
+G[0x6ff603]; it adds the rolls to G[0x701543], runs REWARD when any were made, and clears dig_table_pending_rolls."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; DIINIT)"
+
+[[script]]
+name = "CDINIT2"
+summary = """The field cards (89 of the 130, ids 1 to 120): the type (an item, money, recovery, a trap, 転送のカード), \
+the item and its count, the money range, the recovery and damage ranges of three of the unit's values, the \
+conditions given, the movie, the name and the result line."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "$1$CDINIT2"
+summary = """The first append's layer of CDINIT2: it writes nothing (a bare exit)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "$2$CDINIT2"
+summary = """The second append's field cards: 82 to 85, item cards."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "$3$CDINIT2"
+summary = """The third append's field cards: 29 item cards, 86 to 148."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "$4$CDINIT2"
+summary = """The fourth append's field cards: 149 to 151, item cards."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "$5$CDINIT2"
+summary = """The fifth append's field cards: 152 to 156, item cards."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT2)"
+
+[[script]]
+name = "CDINIT"
+summary = """Slot 0 of cdinit_chain_script_ids, which FIELD walks when a card object is used: one branch per card list \
+(31 lists: 1 to 23, 31 to 37 and 39), selected by card_list_in_play, each writing its slots' cards and weights (a base \
+weight, a growth interval and a growth weight by the stage's turn)."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "$1$CDINIT"
+summary = """The first append's slot of cdinit_chain_script_ids: card lists 24 to 30."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "$2$CDINIT"
+summary = """The second append's slot of cdinit_chain_script_ids: card list 38."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "$3$CDINIT"
+summary = """The third append's slot of cdinit_chain_script_ids: card lists 40 to 42 and 44 to 46."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "$4$CDINIT"
+summary = """The fourth append's slot of cdinit_chain_script_ids: card list 47."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "$5$CDINIT"
+summary = """The fifth append's slot of cdinit_chain_script_ids: card list 43."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; CDINIT)"
+
+[[script]]
+name = "MIINIT"
+summary = """The missions, keyed 10 x stage + slot (228 of the 340, on 68 stages): the name, the 女神力, お金 and item \
+rewards, and what achieves it: the stage's clears (初回クリア), its occupation (占有１００％ …), its defeats, the uses \
+of an object kind, or story flags; mission 1015 (ミッションコンプリート) is achieved by the stage's others."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "$1$MIINIT"
+summary = """The first append's missions: 22 on stages 20, 321 to 326, 341 and 342."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "$2$MIINIT"
+summary = """The second append's missions: 14 on stages 182, 365 to 368 and 802."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "$3$MIINIT"
+summary = """The third append's missions: 53 on stages 21 to 23, 561 to 564 and 581 to 587."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "$4$MIINIT"
+summary = """The fourth append's missions: 8 on stages 85 and 86."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "$5$MIINIT"
+summary = """The fifth append's missions: 15 on stages 601 to 604."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"
+
+[[script]]
+name = "CHECKMISSION"
+summary = """Checks the ten missions of the stage in play: it opens a mission (bit 0 of mission_states) when its \
+opening conditions pass, none of which is written, and marks an open one achieved (bit 1) when the stage's clears, \
+occupation and defeats, the mission's progress and its story flags reach what MIINIT asks; a mission with \
+mission_all_achieved_flags is left to FIELD. FIELD, ADDITEM, AIM and SELSTAGE call it."""
+source = "docs/amayui-data-tables.md (The field: digging, cards, missions and the world map; MIINIT)"

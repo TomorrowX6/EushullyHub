@@ -305,11 +305,12 @@ public sealed partial class VirtualMachine : IInterpreterInput
         Write(a[0], _mouseButtonState); return StepResult.Next;
     }
 
-    // 0x106: active-device capability, zero when absent
+    // 0x106: active-device capability, zero when absent (or 12 under AGE 4.82J XInput mode op 0x30c bit 0)
     private StepResult OpGetJoystickButtonCount(Instruction ins, int pc)
     {
         var a = ins.Args;
-        Write(a[0], System.Math.Max(0, _waits.JoystickButtonCount)); return StepResult.Next;
+        int count = (_scene.GamepadXInputMode & 1) != 0 ? 12 : System.Math.Max(0, _waits.JoystickButtonCount);
+        Write(a[0], count); return StepResult.Next;
     }
 
     // 0x2f9 (out present)(out x)(out y)(out z)(out r)(out u)(out v): joystick 0's six axes, each its position over
@@ -341,6 +342,27 @@ public sealed partial class VirtualMachine : IInterpreterInput
     private StepResult OpReadTouchPoints(Instruction ins, int pc)
     {
         Write(ins.Args[0], 0);
+        return StepResult.Next;
+    }
+
+    // 0x308 (mode): AGE 4.60B registers the window for touch (RegisterTouchWindow, TWF_WANTPALM) when bit 0 of the
+    // mode and of system:LimitTouch are clear, and unregisters it otherwise (op_0x308_set_touch_mode@0x426b20 over
+    // window_set_touch_registration@0x407b20). 天結いキャッスルマイスター's ADV scripts run 308 1 before a text run and
+    // 308 0 after it. The port has no touch input, so there is nothing to register.
+    private StepResult OpSetTouchRegistration(Instruction ins, int pc)
+    {
+        _ = Read(ins.Args[0]);
+        return StepResult.Next;
+    }
+
+    // 0x30a (action)(gesture): a touch gesture's action (op_0x30a_set_touch_gesture_entry@0x426b60 of AGE 4.60B, into
+    // the input manager's +0x1abc). An action of 32 or more or a gesture of 8 or more, unsigned, throws SetGesKey's
+    // argument error with flags 0x10005.
+    private StepResult OpMapTouchGesture(Instruction ins, int pc)
+    {
+        var a = ins.Args;
+        if (!InputBindings.MapTouchGesture(unchecked((int)Read(a[0])), unchecked((int)Read(a[1]))))
+            return YesNoScriptError(BadArgument("SetGesKey"), pc);
         return StepResult.Next;
     }
 

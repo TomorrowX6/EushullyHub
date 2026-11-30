@@ -543,6 +543,6 @@ public sealed partial class DataPatchTests
             Assert.Equal(mod.Layout.Data.Count, result.Lua.Stack.ContributionList.Count(found => found.Mod == mod.Id));
             linked++;
         }
-        Assert.Equal(19, linked);
+        Assert.Equal(20, linked);
     }
 }

@@ -1,0 +1,37 @@
+{
+  "id": "kuutei",
+  "displayTitle": "Kuutei Senki",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC321",
+      "title": "空帝戦騎"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3321"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.21F",
+  "engineAbiId": "SYS3321",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "kuutei",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "空帝戦騎",
+    "expectedPackedSaveVersion": 200,
+    "bankDimensions": {
+      "integerGlobals": 42773,
+      "floatGlobals": 1,
+      "stringGlobals": 306,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

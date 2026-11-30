@@ -56,6 +56,12 @@ public static class AgeBoxText
     public const string WaveLoadFailed = "error.wave-load";
     /// <summary>Op 0x329 (AGE 4.38D) could not load a mesh: <c>{0}</c> is its file.</summary>
     public const string MeshLoadFailed = "error.mesh-load";
+    /// <summary>Op 0x341 (AGE 4.60B) could not load a Live2D model: <c>{0}</c> is its file.</summary>
+    public const string Live2DModelLoadFailed = "error.live2d-model-load";
+    /// <summary>Op 0x345 (AGE 4.60B) could not load a Live2D model's texture: <c>{0}</c> is its file.</summary>
+    public const string Live2DTextureLoadFailed = "error.live2d-texture-load";
+    /// <summary>Op 0x34e (AGE 4.60B) could not load a Live2D motion: <c>{0}</c> is its file.</summary>
+    public const string Live2DMotionLoadFailed = "error.live2d-motion-load";
     /// <summary>Ops 0x1f9 and 0x249 could not load a picture (ResourceMap.CheckPictureLoad): <c>{0}</c> is its file.
     /// </summary>
     public const string PictureLoadFailed = "error.picture-load";
@@ -108,6 +114,9 @@ public static class AgeBoxText
         [EmptyScriptSlot] = "この階層にはファイルが読み込まれていません．Depth={0}",
         [WaveLoadFailed] = "WAVファイル {0} の読み込みに失敗しました",
         [MeshLoadFailed] = "メッシュファイル {0} の読み込みに失敗しました",
+        [Live2DModelLoadFailed] = "L2Dモデルファイル {0} の読み込みに失敗しました",
+        [Live2DTextureLoadFailed] = "L2Dテクスチャファイル {0} の読み込みに失敗しました",
+        [Live2DMotionLoadFailed] = "L2Dモーションファイル {0} の読み込みに失敗しました",
         [PictureLoadFailed] = "画像ファイル {0} の読み込みに失敗しました",
         [ScriptDepthLimit] = "ファイルの階層が深すぎます．最大は{0}です．",
         [FileNumberInvalid] = "ファイル番号 {0} は不正な値です．",

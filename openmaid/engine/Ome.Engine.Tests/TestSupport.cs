@@ -237,6 +237,13 @@ internal class RecordingWaits : IInputAndWaits, IFastForwardListener, ITextListe
         SurfacePatternTransitions.Add(request);
         SurfacePatternForceEndpoints.Add(forceEndpoint);
     }
+    public readonly List<SurfaceTileTransitionRequest> SurfaceTileTransitions = new();
+    public readonly List<bool> SurfaceTileForceEndpoints = new();
+    public void RevealSurfaceInTiles(GfxState gfx, SurfaceTileTransitionRequest request, bool forceEndpoint = false)
+    {
+        SurfaceTileTransitions.Add(request);
+        SurfaceTileForceEndpoints.Add(forceEndpoint);
+    }
     public readonly List<(int Source, int Target, long IntervalMs)> SurfaceMosaics = new();
     public readonly List<bool> SurfaceMosaicForceEndpoints = new();
     public void MosaicSurfaces(

@@ -124,6 +124,68 @@ public sealed partial class Audio
         }
     }
 
+    /// <summary>Op 0x35c (AGE 4.72): Xa2Info::SetPlayRange(playBegin, playLength) on BGM channel.</summary>
+    public void SetBgmPlayRange(int playBegin, int playLength)
+    {
+        _scene.BgmPlayBegin = playBegin;
+        _scene.BgmPlayLength = playLength;
+    }
+
+    /// <summary>Op 0x35d (AGE 4.72): Xa2Info::SetLoopRange(loopBegin, loopLength, loopCount) on BGM channel.</summary>
+    public void SetBgmLoopRange(int loopBegin, int loopLength, int loopCount)
+    {
+        _scene.BgmLoopBegin = loopBegin;
+        _scene.BgmLoopLength = loopLength;
+        _scene.BgmLoopCount = Math.Clamp(loopCount, -1, 0xFE);
+    }
+
+    /// <summary>Op 0x35b (AGE 4.72): Xa2Info::RemoveEffect(cat, ch) — cancels fade/effect and restores volume.</summary>
+    public void RemoveXa2Effect(int category, int channel)
+    {
+        if (category == 1)
+        {
+            CompleteScriptFade();
+            SetBgmLevel(FullLevel);
+            UpdateTimedWork();
+            return;
+        }
+        int mapped = MapXa2Channel(category, channel);
+        if (mapped >= 0) _device.SetVolume(mapped, 0f);
+    }
+
+    /// <summary>Op 0x35f (AGE 4.72): Xa2Info::AddFadeIn(cat, ch, durationMs).</summary>
+    public void AddXa2FadeIn(int category, int channel, long durationMs)
+    {
+        if (category == 1)
+        {
+            SetBgmLevel(0);
+            FadeBgm(FullLevel, durationMs, zeroTargetClearsTrack: false, transferMode: 0);
+            return;
+        }
+        int mapped = MapXa2Channel(category, channel);
+        if (mapped >= 0) _device.SetVolume(mapped, 0f);
+    }
+
+    /// <summary>Op 0x360 (AGE 4.72): Xa2Info::AddFadeOut(cat, ch, durationMs).</summary>
+    public void AddXa2FadeOut(int category, int channel, long durationMs)
+    {
+        if (category == 1)
+        {
+            FadeBgm(0, durationMs, zeroTargetClearsTrack: false, transferMode: 0);
+            return;
+        }
+        int mapped = MapXa2Channel(category, channel);
+        if (mapped >= 0) _device.SetVolume(mapped, -80f);
+    }
+
+    private int MapXa2Channel(int category, int channel) => category switch
+    {
+        0 => (uint)channel < SoundEffectChannelCount ? channel : -1,
+        1 => BgmChannel,
+        2 => (uint)channel < _voices ? VoiceChannel + channel : -1,
+        _ => -1,
+    };
+
     /// <summary>Op 0xc2: fade the BGM envelope to a level in basis points (CONFIG passes the setting × 100) and return.
     /// The tick runs the fade while the script goes on; at its end the level is committed, and a zero target releases
     /// the source and clears the retained track (bgm_fade_tick@0x464960). Under ADV fast-forward native applies the

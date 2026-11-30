@@ -72,6 +72,29 @@ public class TextEntryRuleTests
     }
 
     [Fact]
+    public void AmayuisCommentHoldsWhatItsDllWasSetTo()
+    {
+        // 4.60B's AGERC (dumped 2026-11-29), its dialog 10's procedure at +0x2200: 18 for a double-byte character, 9 for
+        // any other byte, at most 18 times what _SetNameLenMax@20 stored (18 in the DLL, which SAVE sets again), and a
+        // prompt formatted with it: 「コメントを入力してください。(最大全角%d文字)」.
+        GameTextEntry comment = Entry("amayui");
+        Assert.Equal((TextEntryLimit.Width, 18, 9, 324), (comment.Limit, comment.DoubleByteWidth, comment.SingleByteWidth,
+                                                          comment.MaxWidth));
+        Assert.Equal(new string('あ', 18), comment.Check(new string('あ', 20)).Text);
+        Assert.Equal("コメントを入力してください。(最大全角18文字)", comment.Prompt(comment.Text["ja"]["name-entry.prompt"]));
+        Assert.Same(comment, comment.WithMaxCharacters(null));
+
+        GameTextEntry ten = comment.WithMaxCharacters(10);
+        Assert.Equal(180, ten.MaxWidth);
+        Assert.Equal(new string('あ', 9) + "aa", ten.Check(new string('あ', 9) + "aaa").Text);   // 162 + 18, then 189
+        Assert.Equal("Enter a comment (at most 10 full-width characters).", ten.Prompt(ten.Text["en"]["name-entry.prompt"]));
+        Assert.Equal("", comment.WithMaxCharacters(0).Check("a").Text);
+        Assert.Equal(-3, comment.WithMaxCharacters(-3).MaxCharacters);
+        // A byte limit has no characters to set.
+        Assert.Same(Entry("himegari"), Entry("himegari").WithMaxCharacters(4));
+    }
+
+    [Fact]
     public void EveryProfilesWordsAreShellKeysInJapaneseAndEnglish()
     {
         foreach (GameProfileManifest profile in GameProfileRegistry.BuiltIn.Profiles)

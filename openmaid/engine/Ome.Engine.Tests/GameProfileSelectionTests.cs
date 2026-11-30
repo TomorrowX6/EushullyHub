@@ -278,6 +278,26 @@ public sealed class GameProfileSelectionTests
         Assert.Same(Ome.Engine.Vm.EngineBuilds.Age448I, build);
     }
 
+    /// <summary>天結いキャッスルマイスター is complete (P3, docs/adding-a-game.md): its saves load both ways, its Live2D
+    /// models draw, and its build is declared from 4.48I.</summary>
+    [Fact]
+    public void AmayuiIsAddedFromSankaisBuild()
+    {
+        GameProfileManifest amayui = Assert.IsType<GameProfileManifest>(GameProfileRegistry.BuiltIn.Find("amayui"));
+
+        Assert.Equal(("SYS4", "4.60B", "SYS4450", "SYSTEM4.BIN"),
+                     (amayui.SysFrontendId, amayui.EngineBuildId, amayui.EngineAbiId, amayui.NaturalBootScript));
+        Assert.Equal(["SYS4450"], amayui.ScriptRevisions);
+        Assert.True(amayui.Matches(new GameCatalogIdentity("S4IC450", "天結いキャッスルマイスター")));
+        Assert.Equal(("P3", "M3"), (amayui.Support.PlayId, amayui.Support.ModdingId));
+        Assert.True(amayui.Support.IsPlayable);
+        Assert.True(amayui.PersistenceWritesEnabled);   // its saves match native's both ways (adding-a-game.md, step 7)
+        Assert.Null(amayui.Persistence.ReadOnlyReason);
+        Assert.Equal(320, amayui.Persistence.ExpectedPackedSaveVersion);
+        Ome.Engine.Vm.EngineBuild build = Ome.Engine.Vm.EngineBuilds.ForProfile(amayui);
+        Assert.Same(Ome.Engine.Vm.EngineBuilds.Age460B, build);
+    }
+
     [Fact]
     public void NormalKamidoriProfileInjectsNoHimegariState()
     {
@@ -545,6 +565,16 @@ public sealed class GameProfileSelectionTests
     {
         InstalledCatalogAutoSelectsExpectedProfile("sankai");
         InstalledSys4IniHeaderDeclaresProfileSaveBankDimensions("sankai");
+    }
+
+    /// <summary>天結いキャッスルマイスター's workspace gate, likewise.</summary>
+    [Fact]
+    [Trait("Category", "Workspace")]
+    [Trait("Profile", "amayui")]
+    public void InstalledAmayuiSelectsItsProfileWithItsBankDimensions()
+    {
+        InstalledCatalogAutoSelectsExpectedProfile("amayui");
+        InstalledSys4IniHeaderDeclaresProfileSaveBankDimensions("amayui");
     }
 
     private static GameProfileManifest SyntheticProfile(string id, GameCatalogIdentity identity)

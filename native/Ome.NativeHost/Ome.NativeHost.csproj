@@ -13,15 +13,25 @@
     <StripSymbols>true</StripSymbols>
     <DebugType>None</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
 
   <!-- Android arm64-v8a (linux-bionic-arm64) cross-compilation flags -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
     <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
     <DisableUnsupportedError>true</DisableUnsupportedError>
+    <DefineConstants>$(DefineConstants);EUSHULLY_ANDROID</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="268435456" />
     <LinkerArg Include="-Wl,-z,max-page-size=16384" />
     <LinkerArg Include="-Wl,-soname,libome_engine.so" />
   </ItemGroup>

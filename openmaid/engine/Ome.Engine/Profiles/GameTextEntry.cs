@@ -57,6 +57,38 @@ public sealed record GameTextEntry
     public int MaxWidth { get; }
     public ImmutableDictionary<string, ImmutableDictionary<string, string>> Text { get; }
 
+    /// <summary>The rule with AGERC's <c>_SetNameLenMax@20</c> applied (<c>ShellRules.NameLengthExport</c>): a width
+    /// limit becomes <paramref name="maxCharacters"/> full-width characters, as AGE 4.60B's dialog 10 multiplies the value
+    /// by 18 in 32 bits; nothing fits under a value of 0 or less. The other limits do not change.</summary>
+    public GameTextEntry WithMaxCharacters(int? maxCharacters)
+    {
+        if (maxCharacters is not int characters || Limit != TextEntryLimit.Width) return this;
+        return new GameTextEntry(this, characters);
+    }
+
+    private GameTextEntry(GameTextEntry rule, int maxCharacters)
+    {
+        Limit = rule.Limit;
+        MaxBytes = rule.MaxBytes;
+        DoubleByteWidth = rule.DoubleByteWidth;
+        SingleByteWidth = rule.SingleByteWidth;
+        MaxWidth = unchecked(maxCharacters * rule.DoubleByteWidth);
+        Text = rule.Text;
+        _maxCharacters = maxCharacters;
+    }
+
+    private readonly int? _maxCharacters;
+
+    /// <summary>The characters a width limit holds, which the dialog's prompt names where its words have
+    /// <c>{max}</c>: what <see cref="WithMaxCharacters"/> was given, else <see cref="MaxWidth"/> over
+    /// <see cref="DoubleByteWidth"/>; 0 for another limit.</summary>
+    public int MaxCharacters => Limit != TextEntryLimit.Width ? 0 : _maxCharacters ?? MaxWidth / DoubleByteWidth;
+
+    /// <summary>The dialog's prompt with <c>{max}</c> replaced by <see cref="MaxCharacters"/>.</summary>
+    public string Prompt(string words)
+        => words.Replace("{max}", MaxCharacters.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                         StringComparison.Ordinal);
+
     /// <summary>What the dialog's accept does with <paramref name="text"/>.</summary>
     public TextEntryCheck Check(string text) => Limit switch
     {

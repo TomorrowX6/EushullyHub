@@ -512,6 +512,9 @@ public sealed partial class Graphics
             : new RgbaImage(image.Width, image.Height, (byte[])image.Pixels.Clone());
     }
 
+    public bool ReplaceSurfacePixels(int slot, int width, int height, byte[] rgba)
+        => ReplaceSurfacePixels(slot, new RgbaImage(width, height, rgba));
+
     /// <summary>Replace a surface's pixels from outside (op 0x1af's thumbnail): the surface forgets its resource and
     /// colour key, and the layouts retained on it go.</summary>
     public bool ReplaceSurfacePixels(int slot, RgbaImage image)
@@ -561,6 +564,217 @@ public sealed partial class Graphics
     public void ForgetSurfaceColorKey(int slot)
     {
         _surfaceColorKeys.Remove(slot);
+    }
+
+    /// <summary>SYS3 DirectDraw: assign a colorkey (0x013 RGB / 0x016 packed RGB) to an existing surface slot.</summary>
+    public void SetSurfaceColorKey(int slot, long colorKey)
+    {
+        if (colorKey < 0) _surfaceColorKeys.Remove(slot);
+        else _surfaceColorKeys[slot] = colorKey & 0x00ff_ffff;
+    }
+
+    /// <summary>SYS3 DirectDraw: blit rect from <paramref name="sourceSlot"/> into <paramref name="destinationSlot"/>
+    /// (op 0x011). When <paramref name="useKey"/> is true, respects alpha and colorkey.</summary>
+    public void DirectBlitSurfaceRect(int sourceSlot, int destinationSlot,
+                                      int sx, int sy, int sw, int sh,
+                                      int dx, int dy, bool useKey)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || destination == null) return;
+        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
+        bool wrote = useKey
+            ? RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, key)
+            : RgbaSurfaceOps.CopyRect(source, updated, sx, sy, sw, sh, dx, dy);
+        if (wrote)
+        {
+            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: scaled blit from <paramref name="sourceSlot"/> into <paramref name="destinationSlot"/>
+    /// (op 0x00b).</summary>
+    public void DirectScaleBlitSurfaceRect(int sourceSlot, int destinationSlot,
+                                           int sx, int sy, int sw, int sh,
+                                           int dx, int dy, int dw, int dh, bool useKey)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || destination == null) return;
+        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
+        bool wrote = useKey
+            ? RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key)
+            : RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh);
+        if (wrote)
+        {
+            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: tint/darken a rectangle toward <paramref name="rgb"/> (op 0x01e).</summary>
+    public void DirectTintSurfaceRect(int sourceSlot, int destinationSlot,
+                                      int x, int y, int w, int h, int alpha, long rgb)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || destination == null) return;
+        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (RgbaSurfaceOps.TintRect(source, updated, x, y, w, h, alpha, rgb))
+        {
+            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: alpha-blend <paramref name="sourceSlot"/> over <paramref name="bgSlot"/>
+    /// into <paramref name="destinationSlot"/> (ops 0x01f and 0x034).</summary>
+    public void DirectAlphaBlendSurfaceRect(int sourceSlot, int bgSlot, int destinationSlot,
+                                            int sx, int sy, int sw, int sh,
+                                            int dx, int dy, int alpha)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? bg = SurfacePixels(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || bg == null || destination == null) return;
+        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
+        if (RgbaSurfaceOps.AlphaBlendOver(source, bg, updated, sx, sy, sw, sh, dx, dy, alpha, key))
+        {
+            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: ACIF alpha-masked blit (op 0x02d, e.g. SO023.ACI).</summary>
+    public void DirectMaskedBlendSurfaceRect(long aciResourceId, int sourceSlot, int bgSlot, int destinationSlot,
+                                             int sx, int sy, int sw, int sh, int dx, int dy)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        AssetEntry? aciEntry = _res?.ResolveAlphaMask(aciResourceId);
+        if (aciEntry == null)
+        {
+            DirectBlitSurfaceRect(sourceSlot, destinationSlot, sx, sy, sw, sh, dx, dy, useKey: true);
+            return;
+        }
+        AciMask mask;
+        try { mask = _res!.DecodeAlphaMask(aciEntry); }
+        catch (System.Exception ex)
+        {
+            _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
+            return;
+        }
+        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? bg = SurfacePixels(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || bg == null || destination == null) return;
+        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (RgbaSurfaceOps.MaskedBlendOver(mask, source, bg, updated, sx, sy, sw, sh, dx, dy))
+        {
+            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: copy a dirty rectangle from <paramref name="sourceSlot"/> onto primary display slot 0
+    /// and request presentation (op 0x015).</summary>
+    public void DirectPresentSurfaceRect(int sourceSlot, int x, int y, int w, int h)
+    {
+        if (sourceSlot != 0)
+            DirectBlitSurfaceRect(sourceSlot, 0, x, y, w, h, x, y, useKey: false);
+        _scene.DirectDrawLastWrittenSlot = 0;
+        RequestPresentation();
+    }
+
+    /// <summary>SYS3 DirectDraw: flip/present the active backbuffer (slot 3 if updated, else slot 0) (ops 0x014/0x00c).</summary>
+    public void DirectFlipPrimarySurface()
+    {
+        if (_scene.DirectDrawLastWrittenSlot == 3 && SurfacePixels(3) is { } back)
+        {
+            DirectBlitSurfaceRect(3, 0, 0, 0, back.Width, back.Height, 0, 0, useKey: false);
+            _scene.DirectDrawLastWrittenSlot = 0;
+        }
+        RequestPresentation();
+    }
+
+    /// <summary>SYS3 DirectDraw: draw decimal digit atlas glyphs directly onto <paramref name="destinationSlot"/>
+    /// (op 0x13b, direct-surface sibling of SYS4's op 0x23b).</summary>
+    public bool DrawDecimalGlyphsToSurface(int styleIndex, int value, int destinationSlot,
+                                           int x, int y, int digitCapacity, int flags)
+    {
+        if (!State.TryGetNumericGlyphStyle(styleIndex, out NumericGlyphStyle style)) return false;
+        if (digitCapacity <= 0) return true;
+        int sourceCellAdvance = unchecked(style.DigitWidth + style.SourceCellSpacing);
+        int destinationCellAdvance = unchecked(style.DigitWidth + style.DestinationCellSpacing);
+        int remaining = System.Math.Abs(value);
+        int digitCount = 1;
+        for (int n = remaining / 10; n != 0; n /= 10) digitCount++;
+
+        for (int slot = digitCapacity - 1; slot >= 0; slot--)
+        {
+            int digit = remaining % 10;
+            int drawX;
+            bool draw;
+            if ((flags & 0x2) != 0)
+            {
+                draw = slot == digitCapacity - 1 || remaining != 0;
+                drawX = unchecked(x + destinationCellAdvance * slot
+                    - (digitCapacity - digitCount) * destinationCellAdvance / 2);
+            }
+            else if ((flags & 0x4) != 0)
+            {
+                digitCount--;
+                draw = slot == digitCapacity - 1 || remaining != 0;
+                drawX = unchecked(x + destinationCellAdvance * digitCount);
+            }
+            else
+            {
+                draw = (flags & 0x1) != 0 || slot == digitCapacity - 1 || remaining != 0;
+                drawX = unchecked(x + destinationCellAdvance * slot);
+            }
+            if (draw)
+            {
+                int srcX = unchecked(style.AtlasX + digit * sourceCellAdvance);
+                DirectBlitSurfaceRect(style.SurfaceSlot, destinationSlot,
+                    srcX, style.AtlasY, style.DigitWidth, style.DigitHeight, drawX, y, useKey: true);
+            }
+            remaining /= 10;
+        }
+        return true;
+    }
+
+    private RgbaImage? EnsureDirectDrawDestination(int slot)
+    {
+        if (SurfacePixels(slot) is { } existing) return existing;
+        if (_slotDims.TryGetValue(slot, out var dim) && dim.W > 0 && dim.H > 0)
+        {
+            var blank = new RgbaImage(dim.W, dim.H, new byte[checked(dim.W * dim.H * 4)]);
+            RgbaSurfaceOps.FillRect(blank, 0, 0, dim.W, dim.H, 255, 0);
+            _surfaceImages[slot] = blank;
+            return blank;
+        }
+        if (slot == 0 && _screenWidth > 0 && _screenHeight > 0)
+        {
+            _slotDims[0] = (_screenWidth, _screenHeight);
+            var primary = new RgbaImage(_screenWidth, _screenHeight,
+                new byte[checked(_screenWidth * _screenHeight * 4)]);
+            RgbaSurfaceOps.FillRect(primary, 0, 0, _screenWidth, _screenHeight, 255, 0);
+            _surfaceImages[0] = primary;
+            return primary;
+        }
+        return null;
     }
 
     /// <summary>Record a surface's size without pixels (a movie's before its first frame).</summary>

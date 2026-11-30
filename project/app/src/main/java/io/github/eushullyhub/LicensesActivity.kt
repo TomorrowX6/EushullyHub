@@ -13,14 +13,14 @@ class LicensesActivity : ThemedActivity() {
 
         findViewById<TextView>(R.id.license_text).text = """
 EushullyHub
-Multi-platform native launcher for Eushully AGE (SYS4) games.
+Native launcher for Eushully games on Android and Linux.
 UI design system, Material You palettes, and gamepad stack adapted from TomorrowX6/AliceHub.
 
 Third-Party Components:
 
 1. OpenMaidEngine (https://github.com/OpenMaid/OpenMaidEngine)
    License: MIT License
-   Clean-room AGE (SYS4) VM, opcode tables, asset store, graphics compositor, text & save runtime.
+   Clean-room AGE (SYS3 / SYS4) VM, asset store, graphics compositor, text & save runtime.
    Compiled natively with .NET 10 NativeAOT.
 
 2. SDL2 (Simple DirectMedia Layer)
@@ -32,10 +32,13 @@ Third-Party Components:
 4. libogg & libvorbis
    License: BSD-3-Clause
 
-5. libarchive & xz
+5. FFmpeg (libavcodec / libavformat / libavutil)
+   License: LGPL v2.1+
+
+6. libarchive & xz
    License: BSD-2-Clause / 0BSD
 
-6. .NET NativeAOT Runtime
+7. .NET NativeAOT Runtime
    License: MIT License
 
 EushullyHub ships zero proprietary game data. Users must provide legally owned game installations.

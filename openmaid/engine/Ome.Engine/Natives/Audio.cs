@@ -78,6 +78,12 @@ public sealed partial class Audio : IFastForwardListener
         public long BgmTrack;                  // +0x40c, EngineCtx.current_bgm_track_id: op 0xc0 and numbered saves
         public bool BgmPaused;                 // +0x410: op 0xc1's toggle; a start and a release clear it
         public int BgmStartMode;               // +0x414, EngineCtx.current_bgm_start_mode: 1 loops, 0 plays once
+        // AGE 4.72 XAudio2 BGM play/loop range metadata (ops 0x35c / 0x35d).
+        public int BgmPlayBegin;
+        public int BgmPlayLength;
+        public int BgmLoopBegin;
+        public int BgmLoopLength;
+        public int BgmLoopCount = -1;
     }
 
     private Scene _scene = new();

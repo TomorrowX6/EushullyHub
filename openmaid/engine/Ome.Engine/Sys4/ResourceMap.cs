@@ -34,6 +34,15 @@ public sealed class ResourceMap
         => ResolveTypedPacked(resourceId, "texture", "an AGF record",
             entry => entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>Resolve a universal packed SYS4INI/SYS3INI/AAI id to a standalone ACIF alpha mask (<c>.ACI</c>).</summary>
+    public AssetEntry? ResolveAlphaMask(long resourceId)
+        => ResolveTypedPacked(resourceId, "alpha mask", "an ACI record",
+            entry => entry.Name.EndsWith(".ACI", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Decode a standalone ACIF alpha mask (<c>.ACI</c>).</summary>
+    public AciMask DecodeAlphaMask(AssetEntry entry)
+        => AciDecoder.Decode(_store.ReadAll(entry), entry.Name);
+
     /// <summary>Resolve a universal packed SYS4INI/AAI id to a voice audio record.</summary>
     public AssetEntry? ResolveVoice(long resourceId)
         => ResolveTypedPacked(resourceId, "voice", "an OGG/WAV record", IsAudio);
@@ -48,6 +57,30 @@ public sealed class ResourceMap
     public AssetEntry? ResolveMesh(long resourceId)
         => ResolveTypedPacked(resourceId, "mesh", "an X record",
             entry => entry.Name.EndsWith(".X", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>AGE 4.60B's Live2D files: op 0x341's <c>.MOC</c>, op 0x345's <c>.PNG</c> and op 0x34e's <c>.MTN</c>, by
+    /// <paramref name="extension"/>.</summary>
+    public AssetEntry? ResolveLive2DFile(long resourceId, string extension)
+        => ResolveTypedPacked(resourceId, "Live2D", $"a {extension} record",
+            entry => entry.Name.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Read a Live2D model record (<see cref="Moc.MocReader"/>). Throws <see cref="Moc.MocFormatException"/>
+    /// for bytes that do not read to their end, where native's load fails.</summary>
+    public Moc.MocModel DecodeLive2DModel(AssetEntry entry) => Moc.MocReader.Read(_store.ReadAll(entry), entry.Name);
+
+    /// <summary>Decode a Live2D texture record: a PNG, which age_live2d_model_load_texture@0x478370 hands to D3DX (a
+    /// picture load's AGF reader never sees it). Throws <see cref="InvalidDataException"/> for bytes that are no
+    /// PNG.</summary>
+    public RgbaImage DecodeLive2DTexture(AssetEntry entry)
+    {
+        byte[] bytes = _store.ReadAll(entry);
+        if (!bytes.AsSpan().StartsWith(PngSignature))
+            throw new InvalidDataException($"{entry.Name}: a Live2D texture the port reads is a PNG");
+        return PngDecoder.Decode(bytes, entry.Name);
+    }
+
+    /// <summary>Read a Live2D motion record (<see cref="Moc.MtnReader"/>), which always reads.</summary>
+    public Moc.MtnMotion DecodeLive2DMotion(AssetEntry entry) => Moc.MtnReader.Read(_store.ReadAll(entry));
 
     /// <summary>Decode a Direct3D .X record (<see cref="XMeshDecoder"/>). Throws <see cref="XMeshFormatException"/> for
     /// bytes that are no text .X file, as D3DX's load fails for a file it cannot read.</summary>
@@ -133,20 +166,20 @@ public sealed class ResourceMap
     /// </summary>
     public AssetEntry? ResolveBgm(long id)
     {
-        var name = $"BGM{id:D3}.OGG";
-        var entry = _catalog.ResolveName(name);
+        var entry = _catalog.ResolveName($"BGM{id:D3}.OGG")
+                 ?? _catalog.ResolveName($"BGM{id:D3}.XWM");
         return entry is { IsPlaceholder: false } && IsAudio(entry) ? entry : null;
     }
 
     /// <summary>Resolve opcode 0xb4's universal packed SYS4INI/AAI id to an audio entry.</summary>
     public AssetEntry? ResolveSoundEffect(long packedRawId)
-        => ResolveTypedPacked(packedRawId, "sound effect", "an OGG/WAV record", IsAudio);
+        => ResolveTypedPacked(packedRawId, "sound effect", "an OGG/WAV/XWM record", IsAudio);
 
-    /// <summary>Read a catalog-resolved OGG/WAV payload through the loose-first ALF/AAI byte store.</summary>
+    /// <summary>Read a catalog-resolved OGG/WAV/XWM payload through the loose-first ALF/AAI byte store.</summary>
     public AudioPayload ReadAudio(AssetEntry entry)
     {
         if (entry.IsPlaceholder || !IsAudio(entry))
-            throw new InvalidDataException($"not an OGG/WAV asset: {entry.Name}");
+            throw new InvalidDataException($"not an OGG/WAV/XWM asset: {entry.Name}");
         return new AudioPayload(entry.Name, _store.ReadAll(entry));
     }
 
@@ -165,7 +198,8 @@ public sealed class ResourceMap
 
     private static bool IsAudio(AssetEntry entry)
         => entry.Name.EndsWith(".OGG", StringComparison.OrdinalIgnoreCase)
-        || entry.Name.EndsWith(".WAV", StringComparison.OrdinalIgnoreCase);
+        || entry.Name.EndsWith(".WAV", StringComparison.OrdinalIgnoreCase)
+        || entry.Name.EndsWith(".XWM", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsMovie(AssetEntry entry)
         => entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase)

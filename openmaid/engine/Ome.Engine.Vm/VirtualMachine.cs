@@ -188,6 +188,15 @@ public sealed partial class VirtualMachine
         public PresentedMessage? PresentedMessage;
         // Native tick_presentation_enabled (ctx+0x99294; SYS4433 +0x9d73c), ops 0x21b/0x247. The reset sets it to 0.
         public bool TickPresentationEnabled;
+        // AGE 4.72 op 0xd8 periodic preloaded-script callback timer.
+        public int PeriodicCallbackIntervalMs;
+        public int PeriodicCallbackSlot = -1;
+        public long PeriodicCallbackLastMs;
+        public bool PeriodicCallbackRunning;
+        // AGE 4.82J / 4.85S Late-SYS4 state (XInput mode, audio meters, D2D/DWrite resources).
+        public int GamepadXInputMode;
+        public readonly Dictionary<(int, int), bool> AudioMeters = new();
+        public readonly LateSys4D2DState D2D = new();
     }
 
     private Scene _scene = new() { InitialRootRun = true };
@@ -1796,6 +1805,13 @@ public sealed partial class VirtualMachine
                 return LoopEnd.Halted;
             }
             _waits.FrameYield();
+            if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0)
+            {
+                var periodicOutcome = ServicePeriodicCallbackIfDue();
+                if (periodicOutcome == FrameOutcome.Halted) return LoopEnd.Halted;
+                if (periodicOutcome == FrameOutcome.RootReload) return LoopEnd.RootReload;
+                if (periodicOutcome == FrameOutcome.ExitRequested) throw new ProcessExitRequestedException();
+            }
             _skip.PaceOp();
             switch (step.Kind)
             {

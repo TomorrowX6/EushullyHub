@@ -40,7 +40,7 @@ public sealed partial class VirtualMachine
         var a = ins.Args;
         string name = ReadStr(a[1]);
         uint slot = unchecked((uint)Read(a[0]));
-        switch (_shell.BindAgercExport(slot, name))
+        switch (_shell.BindAgercExport(slot, name, _rules.Shell.NameLengthExport, _rules.Shell.ExtendedAgercMap))
         {
             case AgercBindStatus.Bound:
                 return StepResult.Next;
@@ -62,7 +62,7 @@ public sealed partial class VirtualMachine
     // 0x14d (slot, result, cells, count, ref, value): call a slot's export with count integer cells from cells' address,
     // which it may change, and store what it returns. Native copies the cells into a heap block (none for a count of 0
     // or less), calls the export as fn(owner window, block, count, ref's cell address, value), and writes the block back
-    // when the count is above 0. No map function reads the window, the count, ref or value.
+    // when the count is above 0. No export the port has reads the window, the count, ref or value.
     private StepResult OpCallAgercExport(Instruction ins, int pc)
     {
         var a = ins.Args;

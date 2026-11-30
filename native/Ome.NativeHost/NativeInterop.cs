@@ -2,6 +2,96 @@ using System.Runtime.InteropServices;
 
 namespace Ome.NativeHost;
 
+internal static class OmeGpuConsts
+{
+    public const uint BlendOpaque      = 0;
+    public const uint BlendAlpha       = 1;
+    public const uint BlendAdditive    = 2;
+    public const uint BlendSubtractive = 3;
+    public const uint BlendCopy        = 4;
+    public const uint BlendCopyAll     = 5;
+
+    public const uint FilterNearest    = 0;
+    public const uint FilterLinear     = 1;
+
+    public const uint CmdQuads         = 0;
+    public const uint CmdPolygon       = 1;
+
+    public const int TransNone         = 0;
+    public const int TransFade         = 1;
+    public const int TransPatterned    = 2;
+    public const int TransMosaic       = 3;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct OmeGpuQuadVertex
+{
+    public float X, Y;
+    public float U, V;
+    public float MR, MG, MB, MA;
+    public float LR, LG, LB, LS;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct OmeGpuPolyVertex
+{
+    public float X, Y;
+    public float U, V;
+    public float R, G, B, A;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct OmeGpuDrawCmd
+{
+    public ulong Tex0;
+    public ulong Tex1;
+    public uint Kind;
+    public uint Blend;
+    public uint Filter;
+    public uint Offset;
+    public uint Count;
+    public uint Pad;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct OmeGpuRect
+{
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct OmeGpuFrame
+{
+    public int CanvasW;
+    public int CanvasH;
+    public uint BackgroundRgb;
+    public int PreserveExisting;
+
+    public OmeGpuQuadVertex* QuadVerts;
+    public int QuadVertCount;
+    public int Pad0;
+
+    public OmeGpuPolyVertex* PolyVerts;
+    public int PolyVertCount;
+    public int Pad1;
+
+    public OmeGpuDrawCmd* Cmds;
+    public int CmdCount;
+    public int TargetCmdCount;
+
+    public int TransitionKind;
+    public uint TransitionOverlayRgb;
+    public int TransitionAlpha;
+    public int TransitionMosaicDot;
+
+    public OmeGpuRect* RevealRects;
+    public int RevealRectCount;
+    public int Pad2;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct OmeHostCallbacks
 {
@@ -36,6 +126,11 @@ public unsafe struct OmeHostCallbacks
     public delegate* unmanaged[Cdecl]<int, void> WindowSetMode;
     public delegate* unmanaged[Cdecl]<byte*, byte*, int, void> DialogMessage;
     public delegate* unmanaged[Cdecl]<byte*, byte*, int, byte*, int, int> DialogTextEntry;
+
+    // Optional GPU renderer callbacks (null = software ReferenceRenderer fallback)
+    public delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, void> GpuTexUpload;
+    public delegate* unmanaged[Cdecl]<ulong, void> GpuTexDelete;
+    public delegate* unmanaged[Cdecl]<OmeGpuFrame*, void> GpuSubmitFrame;
 }
 
 [StructLayout(LayoutKind.Sequential)]

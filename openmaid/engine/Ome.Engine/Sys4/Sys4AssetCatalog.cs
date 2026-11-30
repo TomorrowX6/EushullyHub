@@ -75,7 +75,8 @@ public sealed class Sys4AssetCatalog
     public static Sys4AssetCatalog Load(string path, IEnumerable<string>? extraAppendDirectories = null)
     {
         var catalog = Parse(File.ReadAllBytes(path), Path.GetFileName(path));
-        if (!catalog.Magic.StartsWith("S4IC", StringComparison.Ordinal)) return catalog;
+        if (!(catalog.Magic.StartsWith("S4IC", StringComparison.Ordinal)
+              || catalog.Magic.StartsWith("S3IC", StringComparison.Ordinal))) return catalog;
 
         string? root = Path.GetDirectoryName(Path.GetFullPath(path));
         if (root == null) return catalog;
@@ -114,10 +115,12 @@ public sealed class Sys4AssetCatalog
     {
         unreadTrailer = [];
         trailerProblem = null;
-        bool isBase = data.Length >= 4 && data.AsSpan(0, 4).SequenceEqual("S4IC"u8);
-        bool isAppend = data.Length >= 4 && data.AsSpan(0, 4).SequenceEqual("S4AC"u8);
+        bool isBase = data.Length >= 4
+            && (data.AsSpan(0, 4).SequenceEqual("S4IC"u8) || data.AsSpan(0, 4).SequenceEqual("S3IC"u8));
+        bool isAppend = data.Length >= 4
+            && (data.AsSpan(0, 4).SequenceEqual("S4AC"u8) || data.AsSpan(0, 4).SequenceEqual("S3AC"u8));
         if (!isBase && !isAppend)
-            throw new InvalidDataException($"{name}: expected an S4IC or S4AC catalog");
+            throw new InvalidDataException($"{name}: expected an S4IC/S3IC or S4AC/S3AC catalog");
 
         int expandedSizeOffset = isAppend ? 0x110 : 0x12c;
         int packedSizeOffset = isAppend ? 0x114 : 0x134;
@@ -189,8 +192,9 @@ public sealed class Sys4AssetCatalog
     public void MountAppend(Sys4AssetCatalog append)
     {
         if (PackId != 0) throw new InvalidOperationException("append catalogs cannot own append mounts");
-        if (!append.Magic.StartsWith("S4AC", StringComparison.Ordinal) || append.PackId == 0)
-            throw new InvalidDataException("mounted catalog is not an S4AC append pack");
+        if (!(append.Magic.StartsWith("S4AC", StringComparison.Ordinal)
+              || append.Magic.StartsWith("S3AC", StringComparison.Ordinal)) || append.PackId == 0)
+            throw new InvalidDataException("mounted catalog is not an S4AC/S3AC append pack");
         if (!string.Equals(Title, append.Title, StringComparison.Ordinal))
             throw new InvalidDataException($"append title mismatch: {append.Title}");
         _appendPacks[append.PackId] = append;

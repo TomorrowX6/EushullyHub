@@ -1,0 +1,28 @@
+# 天結いキャッスルマイスター's prologue with oms/examples/mods/example.amayui-prologue-line: the title, Game Start,
+# GAMESTART's ゲーム開始, SN0000's narration (NOVEL) clicked through, and SC0000's first page, which is the mod's line.
+# Native AGE takes the exported patch in its own scratch copy:
+#   Ome.Cli omp export --game amayui --output-dir build/games/amayui/prologue-export --mod oms/examples/mods/example.amayui-prologue-line
+#   py -3.11 -X utf8 tools/native_scratch.py --game amayui --name prologue --replace --overlay build/games/amayui/prologue-export/SC0000.BIN
+#   py -3.11 -X utf8 tools/drive.py --game amayui native start --exe build/games/amayui/native-scratch-prologue/AGE.EXE
+#   py -3.11 -X utf8 tools/drive.py --game amayui port start --mod oms/examples/mods/example.amayui-prologue-line
+#   py -3.11 -X utf8 tools/drive.py --game amayui <target> run tools/drive/scenarios/amayui-prologue-line.steps
+# The route is amayui-opening.steps'. Both targets show the line at SC0000@0x1ad1 and the game's first page
+# after it, アヴァロ's 「凄いな、年代物の遺跡だ。…」, at SC0000@0x1b11 (0x1abe unpatched). Written 2026-11-29 from the
+# exported script's listing and the headless test NaturalBootIntegrationTests.AmayuiPrologueFragmentIsTheFirstAdvPage,
+# and run the same day on both targets, which drew the same line at the same positions.
+
+rand-seed 13
+wait-state script=TITLE timeout=150
+wait 4
+click title.start
+wait-state script=GAMESTART timeout=60
+wait 4
+click start.begin
+wait-state top=SN0000@0x11b7 timeout=120                         # SN0000's first page
+settle timeout=30
+wait-state top=SC0000@0x1ad1 timeout=300 click=adv.next every=4  # the mod's line, past SN0000's pages
+settle timeout=30
+shot amayui-prologue-line-page1
+advance
+expect top=SC0000@0x1b11                                         # the game's first page
+shot amayui-prologue-line-page2

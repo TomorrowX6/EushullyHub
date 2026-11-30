@@ -1,0 +1,38 @@
+{
+  "id": "bg2",
+  "displayTitle": "Ikusa Megami 2",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC288",
+      "title": "戦女神2"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3288",
+    "SYS3290"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.37C",
+  "engineAbiId": "SYS3288",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "bg2",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "戦女神2",
+    "expectedPackedSaveVersion": 200,
+    "bankDimensions": {
+      "integerGlobals": 163370,
+      "floatGlobals": 1,
+      "stringGlobals": 903,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

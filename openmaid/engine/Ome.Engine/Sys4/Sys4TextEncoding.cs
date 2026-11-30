@@ -74,7 +74,7 @@ public sealed class Sys4TextEncoding : Encoding
     /// unused Shift-JIS double-byte slots (<c>0x81..0x9F</c>, <c>0xE0..0xEF</c>; trail <c>0x40..0x7E</c>,
     /// <c>0x80..0x9E</c>, <c>0xA0..0xFC</c>). Unclaimed slots retain standard CP932 decoding as fallback.
     /// </summary>
-    public static int SetWordMaiTable(ReadOnlySpan<byte> wordMai)
+    public static int SetWordMaiTable(ReadOnlySpan<byte> wordMai, int slotFloor = 0x8140)
     {
         if (wordMai.Length < 0x10000)
             throw new ArgumentException("word.mai must be at least 65536 bytes.", nameof(wordMai));
@@ -82,14 +82,19 @@ public sealed class Sys4TextEncoding : Encoding
         SetActiveCodePage(932);
 
         // 1. Build standard CP932 Unicode -> Shift-JIS table (excluding EUDC/PUA 0xF0..0xF9; IBM 0xFA..0xFC wins).
+        // Use the default CP932 best-fit decoder (not ProbeCp932 with custom fallback) so duplicate NEC Row 13 / IBM
+        // codes (0x8790..0x879C, 0xFA4A..0xFA5B) overwrite earlier slots identically to mai.dll's static table,
+        // guarding against .NET's invalid-DBCS replacement '\u30fb' (valid only at 0x8145).
+        Encoding cp932 = GetEncoding(932);
         var staticU2s = new ushort[0x10000];
         Array.Fill(staticU2s, (ushort)0x3F);
         Span<byte> one = stackalloc byte[1];
         for (int b = 0xA1; b <= 0xDF; b++)
         {
             one[0] = (byte)b;
-            string s = ProbeCp932.GetString(one);
-            if (s.Length == 1 && s[0] != NotDecoded) staticU2s[s[0]] = (ushort)b;
+            string s = cp932.GetString(one);
+            if (s.Length == 1 && s[0] != '?' && s[0] != '\ufffd' && s[0] != '\u30fb')
+                staticU2s[s[0]] = (ushort)b;
         }
         Span<byte> two = stackalloc byte[2];
         for (int lead = 0x81; lead <= 0xFC; lead++)
@@ -100,14 +105,16 @@ public sealed class Sys4TextEncoding : Encoding
             {
                 if (trail == 0x7F) continue;
                 two[1] = (byte)trail;
-                string s = ProbeCp932.GetString(two);
-                if (s.Length == 1 && s[0] != NotDecoded)
-                    staticU2s[s[0]] = (ushort)((lead << 8) | trail);
+                ushort code = (ushort)((lead << 8) | trail);
+                string s = cp932.GetString(two);
+                if (s.Length == 1 && s[0] != '?' && s[0] != '\ufffd' && (s[0] != '\u30fb' || code == 0x8145))
+                    staticU2s[s[0]] = code;
             }
         }
 
         // 2. Mark allocatable Shift-JIS 2-byte slots (matching mai.dll: leads 0x81..0x9F, 0xE0..0xEF;
-        //    trails 0x40..0x7E, 0x80..0x9E, 0xA0..0xFC).
+        //    trails 0x40..0x7E, 0x80..0x9E, 0xA0..0xFC). Newer MaiHH.dll builds (e.g. fukan 4.72) reserve
+        //    slots below 0x889F to protect Shift-JIS kana/punctuation, so Pass 2 starts at slotFloor.
         var freeSlot = new bool[0x10000];
         for (int hi = 0x81; hi <= 0xEF; hi++)
         {
@@ -115,7 +122,9 @@ public sealed class Sys4TextEncoding : Encoding
             for (int lo = 0x40; lo <= 0xFC; lo++)
             {
                 if (lo is 0x7F or 0x9F) continue;
-                freeSlot[(hi << 8) | lo] = true;
+                int code = (hi << 8) | lo;
+                if (code >= slotFloor)
+                    freeSlot[code] = true;
             }
         }
 

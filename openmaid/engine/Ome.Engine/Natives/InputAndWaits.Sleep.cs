@@ -12,6 +12,7 @@ public sealed partial class InputAndWaits
     // again only when the last one is released. The count is the front end's thread's; the event hands the hold over.
     private readonly ManualResetEventSlim _frontendModalRelease = new(true);
     private int _frontendModalHolds;
+    private static readonly long ImmediateSleepThrottleTicks = System.Diagnostics.Stopwatch.Frequency * 16 / 1000;
 
     /// <summary>--sleep-scale: a debug multiplier for explicit op-0xc8 holds only.</summary>
     public double SleepScale { get; set; } = 1.0;
@@ -79,7 +80,20 @@ public sealed partial class InputAndWaits
             // (docs/engine-re.md, "Short sleeps do not wait for the display").
             switch (SleepPresentationFor(duration, _tick.StatementBlockOpen))
             {
-                case SleepPresentation.Immediate: RequestPresentation(); break;
+                case SleepPresentation.Immediate:
+                {
+                    long gen = _graphics.State.MutationGeneration;
+                    long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (gen != _scene.LastImmediateSleepMutationGen
+                        || _graphics.PresentationRequested
+                        || nowTs - _scene.LastImmediateSleepPresentTimestamp >= ImmediateSleepThrottleTicks)
+                    {
+                        _scene.LastImmediateSleepMutationGen = gen;
+                        _scene.LastImmediateSleepPresentTimestamp = nowTs;
+                        RequestPresentation();
+                    }
+                    break;
+                }
                 case SleepPresentation.Synchronized: RequestSynchronizedPresentation(); break;
             }
             while (_clock.NowMs < deadline)

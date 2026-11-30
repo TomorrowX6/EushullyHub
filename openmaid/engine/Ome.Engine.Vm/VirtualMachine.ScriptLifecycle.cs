@@ -8,6 +8,8 @@ public sealed partial class VirtualMachine
     // 0xd9 / semantics: clear-run-state-0x1000
     private StepResult OpClearRunState0x1000(Instruction ins, int pc)
     {
+        _scene.PeriodicCallbackIntervalMs = 0;
+        _scene.PeriodicCallbackSlot = -1;
         return StepResult.Next;
     }
 

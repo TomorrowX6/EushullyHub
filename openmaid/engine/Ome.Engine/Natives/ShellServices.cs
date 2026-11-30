@@ -24,8 +24,13 @@ namespace Ome.Engine.Natives;
 /// check `0x3e9` is on), and on その他 ｴﾌｪｸﾄ中にﾏｳｽﾎｲｰﾙでｴﾌｪｸﾄをｽｷｯﾌﾟ (`0x3e9`, system:EffectSkipOnClick's bit 1).
 /// With them the older two checks read and write their key's bit 0, and OK writes each key once, both bits
 /// together.</param>
+/// <param name="NameLengthExport">Whether AGERC.DLL exports <c>_SetNameLenMax@20</c>, which sets the full-width
+/// characters dialog 10's comment holds (AGE 4.60B's DLL, <c>+0x1b10</c> in the running game; docs/engine-re.md,
+/// "珊海王の円環 against 天結いキャッスルマイスター, triaged", the shell). A build without it has no such export, and op
+/// 0x14c's binding of it throws.</param>
 public sealed record ShellRules(bool AutoMessagePage, bool VoiceEndDisablesVoicePitch = true,
-                                bool MessageWindowOpacity = true, bool WheelSkipChecks = false);
+                                bool MessageWindowOpacity = true, bool WheelSkipChecks = false,
+                                bool NameLengthExport = false, bool ExtendedAgercMap = false);
 
 /// <summary>message:MessageSpeed, MesWinAlpha and AutoMessageTime0/1, as the 設定 dialog reads and commits them, and
 /// on a build with the ｵｰﾄﾒｯｾｰｼﾞ page message:AutoMessagePitch0/1 and AutoMessageOption too. A commit applies the

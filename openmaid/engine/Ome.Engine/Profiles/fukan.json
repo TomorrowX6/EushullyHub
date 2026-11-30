@@ -1,0 +1,53 @@
+{
+  "id": "fukan",
+  "displayTitle": "Fukan no Gracesta",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC472",
+      "title": "封緘のグラセスタ"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS4472"
+  ],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.72",
+  "engineAbiId": "SYS4472",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "textEntry": {
+    "limit": "width",
+    "doubleByteWidth": 18,
+    "singleByteWidth": 9,
+    "maxWidth": 324,
+    "text": {
+      "ja": {
+        "name-entry.title": "コメント編集",
+        "name-entry.prompt": "コメントを入力してください。(最大全角{max}文字)"
+      },
+      "en": {
+        "name-entry.title": "Edit the comment",
+        "name-entry.prompt": "Enter a comment (at most {max} full-width characters)."
+      }
+    }
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "fukan",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "封緘のグラセスタ",
+    "expectedPackedSaveVersion": 320,
+    "bankDimensions": {
+      "integerGlobals": 1594277,
+      "floatGlobals": 21,
+      "stringGlobals": 3009,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

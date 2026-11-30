@@ -46,19 +46,21 @@ public sealed record NativeNumberedSaveState(
     public const int GfxRecordSize = NativeGfxSaveLayout.BaseRecordSize;
 }
 
-/// <summary>AGE SaveVersion1=3 numbered-save logical payload.</summary>
+/// <summary>AGE SaveVersion1=3 (SYS4) and SaveVersion1=2 (SYS3) numbered-save logical payload.</summary>
 public static class NativeNumberedSaveCodec
 {
     private const int FixedPrefixSize = 0x5304;
+    private const int FixedPrefixSizeV2 = 0x4e4;
     private const int FrameSize = 0x414;
     private const int FixedSuffixSize = 0x414;
     private const int FrameReturnCapacity = 256;
     private static readonly Encoding NativeEncoding = CreateNativeEncoding();
 
-    public static byte[] Encode(NativeNumberedSaveState state)
+    public static byte[] Encode(NativeNumberedSaveState state, int saveVersion1 = 3)
     {
         ArgumentNullException.ThrowIfNull(state);
         ValidateState(state);
+        if (saveVersion1 <= 2) return EncodeV2(state);
         NativeGfxSaveLayout layout = NativeGfxSaveLayout.FromRecordSize(state.GraphicsRecordSize);
 
         int cutoff = state.Frames.Count - 1;
@@ -120,8 +122,59 @@ public static class NativeNumberedSaveCodec
         return payload;
     }
 
-    public static NativeNumberedSaveState Decode(ReadOnlySpan<byte> payload, int? expectedGfxRecordSize = null)
+    private static byte[] EncodeV2(NativeNumberedSaveState state)
     {
+        int cutoff = state.Frames.Count - 1;
+        byte[] strings = EncodeStrings(state.StringGlobals);
+        int stringDwords = strings.Length / 4;
+        int framesBytes = checked((cutoff + 1) * FrameSize);
+        int banksBytes = checked(
+            24
+            + state.IntegerGlobals.Count * 4
+            + state.FloatGlobals.Count * 4
+            + 4 + strings.Length
+            + state.PointerGlobals.Count * 4
+            + state.FloatPointers.Count * 4
+            + state.StringPointers.Count * 4);
+        byte[] payload = new byte[checked(FixedPrefixSizeV2 + framesBytes + banksBytes)];
+
+        WriteInt(payload, 0, cutoff);
+        WriteInt(payload, 4, state.SavedFrameOwner);
+        WriteInt(payload, 8, state.BgmTrackId);
+        WriteIntList(payload, 0x0c, state.SoundEffectResourceIds);
+        state.ResourceRecords.CopyTo(payload, 0x34);
+
+        for (int i = 0; i < state.Frames.Count; i++)
+            WriteFrame(payload, FixedPrefixSizeV2 + i * FrameSize, state.Frames[i], i == cutoff);
+
+        int at = checked(FixedPrefixSizeV2 + framesBytes);
+        int[] counts =
+        [
+            state.IntegerGlobals.Count, state.FloatGlobals.Count, state.StringGlobals.Count,
+            state.PointerGlobals.Count, state.FloatPointers.Count, state.StringPointers.Count,
+        ];
+        WriteIntList(payload, at, counts);
+        at += 24;
+        WriteIntList(payload, at, state.IntegerGlobals);
+        at += state.IntegerGlobals.Count * 4;
+        WriteIntList(payload, at, state.FloatGlobals);
+        at += state.FloatGlobals.Count * 4;
+        WriteInt(payload, at, stringDwords);
+        at += 4;
+        strings.CopyTo(payload, at);
+        at += strings.Length;
+        WriteIntList(payload, at, state.PointerGlobals);
+        at += state.PointerGlobals.Count * 4;
+        WriteIntList(payload, at, state.FloatPointers);
+        at += state.FloatPointers.Count * 4;
+        WriteIntList(payload, at, state.StringPointers);
+        return payload;
+    }
+
+    public static NativeNumberedSaveState Decode(
+        ReadOnlySpan<byte> payload, int? expectedGfxRecordSize = null, int saveVersion1 = 3)
+    {
+        if (saveVersion1 <= 2) return DecodeV2(payload, expectedGfxRecordSize ?? NativeGfxSaveLayout.BaseRecordSize);
         if (payload.Length < 0x5718)
             throw new InvalidDataException("Numbered-save layout 3 payload is truncated.");
         int cutoff = ReadNonNegative(payload, 0, "saved frame cutoff");
@@ -190,6 +243,50 @@ public static class NativeNumberedSaveCodec
             ReadInt(payload, 4), ReadInt(payload, 8), soundEffects, resources, surfaces, frames,
             integers, floats, strings, pointers, floatPointers, stringPointers, objects,
             rangeFirst, rangeCount, rangeRecord, legacyTightGfxLayout, gfxRecordSize);
+    }
+
+    private static NativeNumberedSaveState DecodeV2(ReadOnlySpan<byte> payload, int gfxRecordSize)
+    {
+        if (payload.Length < FixedPrefixSizeV2 + FrameSize)
+            throw new InvalidDataException("Numbered-save layout 2 payload is truncated.");
+        int cutoff = ReadNonNegative(payload, 0, "saved frame cutoff");
+        int fixedBytes = checked(FixedPrefixSizeV2 + (cutoff + 1) * FrameSize);
+        Require(payload, 0, fixedBytes, "numbered-save v2 fixed state");
+
+        int[] soundEffects = ReadInts(
+            payload, 0x0c, NativeNumberedSaveState.SoundEffectChannelCount);
+        byte[] resources = payload.Slice(0x34, NativeNumberedSaveState.ResourceRecordsSize).ToArray();
+        var frames = new NativeSavedScriptFrame[cutoff + 1];
+        for (int i = 0; i < frames.Length; i++)
+            frames[i] = ReadFrame(payload, FixedPrefixSizeV2 + i * FrameSize);
+
+        int at = fixedBytes;
+        int[] counts = ReadInts(payload, at, 6);
+        if (counts.Any(count => count < 0))
+            throw new InvalidDataException("Numbered-save layout 2 contains a negative bank count.");
+        at += 24;
+        int[] integers = ReadInts(payload, at, counts[0]);
+        at = checked(at + counts[0] * 4);
+        int[] floats = ReadInts(payload, at, counts[1]);
+        at = checked(at + counts[1] * 4);
+        int stringDwords = ReadNonNegative(payload, at, "string blob length");
+        at += 4;
+        int stringBytes = checked(stringDwords * 4);
+        Require(payload, at, stringBytes, "numbered-save v2 string blob");
+        string[] strings = DecodeStrings(payload.Slice(at, stringBytes), counts[2]);
+        at += stringBytes;
+        int[] pointers = ReadInts(payload, at, counts[3]);
+        at = checked(at + counts[3] * 4);
+        int[] floatPointers = ReadInts(payload, at, counts[4]);
+        at = checked(at + counts[4] * 4);
+        int[] stringPointers = ReadInts(payload, at, counts[5]);
+
+        int recordSize = NativeGfxSaveLayout.FromRecordSize(gfxRecordSize).RecordSize;
+        return new NativeNumberedSaveState(
+            ReadInt(payload, 4), ReadInt(payload, 8), soundEffects, resources, EmptySurfaceRecords(), frames,
+            integers, floats, strings, pointers, floatPointers, stringPointers,
+            Array.Empty<NativeSavedGfxObject>(), 0, 0, new byte[recordSize],
+            LegacyTightGfxLayout: false, GraphicsRecordSize: recordSize);
     }
 
     private static (NativeSavedGfxObject[] Objects, int After) ReadGfxObjects(

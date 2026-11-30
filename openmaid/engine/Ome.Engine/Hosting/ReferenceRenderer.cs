@@ -22,6 +22,8 @@ public sealed class ReferenceRenderer
     // front end, which avoids a read-back per item.
     private readonly byte[] _pixels;
     private byte[] _transitionSourcePixels = [];
+    private byte[] _dynamicScratch = [];
+    private byte[] _dynamicScratch2 = [];
     // A static asset's pixels with its colour key baked in. Source: the decoded pixels the entry was prepared from,
     // held weakly so the cache does not keep an image the graphics native has let go. A static asset's decoded image is
     // one instance until the native drops it (past its budget, or a language switch), so another instance under the
@@ -159,10 +161,11 @@ public sealed class ReferenceRenderer
         byte[]? first = null, second = null;
         int firstWidth = 0, firstHeight = 0, secondWidth = 0, secondHeight = 0;
         if (item.Pixels is { } pixels)
-            first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, out firstWidth, out firstHeight);
+            first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, ref _dynamicScratch,
+                                   out firstWidth, out firstHeight);
         if (item.SecondTexture is { } texture)
             second = PreparedPixels(texture.Pixels, texture.AssetId, texture.Dynamic, texture.ColorKey,
-                                    out secondWidth, out secondHeight);
+                                    ref _dynamicScratch2, out secondWidth, out secondHeight);
         SoftwareAffineRasterizer.DrawPolygonRgba(
             _pixels, _width, _height, item.Polygon!.Vertices, item.Polygon.Blend, item.Opacity,
             first, firstWidth, firstHeight, second, secondWidth, secondHeight);
@@ -184,7 +187,7 @@ public sealed class ReferenceRenderer
         long sourcePrepStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long sourcePrepAllocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         byte[] sourcePixels = PreparedPixels(item.Pixels!, item.AssetId, item.Dynamic, item.ColorKey,
-                                             out int sourceWidth, out int sourceHeight);
+                                             ref _dynamicScratch, out int sourceWidth, out int sourceHeight);
         Perf?.RecordSourcePrep(PerformanceFrameLog.Timestamp() - sourcePrepStarted);
         Perf?.RecordSourcePrepAllocation(PerformanceFrameLog.AllocatedBytes() - sourcePrepAllocated);
         long rasterStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -197,22 +200,26 @@ public sealed class ReferenceRenderer
     }
 
     // A texture's pixels with its colour key applied: the decoded pixels themselves when it has no key, a cached
-    // copy for a static asset, a fresh copy for a dynamic surface.
+    // copy for a static asset, a reused scratch buffer for a dynamic surface (avoiding per-frame LOH churn).
     private byte[] PreparedPixels(RgbaImage decoded, int assetId, bool dynamic, long colorKey,
-                                  out int width, out int height)
+                                  ref byte[] dynamicScratch, out int width, out int height)
     {
         if (dynamic || !BlendMath.HasColorKey(colorKey))
         {
             // Pixels without a key are drawn as decoded, so nothing is kept for them. Decoder samples replace the
-            // pixels of one retained surface: never enter them in the static cache, and clone only when applying a
-            // key so the decoder-owned newest-frame buffer remains untouched.
+            // pixels of one retained surface: never enter them in the static cache, and copy into reusable scratch
+            // when applying a key so the decoder-owned newest-frame buffer remains untouched without LOH allocations.
             width = decoded.Width;
             height = decoded.Height;
             byte[] source = decoded.Pixels;
             if (BlendMath.HasColorKey(colorKey))
             {
-                source = (byte[])source.Clone();
-                BakeColorKey(source, colorKey);
+                int byteLen = source.Length;
+                if (dynamicScratch.Length < byteLen)
+                    dynamicScratch = new byte[byteLen];
+                System.Buffer.BlockCopy(source, 0, dynamicScratch, 0, byteLen);
+                BakeColorKey(dynamicScratch, byteLen, colorKey);
+                return dynamicScratch;
             }
             return source;
         }
@@ -220,7 +227,7 @@ public sealed class ReferenceRenderer
         if (!_pixelCache.TryGet(cacheKey, out var cached) || !cached.IsFrom(decoded.Pixels))
         {
             byte[] pixels = (byte[])decoded.Pixels.Clone();
-            BakeColorKey(pixels, colorKey);
+            BakeColorKey(pixels, pixels.Length, colorKey);
             cached = new CachedPixels(decoded.Width, decoded.Height, pixels, new WeakReference<byte[]>(decoded.Pixels));
             _pixelCache.Set(cacheKey, cached, pixels.LongLength);
         }
@@ -268,9 +275,9 @@ public sealed class ReferenceRenderer
     }
 
     // Make colour-key-matching texels transparent (native bakes the colour key at surface load).
-    private static void BakeColorKey(byte[] px, long colorKey)
+    private static void BakeColorKey(byte[] px, int length, long colorKey)
     {
-        for (int i = 0; i < px.Length; i += 4)
+        for (int i = 0; i < length; i += 4)
             if (BlendMath.ColorKeyMatches(px[i], px[i + 1], px[i + 2], colorKey))
                 px[i + 3] = 0;
     }

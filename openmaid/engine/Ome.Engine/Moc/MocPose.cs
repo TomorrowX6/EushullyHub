@@ -1,0 +1,205 @@
+namespace Ome.Engine.Moc;
+
+/// <summary>A mesh as one update leaves it to be drawn: its points (x, y in canvas units, y down), its opacity (the
+/// deformers' times its part's times its own), the texture it samples and whether its counter-clockwise triangles are
+/// culled.</summary>
+public readonly record struct MocMeshDraw(MocMesh Mesh, float[] Points, float Opacity, int Texture, bool Culling);
+
+/// <summary>
+/// One model's state as it is drawn (native's <c>ALive2DModel</c> and its <c>ModelContext</c>;
+/// docs/superpowers/specs/2026-11-29-live2d-design.md §2.3, §3.1): its parameters, which motions write and keep from
+/// draw to draw (AGE saves and restores none), its parts' opacities, and the evaluation of the model at them.
+/// </summary>
+/// <remarks>Native skips a keyed object whose parameters did not change since the last update and keeps what it
+/// computed; the port evaluates every object at each update, which gives the same values, and keeps each buffer from
+/// update to update where native leaves one unwritten.</remarks>
+public sealed partial class MocPose
+{
+    private const string BaseTarget = "DST_BASE";
+
+    private readonly Deformer[] _deformers;
+    private readonly Mesh[] _meshes;
+    private readonly float[] _partOpacity;
+    private readonly int[] _order;
+    private readonly List<MocMeshDraw> _draws = new();
+
+    /// <summary><c>live2d_ModelContext_init@0x4c5050</c>: the parts in file order, their deformers sorted so each comes
+    /// after the one it sits in (one whose target is in no part is dropped: never updated and no one's parent), each
+    /// part's meshes, and the model's parameters at their defaults.</summary>
+    public MocPose(MocModel model)
+    {
+        Model = model;
+        Parameters = new MocParameters(model.Parameters);
+        _partOpacity = model.Parts.Select(part => part.SecondBit ? 1f : 0f).ToArray();
+
+        var pending = new List<MocDeformer?>();
+        var meshes = new List<(MocMesh Mesh, int Part)>();
+        for (int part = 0; part < model.Parts.Count; part++)
+        {
+            pending.AddRange(model.Parts[part].Deformers);
+            foreach (MocMesh mesh in model.Parts[part].Meshes) meshes.Add((mesh, part));
+        }
+        var sorted = new List<MocDeformer>();
+        for (bool added = true; added;)
+        {
+            added = false;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                if (pending[i] is not { } deformer) continue;
+                if (!IsBase(deformer.TargetId) && sorted.FindLastIndex(d => d.Id == deformer.TargetId) < 0) continue;
+                sorted.Add(deformer);
+                pending[i] = null;
+                added = true;
+            }
+        }
+        // The keyed objects resolve their parameters in the order of native's first update.
+        _deformers = new Deformer[sorted.Count];
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            int parent = IsBase(sorted[i].TargetId) ? -1 : sorted.FindLastIndex(d => d.Id == sorted[i].TargetId);
+            _deformers[i] = sorted[i] switch
+            {
+                MocRotationDeformer rotation => new Rotation(rotation, new Keys(rotation.Pivots, Parameters), parent),
+                MocWarpDeformer warp => new Warp(warp, new Keys(warp.Pivots, Parameters), parent),
+                _ => throw new InvalidOperationException($"unknown deformer {sorted[i].GetType().Name}"),
+            };
+        }
+        _meshes = meshes.Select(m => new Mesh(m.Mesh, m.Part, new Keys(m.Mesh.Pivots, Parameters),
+                                              IsBase(m.Mesh.TargetId) ? -1 : sorted.FindLastIndex(d => d.Id == m.Mesh.TargetId),
+                                              !IsBase(m.Mesh.TargetId), model.Version)).ToArray();
+        _order = new int[_meshes.Length];
+    }
+
+    public MocModel Model { get; }
+
+    public MocParameters Parameters { get; }
+
+    /// <summary>The meshes the last <see cref="Update"/> left to draw, in draw order.</summary>
+    public IReadOnlyList<MocMeshDraw> Draws => _draws;
+
+    /// <summary>A part's opacity: 1 for a part the file marks visible, else 0 (<c>live2d_PartsData_init@0x4c9f50</c>);
+    /// op 0x351 writes it, unclamped (<c>live2d_ModelContext_setPartsOpacity@0x4c4440</c>). An unknown part does
+    /// nothing; of two parts of one id the last is written.</summary>
+    public void SetPartOpacity(string id, float opacity)
+    {
+        for (int part = Model.Parts.Count - 1; part >= 0; part--)
+            if (Model.Parts[part].Id == id)
+            {
+                _partOpacity[part] = opacity;
+                return;
+            }
+    }
+
+    /// <summary><c>live2d_ModelContext_update@0x4c4c40</c> and the mesh walk of <c>draw@0x4c4320</c>: each deformer in
+    /// order, then each mesh, interpolated at the parameters and transformed; then the meshes to draw, sorted by their
+    /// draw order, ties in part and mesh order.</summary>
+    public void Update()
+    {
+        foreach (Deformer deformer in _deformers)
+        {
+            deformer.SetupInterpolate(this);
+            deformer.SetupTransform(this);
+        }
+        foreach (Mesh mesh in _meshes)
+        {
+            mesh.SetupInterpolate(this);
+            mesh.SetupTransform(this);
+        }
+        for (int i = 0; i < _order.Length; i++) _order[i] = i;
+        // A stable sort: native files the meshes into draw-order buckets in mesh order.
+        System.Array.Sort(_order, (a, b) => _meshes[a].DrawOrder != _meshes[b].DrawOrder
+                                       ? _meshes[a].DrawOrder.CompareTo(_meshes[b].DrawOrder) : a.CompareTo(b));
+        _draws.Clear();
+        foreach (int index in _order)
+        {
+            Mesh mesh = _meshes[index];
+            if (!mesh.Available || mesh.Outside) continue;
+            // live2d_DDTexture_draw@0x4c87b0: (the deformers' × the part's) × its own; a texture below 0 is 1.
+            float opacity = mesh.BaseOpacity * _partOpacity[mesh.Part] * mesh.Opacity;
+            int texture = mesh.Data.Texture < 0 ? 1 : mesh.Data.Texture;
+            _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, opacity, texture, mesh.Culling));
+        }
+    }
+
+    private static bool IsBase(string target) => target.Length == 0 || target == BaseTarget;
+
+    // IBaseContext: the outside, available, total scale and opacities a deformer's update leaves.
+    private abstract class Deformer(Keys keys, int parent, float[]? pivotOpacity)
+    {
+        public readonly Keys Keys = keys;
+        /// <summary>The sorted deformer it sits in, or -1 for the canvas.</summary>
+        public readonly int Parent = parent;
+        public readonly float[]? PivotOpacity = pivotOpacity;
+        public bool Outside, Available = true;
+        public float TotalScale = 1f, InterpolatedOpacity = 1f, TotalOpacity = 1f;
+
+        public abstract void SetupInterpolate(MocPose pose);
+        public abstract void SetupTransform(MocPose pose);
+        /// <summary>Points (x, y) from <paramref name="source"/> into <paramref name="destination"/>, which may be the
+        /// same array.</summary>
+        public abstract void Transform(float[] source, float[] destination, int count);
+
+        // live2d_IBaseData_interpolateOpacity@0x4cf050, on the pivots Locate has just placed.
+        protected void InterpolateOpacity(MocPose pose, int n)
+            => InterpolatedOpacity = PivotOpacity == null ? 1f : pose.InterpolateFloat(PivotOpacity, n);
+    }
+
+    // DDTexture and its context.
+    private sealed class Mesh
+    {
+        public readonly MocMesh Data;
+        public readonly int Part;
+        public readonly Keys Keys;
+        /// <summary>The sorted deformer it sits in, -1 for the canvas or for a deformer that is in no part.</summary>
+        public readonly int Parent;
+        public readonly bool InDeformer, Culling;
+        public readonly float[] Interpolated, Transformed;
+        public int DrawOrder;
+        public float Opacity, BaseOpacity = 1f;
+        public bool Outside, Available = true;
+
+        public Mesh(MocMesh data, int part, Keys keys, int parent, bool inDeformer, int version)
+        {
+            Data = data;
+            Part = part;
+            Keys = keys;
+            Parent = parent;
+            InDeformer = inDeformer;
+            // +0x44: 1 from the constructor, 0 when option bit 5 is set (options exist from version 8).
+            Culling = version < 8 || (data.Option & 0x20) == 0;
+            Interpolated = new float[2 * data.PointCount];
+            Transformed = inDeformer ? new float[2 * data.PointCount] : Interpolated;
+        }
+
+        public float[] PointsToDraw => Transformed;
+
+        // live2d_DDTexture_setupInterpolate@0x4c85a0 (and IDrawData's): the draw order sets outside; an outside mesh
+        // keeps its opacity and points.
+        public void SetupInterpolate(MocPose pose)
+        {
+            bool outside = false;
+            int n = pose.Locate(Keys, ref outside);
+            DrawOrder = pose.InterpolateInt(Data.PivotDrawOrder, n);
+            Outside = outside;
+            if (Outside) return;
+            Opacity = pose.InterpolateFloat(Data.PivotOpacity, n);
+            pose.InterpolatePoints(Data.PivotPoints, Data.PointCount, n, Interpolated);
+        }
+
+        // live2d_DDTexture_setupTransform@0x4c8bc0: into its deformer, which hides it while that deformer is outside
+        // (the deformer's own availability is not tested). A deformer that is in no part leaves it drawn from points
+        // never written, as native logs each frame.
+        public void SetupTransform(MocPose pose)
+        {
+            if (Outside || !InDeformer || Parent < 0) return;
+            Deformer deformer = pose._deformers[Parent];
+            if (deformer.Outside) Available = false;
+            else
+            {
+                deformer.Transform(Interpolated, Transformed, Data.PointCount);
+                Available = true;
+            }
+            BaseOpacity = deformer.TotalOpacity;
+        }
+    }
+}

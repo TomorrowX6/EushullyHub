@@ -1,0 +1,37 @@
+{
+  "id": "soukai1",
+  "displayTitle": "Soukai no Oujo-tachi",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC413",
+      "title": "蒼海の皇女たち"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS4413"
+  ],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.13C",
+  "engineAbiId": "SYS4413",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "soukai1",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "蒼海の皇女たち",
+    "expectedPackedSaveVersion": 300,
+    "bankDimensions": {
+      "integerGlobals": 6316,
+      "floatGlobals": 1,
+      "stringGlobals": 211,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

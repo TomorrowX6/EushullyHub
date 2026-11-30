@@ -4,7 +4,7 @@ namespace Ome.Engine.Devices;
 public enum AudioBus { Master, Music, SoundEffect, Voice, Movie }
 
 /// <summary>How a clip's bytes are encoded.</summary>
-public enum AudioEncoding { OggVorbis, Wave }
+public enum AudioEncoding { OggVorbis, Wave, Xwma }
 
 /// <summary>One sound as the game stores it: the file's name and bytes. The device decodes it.</summary>
 public sealed record AudioClip(string Name, byte[] Bytes, AudioEncoding Encoding);

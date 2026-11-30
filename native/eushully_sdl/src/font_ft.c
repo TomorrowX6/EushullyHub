@@ -2,6 +2,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H
 
 #include <SDL.h>
 #include <stdio.h>
@@ -173,11 +174,13 @@ int eushully_font_init(const char* font_dirs_colon) {
     for (int i = 0; sys_serif[i] && !g_slots[3].active; i++)
         try_load_file_into_slot(3, sys_serif[i], 1);
 
-    // Also register system CJK as an extra fallback slot if slot 0 is non-CJK (or vice versa)
-    for (int i = 0; sys_sans[i] && g_slot_count < MAX_FONT_SLOTS; i++) {
-        if (try_load_file_into_slot(g_slot_count, sys_sans[i], 0)) {
-            g_slot_count++;
-            break;
+    // Also register system CJK as an extra fallback slot only when slot 0 was NOT already loaded
+    if (!g_slots[0].active) {
+        for (int i = 0; sys_sans[i] && g_slot_count < MAX_FONT_SLOTS; i++) {
+            if (try_load_file_into_slot(g_slot_count, sys_sans[i], 0)) {
+                g_slot_count++;
+                break;
+            }
         }
     }
 
@@ -354,6 +357,27 @@ int eushully_font_rasterize(
     int desc = (int)((-face->size->metrics.descender + 32) >> 6);
     if (asc < 0) asc = 0;
     if (desc < 0) desc = 0;
+    // Normalize inflated CJK hhea metrics (e.g. NotoSansCJK 1160/-288 = 1448/1000 em) to OS/2 typographic
+    // ascent/descent (880/-120 = 1000/1000 em, matching GDI MS Gothic 220/256) so bottom strokes are not clipped.
+    if (asc + desc > pixel_height && face->units_per_EM > 0) {
+        const TT_OS2* os2 = (const TT_OS2*)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+        if (os2 && os2->sTypoAscender > 0) {
+            int typo_asc = (int)(((int64_t)os2->sTypoAscender * pixel_height + face->units_per_EM / 2) / face->units_per_EM);
+            int typo_desc = os2->sTypoDescender < 0
+                ? (int)(((int64_t)(-os2->sTypoDescender) * pixel_height + face->units_per_EM / 2) / face->units_per_EM)
+                : 0;
+            if (typo_asc > 0 && typo_asc + typo_desc <= pixel_height + 1) {
+                asc = typo_asc;
+                desc = pixel_height - typo_asc;
+                if (desc < 0) desc = 0;
+            }
+        }
+        if (asc + desc > pixel_height) {
+            int total = asc + desc;
+            asc = (asc * pixel_height + total / 2) / total;
+            desc = pixel_height - asc;
+        }
+    }
 
     *out_width = w;
     *out_height = h;

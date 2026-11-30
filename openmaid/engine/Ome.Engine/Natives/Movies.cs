@@ -164,6 +164,27 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
         });
     }
 
+    /// <summary>Op 0x245: seek the surface's live movie via IMediaPosition::put_CurrentPosition (ms).</summary>
+    public void SetPositionMs(int surfaceSlot, long positionMs)
+    {
+        if (!_surfaces.TryGetBinding(surfaceSlot, out _)) return;
+        _timeline?.Event("movie-seek", new()
+        {
+            ["surface"] = surfaceSlot,
+            ["position_ms"] = positionMs,
+        });
+    }
+
+    /// <summary>Op 0x237 (AGE 4.13C): configure a movie surface playback option/flag.</summary>
+    public void SetSurfaceOption(int surfaceSlot, long option)
+    {
+        _timeline?.Event("movie-option", new()
+        {
+            ["surface"] = surfaceSlot,
+            ["option"] = option,
+        });
+    }
+
     /// <summary>engine_main_tick's surface_movie_is_playing scan: a bound movie whose flags have bit 2 set and bit 0
     /// clear holds an effect wait until it completes (<see cref="MovieSurfaceRegistry.HoldsServiceWait"/>).</summary>
     public bool HoldsServiceWait => _surfaces.HoldsServiceWait;

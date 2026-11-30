@@ -200,6 +200,67 @@ public sealed partial class VirtualMachine
     private StepResult OpRevealSurfaceStaggeredStrips(Instruction ins, int pc)
         => RevealSurfaceWithPattern(ins, "ComEfBl2", 8);
 
+    // 0x2b (native ComEfRB) (surface)(interval ms)(tile)(step)(style): the surface's tiles show over the frame, step of
+    // them a timer period, in the order the game's generator gives (op_0x2b_handler@0x41da20,
+    // screen_tile_transition_begin@0x445d70, screen_tile_transition_tick@0x447810). A style outside 0 to 4 is traced and
+    // skipped, and under fast-forward the handler finishes on the surface at once. Otherwise begin refuses a tile or a
+    // step of 0 and a tile that divides neither side of the screen, with a trace and nothing started; then it sizes the
+    // surface, tracing a slot past 999, and copies it unchecked. A native with no screen (Graphics.Headless) has no tile
+    // to show, and finishes on the surface at once.
+    private StepResult OpRevealSurfaceInTiles(Instruction ins, int pc)
+    {
+        var a = ins.Args;
+        long style = Read(a[4]);
+        if (style is < 0 or > 4)
+        {
+            ReportSkipped(ins, "transition type", style, "0..4", "関数：ComEfRB エラー：Typeは0から4の間にしてください");
+            return StepResult.Next;
+        }
+        long slot = Read(a[0]), interval = Read(a[1]);
+        int tile = unchecked((int)Read(a[2])), step = unchecked((int)Read(a[3]));
+        var request = new SurfaceTileTransitionRequest((int)slot, interval, tile, step, (int)style);
+        if (AdvFastForwardActive)
+        {
+            // screen_transition_finalize(surface, 0): a negative slot is the black endpoint.
+            if (FinishedTransitionSurfaceRefused(ins, slot) is { } finishRefused) return finishRefused;
+            FinishOnColourIfNegative(slot);
+            _waits.RevealSurfaceInTiles(Gfx, request, forceEndpoint: true);
+            return StepResult.Next;
+        }
+        Sys4LogicalCanvas screen = _graphics.Canvas;
+        if (LegacyTileReveal.BeginRefusal(screen.Width, screen.Height, tile, step, (int)style) is { } refusal)
+        {
+            _waits.ReportWarning($"{At(ins)}: {refusal.Reason}; skipped, as AGE skips it with the trace "
+                                 + $"「{refusal.Trace}」");
+            return StepResult.Next;
+        }
+        if (TextureSizeRefuses(slot))
+            _waits.ReportWarning($"{At(ins)}: surface slot {slot} is outside 0..999; AGE traces 「"
+                                 + $"{TextureSizeTrace(slot)}」 as it sizes the transition");
+        if (TransitionSurfaceSlotRefused(ins, slot) is { } refused) return refused;
+        bool noScreen = screen.Width <= 0 || screen.Height <= 0;
+        if (!noScreen && TileTransitionHalts(ins, screen, tile, step, (int)style) is { } halted) return halted;
+        _waits.RevealSurfaceInTiles(Gfx, request, forceEndpoint: noScreen);
+        return StepResult.Next;
+    }
+
+    // What begin lets through and native cannot run once it has copied the surface: a negative tile, whose lane counts
+    // it cannot allocate; a negative step, whose tick copies no tile, so the transition never ends; and a side with no
+    // lane, which the tick divides by.
+    private StepResult? TileTransitionHalts(Instruction ins, Sys4LogicalCanvas screen, int tile, int step, int style)
+    {
+        string? reason = tile < 0
+            ? $"a tile of {tile}, whose grid AGE's begin cannot allocate"
+            : step < 0
+                ? $"a step of {step} tiles, where AGE's tick copies none and the transition never ends"
+                : LegacyTileReveal.Lanes(screen.Width, screen.Height, tile, style) == 0
+                    ? $"a tile of {tile} leaves no {(style is 2 or 3 ? "row" : "column")}, which AGE's tick divides by"
+                    : null;
+        if (reason == null) return null;
+        HaltReason ??= $"tile-transition-unrunnable: {At(ins)}: {reason}";
+        return StepResult.Halt;
+    }
+
     // 0x36: the mosaic transition between two captured surfaces (screen_transition_begin mode 9)
     private StepResult OpMosaicTransitionSurfaces(Instruction ins, int pc)
     {

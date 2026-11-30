@@ -21,7 +21,12 @@ internal sealed unsafe class CallbackAudioDevice : IAudioDevice
     public void Load(int channel, AudioBus bus, AudioClip clip)
     {
         if (_cbs.AudioLoad == null) return;
-        int enc = clip.Encoding == AudioEncoding.OggVorbis ? 1 : 0;
+        int enc = clip.Encoding switch
+        {
+            AudioEncoding.OggVorbis => 1,
+            AudioEncoding.Xwma => 2,
+            _ => 0,
+        };
         byte[] nameBytes = Encoding.UTF8.GetBytes(clip.Name + "\0");
         byte[] payload = clip.Bytes;
         fixed (byte* pData = payload)

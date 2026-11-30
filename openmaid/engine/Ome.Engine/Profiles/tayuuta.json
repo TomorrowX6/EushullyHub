@@ -1,0 +1,37 @@
+{
+  "id": "tayuuta",
+  "displayTitle": "Mine Fukaki Se ni Tayutau Uta",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC324",
+      "title": "峰深き瀬にたゆたう唄"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3324"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.32I",
+  "engineAbiId": "SYS3324",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "tayuuta",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "峰深き瀬にたゆたう唄",
+    "expectedPackedSaveVersion": 210,
+    "bankDimensions": {
+      "integerGlobals": 504510,
+      "floatGlobals": 1,
+      "stringGlobals": 1903,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

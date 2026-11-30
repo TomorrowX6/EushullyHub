@@ -350,11 +350,44 @@ internal object UiKit {
         )
     }
 
-    // --- Game Icon Rendering (Real PE .exe icon if installed, sleek Material emblem fallback) ---
+    // --- Game Icon Rendering (Curated bundled 256x256 artwork, PE .exe / monogram fallback for custom games) ---
 
     private val iconBitmapCache = object : LruCache<String, Bitmap>(8 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int =
             (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun decodeCachedBuiltInIcon(context: Context, resId: Int, targetPx: Int): Bitmap? {
+        if (resId == 0) return null
+        val clampedPx = targetPx.coerceIn(64, 512)
+        val cacheKey = "res:$resId:$clampedPx"
+        synchronized(iconBitmapCache) {
+            iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+        }?.let { return it }
+
+        return try {
+            val res = context.resources
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(res, resId, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+            var sampleSize = 1
+            while ((srcW / (sampleSize * 2)) >= clampedPx && (srcH / (sampleSize * 2)) >= clampedPx) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeResource(res, resId, opts) ?: return null
+            synchronized(iconBitmapCache) {
+                iconBitmapCache.put(cacheKey, decoded)
+            }
+            decoded
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun extractOrLoadGameExeIcon(context: Context, desc: GameDescriptor, gameRoot: File?): Bitmap? {
@@ -368,6 +401,21 @@ internal object UiKit {
         if (cachedPng.isFile && cachedPng.length() > 64L) {
             val bmp = runCatching { BitmapFactory.decodeFile(cachedPng.absolutePath) }.getOrNull()
             if (bmp != null) {
+                synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
+                return bmp
+            }
+        }
+
+        // Fast path: crisp pre-extracted icon.png shipped inside R2 game patch bundles (no Windows .exe needed)
+        val directIcon = gameRoot.listFiles()?.firstOrNull {
+            it.isFile && it.name.equals("icon.png", ignoreCase = true) && it.length() > 64L
+        }
+        if (directIcon != null) {
+            val bmp = runCatching { BitmapFactory.decodeFile(directIcon.absolutePath) }.getOrNull()
+            if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
+                runCatching {
+                    FileOutputStream(cachedPng).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
+                }
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
                 return bmp
             }
@@ -423,26 +471,16 @@ internal object UiKit {
         }
         c.drawPath(path, sheenPaint)
 
-        // Crisp monogram centered slightly above midpoint
+        // Crisp centered monogram
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (installed) Color.WHITE else withAlpha(Color.WHITE, 0xCC)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            textSize = s * (if (desc.monogram.length <= 2) 0.38f else 0.30f)
+            textSize = s * (if (desc.monogram.length <= 2) 0.40f else 0.30f)
         }
         val fm = textPaint.fontMetrics
-        val cy = s * 0.48f - (fm.ascent + fm.descent) * 0.5f
+        val cy = s * 0.50f - (fm.ascent + fm.descent) * 0.5f
         c.drawText(desc.monogram, s * 0.5f, cy, textPaint)
-
-        // Small bottom edition caption
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(Color.WHITE, if (installed) 0xB8 else 0x7A)
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            textAlign = Paint.Align.CENTER
-            textSize = s * 0.13f
-            letterSpacing = 0.08f
-        }
-        c.drawText("SYS4", s * 0.5f, s * 0.84f, subPaint)
 
         synchronized(iconBitmapCache) { iconBitmapCache.put(key, bmp) }
         return bmp
@@ -468,14 +506,28 @@ internal object UiKit {
         }
 
         val frameWidth = frame.layoutParams?.width?.takeIf { it > 0 } ?: dpInt(ctx, 64)
+        val builtInBmp = if (desc.iconRes != 0) decodeCachedBuiltInIcon(ctx, desc.iconRes, frameWidth) else null
+        if (builtInBmp != null) {
+            if (frame.paddingLeft != 0 || frame.paddingTop != 0 || frame.paddingRight != 0 || frame.paddingBottom != 0) {
+                frame.setPadding(0, 0, 0, 0)
+            }
+            iconView.scaleType = ImageView.ScaleType.CENTER_CROP
+            iconView.setImageBitmap(builtInBmp)
+            return
+        }
+
         val exeBmp = if (installed) extractOrLoadGameExeIcon(ctx, desc, gameRoot) else null
         if (exeBmp != null) {
             val pad = frameWidth / 10
-            frame.setPadding(pad, pad, pad, pad)
+            if (frame.paddingLeft != pad || frame.paddingTop != pad || frame.paddingRight != pad || frame.paddingBottom != pad) {
+                frame.setPadding(pad, pad, pad, pad)
+            }
             iconView.scaleType = ImageView.ScaleType.FIT_CENTER
             iconView.setImageBitmap(exeBmp)
         } else {
-            frame.setPadding(0, 0, 0, 0)
+            if (frame.paddingLeft != 0 || frame.paddingTop != 0 || frame.paddingRight != 0 || frame.paddingBottom != 0) {
+                frame.setPadding(0, 0, 0, 0)
+            }
             iconView.scaleType = ImageView.ScaleType.CENTER_CROP
             iconView.setImageBitmap(renderMonogramEmblem(desc, installed, frameWidth))
         }

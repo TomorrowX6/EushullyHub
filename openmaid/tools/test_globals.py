@@ -545,7 +545,8 @@ def test_scopes_lint():
     # box puzzle's blocks, each by its own number; 戦女神ZERO a world map's areas, a town's sites and a field map's
     # blocks; 魔導巧殻 a battlefield map's cells and deploy entries; 天秤のLa DEA。 a dungeon floor's objects and a
     # place's spots; 神のラプソディ a battle's map cells and deployment slots; 珊海王の円環 a battle field's setting,
-    # walls, exit areas, objects and cells, and a world's map, zones and sea areas.
+    # walls, exit areas, objects and cells, and a world's map, zones and sea areas; 天結いキャッスルマイスター a shop's
+    # setting and offers, a training drill's pupils, and a stage's objects, enemies and deployment points.
     expected = {
         "globals.toml": [("stage", 1, 999, {"enemy": "stage_enemy", "goal": "stage_goal", "object": "stage_object",
                                             "texture": "stage_map_texture"})],
@@ -563,6 +564,10 @@ def test_scopes_lint():
                                                           "exit_area": "field_exit_area", "object": "field_object",
                                                           "cell": "field_cell"}),
                                 ("world", 1, 29, {"world_map": "world_map", "zone": "zone", "sea_area": "sea_area"})],
+        "globals-amayui.toml": [("shop", 1, 2, {"setting": "shop_setting", "offer": "shop_offer"}),
+                                ("drill_trainee", 50, 56, {"drill": "drill"}),
+                                ("stage", 1, 999, {"object": "stage_object", "enemy": "stage_enemy",
+                                                   "deploy_point": "stage_deploy_point"})],
     }
     for toml in sorted(Path(G.TOML_DEFAULT).parent.glob("globals*.toml")):
         entries, _ = G.load_toml(toml)

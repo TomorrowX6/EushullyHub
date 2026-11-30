@@ -1,0 +1,29 @@
+# 天結いキャッスルマイスター's opening: the title, Game Start, GAMESTART's settings, ゲーム開始, and the first pages of
+# SN0000, the prologue's narration. It is the scenario of the game's P2 gate (docs/adding-a-game.md, step 6). Native
+# AGE and the port pass it since 2026-11-29.
+#   py -3.11 -X utf8 tools/drive.py --game amayui native|port start
+#   py -3.11 -X utf8 tools/drive.py --game amayui native|port run tools/drive/scenarios/amayui-opening.steps
+#   py -3.11 -X utf8 tools/drive.py --game amayui native|port stop
+# The title and GAMESTART draw the heroine's Live2D model, which never stops moving, so native's settle (the screen
+# stops changing) cannot end there: those screens are waited for by the VM's position and a fixed wait.
+# The seed is set so that an op 0x60 draw would be the same on both targets.
+
+rand-seed 13
+wait-state script=TITLE timeout=150
+wait 4
+shot amayui-opening-title
+click title.start
+wait-state script=GAMESTART timeout=60
+wait 4
+shot amayui-opening-settings
+click start.begin
+wait-state top=SN0000@0x11b7 timeout=120   # page 1: 二つの世界が融合して生まれた『ディル＝リフィーナ』の…
+settle timeout=30
+shot amayui-opening-page1
+advance 1
+expect top=SN0000@0x1443                   # page 2
+advance 1
+expect top=SN0000@0x16be                   # page 3
+advance 1
+expect top=SN0000@0x1932                   # page 4
+shot amayui-opening-page4

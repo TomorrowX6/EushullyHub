@@ -12,7 +12,7 @@ public static unsafe class NativeExports
     private static EngineSession? _session;
 
     [UnmanagedCallersOnly(EntryPoint = "ome_version")]
-    public static int Version() => 1;
+    public static int Version() => 2;
 
     [UnmanagedCallersOnly(EntryPoint = "ome_probe_game")]
     public static int ProbeGame(byte* gameRoot, byte* outJson, int outCap)

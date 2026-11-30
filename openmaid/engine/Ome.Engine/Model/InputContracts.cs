@@ -9,6 +9,8 @@ namespace Ome.Engine.Model;
 public readonly record struct AdvAutoWaitState(
     bool Enabled, bool VoicePending, long PostVoiceDelayMs, long UnvoicedDelayMs, long? VoicedTimerMs = null);
 
-/// <summary>AGERc command 10's synchronous full-width text edit request and result.</summary>
-public readonly record struct FullwidthTextEditRequest(string CurrentText, string InitialText);
+/// <summary>AGERc command 10's synchronous full-width text edit request and result. <paramref name="MaxCharacters"/> is
+/// what AGERC's <c>_SetNameLenMax@20</c> last stored (<c>AgercMap.NameLengthMax</c>), null while the DLL holds its own
+/// value.</summary>
+public readonly record struct FullwidthTextEditRequest(string CurrentText, string InitialText, int? MaxCharacters = null);
 public readonly record struct FullwidthTextEditResult(bool Accepted, string Text);

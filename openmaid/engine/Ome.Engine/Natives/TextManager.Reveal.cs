@@ -136,6 +136,24 @@ public sealed partial class TextManager
         if (endsLookupSpan) History.EndLookupSpan();   // the message's last run
     }
 
+    /// <summary>SYS3 op 0x1c2: bind an ADV text layout directly to a DirectDraw surface slot.</summary>
+    public void BindDirectLayoutSurface(int layoutSlot, int surfaceSlot)
+    {
+        int resolved = ResolveLayoutSlot(layoutSlot);
+        _scene.DirectLayoutSurfaces[resolved] = surfaceSlot;
+    }
+
+    /// <summary>SYS3 op 0x1c3: associate a backup/restore surface slot with an ADV text layout.</summary>
+    public void BindDirectLayoutBackupSurface(int layoutSlot, int surfaceSlot)
+    {
+        int resolved = ResolveLayoutSlot(layoutSlot);
+        if (surfaceSlot <= 0) _scene.DirectLayoutBackupSurfaces.Remove(resolved);
+        else _scene.DirectLayoutBackupSurfaces[resolved] = surfaceSlot;
+    }
+
+    /// <summary>SYS3 op 0x084: configure DirectDraw ADV text mode.</summary>
+    public void SetDirectAdvTextMode(int mode) => _scene.DirectAdvTextMode = mode;
+
     /// <summary>The run drawn into its layout's surface and bound, then published at once or armed for the reveal.
     /// </summary>
     private AdvRetainedTextRunResult DrawRun(
@@ -144,6 +162,9 @@ public sealed partial class TextManager
         AdvLiveTextRun run,
         int delay)
     {
+        if (_graphics.DrawMode == 0
+            && (binding.FirstObjectHandle < 0 || binding.ObjectCapacity <= 0))
+            return DrawDirectRun(binding, run);
         if (binding.LayoutSlot != run.Layout.Slot
             || binding.FirstObjectHandle < 0
             || binding.ObjectCapacity <= 0)
@@ -179,6 +200,63 @@ public sealed partial class TextManager
         StartReveal(gfx, presentation, result.FirstGlyphIndex, revealGlyphCount, run.Layout.Slot, delay,
                     run.ArmsGlyphTimer, run.SourceOffset, run.Layout, result.GlyphCount);
         return result;
+    }
+
+    // SYS3 DirectDraw (DrawMode=0): render the ADV text run straight onto the layout's bound surface slot (op 0x1c2,
+    // defaulting to slot 0) with horizontal word-wrap, outline/shadow effects, and ruby.
+    private AdvRetainedTextRunResult DrawDirectRun(AdvTextLayoutPresentationBinding binding, AdvLiveTextRun run)
+    {
+        TextPipeline text = ActiveText;
+        string drawnText = run.Presented?.Text ?? run.Text;
+        int targetSurface = _scene.DirectLayoutSurfaces.GetValueOrDefault(run.Layout.Slot, 0);
+        RgbaImage? current = _graphics.SurfacePixels(targetSurface);
+        RgbaImage dest;
+        if (current != null)
+        {
+            dest = new RgbaImage(current.Width, current.Height, (byte[])current.Pixels.Clone());
+        }
+        else
+        {
+            int w = Math.Max(1, _graphics.Canvas.Width > 0 ? _graphics.Canvas.Width : 800);
+            int h = Math.Max(1, _graphics.Canvas.Height > 0 ? _graphics.Canvas.Height : 600);
+            dest = new RgbaImage(w, h, new byte[checked(w * h * 4)]);
+        }
+
+        int originX = run.Layout.OriginX;
+        int originY = run.Layout.OriginY;
+        int rightBound = run.Layout.Right > 0 ? originX + run.Layout.Right : dest.Width;
+        int bottomBound = run.Layout.Bottom > 0 ? originY + run.Layout.Bottom : dest.Height;
+        GlyphTextLayoutResult laid = text.Layout.Render(
+            dest,
+            new GlyphTextLayoutOptions(
+                originX + run.Layout.CursorX,
+                originY + run.Layout.CursorY,
+                originX + binding.ResetCursorX,
+                rightBound,
+                bottomBound,
+                WrapHorizontally: true,
+                run.Style,
+                FontRealization: text.Realization),
+            Requests(drawnText, run.Style, text));
+
+        IReadOnlyList<AdvRubyGlyph> ruby = !string.IsNullOrEmpty(run.Ruby) && laid.Rows.Count > 0
+            ? text.Layout.RenderRuby(
+                dest, drawnText, laid.Rows, run.Ruby, run.Style, text.Policy, _textAntialias, LiveRubyRules)
+            : [];
+
+        _graphics.PublishSurfacePixels(targetSurface, dest, updateSize: false);
+        _graphics.RequestPresentation();
+        _scene.ActiveRunLayout = run.Layout.Slot;
+        _lastRunLayout = run.Layout.Slot;
+        IsRevealing = false;
+
+        return new AdvRetainedTextRunResult(
+            run.Layout.Slot, 0, laid.ConsumedGlyphs,
+            laid.CursorX - originX, laid.CursorY - originY)
+        {
+            Rows = laid.Rows,
+            Ruby = ruby,
+        };
     }
 
     /// <summary>A run's reveal, or a batch's (op 0x305): glyphs [<paramref name="firstGlyph"/>,

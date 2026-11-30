@@ -91,6 +91,9 @@ public interface INativeDatStore
     int CopyNumberedPair(int sourceSlot, int destinationSlot);
     byte[]? LoadNumberedThumbnail(int slot);
 
+    /// <summary>Whether save <paramref name="slot"/> has a numbered save file on disk (AGE 4.72 op 0x354).</summary>
+    bool HasNumberedSave(int slot) => QueryNumberedMetadata(slot) != null;
+
     /// <summary>Whether save <paramref name="slot"/> has a thumbnail to load: op 0x1af opens it before anything else
     /// (docs/engine-re.md, "The 28 ops' native tests").</summary>
     bool HasNumberedThumbnail(int slot) => LoadNumberedThumbnail(slot) != null;
@@ -239,6 +242,9 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
         return new NativeNumberedSaveFile(
             document, source.AsSpan(document.BytesConsumed).ToArray());
     }
+
+    public bool HasNumberedSave(int slot)
+        => File.Exists(Path.Combine(_root, NumberedFileName(slot)));
 
     public NativeSaveMetadata? QueryNumberedMetadata(int slot)
     {

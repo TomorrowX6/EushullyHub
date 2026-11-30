@@ -2,24 +2,23 @@
 <resources>
     <string name="app_name">EushullyHub</string>
     <string name="select_game_title">EushullyHub</string>
-    <string name="app_subtitle">Eushully AGE (SYS4) Native Launcher</string>
+    <string name="app_subtitle">Eushully Game Launcher</string>
 
     <!-- Top bar & actions -->
     <string name="action_search">Search</string>
     <string name="action_settings">Settings</string>
-    <string name="action_import_other_game">Import Game</string>
+    <string name="action_import_other_game">Import Other Game</string>
     <string name="action_local_install">Local Install</string>
     <string name="action_online_install">Online Install</string>
     <string name="action_online_install_with_size">Online Install · %1$s</string>
-    <string name="action_engine_selftest">Engine Self-Test</string>
     <string name="action_save_manager">Save Manager</string>
     <string name="action_game_modifier">Game Modifier</string>
     <string name="action_delete_base_game">Delete Base Game</string>
-    <string name="delete_base_game_message">Delete %1$s base game files? Your saves will be kept.</string>
-    <string name="action_uninstall_mod">Uninstall Patch / MOD</string>
+    <string name="delete_base_game_message">Delete %1$s base game? Saves will be kept.</string>
+    <string name="action_uninstall_mod">Uninstall Patch</string>
     <string name="action_licenses">Open Source Licenses</string>
     <string name="action_github">GitHub</string>
-    <string name="action_qq_group">Engine Self-Test</string>
+    <string name="action_qq_group">QQ Group</string>
 
     <!-- Game status & hub -->
     <string name="play_game">Start Game</string>
@@ -33,43 +32,42 @@
     <string name="game_status_not_installed">Not Installed</string>
     <string name="game_status_installing">Installing…</string>
     <string name="game_status_running">Running</string>
-    <string name="game_status_error">Error</string>
-    <string name="game_translation_cn">CN</string>
-    <string name="game_translation_raw">JP</string>
-    <string name="badge_cn_mai">CN · mai</string>
-    <string name="badge_cn_gbk">CN · GBK</string>
-    <string name="badge_jp_sjis">JP · Shift-JIS</string>
+    <string name="game_status_error">Invalid Files</string>
+    <string name="game_translation_cn">Chinese</string>
+    <string name="game_translation_raw">Raw</string>
 
     <!-- Search -->
-    <string name="search_games_hint">Search Eushully games or folder…</string>
+    <string name="search_games_hint">Search games</string>
     <string name="search_close">Clear or close search</string>
-    <string name="search_empty">No matching games found</string>
+    <string name="search_empty">No matching games</string>
 
     <!-- Hub detail rows -->
-    <string name="hub_switch_instance">Switch</string>
-    <string name="hub_boot_entry">Text Encoding</string>
+    <string name="hub_switch_instance">Switch Dir</string>
+    <string name="hub_boot_entry">Encoding</string>
     <string name="uncensored_patch_title">Patch</string>
 
     <!-- Install progress & notifications -->
     <string name="install_dialog_title">Installing…</string>
-    <string name="active_install_banner_text">Installing in background · Tap to view progress</string>
+    <string name="active_install_banner_text">Installing in background · Tap to view</string>
     <string name="install_btn_background">Background</string>
-    <string name="install_background_toast">Moved to background</string>
+    <string name="install_background_toast">Running in background</string>
     <string name="notif_channel_progress_name">Install Progress</string>
-    <string name="notif_channel_result_name">Install Results</string>
-    <string name="notif_title_base_online">Downloading Game</string>
-    <string name="notif_title_local_game">Importing Game</string>
+    <string name="notif_channel_result_name">Install Alerts</string>
+    <string name="notif_title_base_online">Downloading Base Game</string>
+    <string name="notif_title_local_game">Importing Base Game</string>
     <string name="notif_action_pause">Pause</string>
-    <string name="notif_done_title">Install Complete</string>
-    <string name="notif_done_msg">%1$s completed</string>
-    <string name="notif_failed_title">Install Failed</string>
-    <string name="online_fetching_manifest">Fetching resource manifest…</string>
+    <string name="notif_done_title">Installation Complete</string>
+    <string name="notif_done_msg">%1$s finished</string>
+    <string name="notif_failed_title">Installation Failed</string>
+    <string name="online_fetching_manifest">Fetching manifest…</string>
     <string name="online_base_confirm_title">Online Install</string>
-    <string name="online_base_confirm_msg">Download and install %1$s? Supports resumable downloads and SHA-256 verification.</string>
-    <string name="online_base_confirm_msg_size">Download and install %1$s (approx. %2$s, includes 2.0 expansion and mai/ CN patch)? Supports resumable downloads and SHA-256 verification.</string>
-    <string name="online_download_paused_toast">Paused. You can resume anytime.</string>
+    <string name="online_base_confirm_msg">Download and install %1$s base game? Supports resumable downloads.</string>
+    <string name="online_base_confirm_msg_size">Download and install %1$s base game? Size: %2$s, supports resumable downloads.</string>
+    <string name="online_base_download_progress">Downloading %1$d/%2$d · %3$d%% · %4$s\n%5$d / %6$d MB · %7$s</string>
+    <string name="import_extract_progress">Extracted %1$d MB · %2$d files</string>
+    <string name="online_download_paused_toast">Paused. Resume anytime.</string>
     <string name="install_cancelled_toast">Cancelled</string>
-    <string name="install_done_toast">Install complete</string>
+    <string name="install_done_toast">Installation complete</string>
 
     <!-- Common buttons -->
     <string name="cancel">Cancel</string>
@@ -78,17 +76,35 @@
     <string name="error">Error</string>
 
     <!-- Mod / Patch manager -->
-    <string name="mod_mgr_activity_title">Patches &amp; MOD Manager</string>
-    <string name="mod_mgr_btn_install_latest">Install Local Patch (.zip / .rar / .7z)</string>
-    <string name="mod_mgr_restore_backup">Restore Original Backups</string>
-    <string name="mod_mgr_empty">No patches applied yet. Tap above to install a Chinese translation patch or MOD archive. Overwritten files are backed up automatically.</string>
+    <string name="mod_mgr_activity_title">Patch Manager</string>
+    <string name="mod_mgr_btn_install_latest">Install Patch</string>
+    <string name="mod_mgr_restore_backup">Uninstall Patch</string>
+    <string name="mod_mgr_empty">No patches installed</string>
+    <string name="mod_mgr_status_none">No Patch</string>
+    <string name="mod_mgr_status_installed">Patch Installed</string>
+    <string name="mod_mgr_status_cn_installed">CN Patch Installed</string>
+    <string name="mod_mgr_status_files">Patch Installed · %1$d files</string>
+    <string name="mod_mgr_applied_toast">Patch installed</string>
+    <string name="mod_mgr_restored_toast">Patch uninstalled</string>
+    <string name="mod_mgr_restore_confirm">Uninstall patch and restore original files? Saves will be kept.</string>
+    <string name="mod_mgr_no_backup_toast">No patch installed</string>
+    <string name="mod_mgr_win_only_error">This patch is Windows-only and cannot be loaded on Android.</string>
+    <string name="mod_mgr_tag_backup">Backup</string>
 
     <!-- Save manager -->
-    <string name="save_manager_import">Import Save</string>
-    <string name="save_manager_export">Export Save</string>
+    <string name="save_manager_import">Import Saves</string>
+    <string name="save_manager_export">Export Saves</string>
     <string name="save_manager_clear">Clear Saves</string>
-    <string name="save_manager_switch_dir">Path</string>
-    <string name="save_manager_empty">No save files yet. Compatible with Windows AGE.EXE (SAVE.DAT / RT.DAT / S4SD).</string>
+    <string name="save_manager_switch_dir">Directory</string>
+    <string name="save_manager_empty">Save directory is empty</string>
+    <string name="save_manager_dir_summary">%1$d files · %2$s</string>
+    <string name="save_clear_confirm_msg">Delete all %1$d save files? This cannot be undone.</string>
+    <string name="save_cleared_toast">Saves cleared</string>
+    <string name="save_import_done_toast">Imported %1$d save files</string>
+    <string name="save_export_done_toast">Exported %1$d save files</string>
+    <string name="save_import_failed_toast">Import failed</string>
+    <string name="save_export_failed_toast">Export failed</string>
+    <string name="save_delete">Delete</string>
 
     <!-- Settings sections & items -->
     <string name="settings_section_appearance">Appearance &amp; Display</string>
@@ -99,19 +115,19 @@
     <string name="settings_theme">Theme</string>
     <string name="settings_color_palette">Color Palette</string>
     <string name="settings_game_sort">Game Sorting</string>
-    <string name="settings_gamepad">Gamepad Settings</string>
+    <string name="settings_gamepad">Gamepad</string>
     <string name="storage_location">Storage Location</string>
     <string name="settings_online_install">Online Install</string>
     <string name="settings_download_concurrency">Download Concurrency</string>
-    <string name="download_concurrency_value">%1$d connections</string>
-    <string name="download_concurrency_summary">Parallel download connections (default 8). Lower this if your network is unstable.</string>
-    <string name="download_concurrency_reset">Reset Default (8)</string>
+    <string name="download_concurrency_value">%1$d</string>
+    <string name="download_concurrency_summary">Concurrent file and segment download connections (default 8). Lower this if your network is unstable.</string>
+    <string name="download_concurrency_reset">Default (8)</string>
     <string name="settings_clear_cache">Clear Cache</string>
-    <string name="settings_clear_cache_confirm_msg">Clear cached files? This will free %1$s of storage.</string>
-    <string name="settings_clear_cache_done_toast">Cleared cache, freed %1$s</string>
+    <string name="settings_clear_cache_confirm_msg">Clear all cached files and incomplete downloads to free up %1$s?</string>
+    <string name="settings_clear_cache_done_toast">Cache cleared · Freed %1$s</string>
     <string name="settings_clear_cache_empty_toast">Cache is already empty</string>
-    <string name="settings_clear_cache_busy_toast">Please pause or cancel active installation first</string>
-    <string name="settings_check_for_updates">Default Text Auto-Detect</string>
+    <string name="settings_clear_cache_busy_toast">Pause or cancel the active installation first</string>
+    <string name="settings_check_for_updates">Check for updates</string>
 
     <!-- Theme / Language / Palette / Sort options -->
     <string name="theme_auto">Auto</string>
@@ -137,63 +153,64 @@
     <string name="palette_violet">Soft Violet</string>
     <string name="palette_violet_short">Violet</string>
 
-    <string name="game_sort_catalog">Default (Catalog Order)</string>
+    <string name="game_sort_catalog">Default (catalog order)</string>
     <string name="game_sort_name">Name (A–Z)</string>
-    <string name="game_sort_rating">Installed First</string>
-    <string name="game_sort_release_date">Release Date (Newest)</string>
+    <string name="game_sort_rating">Installed first</string>
+    <string name="game_sort_release_date">Release date (newest first)</string>
     <string name="game_sort_catalog_short">Default</string>
     <string name="game_sort_name_short">Name</string>
     <string name="game_sort_rating_short">Installed</string>
-    <string name="game_sort_release_date_short">Release</string>
+    <string name="game_sort_release_date_short">Release date</string>
 
     <!-- Onboarding & Storage -->
-    <string name="onboarding_step">Setup · %1$d / %2$d</string>
+    <string name="onboarding_step">SETUP · %1$d / %2$d</string>
     <string name="onboarding_welcome">Welcome to EushullyHub</string>
-    <string name="onboarding_intro">Play Eushully AGE (SYS4) games natively on Android. Setup takes just a few steps.</string>
+    <string name="onboarding_intro">Play Eushully games on Android. It only takes a few steps to get set up.</string>
     <string name="onboarding_back">Back</string>
     <string name="onboarding_next">Next</string>
-    <string name="onboarding_finish">Start EushullyHub</string>
-    <string name="onboarding_storage_intro">Choose where to store your games and save files. You can change this later in Settings.</string>
-    <string name="public_storage_option">Use Shared Storage\n<small>Requires All Files Access permission</small></string>
-    <string name="public_storage_benefits">• Keeps data in the EushullyHub folder even if the app is uninstalled\n• Easy to back up, transfer, or copy from a PC\n• Compatible with external file managers</string>
+    <string name="onboarding_finish">Start using EushullyHub</string>
+    <string name="onboarding_storage_intro">Choose where to store games and saves. You can change this later in Settings.</string>
+    <string name="public_storage_option">Use Shared Storage\n<small>Requires extra storage permission</small></string>
+    <string name="public_storage_benefits">• Keeps data in the EushullyHub folder even if the app is uninstalled\n• Easier to back up, transfer, or copy from a PC</string>
     <string name="private_storage_option">Skip (Use App-Private Storage)\n<small>No extra storage permission required</small></string>
-    <string name="private_storage_drawbacks">• Uninstalling EushullyHub will delete games and saves stored here\n• Harder to back up or transfer via PC or file managers</string>
-    <string name="storage_option_shared_directory">Shared Storage Folder (/EushullyHub)</string>
-    <string name="storage_option_app_directory">App-Private Folder</string>
+    <string name="private_storage_drawbacks">• Uninstalling EushullyHub deletes games and saves stored here\n• Harder to back up or transfer via PC or file managers</string>
+    <string name="storage_option_shared_directory">Shared Storage Directory</string>
+    <string name="storage_option_app_directory">App-Private Directory</string>
     <string name="storage_location_public">Shared</string>
     <string name="storage_location_private">App-Private</string>
-    <string name="storage_location_pending">Permission Needed</string>
-    <string name="public_storage_settings_unavailable">Unable to open file access permission settings.</string>
-    <string name="onboarding_online_intro">Download supported games and patches directly inside EushullyHub. You can toggle this anytime in Settings.</string>
+    <string name="storage_location_pending">Pending</string>
+    <string name="public_storage_settings_unavailable">Could not open file access settings.</string>
+    <string name="onboarding_online_intro">Download games and updates directly in EushullyHub. You can toggle this anytime in Settings.</string>
 
     <!-- Online disclaimer -->
     <string name="online_disclaimer_title">Disclaimer &amp; Terms of Use</string>
     <string name="online_disclaimer_agree">Read &amp; Agree</string>
-    <string name="online_disclaimer_msg">Before enabling “Online Install”, please read and confirm the following terms.\n\nArticle 1 · Open-Source Runtime &amp; Noncommercial Nature\n1. EushullyHub is a free, open-source native AGE (SYS4) runtime and local file manager intended solely for engine compatibility research, technical study, and personal backup management.\n2. This application package contains no commercial game assets, scripts, images, audio, or copyrighted data.\n\nArticle 2 · Remote Resources &amp; Intellectual Property\n1. Online Install connects to remote indexes only after you explicitly enable it and start a download.\n2. All intellectual property rights in the relevant games and patches belong to their respective copyright holders and communities.\n\nArticle 3 · Lawful Licensing &amp; Compliance\n1. Use this feature only if you lawfully own a legitimate copy of the corresponding game.\n2. Do not use this application or downloaded files for commercial purposes, paid distribution, or redistribution.\n3. Confirm that you meet the legal age requirement in your jurisdiction and comply with all applicable local laws.</string>
+    <string name="online_disclaimer_msg">Before enabling “Online Install”, please read and confirm the following terms.\n\nArticle 1 · Open-Source Runtime &amp; Noncommercial Nature\n1. EushullyHub is a free, open-source cross-platform runtime and local file manager intended solely for engine compatibility research, technical study, and personal backup management.\n2. This application package contains no commercial game assets, scripts, images, audio, or copyrighted data.\n\nArticle 2 · Remote Resources &amp; Intellectual Property\n1. Online Install is disabled by default and connects to remote indexes only after you explicitly enable it and start a download.\n2. All intellectual property rights in the relevant games and patches belong to their respective copyright holders and communities.\n\nArticle 3 · Lawful Licensing &amp; Compliance\n1. Use this feature only if you lawfully own a legitimate copy of the corresponding game.\n2. Do not use this application or downloaded files for commercial purposes, paid distribution, or redistribution.\n3. Confirm that you meet the legal age requirement in your jurisdiction and comply with all applicable local laws.</string>
 
     <!-- Import & Encoding -->
-    <string name="import_no_space">Not enough free storage space.</string>
-    <string name="import_dialog_title">Import Game</string>
-    <string name="import_option_archive">Import Archive (.zip / .rar / .7z / .iso)</string>
-    <string name="import_option_folder">Scan Existing Folder in Storage</string>
+    <string name="import_no_space">Insufficient storage space</string>
+    <string name="import_dialog_title">Local Install</string>
+    <string name="import_option_archive">From Archive or Disc Image</string>
+    <string name="import_option_folder">Scan Games Folder</string>
     <string name="import_extracting">Extracting…</string>
-    <string name="import_success">Import complete!</string>
+    <string name="import_success">Installation complete</string>
     <string name="import_failed">Import failed: %1$s</string>
-    <string name="import_encrypted_hint">This archive is password-protected. Please extract it first on PC or with ZArchiver, place the folder into %1$s, and tap Scan.</string>
+    <string name="import_encrypted_hint">This archive is password-protected. Extract it first, place the folder into %1$s, then scan.</string>
 
-    <string name="encoding_dialog_title">Script Text Encoding</string>
-    <string name="encoding_auto">Auto-detect (mai/word.mai, GBK, or Shift-JIS)</string>
-    <string name="encoding_sjis">Japanese (CP932 / Shift-JIS)</string>
-    <string name="encoding_gbk">Chinese Patch (CP936 / GBK)</string>
+    <string name="encoding_dialog_title">Text Encoding</string>
+    <string name="encoding_auto">Auto</string>
+    <string name="encoding_sjis">Japanese (Shift-JIS)</string>
+    <string name="encoding_gbk">Chinese (GBK)</string>
+    <string name="encoding_cn_patch">Chinese</string>
 
     <!-- In-game menu -->
-    <string name="ingame_menu_title">EushullyHub Menu</string>
+    <string name="ingame_menu_title">Menu</string>
     <string name="ingame_speed">Game Speed</string>
     <string name="ingame_ctrl_skip">Ctrl Fast-Forward</string>
     <string name="ingame_right_click">Right-Click Menu</string>
-    <string name="ingame_gamepad">Virtual Gamepad</string>
+    <string name="ingame_gamepad">Gamepad</string>
     <string name="ingame_modifier">Live Modifier</string>
     <string name="ingame_return_title">Return to Title</string>
     <string name="ingame_exit">Save &amp; Exit</string>
-    <string name="ingame_loading">Starting Eushully AGE engine…</string>
+    <string name="ingame_loading">Loading…</string>
 </resources>

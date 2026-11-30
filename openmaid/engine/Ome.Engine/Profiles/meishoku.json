@@ -1,0 +1,37 @@
+{
+  "id": "meishoku",
+  "displayTitle": "Meishoku no Reiki",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S3IC324",
+      "title": "冥色の隷姫"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS3324"
+  ],
+  "sysFrontendId": "SYS3",
+  "engineBuild": "3.30D",
+  "engineAbiId": "SYS3324",
+  "naturalBootScript": "SYSTEM3.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "meishoku",
+    "writesEnabled": true,
+    "magic": "S3SD",
+    "gameId": "冥色の隷姫",
+    "expectedPackedSaveVersion": 210,
+    "bankDimensions": {
+      "integerGlobals": 158436,
+      "floatGlobals": 1,
+      "stringGlobals": 116,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

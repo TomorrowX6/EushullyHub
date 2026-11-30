@@ -118,6 +118,19 @@ public readonly record struct PolygonTextureState(int Slot, long ResourceId, lon
 public readonly record struct PolygonRenderState(
     Ome.Engine.Devices.FramePolygonGeometry Geometry, PolygonTextureState Texture0, PolygonTextureState Texture1);
 
+/// <summary>One mesh of a Live2D model in a snapshot (AGE 4.60B): its triangles in screen pixels, each vertex carrying
+/// the mesh's opacity in alpha and the model's texture colour in RGB, and the picture op 0x345 loaded for the mesh's
+/// texture number (its packed resource id; -1 for none).</summary>
+public readonly record struct Live2DMeshRenderState(Ome.Engine.Devices.FramePolygonGeometry Geometry,
+                                                    long TextureResourceId);
+
+/// <summary>A Live2D model in a snapshot (AGE 4.60B; docs/superpowers/specs/2026-11-29-live2d-design.md §3.4): its
+/// drawn meshes in draw order.</summary>
+public sealed class Live2DRenderState(Live2DMeshRenderState[] meshes)
+{
+    public IReadOnlyList<Live2DMeshRenderState> Meshes { get; } = meshes;
+}
+
 /// <summary>A renderable view of one visible gfx object — the host composites these in ascending-handle order
 /// (= the engine's z-order) each frame. Built by <see cref="GfxState.SnapshotVisibleObjects"/>; the surface
 /// resId/colorkey are resolved from the object's live source slot at snapshot time (see docs/engine-re.md,
@@ -128,7 +141,7 @@ public readonly record struct PolygonRenderState(
 /// <paramref name="MultiplyTint"/> selects the latter compositor path.</summary>
 /// <remarks>An entry with <paramref name="Polygon"/> set is a polygon object in its place of the walk, not a quad: only
 /// its handle, its time-varying flag and the polygon mean anything, and the rest reads as an object that draws
-/// nothing. <paramref name="CopiesIntoAlphaTarget"/> marks an object in colour mode 2, which native draws ONE/ZERO
+/// nothing. So is one with <paramref name="Live2D"/> set, a Live2D record and its model. <paramref name="CopiesIntoAlphaTarget"/> marks an object in colour mode 2, which native draws ONE/ZERO
 /// while a kind-1 surface is the render target and with its blend elsewhere.</remarks>
 public readonly record struct RenderObject(long Handle, long SurfaceResId, long ColorKey,
                                            int SrcX, int SrcY, int W, int H, double DstX, double DstY,
@@ -145,7 +158,8 @@ public readonly record struct RenderObject(long Handle, long SurfaceResId, long 
                                            TranslationCycleState TranslationCycle = default,
                                            PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
                                            PolygonRenderState? Polygon = null,
-                                           bool CopiesIntoAlphaTarget = false);
+                                           bool CopiesIntoAlphaTarget = false,
+                                           Live2DRenderState? Live2D = null);
 
 /// <summary>The retained handle interval selected by an op-0x222 backbuffer publication.</summary>
 public readonly record struct GfxHandleRange(long First, long Count)

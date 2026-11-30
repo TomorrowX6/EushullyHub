@@ -111,10 +111,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             }
             AlertDialog.Builder(this)
                 .setTitle(R.string.save_manager_clear)
-                .setMessage("${files.size} files\n${saveDir.absolutePath}")
+                .setMessage(getString(R.string.save_clear_confirm_msg, files.size))
                 .setPositiveButton(R.string.confirm) { _, _ ->
                     saveDir.listFiles()?.forEach { it.deleteRecursively() }
                     refresh()
+                    Toast.makeText(this, R.string.save_cleared_toast, Toast.LENGTH_SHORT).show()
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
@@ -143,7 +144,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         targetTitle.text = descriptor.localizedTitle(this)
         files = collectFiles(saveDir)
         val totalBytes = files.sumOf { it.length() }
-        targetSummary.text = "${files.size} files · ${OnlineInstaller.formatSize(totalBytes)}\n${saveDir.absolutePath}"
+        targetSummary.text = getString(R.string.save_manager_dir_summary, files.size, OnlineInstaller.formatSize(totalBytes))
         if (files.isEmpty()) {
             UiKit.bindEmptyState(emptyView, R.drawable.ic_save, getString(R.string.save_manager_empty))
             emptyView.visibility = View.VISIBLE
@@ -159,7 +160,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             .setTitle(rel)
             .setMessage("${OnlineInstaller.formatSize(f.length())} · ${dateFmt.format(Date(f.lastModified()))}")
             .setPositiveButton(R.string.ok, null)
-            .setNegativeButton(GamepadBridge.tr(this, "删除", "削除", "Delete")) { _, _ ->
+            .setNegativeButton(R.string.save_delete) { _, _ ->
                 f.delete()
                 refresh()
             }
@@ -199,9 +200,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                 }
             }
-            Toast.makeText(this, "Exported ${snapshot.size} files", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Export failed: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.save_export_done_toast, snapshot.size), Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, R.string.save_export_failed_toast, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -221,9 +222,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             }
             refresh()
-            Toast.makeText(this, "Imported $count files", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.save_import_done_toast, count), Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, R.string.save_import_failed_toast, Toast.LENGTH_SHORT).show()
         }
     }
 

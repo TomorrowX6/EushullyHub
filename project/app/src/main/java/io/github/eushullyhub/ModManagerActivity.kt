@@ -72,12 +72,12 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
         btnUpdate.background = UiKit.accentButtonBackground(this, accent, 14f)
         btnUpdate.setTextColor(UiKit.contrastOn(accent))
-        UiKit.styleTonalAccentButton(btnLocal, accent)
+        btnLocal.visibility = View.GONE
+        (btnUpdate.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = 0
         UiKit.styleTonalAccentButton(btnDir, accent)
         UiKit.styleWhiteDangerButton(btnRestore)
 
         btnUpdate.setOnClickListener { pickPatchArchive() }
-        btnLocal.setOnClickListener { pickPatchArchive() }
         btnDir.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle(R.string.save_manager_switch_dir)
@@ -120,12 +120,16 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
         val addedCount = readAddedManifest(bdir).size
         val hasMai = gameRoot?.let { GameList.detectMaiPatch(it) } == true
-        val statusTag = if (hasMai) "mai/ 汉化已生效 · " else ""
-        summaryView.text = "${statusTag}${backedUpFiles.size} backed-up, $addedCount added\n${gameRoot?.absolutePath ?: ""}"
+        val totalTouched = backedUpFiles.size + addedCount
+        summaryView.text = when {
+            hasMai -> getString(R.string.mod_mgr_status_cn_installed)
+            totalTouched > 0 -> getString(R.string.mod_mgr_status_files, totalTouched)
+            else -> getString(R.string.mod_mgr_status_none)
+        }
 
         if (backedUpFiles.isEmpty()) {
             val emptyText = if (hasMai) {
-                "已安装开放式 mai/ 汉化补丁（mai/word.mai + mai/sc/ + mai/img/），引擎启动时将自动加载简体中文脚本与界面图。点击上方“一键还原原文件”可无损卸载。"
+                getString(R.string.mod_mgr_status_cn_installed)
             } else {
                 getString(R.string.mod_mgr_empty)
             }
@@ -196,7 +200,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         progress.dismiss()
                         AlertDialog.Builder(this)
                             .setTitle(R.string.mod_mgr_activity_title)
-                            .setMessage("该补丁包仅包含 Windows 加密加壳程序（.EXE/.DLL），无法在 Android 原生引擎中直接加载。\n\n请使用标准开放文件汉化补丁（如 mai/ 目录 + word.mai + sc/*.BIN + img/*.AGF）或解包后的 .BIN / .AGF 汉化包。")
+                            .setMessage(R.string.mod_mgr_win_only_error)
                             .setPositiveButton(R.string.ok, null)
                             .show()
                             .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
@@ -239,8 +243,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 runOnUiThread {
                     progress.dismiss()
                     refresh()
-                    val msg = if (hasMaiPatch) "已应用 mai/ 简体中文汉化补丁（$copied 个文件）" else "Applied $copied files"
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 stage.deleteRecursively()
@@ -274,13 +277,12 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val added = readAddedManifest(bdir)
         val hasMai = GameList.detectMaiPatch(root)
         if (backedUpFiles.isEmpty() && added.isEmpty() && !hasMai) {
-            Toast.makeText(this, "No backup files to restore", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.mod_mgr_no_backup_toast, Toast.LENGTH_SHORT).show()
             return
         }
-        val summary = "Restore ${backedUpFiles.size} original files and remove ${added.size} added patch files?"
         AlertDialog.Builder(this)
             .setTitle(R.string.mod_mgr_restore_backup)
-            .setMessage(summary)
+            .setMessage(R.string.mod_mgr_restore_confirm)
             .setPositiveButton(R.string.confirm) { _, _ ->
                 backedUpFiles.forEach { bak ->
                     val rel = bak.relativeTo(bdir).path
@@ -303,7 +305,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 File(root, CN_MARKER).delete()
                 AppSettings.setGameCodePage(this, gameId, 0)
                 refresh()
-                Toast.makeText(this, "Restored original files", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -322,8 +324,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             val bdir = backupDir()
             val rel = if (bdir != null) f.relativeTo(bdir).path else f.name
             view.findViewById<TextView>(R.id.title).text = rel
-            view.findViewById<TextView>(R.id.meta).text = "${(f.length() + 1023) / 1024} KB (backup)"
-            UiKit.bindChips(view, listOf(UiKit.Chip("BACKUP", UiKit.Tone.WARNING)))
+            view.findViewById<TextView>(R.id.meta).text = OnlineInstaller.formatSize(f.length())
+            UiKit.bindChips(view, listOf(UiKit.Chip(getString(R.string.mod_mgr_tag_backup), UiKit.Tone.WARNING)))
             return view
         }
     }

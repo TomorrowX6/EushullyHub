@@ -165,12 +165,15 @@ public sealed partial class GfxState
     /// object whose flags have bit 1, set by op 0x202 while its colour fade is armed, gets its one-shot start (+0x34)
     /// zeroed, so its fade and the transform channels sharing the start begin again at the next frame. 4.43B also
     /// zeroes +0x18 of each model with bit 1, which only the model one-shots of ops 0x331, 0x333 and 0x338 to 0x33a
-    /// set; the port has none of them (no 魔導巧殻 script uses them). 魔導巧殻's CALLBACK_LOAD runs it after a load.
+    /// set; the port has none of them (no 魔導巧殻 script uses them). 4.60B (0x4ad9f0) does the same to each Live2D
+    /// record with bit 1, which op 0x34d's timed translation sets. 魔導巧殻's CALLBACK_LOAD runs it after a load.
     /// </summary>
     public void RestartArmedColorFades()
     {
         foreach (GfxObject o in _scene.Objects.Values)
             if (o.OneShotColorEnabled) o.OneShotStartMs = -1;
+        foreach (GfxModel record in _scene.Live2DModels.Values)
+            if (record.Tweening) record.TweenStartMs = 0;
         MarkRetainedMutation();
     }
 

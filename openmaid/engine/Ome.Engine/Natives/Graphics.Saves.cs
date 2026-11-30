@@ -31,12 +31,19 @@ public sealed partial class Graphics
     /// "AutoFreeTex"). The restore loop reopens each flagged record through gfx_surface_load_asset, which also rewrites
     /// that slot's live record; the rest of the live and snapshot tables are not replaced by the load. After the
     /// release AGE 4.38D clears its polygon map with <paramref name="clearPolygons"/> (CreateObject &amp; 2): a save
-    /// holds no polygon, so a load leaves none.
+    /// holds no polygon, so a load leaves none. AGE 4.60B also clears its Live2D map and releases the ten Live2D slots
+    /// there (save_data_deserialize_and_begin_restore@0x410160, at 0x41023b to 0x410260), which a save holds none of
+    /// either; in older builds both are empty.
     /// </summary>
     public void ReadSaveRecords(GfxPersistenceSnapshot snapshot, bool releaseAllSurfaces, bool clearPolygons = false)
     {
         if (releaseAllSurfaces) ReleaseSurfaceRange(0, 1000);
-        if (clearPolygons) State.ClearPolygons();
+        if (clearPolygons)
+        {
+            State.ClearPolygons();
+            State.ClearLive2DModels();
+            State.ReleaseLive2DSlots();
+        }
         var restoredSurfaces = State.CapturePersistenceSnapshot().Surfaces
             .ToDictionary(item => item.Slot);
         foreach (GfxSurfacePersistenceState surface in snapshot.Surfaces

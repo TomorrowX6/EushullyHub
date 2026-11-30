@@ -24,7 +24,9 @@ public class OpcodeTableTests
     public void LoadsCompleteAgeCatalog()
     {
         var t = OpcodeTableJson.Load(Paths.OpcodesJson);
-        Assert.Equal(548, t.Count); // revision-unscoped upstream framing; selected snapshots are narrower
+        // Revision-unscoped upstream framing, and ten Live2D ops of AGE 4.60B no script runs, read from its AGE.EXE;
+        // selected snapshots are narrower.
+        Assert.Equal(558, t.Count);
         Assert.True(t.TryGet(0x55, out var label, out var argc));
         Assert.Equal("mov", label);
         Assert.Equal(2, argc);

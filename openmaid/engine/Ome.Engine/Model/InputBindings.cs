@@ -35,9 +35,15 @@ public sealed class InputBindings
     /// 0x08000000; <c>Ome.Engine.Natives.SkipAndAuto</c>).</summary>
     public const int FastForwardAction = 6;
 
+    /// <summary>The touch gestures AGE 4.60B maps to actions, 0 to 7 (the input manager's <c>+0x1abc</c>, which op 0x30a
+    /// fills).</summary>
+    public const int TouchGestureCount = 8;
+
     private readonly int[] _keyboardActions = Enumerable.Repeat(-1, 256).ToArray();
     private readonly int[] _mouseButtonSlots = new int[2];
     private readonly int[] _joystickButtons = new int[MaximumActions];
+    // input_manager_initialize_defaults@0x477dd0 of AGE 4.60B sets every gesture's action to -1, none.
+    private readonly int[] _touchGestureActions = Enumerable.Repeat(-1, TouchGestureCount).ToArray();
     private readonly HashSet<int> _heldVirtualKeys = new();
     /// <summary>The keys pressed since op 0x10e last asked for them: GetAsyncKeyState's bit 0.</summary>
     private readonly HashSet<int> _pressedSinceKeyState = new();
@@ -103,6 +109,21 @@ public sealed class InputBindings
         if ((uint)buttonSlot >= MaximumActions) return;
         _joystickButtons[buttonSlot] = physicalButton;
     }
+
+    /// <summary>Op 0x30a (AGE 4.60B): a touch gesture's action. While input is polled, native's poll ORs the current
+    /// gesture's action into the action mask (input_touch_gesture_action_bit@0x477c50); the port has no touch input,
+    /// so no gesture is ever current and the table is only kept. False for an action of 32 or more or a gesture of 8
+    /// or more, unsigned, which native refuses with an argument error.</summary>
+    public bool MapTouchGesture(int action, int gesture)
+    {
+        if ((uint)action >= MaximumActions || (uint)gesture >= TouchGestureCount) return false;
+        _touchGestureActions[gesture] = action;
+        return true;
+    }
+
+    /// <summary>A touch gesture's action, or -1 for none.</summary>
+    public int TouchGestureAction(int gesture)
+        => (uint)gesture < TouchGestureCount ? _touchGestureActions[gesture] : -1;
 
     /// <summary>Op 0x10b. Native's table holds 32 physical buttons and polling reads 0 and 1, so a mapping of another
     /// button changes nothing.</summary>

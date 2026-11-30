@@ -216,7 +216,8 @@ public sealed partial class GfxState
 
     /// <summary>Op 0x21d: clone the native 0x2d4-byte retained-object record from source to destination.</summary>
     /// <remarks>AGE 4.38D's worker (0x494880) clones the source handle's polygon record too, whether or not the handle
-    /// has an object.</remarks>
+    /// has an object, and 4.60B's (gfx_object_clone@0x4ac0d0) its Live2D record; none clones a model of 4.43B's map.
+    /// </remarks>
     public bool CloneObject(long sourceHandle, long destinationHandle)
     {
         bool cloned = false;
@@ -232,6 +233,11 @@ public sealed partial class GfxState
         {
             GetOrCreatePolygon(destinationHandle);
             _scene.Polygons[destinationHandle] = polygon.Clone();
+            cloned = true;
+        }
+        if (_scene.Live2DModels.TryGetValue(sourceHandle, out GfxModel? live2D))
+        {
+            _scene.Live2DModels[destinationHandle] = live2D.Clone();
             cloned = true;
         }
         if (cloned) MarkRetainedMutation();
@@ -322,10 +328,11 @@ public sealed partial class GfxState
         bool removedTransition = _scene.RadialBlurTransitions.Remove(handle)
                                  | _scene.DirectionalBlurTransitions.Remove(handle)
                                  | _scene.PatternedSurfaceTransitions.Remove(handle);
-        // AGE 4.38D's erase workers (0x4942a0, 0x494440) take the handle out of the polygon map too, and 4.43B's
-        // (0x49a6d0, 0x49a8a0) out of the model map as well.
+        // AGE 4.38D's erase workers (0x4942a0, 0x494440) take the handle out of the polygon map too, 4.43B's
+        // (0x49a6d0, 0x49a8a0) out of the model map as well, and 4.60B's (gfx_object_erase@0x4ab950) out of the Live2D
+        // map.
         bool removedPolygon = RemovePolygon(handle);
-        bool removedModel = _scene.Models.Remove(handle);
+        bool removedModel = _scene.Models.Remove(handle) | _scene.Live2DModels.Remove(handle);
         if (_scene.Objects.Remove(handle))
         {
             int index = _scene.OrderedObjectHandles.BinarySearch(handle);
@@ -354,6 +361,7 @@ public sealed partial class GfxState
         _scene.Polygons.Clear();            // AGE 4.38D's worker (0x494100) releases and clears the polygon map too
         _scene.OrderedPolygonHandles.Clear();
         _scene.Models.Clear();              // and 4.43B's (0x49a530) the model map (gfx_model_map_clear@0x498c80)
+        _scene.Live2DModels.Clear();        // and 4.60B's (0x4ab7a0) the Live2D map too; the slots stay loaded
         _scene.RadialBlurTransitions.Clear();
         _scene.DirectionalBlurTransitions.Clear();
         _scene.PatternedSurfaceTransitions.Clear();
@@ -430,6 +438,19 @@ public sealed partial class GfxState
             new NumericGlyphStyle(surfaceSlot, atlasX, atlasY, digitWidth, digitHeight,
                                   sourceCellSpacing, destinationCellSpacing);
         return true;
+    }
+
+    /// <summary>Read one registered numeric-glyph style (used by SYS3 direct-surface op 0x13b).</summary>
+    public bool TryGetNumericGlyphStyle(int styleIndex, out NumericGlyphStyle style)
+    {
+        if ((uint)styleIndex < (uint)_scene.NumericGlyphStyles.Length
+            && _scene.NumericGlyphStyles[styleIndex].Registered)
+        {
+            style = _scene.NumericGlyphStyles[styleIndex];
+            return true;
+        }
+        style = default;
+        return false;
     }
 
     /// <summary>Op 0x23b: erase a destination handle range, split a signed 32-bit value into decimal

@@ -406,8 +406,123 @@ SANKAI: dict[str, Leader] = {
     #   lead
 }
 
+AMAYUI: dict[str, Leader] = {
+    "SCINIT": Leader("G", 0xf8fa9, 10000),   # scene ids start at 0 (SC0000); 884 scenes, 0 to 6876, from all five
+    #   layers; the third array (G[0xfddc9]) is neither written nor read
+    "CTINIT": Leader("G", 0x703e10, 30),   # castle regions 1..27 (26: base 1..16, 18, 24..26; $1$ 23; $3$ 19..22;
+    #   $5$ 27): the picture leads, as a record writes its item or its facility first; the four writes before a
+    #   layer's first record are those. The four 34 x 34 board grids (G[0x702b4b], G[0x702fcf], G[0x703453],
+    #   G[0x7038d7], 1156 cells each, copied a row at a time) read as pieces off the region grid and 2238 cells
+    #   outside every array
+    "PLINIT": Leader("GS", 0x1f5ba, 300, arrays=(   # facilities 1..143 (113: base 83, $1$ 11, $2$ 126, $3$ 11,
+        ("G", 0x70440d, 1),)),   # $5$ 7): the name first; the kind's argument has 2 records, too few to win its place
+    "AMINIT2": Leader("GS", 0x1210a, 100),   # world areas: the name first; 45 records, ids 1..71 (base 39, $1$ 61,
+    #   62, $3$ 66..68, $5$ 71; $2$ and $4$ empty). The grid is seven arrays of 100 from G[0x14c963]: AMINIT2 writes
+    #   the picture, kind and map x, y; AMINIT writes the sort key G[0x14c9c7], the destination G[0x14ca8f] and
+    #   G[0x14cbbb] on each ALLMAP walk
+    "WDINIT": Leader("G", 0x14cc1f, 100, arrays=(   # world map ornaments 1..61 (41: base 37, $2$..$5$ one each): the
+        ("G", 0x14d327, 5), ("G", 0x14d51b, 5))),   # picture first; the required and hiding flags (2 and 3 records)
+    "LKINIT": Leader("GS", 0x1fc5e, 30, arrays=(   # 結陣 formations 1..6: the name first; three arrays back to back
+        ("G", 0x707dde, 13), ("G", 0x707f64, 1), ("G", 0x707f82, 4))),   # with too few records to find their strides
+    "DPINIT": Leader("GS", 0x1fb96, 100),   # the facility kinds' names, keyed by PLINIT's kind (1..6, $3$ 7): the name
+    "ALINIT": Leader("G", 0x6ba756, 1000),   # recipes 1..986 (458): the kind first; the bit-sets of bit 3 into the
+    #   item source bits G[0x50effa] at each fragment's end read as an array at G[0x50e858] stride 5
+    "IMINIT": Leader("G", 0x5ccaa5, 4000, stride=11, arrays=(   # equipment growth by item id (315, 1001..2930): a
+        ("G", 0x625885, 130), ("G", 0x6a47c5, 10), ("G", 0x6ae405, 10))),   # record writes its levels' 1s first;
+    #   the thirteen values a level are written through a local pointer (lookup-array-2d … 0x82), the other two
+    #   arrays have too few records for their stride
+    "RCINIT": Leader("G", 0x6c533d, 100),   # the training ground's pupils, by character id (50..53, 55, 56): the
+    #   picture first
+    "EBINIT": Leader("G", 0x5298e4, 1000, arrays=(   # units 1..998: the sort key leads (every record writes it); the
+        ("G", 0x523b24, 17), ("G", 0x532d54, 13), ("G", 0x53601c, 13), ("G", 0x5392e4, 13))),   # pictures, stats,
+    #   growth and caps, which the inference splits into stride-16 and stride-12/15 pieces off the grid otherwise. The
+    #   story units write their CT picture G[0x14a509 + id] (CNINIT's grid, 969 mod 1000) before the sort key; the
+    #   tail's bit-set writes (EBINIT@0x18015 on) are an item array INFOIT reads at G[0x50effa], reported as two
+    #   pieces off the grid and 23 cells outside. G[0x52ac6c] (two ids) and G[0x544e64] (two ids) are too thin to be found
+    "CNINIT": Leader("G", 0x14acdc, 1000),   # speakers 1..985, a speaker id a unit id: the voice character leads;
+    #   $1$'s speaker 129 writes only its names, so 84 records of 85
+    "ITINIT": Leader("GS", 0x18e40, 4000, arrays=(   # items, ids 1..3185: the name first; 732 base, 30, 24, 112, 14, 11
+        ("G", 0x5ac705, 13),)),   # from $1$..$5$; the stat row: init_layout tries no stride 13 (else 12, off the grid)
+    "SKINIT": Leader("GS", 0x1d4f4, 1000, arrays=(   # skills, ids 1..803: the name first; 388 base, 13, 2, 22, 14, 11
+        ("G", 0x6d2cda, 13),   # from $1$..$5$; the stat row (else two pieces off the grid, strides 9 and 12)
+        ("G", 0x6c6d72, 1), ("G", 0x6c7542, 1), ("G", 0x6d6f42, 1))),   # 2, 4 and 15 records: too few to win
+    "ILINIT": Leader("GS", 0x1e494, 30, stride=5, arrays=(   # conditions 1..29: the five level names; two cells of
+        ("G", 0x6da720, 45),)),   # condition 1 come first; the stat change per level, 9 x 5 (else stride 40, off grid)
+    # AFINIT: no leader. Races 1..15, affinity levels 0..11, item categories 0..26 and skill categories 1..13, each by
+    #   its own id, and the race grid G[0x6f22fb] (10 a race), written cell by cell; its cells are reported alone
+    "OFINIT": Leader("GS", 0x1e58e, 1000, arrays=(   # equipment links, ids 1..97: the name first; 83 base, 85, 86..88,
+        ("G", 0x6eec3f, 13),   # 91..95, 97 from $1$, $2$, $3$, $5$; the stat row (else stride 12, off the grid)
+        ("G", 0x6f1f07, 1),)),   # one record (暗殺者), past the stat row
+    "DGINIT": Leader("G", 0x6dae46, 100),   # the 女神's degrees 1..16; each degree's threshold G[0x6daf72 + d] is
+    #   written ahead of its leader, so it shows at G[0x6daf73]. CCINIT and SETL2DMOC are code run on demand: no leader
+    "LAINIT": Leader("GS", 0x173ea, 40),   # terrain kinds: the name first; 35 records, ids 1..39, all in the base.
+    #   The default tile pictures G[0x510edb] [20], keyed by tile graphic, follow the records cell by cell and are
+    #   reported outside
+    "OBINIT": Leader("GS", 0x17412, 100),   # object kinds: the name first; 52 records, ids 1..96 (68 from $3$). The
+    #   draw mode G[0x5110e4] has two records, too few for an array: its cells are reported outside
+    "RTINIT": Leader("G", 0x1d0eba, 1000, stride=50, also=(0x2f5e3a,), arrays=(   # unit routines 1..999, 50 steps
+        # an id, no strings; the move half from G[0x1d0eba] (MVRTN) and the battle half from G[0x2f5e3a] (BTRTN), 24
+        # slots of 50000 cells each: eight arrays of one cell a step, two of three, two of five; most have one record
+        # or none, so all are named (six are never written; 0x21a29a and the battle half's 0x31a82a..0x33f21a are
+        # neither written nor read and are left out)
+        ("G", 0x1d0eba, 50), ("G", 0x1dd20a, 50), ("G", 0x1e955a, 50), ("G", 0x1f58aa, 50), ("G", 0x201bfa, 50),
+        ("G", 0x20df4a, 50), ("G", 0x2265ea, 50), ("G", 0x23293a, 150), ("G", 0x25732a, 150), ("G", 0x27bd1a, 250),
+        ("G", 0x2b8daa, 250),
+        ("G", 0x2f5e3a, 50), ("G", 0x30218a, 50), ("G", 0x30e4da, 50), ("G", 0x34b56a, 50), ("G", 0x3578ba, 150),
+        ("G", 0x37c2aa, 150), ("G", 0x3a0c9a, 250), ("G", 0x3ddd2a, 250))),
+    "STINIT2": Leader("G", 0x14e4e0, 1000),   # stages: the labyrinth first; 145 records, ids 1..921 (base 102, $1$ 10,
+    #   $2$ 6, $3$ 19, $4$ 2, $5$ 6; no layer writes a base id). The labyrinths' names GS[0x1216e] [100], keyed by
+    #   labyrinth, come first (the 34 writes before a layer's first record) and show as three stray string arrays;
+    #   G[0x41adba] [unit][1000] (a unit's stages, 860 cells) shows as 18 pieces off the grid and the 530 cells
+    #   outside; G[0x14f098] [10], the required units, is never written
+    "HAINIT": Leader("G", 0x512021, 1000, arrays=(   # hall art: the labyrinth first; 256 records, ids 1..269
+        ("G", 0x513791, 2), ("G", 0x513f61, 2))),   # the required and forbidden flags, two cells an id (SETROOM@0x195,
+    #   @0x1f8), column 0 written
+    "DIINIT": Leader("G", 0x5173bc, 2000, group=10),   # dig tables, id = 10 x table + slot (table = (object kind -
+    #   31) x 100 + payload): the slot's threshold first; 781 slots in 170 tables. The † array G[0x50eb9a] is the
+    #   layers' bit-sets into item_source_bits G[0x50effa][item], not a dig array; G[0x51835c] and G[0x5192fc]
+    #   [2000] are never written, so they are not reported
+    "CDINIT2": Leader("G", 0x514732, 200, arrays=(   # field cards 1..156: the type first; 130 records ($1$ empty)
+        ("G", 0x515092, 3), ("G", 0x5152ea, 3),   # the recovery ranges of three values: 3 records each, too few
+        ("G", 0x515542, 3), ("G", 0x51579a, 3),   # the damage ranges: 4 records each
+        ("G", 0x5159f2, 30))),   # the conditions given, a column a condition: 3 records (columns 8..10). The flag
+    #   arrays G[0x5147fa] and G[0x514a52] [200][3] and G[0x514e3a] are never written
+    "MIINIT": Leader("GS", 0x125ca, 10000, group=10, arrays=(   # missions, id = 10 x stage + slot (slots 1..6): the
+        ("G", 0x17de98, 1),)),   # name first; 340 records on 103 stages. G[0x17de98] holds one cell, mission 1015's,
+    #   too few to win its place; the opening conditions (G[0x18a1e8] .. G[0x1c9988]), the plant and flag rewards and
+    #   the counted item are never written
+    "CVINIT": Leader("G", 0x14a8f1, 1000),   # voice settings 0..29: the name colour first. Setting r writes
+    #   G[0x14b0c4 + speaker(r)] = r, keyed by voice character, which the inference reports at G[0x14b0c1]
+    "OPINIT1": Leader("G", 0x127220, 4000, group=100),   # options items, 100 x page + item: the tab first; the help
+    #   lines and the five control arrays from G[0x129160] are keyed 200 x page + item (CONFIG1@0x147a), which no
+    #   stride expresses, so the tool lists them off the grid
+    "OPINIT2": Leader("G", 0x132da0, 40),   # the option pages' order, pages 1 to 4 and 6 to 13 (CONFIG1@0x1303)
+    "GSINIT": Leader("GS", 0x78f4, 30),   # new-game options 1, 11, 12 and 21 to 23: the name first (GAMESTART@0x10ec)
+    "EUINIT": Leader("G", 0x122795, 10, arrays=(   # the extras room's guides 1 to 3: the character first
+        ("G", 0x1227b3, 5),)),   # five voices a guide (ROOM@0x691)
+    "CGINIT": Leader("G", 0x107a0c, 3000, stride=3, arrays=(   # an entry writes its CG, thumbnail and save picture
+        ("G", 0x10cc14, 1),)),   # first (CGVIEWER, SAVE@0x10a6); CGVIEWER's y offset, one entry (CGVIEWER@0x19a0)
+    "SPINIT": Leader("G", 0x122271, 320, group=8),   # 40 pages of 8, id = 8 x page + slot (SETMEMOIR@0x1e1)
+    "MUINIT": Leader("G", 0x12265c, 100),   # 36 tracks; the titles at GS[0x3628] are read by no script
+    "FAINIT": Leader("G", 0x1227e6, 1000),   # 137 objectives: the sort key first (INFOFA@0x82f); SETFATE reads the
+    #   six flag arrays at stride 3
+    "VIINIT": Leader("G", 0x132e07, 1000),   # the glossary: the sort key first (INFOVO@0x7c7); six conditions for
+    #   each of ten lines at G[0x1331ef]
+    "CIINIT": Leader("GS", 0xa40a, 1000, arrays=(   # the profiles: the name first, since no record writes the sort key
+        ("G", 0x143f78, 21),)),   # three conditions for each of seven lines (sparse, five profiles)
+    "BIINIT": Leader("G", 0x149569, 1000),   # 116 information topics: the sort key first (INFOBA@0x7c7)
+    "BTANINIT2": Leader("G", 0x6f3420, 1000, stride=6, arrays=(   # battle animations 1..744, six parts an id, no
+        ("G", 0x6f4b90, 6), ("G", 0x6f6300, 1))),   # strings; 129 base, 5 from $1$, 4 from $4$; arrays back to back
+    # No leader: AFINIT (races 1..15, affinity levels 0..11, item categories 0..26, skill categories 1..13, each by
+    #   its own id, and the race grid G[0x6f22fb], 10 a race, written cell by cell) and SHINIT2 (81 bit-sets of bit 4
+    #   into item_source_bits G[0x50effa], one per item SHINIT offers): their cells are reported alone. BIINIT's and
+    #   the others' are above. The on-demand tables (SCJUMP, BTANINIT, AMINIT, CCINIT, CDINIT, MPINIT, STINIT, SHINIT,
+    #   DRINIT) are not in the boot image; docs/amayui-data-tables.md reads them from their listings
+}
+
 LEADERS: dict[str, Leader] = {"arterial": ARTERIAL, "verita": VERITA, "bg0": BG0, "koukaku": KOUKAKU,
-                               "ladea": LADEA, "rhapsody": RHAPSODY, "sankai": SANKAI}.get(paths.CONTEXT.profile_id, {})
+                               "ladea": LADEA, "rhapsody": RHAPSODY, "sankai": SANKAI,
+                               "amayui": AMAYUI}.get(paths.CONTEXT.profile_id, {})
 AREA: AreaRule | None = AREAS.get(paths.CONTEXT.profile_id)
 
 

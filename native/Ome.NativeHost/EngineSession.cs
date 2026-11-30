@@ -35,6 +35,13 @@ internal sealed record ProbeResultDto(
 internal sealed unsafe class EngineSession : IDisposable
 {
     private const int EngineThreadStackBytes = 8 << 20;
+#if EUSHULLY_ANDROID
+    private const long DecodedImageBudgetBytes = 64L << 20;
+    private const long GpuTextureBudgetBytes   = 96L << 20;
+#else
+    private const long DecodedImageBudgetBytes = 128L << 20;
+    private const long GpuTextureBudgetBytes   = 192L << 20;
+#endif
 
     private readonly OmeHostCallbacks _cbs;
     private readonly FrameClock _clock = FrameClock.StartRealTime();
@@ -43,7 +50,8 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly CallbackFrontEndDevices _frontEnd;
 
     private readonly Sys4LogicalCanvas _canvas;
-    private readonly ReferenceRenderer _renderer;
+    private readonly ReferenceRenderer? _renderer;
+    private readonly GpuFrameSubmitter? _gpuSubmitter;
     private readonly GCHandle _pixelBufferHandle;
 
     private readonly SavesAndSettings _saves;
@@ -72,7 +80,7 @@ internal sealed unsafe class EngineSession : IDisposable
     {
         string sys4Ini = FindSys4Ini(gameRoot);
         GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(sys4Ini);
-        SelectedGameProfile selected = ResolveProfileWithFallback(null, detected);
+        SelectedGameProfile selected = ResolveProfileWithFallback(null, detected, sys4Ini);
         Sys4AssetCatalog catalog = Sys4AssetCatalog.Load(sys4Ini);
         var dto = new ProbeResultDto(
             selected.Profile.Id,
@@ -117,8 +125,16 @@ internal sealed unsafe class EngineSession : IDisposable
             GameTitle = $"{profile.DisplayTitle} (SelfTest)";
             ProfileId = profile.Id;
             _canvas = new Sys4LogicalCanvas(Sys4LogicalCanvas.DefaultWidth, Sys4LogicalCanvas.DefaultHeight);
-            _renderer = new ReferenceRenderer(_canvas);
-            _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+            if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
+            {
+                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+                Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={DecodedImageBudgetBytes >> 20} MiB)");
+            }
+            else
+            {
+                _renderer = new ReferenceRenderer(_canvas);
+                _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+            }
 
             var sharedProfile = new SharedProfile();
             var mixerSettings = new AudioMixerSettings();
@@ -131,7 +147,8 @@ internal sealed unsafe class EngineSession : IDisposable
             _audio = new Audio(_audioDevice, NoAudioAssets.Instance, _clock, skipAndAuto, mixerSettings,
                                settings: null, timeline: null, rules: engineBuild.Rules.Audio);
             var tick = new EngineTick(_audio, timeline: null);
-            _graphics = new Graphics(resources: null, _clock, _canvas, timeline: null, print: m => Log(0, m));
+            _graphics = new Graphics(resources: null, _clock, _canvas, timeline: null, print: m => Log(0, m),
+                                     decodedImageBudgetBytes: DecodedImageBudgetBytes);
             _movies = Movies.Headless(_graphics);
             _locator = PageLocatorState.Open("SELFTEST", null, out _);
 
@@ -204,7 +221,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         string sys4IniPath = FindSys4Ini(gameRoot);
         GameCatalogIdentity detectedIdentity = GameCatalogIdentity.ReadSys4IniHeader(sys4IniPath);
-        SelectedGameProfile selectedProfile = ResolveProfileWithFallback(explicitGameId, detectedIdentity);
+        SelectedGameProfile selectedProfile = ResolveProfileWithFallback(explicitGameId, detectedIdentity, sys4IniPath);
         EngineBuild build = EngineBuilds.ForProfile(selectedProfile.Profile);
         OpcodeTable opcodeTable = OpcodeTableJson.LoadEmbedded(build.AbiId);
         Sys4AssetCatalog catalog = Sys4AssetCatalog.Load(sys4IniPath);
@@ -225,9 +242,12 @@ internal sealed unsafe class EngineSession : IDisposable
                 byte[] wordMaiBytes = File.ReadAllBytes(wordMaiPath);
                 if (wordMaiBytes.Length >= 0x10000)
                 {
-                    int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes);
+                    bool usesMaiHhFloor = FindFileCaseInsensitive(gameRoot, "MaiHH.dll") != null
+                        || selectedProfile.Profile.Id.Equals("fukan", StringComparison.OrdinalIgnoreCase);
+                    int slotFloor = usesMaiHhFloor ? 0x889F : 0x8140;
+                    int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes, slotFloor);
                     codePage = 932;
-                    Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; loose roots={looseRoots.Count})");
+                    Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; slotFloor=0x{slotFloor:X4}; loose roots={looseRoots.Count})");
                 }
                 else
                 {
@@ -252,8 +272,16 @@ internal sealed unsafe class EngineSession : IDisposable
             selectedProfile, build.Rules.Saves, catalog.StartupSettings, saveDir, saveDir);
 
         _canvas = catalog.LogicalCanvas;
-        _renderer = new ReferenceRenderer(_canvas);
-        _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+        if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
+        {
+            _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+            Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={DecodedImageBudgetBytes >> 20} MiB)");
+        }
+        else
+        {
+            _renderer = new ReferenceRenderer(_canvas);
+            _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
+        }
 
         var shared = new SharedProfile();
         var audioMixerSettings = new AudioMixerSettings();
@@ -301,7 +329,7 @@ internal sealed unsafe class EngineSession : IDisposable
         var scripts = new Sys4ScriptProvider(opcodeTable, catalog, trackedStore);
         string bootName = selectedProfile.Profile.NaturalBootScript;
         Script bootScript = scripts.RequireByName(bootName);
-        var resources = new ResourceMap(scripts.Catalog, trackedStore, msg => Log(1, msg), allowBmpAsAgf: false);
+        var resources = new ResourceMap(scripts.Catalog, trackedStore, msg => Log(1, msg), allowBmpAsAgf: true);
 
         GameFont? gameFont = GameFont.Load(catalog, trackedStore, msg => Log(1, msg));
         if (gameFont != null)
@@ -328,8 +356,10 @@ internal sealed unsafe class EngineSession : IDisposable
                            _clock, skipAndAutoNative, audioMixerSettings, settingsStore,
                            timeline: null, rules: build.Rules.Audio);
         var engineTick = new EngineTick(_audio, timeline: null);
-        _graphics = new Graphics(resources, _clock, _canvas, timeline: null, print: m => Log(0, m))
+        _graphics = new Graphics(resources, _clock, _canvas, timeline: null, print: m => Log(0, m),
+                                 decodedImageBudgetBytes: DecodedImageBudgetBytes)
         {
+            DrawMode = catalog.StartupSettings.DrawMode,
             SpriteAlphaTest = build.Rules.Gfx.SpriteAlphaTest,
             GuardsFrameSurface = build.Rules.Gfx.GuardsFrameSurface,
             CameraHandsEffectsTheView = build.Rules.Gfx.CameraHandsEffectsTheView,
@@ -442,7 +472,15 @@ internal sealed unsafe class EngineSession : IDisposable
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
         if (frame != null)
         {
-            _renderer.Draw(frame);
+            if (_gpuSubmitter != null)
+            {
+                _gpuSubmitter.Submit(frame);
+                outPixels = null;
+                outW = frame.Width;
+                outH = frame.Height;
+                return 1;
+            }
+            _renderer!.Draw(frame);
             outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
             outW = _renderer.Width;
             outH = _renderer.Height;
@@ -541,6 +579,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         _movies.Shutdown();
         _locator.Dispose();
+        _gpuSubmitter?.Dispose();
         if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
     }
 
@@ -557,7 +596,8 @@ internal sealed unsafe class EngineSession : IDisposable
     private static string FindSys4Ini(string gameRoot)
     {
         return FindFileCaseInsensitive(gameRoot, "SYS4INI.BIN")
-            ?? throw new FileNotFoundException($"SYS4INI.BIN not found in {gameRoot}");
+            ?? FindFileCaseInsensitive(gameRoot, "SYS3INI.BIN")
+            ?? throw new FileNotFoundException($"SYS4INI.BIN / SYS3INI.BIN not found in {gameRoot}");
     }
 
     private static string? FindFileCaseInsensitive(string dir, string fileName)
@@ -586,7 +626,7 @@ internal sealed unsafe class EngineSession : IDisposable
         return null;
     }
 
-    private static SelectedGameProfile ResolveProfileWithFallback(string? explicitId, GameCatalogIdentity detected)
+    private static SelectedGameProfile ResolveProfileWithFallback(string? explicitId, GameCatalogIdentity detected, string? iniPath = null)
     {
         string[] args = explicitId != null ? ["--game", explicitId] : [];
         try
@@ -595,7 +635,8 @@ internal sealed unsafe class EngineSession : IDisposable
         }
         catch (ArgumentException) when (explicitId == null)
         {
-            // Fallback for Chinese-patched SYS4INI.BIN where title bytes were translated: match by catalogRevision (e.g. S4IC415 -> bg0)!
+            // Fallback for Chinese-patched SYS4INI.BIN/SYS3INI.BIN where title bytes were translated:
+            // match by catalogRevision, disambiguating shared revisions (e.g. S4IC424) via savedPrefix bankDimensions (+0xf0).
             var revMatches = GameProfileRegistry.BuiltIn.Profiles
                 .Where(p => p.CatalogIdentities.Any(c =>
                     c.CatalogRevision.Equals(detected.CatalogRevision, StringComparison.OrdinalIgnoreCase)))
@@ -606,7 +647,40 @@ internal sealed unsafe class EngineSession : IDisposable
                     revMatches[0], detected, GameProfileSelectionSource.Automatic,
                     IdentityMatched: true, ProbeMode: false);
             }
+            if (revMatches.Length > 1 && iniPath != null && TryReadSavedBankPrefix(iniPath, out int[] dims))
+            {
+                var bankMatches = revMatches
+                    .Where(p => p.Persistence.BankDimensions.ToArray().SequenceEqual(dims))
+                    .ToArray();
+                if (bankMatches.Length == 1)
+                {
+                    return new SelectedGameProfile(
+                        bankMatches[0], detected, GameProfileSelectionSource.Automatic,
+                        IdentityMatched: true, ProbeMode: false);
+                }
+            }
             throw;
+        }
+    }
+
+    private static bool TryReadSavedBankPrefix(string iniPath, out int[] dims)
+    {
+        dims = [];
+        try
+        {
+            using var fs = File.OpenRead(iniPath);
+            if (fs.Length < 0x108) return false;
+            Span<byte> buf = stackalloc byte[24];
+            fs.Position = 0xf0;
+            if (fs.Read(buf) < 24) return false;
+            dims = new int[6];
+            for (int i = 0; i < 6; i++)
+                dims[i] = BitConverter.ToInt32(buf.Slice(i * 4, 4));
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

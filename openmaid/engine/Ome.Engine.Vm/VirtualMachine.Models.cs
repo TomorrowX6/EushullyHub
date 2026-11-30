@@ -51,7 +51,7 @@ public sealed partial class VirtualMachine
     private StepResult OpSetModelVector8(Instruction ins, int pc)
     {
         var a = ins.Args;
-        Gfx.SetModelVector8(Read(a[0]), ReadFloat(a[1]), ReadFloat(a[2]), ReadFloat(a[3]));
+        Gfx.SetModelPivot(Read(a[0]), ReadFloat(a[1]), ReadFloat(a[2]), ReadFloat(a[3]));
         return StepResult.Next;
     }
 

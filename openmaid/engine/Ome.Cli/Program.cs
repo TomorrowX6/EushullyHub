@@ -120,6 +120,9 @@ Script ScriptByName(string name) => provider.RequireByName(name);
 if (command == "script-index")
     return ScriptIndexCommand.Run(args, selectedProfile.Profile.Id, catalog, assetStore, provider, table);
 
+// live2d-pose (live2d design §5) evaluates one of the install's Live2D models and prints the meshes it draws.
+if (command == "live2d-pose") return Live2DPoseCommand.Run(args, catalog, assetStore);
+
 // data-export (game data export spec §6.1) reads the selected install through the engine and writes the export.
 if (command == "data-export")
     return DataExportCommand.Run(args, selectedProfile.Profile.Id, gameRoot, catalog, assetStore, provider, table, engineBuild,
@@ -355,6 +358,37 @@ if (command == "oms-roundtrip")
 if (command == "catalog-scan")
 {
     Sys4CorpusScanResult scan = Sys4CorpusScanner.Scan(catalog, provider);
+    // AGE 4.60B's Live2D files (live2d design §5): every model must read to its end, and no motion may have a line
+    // native's update faults on (a parameter or VISIBLE: line with no value, which it reads as values[-1]).
+    int modelCount = 0, motionCount = 0;
+    var modelFailures = new List<(string Name, string Error)>();
+    foreach (PackedAssetEntry packed in catalog.EnumerateAssets())
+    {
+        bool model = packed.Asset.Name.EndsWith(".MOC", StringComparison.OrdinalIgnoreCase);
+        bool motion = packed.Asset.Name.EndsWith(".MTN", StringComparison.OrdinalIgnoreCase);
+        if (!model && !motion) continue;
+        try
+        {
+            byte[] bytes = assetStore.ReadAll(packed.Asset);
+            if (model)
+            {
+                modelCount++;
+                Ome.Engine.Moc.MocReader.Read(bytes, packed.Asset.Name, out int consumed);
+                if (consumed != bytes.Length)
+                    modelFailures.Add((packed.Asset.Name, $"{bytes.Length - consumed} bytes follow the model's end"));
+                continue;
+            }
+            motionCount++;
+            Ome.Engine.Moc.MtnMotion read = Ome.Engine.Moc.MtnReader.Read(bytes);
+            if (read.Tracks.FirstOrDefault(track => track.Values.Count == 0 &&
+                                                    track.Kind != Ome.Engine.Moc.MtnTrackKind.Layout) is { } empty)
+                modelFailures.Add((packed.Asset.Name, $"the line {empty.Name} has no value"));
+        }
+        catch (Exception exception) when (exception is FormatException or IOException)
+        {
+            modelFailures.Add((packed.Asset.Name, exception.Message));
+        }
+    }
     int[] unsupportedOpcodes = scan.OpcodeOccurrences
         .Where(pair => !VirtualMachine.Implements(table, pair.Key))
         .Select(pair => pair.Key)
@@ -446,6 +480,9 @@ if (command == "catalog-scan")
                 type => $"0x{type.Key:x}", type => type.Value)).ToArray()),
         unsupported_runtime_opcodes = unsupported,
         failures = scan.Failures,
+        model_count = modelCount,
+        motion_count = motionCount,
+        model_failures = modelFailures.Select(failure => new { name = failure.Name, error = failure.Error }).ToArray(),
     };
     string? output = OptionValue("--output");
     if (output != null)
@@ -463,10 +500,14 @@ if (command == "catalog-scan")
         + $"scripts={scan.ScriptCount} (base={scan.BaseScriptCount}, append={scan.AppendScriptCount}) "
         + $"instructions={scan.InstructionCount} opcodes={scan.OpcodeOccurrences.Count} "
         + $"unsupported={unsupported.Count} failures={scan.Failures.Count}"
+        + (modelCount + motionCount == 0
+            ? "" : $" models={modelCount} motions={motionCount} model-failures={modelFailures.Count}")
         + (output == null ? "" : $" -> {output}"));
     foreach (Sys4CorpusScanFailure failure in scan.Failures.Take(20))
         Console.Error.WriteLine($"  0x{failure.PackedId:x8} {failure.Name}: {failure.Error}");
-    return scan.Failures.Count == 0 ? 0 : 1;
+    foreach ((string name, string error) in modelFailures.Take(20))
+        Console.Error.WriteLine($"  {name}: {error}");
+    return scan.Failures.Count == 0 && modelFailures.Count == 0 ? 0 : 1;
 }
 
 if (command == "run")

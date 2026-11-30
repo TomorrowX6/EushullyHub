@@ -61,7 +61,7 @@ public class Age443BModelOpsTests
         Assert.True(model.TransformSet);
         Near(Matrix4x4.CreateScale(2f, 0.5f, 1f), model.Scale);
         Near(Matrix4x4.CreateTranslation(1.5f, -2f, 30f), model.Translation);
-        Assert.Equal(new Vector3(0.25f, 0.5f, 0.75f), model.Vector8);
+        Assert.Equal(new Vector3(0.25f, 0.5f, 0.75f), model.Pivot);
         Near(Matrix4x4.CreateRotationY(MathF.PI / 2), model.AxisRotation);
         Assert.Null(vm.Gfx.TryGet(7));                              // a model is no retained object
 

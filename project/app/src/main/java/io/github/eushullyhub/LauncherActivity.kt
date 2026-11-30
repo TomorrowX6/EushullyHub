@@ -224,11 +224,15 @@ class LauncherActivity : ThemedActivity() {
             allGames
         } else {
             allGames.filter { g ->
+                val transLabel = getString(
+                    if (GameCatalog.hasChineseTranslation(this, g)) R.string.game_translation_cn
+                    else R.string.game_translation_raw
+                ).lowercase()
                 g.descriptor.titleZh.lowercase().contains(q) ||
                     g.descriptor.titleJa.lowercase().contains(q) ||
                     g.descriptor.titleEn.lowercase().contains(q) ||
                     g.descriptor.id.lowercase().contains(q) ||
-                    g.descriptor.engineBuild.lowercase().contains(q)
+                    transLabel.contains(q)
             }
         }
         val showEmpty = filteredGames.isEmpty()
@@ -311,11 +315,9 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private fun showImportDialog() {
-        val gamesPath = AppStorage.gamesDir(this).absolutePath
         val items = arrayOf(
             getString(R.string.import_option_archive),
-            "${getString(R.string.import_option_folder)}\n($gamesPath)",
-            getString(R.string.action_engine_selftest)
+            getString(R.string.import_option_folder)
         )
         AlertDialog.Builder(this)
             .setTitle(R.string.import_dialog_title)
@@ -326,11 +328,6 @@ class LauncherActivity : ThemedActivity() {
                         reloadGames()
                         val installedCount = allGames.count { it.isInstalled }
                         Toast.makeText(this, "${getString(R.string.status_installed)}: $installedCount", Toast.LENGTH_SHORT).show()
-                    }
-                    2 -> {
-                        startActivity(Intent(this, EushullyActivity::class.java).apply {
-                            putExtra(EushullyActivity.EXTRA_SELFTEST, true)
-                        })
                     }
                 }
             }
@@ -370,7 +367,13 @@ class LauncherActivity : ThemedActivity() {
         val title: TextView,
         val badge: TextView,
         val translationBadge: TextView
-    )
+    ) {
+        var boundAccent: Int = 0
+        var boundNight: Boolean? = null
+        var boundIconKey: String? = null
+        var boundChipTone: UiKit.Tone? = null
+        var boundTranslationTone: UiKit.Tone? = null
+    }
 
     private inner class GameCardAdapter : BaseAdapter() {
         override fun getCount(): Int = filteredGames.size
@@ -402,19 +405,36 @@ class LauncherActivity : ThemedActivity() {
             val runningId = AppSettings.getRunningGameId(this@LauncherActivity)
             val isInstalling = InstallManager.isInstallingForGame(desc.id)
             val isRunning = game.isInstalled && runningId == desc.id
+            val night = UiKit.isNight(this@LauncherActivity)
 
-            holder.card.background = UiKit.accentCard(
-                this@LauncherActivity, desc.accentColor, R.dimen.ui_radius_card, clickable = true
-            )
-            UiKit.bindGameIcon(
-                frame = holder.iconFrame,
-                iconView = holder.icon,
-                desc = desc,
-                gameRoot = game.gameRoot,
-                installed = game.isInstalled,
-                radiusDp = 16f
-            )
-            holder.title.text = desc.localizedTitle(this@LauncherActivity)
+            if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
+                holder.card.background = UiKit.accentCard(
+                    this@LauncherActivity, desc.accentColor, R.dimen.ui_radius_card, clickable = true
+                )
+                holder.boundAccent = desc.accentColor
+            }
+
+            val iconKey = if (desc.iconRes != 0) {
+                "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
+            } else {
+                "file:${desc.id}:${game.isInstalled}:${game.gameRoot?.absolutePath.orEmpty()}"
+            }
+            if (holder.boundIconKey != iconKey) {
+                UiKit.bindGameIcon(
+                    frame = holder.iconFrame,
+                    iconView = holder.icon,
+                    desc = desc,
+                    gameRoot = game.gameRoot,
+                    installed = game.isInstalled,
+                    radiusDp = 16f
+                )
+                holder.boundIconKey = iconKey
+            }
+
+            val titleText = desc.localizedTitle(this@LauncherActivity)
+            if (holder.title.text != titleText) {
+                holder.title.text = titleText
+            }
 
             val (statusLabel, statusTone) = when {
                 isInstalling -> getString(R.string.game_status_installing) to UiKit.Tone.INFO
@@ -422,19 +442,27 @@ class LauncherActivity : ThemedActivity() {
                 game.isInstalled -> getString(R.string.game_status_installed) to UiKit.Tone.SUCCESS
                 else -> getString(R.string.game_status_not_installed) to UiKit.Tone.NEUTRAL
             }
-            holder.badge.text = statusLabel
-            UiKit.styleChip(holder.badge, statusTone, dot = true)
-
-            val (transLabel, transTone) = when {
-                game.isInstalled && game.hasMaiPatch -> getString(R.string.badge_cn_mai) to UiKit.Tone.PRIMARY
-                game.isInstalled && game.effectiveCodePage(this@LauncherActivity) == 936 -> getString(R.string.badge_cn_gbk) to UiKit.Tone.PRIMARY
-                game.isInstalled -> getString(R.string.game_translation_raw) to UiKit.Tone.WARNING
-                desc.hasOnlineChinesePack -> getString(R.string.game_translation_cn) to UiKit.Tone.PRIMARY
-                else -> desc.engineBuild to UiKit.Tone.NEUTRAL
+            if (holder.badge.text != statusLabel) {
+                holder.badge.text = statusLabel
             }
-            holder.translationBadge.text = transLabel
-            UiKit.styleChip(holder.translationBadge, transTone, dot = false)
-            holder.translationBadge.visibility = View.VISIBLE
+            if (holder.boundChipTone != statusTone || holder.boundNight != night) {
+                UiKit.styleChip(holder.badge, statusTone, dot = true)
+                holder.boundChipTone = statusTone
+            }
+
+            val hasChinese = GameCatalog.hasChineseTranslation(this@LauncherActivity, game)
+            val transLabel = getString(
+                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+            )
+            val transTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
+            if (holder.translationBadge.text != transLabel) {
+                holder.translationBadge.text = transLabel
+            }
+            if (holder.boundTranslationTone != transTone || holder.boundNight != night) {
+                UiKit.styleChip(holder.translationBadge, transTone, dot = false)
+                holder.boundTranslationTone = transTone
+            }
+            holder.boundNight = night
 
             return view
         }

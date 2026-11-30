@@ -112,6 +112,21 @@ public sealed partial class Graphics
         CreateSurface(ScratchSurface, width, height);
     }
 
+    /// <summary>
+    /// The surfaces op 0x2b's tile transition leaves (screen_tile_transition_begin@0x445d70 and its finish, AGE 4.60B):
+    /// begin creates scratch surface 32 and surface 36 blank at the screen's size and copies the surface into 36, and
+    /// the finish copies the surface into 32 and creates 36 and 37 again as start-up did. So 32 holds the surface, cut
+    /// to the screen, and 36 and 37 are start-up's.
+    /// </summary>
+    private void LeaveTileTransitionSurfaces(int surfaceSlot)
+    {
+        CreateSurface(ScratchSurface, _screenWidth, _screenHeight);
+        var (width, height) = TransitionSize(surfaceSlot);
+        if (SurfacePixels(surfaceSlot) != null && width > 0 && height > 0)
+            CopySurfaceRect(new SurfaceRectCopy(surfaceSlot, ScratchSurface, 0, 0, width, height, 0, 0));
+        CreateCompositeSurfaces();
+    }
+
     // Begin's size (+0x2018, +0x201c): the surface's, cut to the screen's rectangle.
     private (int Width, int Height) TransitionSize(int surfaceSlot)
     {

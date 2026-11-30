@@ -52,7 +52,9 @@ public sealed class ResourceAudioAssets(ResourceMap resources, Action<string>? w
         }
     }
 
-    // BGM and voices are Ogg Vorbis; a sound effect is a RIFF wave or an Ogg file (ResolveSoundEffect filters to those).
+    // BGM and voices are Ogg Vorbis or xWMA (AGE 4.72+); a sound effect is RIFF wave, Ogg, or xWMA.
     private static AudioEncoding EncodingOf(string name)
-        => name.EndsWith(".OGG", StringComparison.OrdinalIgnoreCase) ? AudioEncoding.OggVorbis : AudioEncoding.Wave;
+        => name.EndsWith(".OGG", StringComparison.OrdinalIgnoreCase) ? AudioEncoding.OggVorbis
+         : name.EndsWith(".XWM", StringComparison.OrdinalIgnoreCase) ? AudioEncoding.Xwma
+         : AudioEncoding.Wave;
 }

@@ -7,6 +7,84 @@
 extern "C" {
 #endif
 
+// ---- GPU Renderer ABI (v2) ----
+#define OME_BLEND_OPAQUE      0
+#define OME_BLEND_ALPHA       1
+#define OME_BLEND_ADDITIVE    2
+#define OME_BLEND_SUBTRACTIVE 3
+#define OME_BLEND_COPY        4
+#define OME_BLEND_COPY_ALL    5
+
+#define OME_FILTER_NEAREST    0
+#define OME_FILTER_LINEAR     1
+
+#define OME_CMD_QUADS         0
+#define OME_CMD_POLYGON       1
+
+#define OME_TRANS_NONE        0
+#define OME_TRANS_FADE        1
+#define OME_TRANS_PATTERNED   2
+#define OME_TRANS_MOSAIC      3
+
+typedef struct {
+    float x, y;
+    float u, v;
+    float mr, mg, mb, ma;
+    float lr, lg, lb, ls;
+} OmeGpuQuadVertex;
+
+typedef struct {
+    float x, y;
+    float u, v;
+    float r, g, b, a;
+} OmeGpuPolyVertex;
+
+typedef struct {
+    uint64_t tex0;
+    uint64_t tex1;
+    uint32_t kind;
+    uint32_t blend;
+    uint32_t filter;
+    uint32_t offset;
+    uint32_t count;
+    uint32_t _pad;
+} OmeGpuDrawCmd;
+
+typedef struct {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+} OmeGpuRect;
+
+typedef struct {
+    int32_t  canvas_w;
+    int32_t  canvas_h;
+    uint32_t background_rgb;
+    int32_t  preserve_existing;
+
+    const OmeGpuQuadVertex* quad_verts;
+    int32_t  quad_vert_count;
+    int32_t  _pad0;
+
+    const OmeGpuPolyVertex* poly_verts;
+    int32_t  poly_vert_count;
+    int32_t  _pad1;
+
+    const OmeGpuDrawCmd* cmds;
+    int32_t  cmd_count;
+    int32_t  target_cmd_count;
+
+    int32_t  transition_kind;
+    uint32_t transition_overlay_rgb;
+    int32_t  transition_alpha;
+    int32_t  transition_mosaic_dot;
+
+    const OmeGpuRect* reveal_rects;
+    int32_t  reveal_rect_count;
+    int32_t  _pad2;
+} OmeGpuFrame;
+
 typedef struct {
     void (*log_msg)(int level, const char* msg);
 
@@ -46,6 +124,11 @@ typedef struct {
     void (*window_set_mode)(int windowed);
     void (*dialog_message)(const char* title, const char* body, int is_error);
     int  (*dialog_text_entry)(const char* prompt, const char* initial_utf8, int max_bytes, char* out_buf, int out_buf_cap);
+
+    // Optional GPU renderer callbacks (NULL = software ReferenceRenderer fallback)
+    void (*gpu_tex_upload)(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
+    void (*gpu_tex_delete)(uint64_t tex_id);
+    void (*gpu_submit_frame)(const OmeGpuFrame* frame);
 } OmeHostCallbacks;
 
 typedef struct {

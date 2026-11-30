@@ -73,7 +73,7 @@ object AppSettings {
     const val MIN_GAME_SPEED_PCT = 50
     const val MAX_GAME_SPEED_PCT = 800
 
-    const val DEFAULT_BG0_BYTES = 4_287_642_338L
+    const val DEFAULT_BG0_BYTES = 4_287_642_097L
 
     private val initialSystemLocale: Locale = try {
         Resources.getSystem()?.configuration?.locales?.takeIf { !it.isEmpty }?.get(0)
@@ -312,7 +312,32 @@ object AppSettings {
 
     fun defaultBaseGameSizeForUrl(cdnBaseUrl: String): Long {
         val clean = cdnBaseUrl.trimEnd('/')
-        return if (clean == "${OnlineInstaller.CDN_ROOT}/bg0") DEFAULT_BG0_BYTES else -1L
+        return when (clean) {
+            "${OnlineInstaller.CDN_ROOT}/bg0" -> DEFAULT_BG0_BYTES
+            "${OnlineInstaller.CDN_ROOT}/verita" -> 6_054_503_099L
+            "${OnlineInstaller.CDN_ROOT}/himegari" -> 2_402_388_124L
+            "${OnlineInstaller.CDN_ROOT}/kamidori" -> 4_781_253_789L
+            "${OnlineInstaller.CDN_ROOT}/arterial" -> 5_238_792_232L
+            "${OnlineInstaller.CDN_ROOT}/koukaku" -> 6_899_369_907L
+            "${OnlineInstaller.CDN_ROOT}/ladea" -> 7_178_486_740L
+            "${OnlineInstaller.CDN_ROOT}/rhapsody" -> 7_698_624_880L
+            "${OnlineInstaller.CDN_ROOT}/sankai" -> 5_575_378_866L
+            "${OnlineInstaller.CDN_ROOT}/amayui" -> 7_931_477_287L
+            "${OnlineInstaller.CDN_ROOT}/verita-gaiden" -> 163_638_681L
+            "${OnlineInstaller.CDN_ROOT}/fukan" -> 7_925_787_317L
+            "${OnlineInstaller.CDN_ROOT}/tenmei" -> 8_767_973_626L
+            "${OnlineInstaller.CDN_ROOT}/labyrinth" -> 6_967_799_133L
+            "${OnlineInstaller.CDN_ROOT}/eien" -> 589_227_839L
+            "${OnlineInstaller.CDN_ROOT}/soukai2" -> 1_905_582_533L
+            "${OnlineInstaller.CDN_ROOT}/soukai1" -> 1_799_038_931L
+            "${OnlineInstaller.CDN_ROOT}/tayuuta" -> 2_805_048_200L
+            "${OnlineInstaller.CDN_ROOT}/mahou" -> 1_222_935_554L
+            "${OnlineInstaller.CDN_ROOT}/meishoku" -> 2_644_840_935L
+            "${OnlineInstaller.CDN_ROOT}/kuutei" -> 1_677_340_909L
+            "${OnlineInstaller.CDN_ROOT}/genrin2" -> 2_243_692_956L
+            "${OnlineInstaller.CDN_ROOT}/bg2" -> 1_455_690_281L
+            else -> -1L
+        }
     }
 
     fun getCachedBaseGameSize(context: Context, cdnBaseUrl: String): Long {

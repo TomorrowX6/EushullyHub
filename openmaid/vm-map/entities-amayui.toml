@@ -1,0 +1,788 @@
+# 天結いキャッスルマイスター's entity declarations: what the project site publishes of the game's data (game data export
+# spec §5). Hand-edited; tools/entities_build.py checks it against vm-map/globals-amayui.toml (its tables, their
+# [table.refs], its globals), vm-map/patch-points-amayui.toml and the profile's saved prefix, and writes
+# build/games/amayui/entities.json for the exporter. The tables are described in docs/amayui-data-tables.md.
+#
+# The conventions are Kamidori's (vm-map/entities-kamidori.toml), as 珊海王の円環's are: scripts named without the `$n$`
+# prefix and `.BIN`; the story flags and scenes that gate a record left to the modder data; a field published when it
+# means something to a player, so sort keys, routines, voices, animations, sound and sprite machinery stay modder data;
+# what a value means left to the registry's value facets; and a note only where the label and value leave a reader
+# guessing. A field whose meaning the data document does not state, or states only as likely or inferred, is not
+# published.
+#
+# The registry names the stat rows' 13 columns (REACH's labels 命中 … ＦＳ) in OME's words, as the other games' do
+# (the user, 2026-11-29): accuracy, evasion, physical_attack, physical_defense, magic_attack, magic_defense, agility,
+# luck, movement, cp, max_hp, max_sp, max_fs. It names no column of the element rows (8 columns, INIT2's element
+# names) or the recovery rows (ＨＰ, ＳＰ, ＦＳ) (docs/amayui-data-tables.md, "Items, skills and the battle"), but
+# for the class change's resistances, which take the game's element names. A kind's rows are published column by
+# column, a stat labelled with OME's word and an element's with the game's. Column 9 (ＣＰ) of an item's, a skill's,
+# a link's and a formation's stat row is 0 in every record (2026-11-29) and is left out; a unit's is not.
+#
+# Left out of the kinds that are published, and why:
+# - A unit's boss class, its forms and dependants, its field object type and its cut-in column are low; its stat growth
+#   is in hundredths only as Kamidori's is, and its drop chances run to 500 on a scale not read; its level cap is 99 for
+#   every unit. Its equippable mask is a mask of item categories and its exclusive slot mask one of slots, which no list
+#   names; the items only it may equip are listed on its page (an item's wearers). Its voices, sound, routines and
+#   Live2D model are machinery.
+#   Of its seventeen pictures the status screen's face (column 5, CA…AB, DRAWSTATUS) and the bestiary's still
+#   (column 13, CB…AA, INFOEN's when there is no Live2D model) are published: columns 0 to 2 (CS…AZA, the 29 party
+#   characters' standing art; the profiles have their own), 4 and 6 (CA…AA, AC, small faces), 7 and 8 (CP…, the map
+#   sprites' sheets), 9 to 12 (CIC…, cut-ins), 16 (CE…, the growth screen's) and the CT face of the speaker grid are
+#   not.
+# - An item's category's slots are AFINIT's, and its race mask is 0 in every item; the condition levels its attacks give
+#   and its wearer has are rows of 30 by condition that the registry gives no columns_ref; its extra bonus is likely the
+#   critical rate; its battle animation is machinery. Of its growth (IMINIT) only the skill gained at each growth level
+#   is published: the thirteen stat bonuses a level are a row of 130 whose columns no facet names, and the other growth
+#   arrays are never written or low.
+# - A skill's rank Ⅰ and capture family are med links between skills; its area target and shape, chance, capture
+#   flag and extra bonus are med or likely; the condition levels it gives are a row with no columns_ref; its
+#   battle animation and area picture are machinery.
+# - A condition's icon is a frame of a sheet whose cells the document does not give; its turns are likely; its
+#   per-level stat changes (9 a level) and turn recoveries (3 a level) are rows whose columns no facet names; the
+#   unrestricted and recover flags and the critical step are med.
+# - An equipment link's slot masks (a mask of item categories, or −1 for an empty slot), the condition levels it
+#   gives (no columns_ref) and its extra bonus (med) are left out; so are a formation's patterns (med) and weight (low).
+# - A degree's story flag and class change column are the story's, its cost limit low.
+# - A stage's progress cost is 1 for every stage but the first two and labyrinth −1's; its required units are never
+#   written; its select number is low, its second point group med and its sort key the list's.
+# - A terrain's tile graphic and layer place it on the map; its battle picture is a sheet of the battle field's
+#   ground, not the terrain; three of its arrays have no global of the registry.
+# - A map object's mode, draw mode, unit bonuses, holder points, barrier and state pictures are med; its allowed units
+#   name units by a number the registry gives no reference; its story flag is the modder data's.
+# - A card's recovery and damage ranges are of three values of the unit FIELD keeps that are not decoded; its
+#   condition levels have no columns_ref; its movie is machinery.
+# - A mission's kind is never read; its plant reward, story flag reward, counted item and the opening conditions are
+#   never written.
+# - A world area's picture is a strip of eight animation frames over a banner with its name, which the export cannot
+#   cut to the icon alone; its destination is AMINIT's, written on demand (below).
+# - A profile's character (med) and line conditions, and a glossary entry's line conditions, are the story's.
+#
+# What is not a kind here, and why:
+# - The facilities (PLINIT): the registry's facility table has no name field; facility_names, facility_effect_lines and
+#   facility_heading_lines are globals of no table. With them the castle regions (CTINIT, which have no name) and the
+#   recipes (ALINIT, whose output is an item or a facility by its kind, with no reference) are left out, and ADDPLANT
+#   has no relation.
+# - The dig tables (DIINIT): a gathering point's table is (object kind − 31) × 100 + its first payload, which the
+#   registry's stage_object gives no reference to dig_table, so no stage can list its dig sites, as Kamidori's do.
+# - The scenes (SCINIT, SCJUMP), the extras room (EUINIT, CGINIT, SPINIT, MUINIT), the options (INITCONFIG, OPINIT1,
+#   OPINIT2, GSINIT), the speakers and voices (CNINIT, CVINIT), the class changes (CCINIT), the battle animations and
+#   routines (BTANINIT2, BTANINIT, RTINIT), the castle's board and ornaments (CTINIT, WDINIT), the hall art (HAINIT)
+#   and the floors' maps (MPINIT) are play, story or machinery.
+# - The on-demand tables but the stage's enemies: the shops (SHINIT), the drills (DRINIT), the areas' state (AMINIT)
+#   and a card object's list (CDINIT) are written for the shop, drill, map or object in play, and a stage's objects,
+#   deployment points and conditions (STINIT) are the field's.
+
+[export]
+# The tables as the game plays with them: INIT2's exit, after every layer (amayui.boot.data_ready).
+boot = { script = "INIT2", read_at = "amayui.boot.data_ready" }
+# The scripts whose stored values may be published: INIT2, the *INIT and *INIT2 table scripts and their `$n$` updates,
+# and AUTORUN, which the appends' drivers are.
+builders = ["INIT2", "*INIT", "*INIT2", "AUTORUN"]
+# Never builders, whatever matches them: the CG gallery and the scene replays.
+excluded_builders = ["CGINIT", "SPINIT"]
+# The pictures the site shows blurred until a click: nudity, by catalog name. Found by looking at every picture the
+# declarations publish: on 2026-11-29 987 pictures (321 unit figures CB…, 331 unit portraits CA…, 35 profile pictures
+# CS… and VIC…, 116 tip pictures BI…, 19 glossary pictures VI…, 44 map object sprites MO… and 121 stage pictures ST…),
+# every woman's figure and portrait enlarged and the doubtful ones cropped. Listed where a nipple or a bare bottom
+# shows, or the figure is naked, in a figure and in the portrait cut from it alike: the ghosts naked under open cloaks,
+# 憑魅霊, 魔壁霊 and 籠魅魔霊 (CB660AA to CB662AA, CA660AB to CA662AB), their recolours 悩殺憑魅霊 ($2$CB768AA,
+# $2$CA768AB) and 魅惑の霊体 ($3$CB928AA, $3$CA928AB), which draw the same nipples in skin colour, and 魔霊メアキオト's
+# tattooed breasts ($1$CB663AA, $1$CA663AB); シショウノロウキ's bare breasts (CB654AA, CA654AB) and its recolour
+# 死神大魔術師's ($2$CB766AA, $2$CA766AB); the naked scyllas 水棲獣スキュラ and 隧道の女王 (CB541AA, CA541AB, CB543AA,
+# CA543AB); the naked corpse 彷徨う死体 ($3$CB939AA, $3$CA939AB); 睡魔リリス's clamped breasts ($3$CB953AA,
+# $3$CA953AB); バグクイーン's breasts out of her leotard, no nipple drawn ($4$CB971AA, $4$CA971AB); and units 973 to
+# 976, walking BugBug magazines whose cover is a topless girl, as sankai's and rhapsody's listed covers are
+# ($4$CB973AA to $4$CB976AA, $4$CA973AB to $4$CA976AB).
+# Revealing but covered art is not on the list: the lamias whose own scales lie over the nipples and the groin, as
+# sankai's leaf covers do (魔獣デルピュネ CB545AA, 魔獣ギガデルピュネ CB546AA and CB547AA, its recolour 封印極炎魔獣
+# $2$CB765AA, and their portraits), 水棲獣ピュネス's claws over hers (CB542AA, CA542AB), 大天使ラヴナス's lace
+# ($5$CB991AA, $5$CA991AB), the shell girls' tops (誘惑貝獣 CB597AA, 輪極の蝕貝獣 CB598AA), the ice maidens' crystals
+# (CB310AA, CB311AA), the harpies' straps and bikinis (CB220AA to CB222AA, $2$CB773AA), the succubi's, slimes' and
+# fairies' swimsuits and dresses, and フォルネウス's black underwear (CB024AA, CB491AA). Nor is a man's bare chest. The
+# tips, the glossary's sepia art, the map objects and the stage pictures show no nudity. The names below are the
+# pictures' without their `$n$`; no published picture without a prefix has one of them.
+explicit_pictures = [
+    "CB660AA", "CB661AA", "CB662AA", "CA660AB", "CA661AB", "CA662AB", "CB768AA", "CA768AB", "CB928AA", "CA928AB",
+    "CB663AA", "CA663AB", "CB654AA", "CA654AB", "CB766AA", "CA766AB", "CB541AA", "CA541AB", "CB543AA", "CA543AB",
+    "CB939AA", "CA939AB", "CB953AA", "CA953AB", "CB971AA", "CA971AB",
+    "CB973AA", "CB974AA", "CB975AA", "CB976AA", "CA973AB", "CA974AB", "CA975AB", "CA976AB",
+]
+
+# A unit (EBINIT) is a party character, an enemy or a story variant; the ones with a party cost or stat caps join.
+[[kind]]
+id = "unit"
+table = "unit"
+about = "Every character and monster: race, sex, element and rank, stats and resistances, starting equipment and skills, and what it drops."
+exists = "name"
+title = "name"
+text = ["title"]
+fields = [
+    "race", "sex", "element", "rank", "party_cost", "start_level", "exp_reward", "exp_level_limit", "base_stats.max_hp",
+    "base_stats.max_sp", "base_stats.max_fs", "base_stats.movement", "base_stats.accuracy",
+    "base_stats.physical_attack", "base_stats.magic_attack", "base_stats.agility", "base_stats.evasion",
+    "base_stats.physical_defense", "base_stats.magic_defense", "base_stats.luck", "base_stats.cp", "stat_caps.movement",
+    "stat_caps.accuracy", "stat_caps.physical_attack", "stat_caps.magic_attack", "stat_caps.agility",
+    "stat_caps.evasion", "stat_caps.physical_defense", "stat_caps.magic_defense", "stat_caps.luck", "resistances.1",
+    "resistances.2", "resistances.3", "resistances.4", "resistances.5", "resistances.6", "resistances.7",
+    "default_attack_item", "initial_equipment", "skills", "drop_items",
+]
+filters = ["race", "sex", "element", "rank"]
+# Story variants share a name with the character (アヴァロ 1 and 98), and so do an enemy's forms; they differ by title
+# and level.
+qualifiers = ["title", "start_level"]
+pictures = { portrait = "pictures.5", figure = "pictures.13" }
+
+[kind.labels]
+title = "Title"
+party_cost = "Party cost"
+start_level = "Starting level"
+exp_reward = "Experience"
+exp_level_limit = "Experience level limit"
+"base_stats.max_hp" = "Max HP"
+"base_stats.max_sp" = "Max SP"
+"base_stats.max_fs" = "Max FS"
+"base_stats.movement" = "Movement"
+"base_stats.accuracy" = "Accuracy"
+"base_stats.physical_attack" = "Physical attack"
+"base_stats.magic_attack" = "Magic attack"
+"base_stats.agility" = "Agility"
+"base_stats.evasion" = "Evasion"
+"base_stats.physical_defense" = "Physical defense"
+"base_stats.magic_defense" = "Magic defense"
+"base_stats.luck" = "Luck"
+"base_stats.cp" = "CP"
+"stat_caps.movement" = "Movement cap"
+"stat_caps.accuracy" = "Accuracy cap"
+"stat_caps.physical_attack" = "Physical attack cap"
+"stat_caps.magic_attack" = "Magic attack cap"
+"stat_caps.agility" = "Agility cap"
+"stat_caps.evasion" = "Evasion cap"
+"stat_caps.physical_defense" = "Physical defense cap"
+"stat_caps.magic_defense" = "Magic defense cap"
+"stat_caps.luck" = "Luck cap"
+"resistances.1" = "物理耐性"
+"resistances.2" = "地脈耐性"
+"resistances.3" = "冷却耐性"
+"resistances.4" = "火炎耐性"
+"resistances.5" = "電撃耐性"
+"resistances.6" = "神聖耐性"
+"resistances.7" = "暗黒耐性"
+default_attack_item = "Attack with no weapon"
+initial_equipment = "Starting equipment"
+skills = "Skills"
+drop_items = "Drops"
+
+[kind.notes]
+rank = "The status screens draw this many marks."
+party_cost = "What the character costs a sortie; only the units who join have one."
+exp_reward = "What a fight gives when it goes down at an equal level; a level gap scales it, and a fight it lives through gives less."
+exp_level_limit = "A level above this counts as this one for the experience it gives."
+default_attack_item = "The weapon an empty weapon slot holds."
+"stat_caps.movement" = "A joining character's caps, copied when it first joins."
+
+[kind.referenced_as]
+race = "Units of this race"
+element = "Units of this element"
+skills = "Units that have it"
+drop_items = "Dropped by"
+default_attack_item = "Attack of"
+initial_equipment = "Starting equipment of"
+
+# The class changes: CCINIT's rules (and the appends' $1$, $3$ and $5$), as CALCCC adds them up. A run for each rule
+# column of a character: every other column marked applied (1), this one marked event-given and not applied (2), the
+# character at level 99, so that only that column's rule fires, whether a level or an event gives it (116 rules, each
+# a level rule or an event rule, testing its column for bit 0 clear; no two share a character and column, columns 1
+# to 15; 2026-11-29). An event rule whose bit 1 is clear ends CCINIT's run, which no column of these runs is. A
+# character's id is its unit's (characters 1 to 12 and 20 to 26). What it gives is read before CALCCC applies it
+# (amayui.class_change.rules_run). Its skill slot replacements are also the skills it teaches: every rule's learn
+# flags are its slots' skills. No scope: no data file edits what a class change gives (the registry's class_change
+# table).
+[[loader]]
+keys = "unit"
+key_range = [1, 99]
+steps = 20
+script = "CALCCC"
+seed = [
+    { global = "current_character_id", value = "key" },
+    { global = "character_levels", index = ["key"], value = 99 },
+    { global = "character_class_change_state", index = ["key", "*"], value = 1 },
+    { global = "character_class_change_state", index = ["key", "step"], value = 2 },
+]
+read_at = "amayui.class_change.rules_run"
+# CALCCC zeroes the block before the rules add to it, so a change no rule makes is CALCCC's zero.
+builders = ["CALCCC"]
+
+[loader.tables.title_change]
+table = "class_change"
+exists = "title_level"
+text = ["title"]
+fields = ["title_level", "party_cost_delta", "stat_deltas", "stat_cap_deltas", "resistance_deltas",
+          "skill_slot_replacements"]
+labels = { title_level = "Level", party_cost_delta = "Party cost", stat_deltas = "Stats", stat_cap_deltas = "Stat caps", resistance_deltas = "Resistances", skill_slot_replacements = "Skills" }
+notes = { title_level = "The level the title comes at; an event's comes when the event gives it (フィア's degrees).", skill_slot_replacements = "The skills it puts in the character's skill slots, which it also teaches." }
+
+[[kind]]
+id = "item"
+table = "item"
+about = "Every item: key items, materials, consumables, equipment and weapons, with prices, stats, resistances, range, element, skill and growth."
+exists = "name"
+title = "name"
+joins = ["equipment_growth"]
+text = ["short_line", "book_text"]
+fields = [
+    "category", "rank", "element", "least_range", "greatest_range", "skill", "wearers", "outfit_mask", "cursed",
+    "not_carried", "defence_unit", "prices.0", "prices.1", "recovery.0", "recovery.1", "recovery.2", "stats.max_hp",
+    "stats.max_sp", "stats.max_fs", "stats.movement", "stats.accuracy", "stats.physical_attack", "stats.magic_attack",
+    "stats.agility", "stats.evasion", "stats.physical_defense", "stats.magic_defense", "stats.luck",
+    "affinity_changes.1", "affinity_changes.2", "affinity_changes.3", "affinity_changes.4", "affinity_changes.5",
+    "affinity_changes.6", "affinity_changes.7", "refining_stones.0", "refining_stones.1", "refining_stones.2",
+    "refining_stones.3", "refining_stones.4", "refining_stones.5", "equipment_growth.skills",
+]
+filters = ["category", "rank", "element"]
+# A weapon and the monster's attack of category 0 (基本) that copies it share a name (エルフィンボウ 1203 and 3020).
+qualifiers = ["category"]
+
+[kind.text_blocks.book_text]
+heading = [0, 0]
+description = [1, 1]
+
+[kind.labels]
+short_line = "Line"
+book_text = "Book"
+least_range = "Least range"
+greatest_range = "Greatest range"
+skill = "Gives skill"
+wearers = "Characters"
+outfit_mask = "Usable by"
+cursed = "Cursed"
+not_carried = "Not carried over"
+defence_unit = "Sets on the map"
+"prices.0" = "Price"
+"prices.1" = "Sells for"
+"recovery.0" = "ＨＰ回復"
+"recovery.1" = "ＳＰ回復"
+"recovery.2" = "ＦＳ回復"
+"stats.max_hp" = "Max HP"
+"stats.max_sp" = "Max SP"
+"stats.max_fs" = "Max FS"
+"stats.movement" = "Movement"
+"stats.accuracy" = "Accuracy"
+"stats.physical_attack" = "Physical attack"
+"stats.magic_attack" = "Magic attack"
+"stats.agility" = "Agility"
+"stats.evasion" = "Evasion"
+"stats.physical_defense" = "Physical defense"
+"stats.magic_defense" = "Magic defense"
+"stats.luck" = "Luck"
+"affinity_changes.1" = "物理耐性"
+"affinity_changes.2" = "地脈耐性"
+"affinity_changes.3" = "冷却耐性"
+"affinity_changes.4" = "火炎耐性"
+"affinity_changes.5" = "電撃耐性"
+"affinity_changes.6" = "神聖耐性"
+"affinity_changes.7" = "暗黒耐性"
+# ALCHEMY's inline list maps column k to item 391 + k (ALCHEMY@0x58).
+"refining_stones.0" = "地脈の錬石"
+"refining_stones.1" = "冷却の錬石"
+"refining_stones.2" = "火炎の錬石"
+"refining_stones.3" = "電撃の錬石"
+"refining_stones.4" = "神聖の錬石"
+"refining_stones.5" = "暗黒の錬石"
+"equipment_growth.skills" = "Skills by growth level"
+
+[kind.notes]
+rank = "Drawn as stars."
+wearers = "The characters allowed to equip it, up to five; no one else may. Units 20, 22, 23 and 24 take in their weapon slot only a weapon that lists them."
+outfit_mask = "Only units of these sexes may equip it."
+cursed = "Once worn it cannot be taken off."
+not_carried = "A new game started from a cleared one does not carry it over."
+defence_unit = "The unit a 防衛 item sets on the map."
+"prices.1" = "What the game pays for it: past the 99 a stock holds, ADDITEM sells the rest at this price."
+"affinity_changes.1" = "The change to the wearer's resistance to each element, in affinity levels."
+"refining_stones.0" = "How many of each 錬石 its 錬成 takes."
+"equipment_growth.skills" = "The skill the item gives from growth level k on, in column k."
+
+[kind.referenced_as]
+category = "Items of this category"
+element = "Items that attack with it"
+skill = "Given by items"
+wearers = "Items only it may equip"
+defence_unit = "Set on the map by"
+"equipment_growth.skills" = "Given by grown items"
+
+[[kind]]
+id = "item_category"
+table = "item_category"
+about = "The item categories, 基本 to 投擲: key items, materials, consumables, the armour, boots and shields, and the weapons by kind."
+exists = "name"
+title = "name"
+
+[[kind]]
+id = "skill"
+table = "skill"
+about = "Every skill: its category and cost to set, its range and area size, the stats it changes, its ＨＰ, ＳＰ and ＦＳ, and the skills it teaches with it."
+exists = "name"
+title = "name"
+text = ["short_line", "book_text"]
+fields = [
+    "category", "cost", "least_range", "greatest_range", "area_size", "exp_reward", "bundled_skills", "recovery.0",
+    "recovery.1", "recovery.2", "stats.max_hp", "stats.max_sp", "stats.max_fs", "stats.movement", "stats.accuracy",
+    "stats.physical_attack", "stats.magic_attack", "stats.agility", "stats.evasion", "stats.physical_defense",
+    "stats.magic_defense", "stats.luck",
+]
+filters = ["category"]
+
+[kind.text_blocks.book_text]
+heading = [0, 0]
+description = [1, 1]
+
+[kind.labels]
+short_line = "Line"
+book_text = "Book"
+cost = "Cost to set"
+least_range = "Least range"
+greatest_range = "Greatest range"
+area_size = "Area size"
+exp_reward = "Experience"
+bundled_skills = "Also teaches"
+"recovery.0" = "ＨＰ回復"
+"recovery.1" = "ＳＰ"
+"recovery.2" = "ＦＳ"
+"stats.max_hp" = "Max HP"
+"stats.max_sp" = "Max SP"
+"stats.max_fs" = "Max FS"
+"stats.movement" = "Movement"
+"stats.accuracy" = "Accuracy"
+"stats.physical_attack" = "Physical attack"
+"stats.magic_attack" = "Magic attack"
+"stats.agility" = "Agility"
+"stats.evasion" = "Evasion"
+"stats.physical_defense" = "Physical defense"
+"stats.magic_defense" = "Magic defense"
+"stats.luck" = "Luck"
+
+[kind.notes]
+area_size = "For an area skill (範), the size of its area."
+exp_reward = "What a use in a stage gives its user, when the user is the player's."
+"recovery.1" = "What a use costs, as a negative."
+
+[kind.referenced_as]
+category = "Skills of this category"
+bundled_skills = "Taught with"
+
+[[kind]]
+id = "skill_category"
+table = "skill_category"
+about = "The skill categories: 移動, 行動, 特殊, 戦闘, 必殺, 魔法, 回復, 支援, the four area kinds and 常時."
+exists = "name"
+title = "name"
+
+[[kind]]
+id = "condition"
+table = "condition"
+about = "The conditions a battle gives a unit, each with up to five levels: the group whose race percent applies, and the skill that wards it off."
+exists = "level_names.0"
+title = "level_names.0"
+text = ["level_names"]
+fields = ["group", "ward_skill"]
+
+[kind.labels]
+level_names = "Levels"
+group = "Group"
+ward_skill = "Warded off by"
+
+[kind.notes]
+group = "Which of a race's percents applies: 2 即死・恐怖, 3 魅了・混乱, 4 麻痺・猛毒, 5 the three 吸, 6 水流・強酸・炎症, 7 the rest."
+ward_skill = "A unit with this skill is given no level of it."
+
+[kind.referenced_as]
+ward_skill = "Wards off"
+
+[[kind]]
+id = "element"
+table = "element"
+about = "The elements, 無属 to 暗黒: the units of each and the items that attack with it."
+exists = "name"
+title = "name"
+
+# The element's badge, its name in colour as the status screen draws it beside the unit's: 30 x 17 from SO020.AGF
+# (resource 0x5101, which STATUS loads into slot 0xc0 with no colour key), element n at 1684, 592 + 19 x (n - 1)
+# (DRAWSTATUS@0x600 to 0x63f, by unit_elements). 無属 has none.
+[kind.pictures.icon]
+sheet = "SO020.AGF"
+first = 1
+last = 7
+columns = 1
+origin = [1684, 592]
+step = [30, 19]
+size = [30, 17]
+
+[[kind]]
+id = "race"
+table = "race"
+about = "The races a unit belongs to, 人間 to 神格, and the percent each takes of each group of conditions."
+exists = "name"
+title = "name"
+fields = [
+    "condition_percents.2", "condition_percents.3", "condition_percents.4", "condition_percents.5",
+    "condition_percents.6", "condition_percents.7",
+]
+
+[kind.labels]
+"condition_percents.2" = "即死・恐怖"
+"condition_percents.3" = "魅了・混乱"
+"condition_percents.4" = "麻痺・猛毒"
+"condition_percents.5" = "ＨＰ吸・ＳＰ吸・ＦＳ吸"
+"condition_percents.6" = "水流・強酸・炎症"
+"condition_percents.7" = "Other conditions"
+
+[kind.notes]
+"condition_percents.2" = "The race's percent for each group of conditions; a unit of the race is given no condition of a group whose percent is 0."
+
+[[kind]]
+id = "affinity_level"
+table = "affinity_level"
+about = "The affinity levels, 激弱 to 吸収, that the status screens draw beside an element, and the damage percent of each."
+exists = "name"
+title = "name"
+fields = ["percent"]
+
+[kind.labels]
+percent = "Damage (%)"
+
+[[kind]]
+id = "equipment_link"
+table = "outfit_link"
+about = "The equipment links (装備リンク): sets of equipment worn together, the items each wants and the bonus it gives."
+exists = "name"
+title = "name"
+text = ["condition_line", "book_text"]
+fields = [
+    "slot_items", "skill", "stats.max_hp", "stats.max_sp", "stats.max_fs", "stats.movement", "stats.accuracy",
+    "stats.physical_attack", "stats.magic_attack", "stats.agility", "stats.evasion", "stats.physical_defense",
+    "stats.magic_defense", "stats.luck", "affinity_changes.1", "affinity_changes.2", "affinity_changes.3",
+    "affinity_changes.4", "affinity_changes.5", "affinity_changes.6", "affinity_changes.7",
+]
+
+[kind.text_blocks.book_text]
+heading = [0, 0]
+description = [1, 1]
+
+[kind.labels]
+condition_line = "Its attacks"
+book_text = "Book"
+slot_items = "Items to wear"
+skill = "Gives skill"
+"stats.max_hp" = "Max HP"
+"stats.max_sp" = "Max SP"
+"stats.max_fs" = "Max FS"
+"stats.movement" = "Movement"
+"stats.accuracy" = "Accuracy"
+"stats.physical_attack" = "Physical attack"
+"stats.magic_attack" = "Magic attack"
+"stats.agility" = "Agility"
+"stats.evasion" = "Evasion"
+"stats.physical_defense" = "Physical defense"
+"stats.magic_defense" = "Magic defense"
+"stats.luck" = "Luck"
+"affinity_changes.1" = "物理耐性"
+"affinity_changes.2" = "地脈耐性"
+"affinity_changes.3" = "冷却耐性"
+"affinity_changes.4" = "火炎耐性"
+"affinity_changes.5" = "電撃耐性"
+"affinity_changes.6" = "神聖耐性"
+"affinity_changes.7" = "暗黒耐性"
+
+[kind.notes]
+slot_items = "The item each equipment slot must hold; a link can also want a slot empty or holding any item of some categories."
+"affinity_changes.1" = "The change to the wearer's resistance to each element, in affinity levels."
+
+[kind.referenced_as]
+slot_items = "Part of equipment links"
+skill = "Given by equipment links"
+
+[[kind]]
+id = "formation"
+table = "formation_link"
+about = "The 結陣 formations the castle's facilities make on its board, and the stats each one adds."
+exists = "name"
+title = "name"
+text = ["effect"]
+fields = [
+    "stats.max_hp", "stats.max_sp", "stats.max_fs", "stats.movement", "stats.accuracy", "stats.physical_attack",
+    "stats.magic_attack", "stats.agility", "stats.evasion", "stats.physical_defense", "stats.magic_defense",
+    "stats.luck",
+]
+
+[kind.labels]
+effect = "Raises"
+"stats.max_hp" = "Max HP"
+"stats.max_sp" = "Max SP"
+"stats.max_fs" = "Max FS"
+"stats.movement" = "Movement"
+"stats.accuracy" = "Accuracy"
+"stats.physical_attack" = "Physical attack"
+"stats.magic_attack" = "Magic attack"
+"stats.agility" = "Agility"
+"stats.evasion" = "Evasion"
+"stats.physical_defense" = "Physical defense"
+"stats.magic_defense" = "Magic defense"
+"stats.luck" = "Luck"
+
+[[kind]]
+id = "degree"
+table = "degree"
+about = "The degrees of the goddess フィア, 怪しい自称女神 to 天縁を極めし神, and the points each needs."
+exists = "name"
+title = "name"
+fields = ["threshold"]
+
+[kind.labels]
+threshold = "Points needed"
+
+[kind.notes]
+threshold = "The points ADDDP adds to, as a mission's and a first make's 女神力 do; degree 1 needs none."
+
+# A stage (STINIT2) is a floor of a labyrinth, by the labyrinth's id and the floor's number.
+[[kind]]
+id = "stage"
+table = "stage_catalog"
+about = "Every stage, a floor of a labyrinth: its labyrinth and floor, the stage that opens it, the enemies on it, and its picture."
+exists = "name"
+title = "name"
+fields = [
+    "labyrinth_id", "floor_number", "prerequisite_labyrinth_id", "prerequisite_floor_number", "treat_as_cleared",
+    "event_entry_flag",
+]
+filters = ["labyrinth_id"]
+qualifiers = ["labyrinth_id", "floor_number"]
+pictures = { select = "select_picture" }
+
+[kind.labels]
+labyrinth_id = "Labyrinth"
+floor_number = "Floor"
+prerequisite_labyrinth_id = "Opens after labyrinth"
+prerequisite_floor_number = "Opens after floor"
+treat_as_cleared = "Plays as cleared"
+event_entry_flag = "An event"
+
+[kind.notes]
+labyrinth_id = "The labyrinth's id, as the labyrinths list them; −1 holds stages 901 to 921."
+prerequisite_labyrinth_id = "The stage opens once the stage of this labyrinth and floor is cleared."
+treat_as_cleared = "From the first visit the stage takes its cleared conditions, its turn limit among them."
+event_entry_flag = "Launching it plays a scene in place of the sortie."
+
+[kind.referenced_as]
+"enemy.unit_id" = { heading = "Enemy on stages", details = ["labyrinth_id", "floor_number", "enemy.min_level",
+                    "enemy.max_level"], parts = { ally = "Ally on stages" } }
+
+# The stage loader (export plan §4.2): SETSTAGE clears STINIT's arrays and walks the STINIT chain, base first
+# (SETSTAGE@0x169, docs/amayui-data-tables.md, "STINIT (the stage in play)"), for the stage in current_stage_id; the
+# loader does the same from the boot for each stage. 145 stages, 131 with enemies.
+[[loader]]
+scope = "stage"
+keys = "stage"
+chain = "stinit_chain_script_ids"
+seed = { current_stage_id = "key" }
+
+[loader.tables.enemy]
+exists = "unit_id"
+fields = ["unit_id", "min_level", "max_level", "excluded_runs_mask"]
+labels = { unit_id = "Unit", min_level = "Lowest level", max_level = "Highest level", excluded_runs_mask = "Left out of runs" }
+notes = { excluded_runs_mask = "1: left out before the stage's first clear; 2: after it; 4: in every run once it is defeated." }
+
+# The slots on the player's side: a side other than 1 is hostile to side 1 when stage_side_alliances[side] is 0 or
+# differs from side 1's (FIELD@0xd132..0xd163, CALCBTPARAM, COMMITBTL, SETEN@0x40e). 23 stages ally side 3 with side 1
+# (docs/amayui-data-tables.md, STINIT).
+[[loader.tables.enemy.parts]]
+name = "ally"
+field = "side_id"
+global = "stage_side_alliances"
+same_as = 1
+note = "Units whose side the stage allies with the player's, so they are not the player's enemies."
+
+[[kind]]
+id = "labyrinth"
+table = "labyrinth"
+about = "The labyrinths, by the id a stage names its labyrinth by."
+exists = "name"
+title = "name"
+
+[[kind]]
+id = "world_area"
+table = "world_area"
+about = "The places of the world map: the castle in each chapter, the towns, 水闘獣の針団 and the labyrinths."
+exists = "name"
+title = "name"
+fields = ["kind"]
+filters = ["kind"]
+
+[kind.labels]
+kind = "Kind"
+
+[kind.notes]
+kind = "1 a labyrinth, 2 a town, 3 the castle (areas 1 to 10, one open at a time as the story moves), 4 水闘獣の針団."
+
+[[kind]]
+id = "terrain"
+table = "terrain"
+about = "The ground a floor's cells are: what it costs to cross and the skills a unit needs to enter it."
+exists = "name"
+title = "name"
+fields = ["movement_cost", "required_skill_ids"]
+
+[kind.labels]
+movement_cost = "Movement cost"
+required_skill_ids = "Needs one of"
+
+[kind.referenced_as]
+required_skill_ids = "Lets a unit enter"
+
+[[kind]]
+id = "map_object"
+table = "object_type"
+about = "The objects a floor's map holds: bases, gates, chests, doors, hazards, gathering points and cards, and who may use each."
+exists = "name"
+title = "name"
+text = ["description_lines"]
+fields = [
+    "use_limit", "uses_reset_each_visit", "side_1_only", "required_skill_id", "sparing_skill_ids", "turn_hp_sp_fs.0",
+    "turn_hp_sp_fs.1", "turn_hp_sp_fs.2",
+]
+# DRAWOBJ draws frames of picture_width × picture_height from the picture (DRAWOBJ@0x7b..0x2bf).
+pictures = { sprite = { field = "picture", frame = ["picture_width", "picture_height"] } }
+
+[kind.labels]
+description_lines = "Description"
+use_limit = "Uses"
+uses_reset_each_visit = "Uses come back each visit"
+side_1_only = "The player's units only"
+required_skill_id = "Needs skill"
+sparing_skill_ids = "Spared by"
+"turn_hp_sp_fs.0" = "ＨＰ each turn"
+"turn_hp_sp_fs.1" = "ＳＰ each turn"
+"turn_hp_sp_fs.2" = "ＦＳ each turn"
+
+[kind.referenced_as]
+required_skill_id = "Lets a unit use"
+sparing_skill_ids = "Spares a unit on"
+
+[[kind]]
+id = "card"
+table = "card"
+about = "The cards a floor's card objects deal: an item, money, recovery, a trap or a warp."
+exists = "name"
+title = "name"
+text = ["result_message"]
+fields = ["type_id", "item_id", "item_count", "money_minimum", "money_maximum"]
+filters = ["type_id"]
+qualifiers = ["item_id"]
+
+[kind.labels]
+result_message = "Shows"
+type_id = "Type"
+item_id = "Item"
+item_count = "Count"
+money_minimum = "Least money"
+money_maximum = "Most money"
+
+[kind.notes]
+type_id = "2 an item, 3 money, 4 recovery, 5 a trap, 6 転送のカード."
+
+[kind.referenced_as]
+item_id = { heading = "Given by cards", details = ["item_count"] }
+
+[[kind]]
+id = "mission"
+table = "mission"
+about = "The missions of the stages, id 10 × stage + slot: what achieves each, and the 女神力, お金 and item it pays."
+exists = "name"
+title = "name"
+fields = [
+    "dp_reward", "money_reward", "reward_item_id", "reward_item_count", "required_clears", "required_occupation",
+    "required_defeats", "counted_object_kind", "required_object_progress",
+]
+
+[kind.labels]
+dp_reward = "女神力"
+money_reward = "お金"
+reward_item_id = "Item"
+reward_item_count = "Count"
+required_clears = "Clears needed"
+required_occupation = "Occupation needed (%)"
+required_defeats = "Enemies to defeat"
+counted_object_kind = "Objects to use"
+required_object_progress = "Uses needed"
+
+[kind.notes]
+required_defeats = "Enemies defeated on the stage, over every visit."
+required_object_progress = "Uses of objects of the counted kind on the stage."
+
+[kind.referenced_as]
+reward_item_id = { heading = "Mission reward", details = ["reward_item_count"] }
+counted_object_kind = "Counted by missions"
+
+[[kind]]
+id = "glossary_entry"
+table = "glossary_entry"
+about = "The glossary, tab 0 of the information book: places, groups, weapons and the world's terms, each with a picture."
+exists = "title"
+title = "title"
+text = ["lines"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+lines = "Text"
+
+[[kind]]
+id = "character_profile"
+table = "character_profile"
+about = "The character profiles, tab 1 of the information book: each one's race and standing, picture and text."
+exists = "name"
+title = "name"
+text = ["labels", "lines"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+labels = "Race and standing"
+lines = "Text"
+
+[[kind]]
+id = "topic"
+table = "battle_info"
+about = "The topics of the information book's tab 7: how the castle, the stages, battle and the game's systems work, each with a picture."
+exists = "name"
+title = "name"
+text = ["lines"]
+pictures = { picture = "picture" }
+
+[kind.labels]
+lines = "Text"
+
+[[kind]]
+id = "objective"
+table = "objective"
+about = "The objectives the menu lists as the story opens them."
+exists = "name"
+title = "name"
+
+# The script relations (spec §6.7, export plan §4.5): where a script sets a helper's arguments to constants and calls
+# it. ADDITEM gives item_in_work by item_count_in_work and floors the stock at 0, so a negative count takes items
+# (ADDITEM@0x24, @0x32..0x47; docs/amayui-data-tables.md, ITINIT's "Giving an item").
+[[script_relation]]
+id = "given_in"
+negative = "taken_in"
+call = "ADDITEM"
+kind = "item"
+key = "item_in_work"
+count = "item_count_in_work"
+exclude = ["DEBUG*"]
+
+# UNITECH joins the units in join_unit_ids, join_count of them; a scene that joins one sets the first cell.
+[[script_relation]]
+id = "joins_in"
+call = "UNITECH"
+kind = "unit"
+key = "join_unit_ids"
+where = { join_count = 1 }
+exclude = ["DEBUG*"]

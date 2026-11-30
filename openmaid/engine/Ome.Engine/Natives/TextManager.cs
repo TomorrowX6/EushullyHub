@@ -176,6 +176,10 @@ public sealed partial class TextManager : ISurfaceListener
         public readonly Dictionary<int, StringStore> StringStores = new();
         // Op 0x1b1's mode, text-manager+0x56c (SYS4433 +0x570): the reset sets it to 0, fixed layout-origin anchoring.
         public bool WaitIndicatorFollowLastGlyph;
+        // SYS3 DirectDraw (DrawMode=0): op 0x1c2 layout->surface bindings, op 0x1c3 backup surfaces, op 0x084 mode.
+        public readonly Dictionary<int, int> DirectLayoutSurfaces = new();
+        public readonly Dictionary<int, int> DirectLayoutBackupSurfaces = new();
+        public int DirectAdvTextMode;
     }
 
     private Scene _scene = new();

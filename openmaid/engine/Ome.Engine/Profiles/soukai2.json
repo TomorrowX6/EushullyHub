@@ -1,0 +1,37 @@
+{
+  "id": "soukai2",
+  "displayTitle": "Soukai no Valkyrie",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S4IC424",
+      "title": "蒼海のヴァルキュリア"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS4424"
+  ],
+  "sysFrontendId": "SYS4",
+  "engineBuild": "4.24J-soukai2",
+  "engineAbiId": "SYS4424-soukai2",
+  "naturalBootScript": "SYSTEM4.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "soukai2",
+    "writesEnabled": true,
+    "magic": "S4SD",
+    "gameId": "蒼海のヴァルキュリア",
+    "expectedPackedSaveVersion": 310,
+    "bankDimensions": {
+      "integerGlobals": 7318,
+      "floatGlobals": 1,
+      "stringGlobals": 221,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

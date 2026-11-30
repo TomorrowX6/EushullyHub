@@ -1,0 +1,42 @@
+# Port only (scenarios/port/): 天結いキャッスルマイスター's base mod in play (docs/adding-a-game.md, M3), from the debug
+# menu's castle (城砦マップ, DEBUGREIGN) to a floor and its first round. Two mods: example.amayui-debug-menu, whose Quit
+# opens the debug menu, and example.amayui-event-log, which lists every event of amayui-base.
+#   py -3.11 -X utf8 tools/drive.py --game amayui port start --mod oms/examples/mods/example.amayui-debug-menu --mod oms/examples/mods/example.amayui-event-log
+#   py -3.11 -X utf8 tools/drive.py --game amayui port run tools/drive/scenarios/port/amayui-base-events-play.steps
+#   py -3.11 -X utf8 tools/drive.py --game amayui port stop
+# The castle's 探索 building opens SELSTAGE, which loads the stage it shows first (堆積した砦路樹, stage 11) through
+# SETSTAGE; 開始 opens ORGANIZE, the party, and 探索開始 enters FIELD, which loads the stage again and raises
+# amayui.stage.ready. The conditions panel (AIM) closes with a click, and ターン終了 at the turn box ends round 1:
+# amayui.stage.round with turn 2, under the tutorial's overlay. FIELD runs SETDRILL for the six trainees as it builds
+# the floor and after each round, so amayui.drill.loaded comes often. Run 2026-11-29 on a fresh sandbox. Not reached
+# here: amayui.stage.close (the floor's end; a defeat that plays a scene leaves FIELD without the close chains),
+# amayui.shop.loaded and amayui.experience.award (COMMITBTL awards experience only in game mode 5, and the debug
+# battle skips COMMITBTL); ModLuaLinkTests runs their bindings headless.
+
+rand-seed 13
+wait-state script=TITLE timeout=180
+wait 4
+click title.quit hold=600                 # the debug menu (デバッグメニュー)
+wait-state script=BUNKI timeout=30
+wait 2
+click 640 335 hold=600                    # 城砦マップ
+wait-state script=REIGN waiting=menu timeout=60
+wait 4
+click 390 110                             # the 探索 building: SELSTAGE
+wait-state script=SELSTAGE waiting=menu timeout=30
+wait 2
+lua mod=example.amayui-event-log local log = table.concat(seen, "; ") assert(log == "amayui.data.layered; amayui.data.ready item205=1; amayui.stage.loaded stage=11", log) return log
+click 1217 190                            # 開始: ORGANIZE
+wait-state script=ORGANIZE waiting=menu timeout=30
+wait 2
+click 120 600                             # 探索開始: FIELD
+wait-state script=AIM waiting=menu timeout=60
+wait 2
+lua mod=example.amayui-event-log local log = table.concat(seen, "; ") assert(log:find("amayui.stage.loaded stage=11; amayui.stage.ready stage=11", 1, true), log) return log
+click 640 400                             # close the conditions
+wait 2
+expect script=FIELD waiting=menu
+click 1197 45                             # ターン終了
+wait 25
+lua mod=example.amayui-event-log local last = seen[#seen] assert(last == "amayui.stage.round stage=11 turn=2", last) return last
+shot amayui-base-events-play

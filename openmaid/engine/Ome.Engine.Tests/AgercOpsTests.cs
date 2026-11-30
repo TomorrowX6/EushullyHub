@@ -236,16 +236,69 @@ public sealed class AgercOpsTests
 
     private static (VirtualMachine Vm, RecordingWaits Host) Run(List<(int, Operand[])> code, string[] strings,
                                                                 string module = "AGERC.DLL",
-                                                                ScriptErrorChoice? answer = null)
+                                                                ScriptErrorChoice? answer = null,
+                                                                EngineBuild? build = null, string? abi = null)
     {
-        OpcodeTable table = OpcodeTableJson.Load(Paths.OpcodesJson);
+        OpcodeTable table = abi == null ? OpcodeTableJson.Load(Paths.OpcodesJson) : OpcodeTableJson.Load(Paths.OpcodesJson, abi);
         code.Add((0x2, []));
         Script script = ScriptAssembler.Assemble(table, "AGERC", code, strings);
         var host = new RecordingWaits();
         if (answer is { } choice) host.ScriptErrorAnswers.Enqueue(choice);
-        var vm = new VirtualMachine(script, table, host, provider: new Catalog(new Dictionary<long, string> { [5] = module }));
+        var vm = new VirtualMachine(script, table, host, provider: new Catalog(new Dictionary<long, string> { [5] = module }),
+                                    build: build);
         vm.Run();
         return (vm, host);
+    }
+
+    // ---- AGE 4.60B's _SetNameLenMax@20 ----
+
+    private static List<(int, Operand[])> SaveSetsTheCommentsLength(int characters) =>
+    [
+        // SAVE@0x0 (天結いキャッスルマイスター): mov, 14b, 14c 1 "_SetNameLenMax@20", 14d with the one cell, then
+        // op 0x144's editor.
+        (0x14b, [I(5)]),
+        (0x14c, [I(1), new Operand(InlineString, 0)]),
+        (0x14d, [I(1), G(0x9000), G(0x8000), I(1), G(0x8000), I(0)]),
+        (0x144, [new Operand(11, 0), new Operand(11, 1)]),
+    ];
+
+    [Fact]
+    public void AGE460BsDllSetsTheCommentsLengthWhichTheEditorIsTold()
+    {
+        OpcodeTable table = OpcodeTableJson.Load(Paths.OpcodesJson, "SYS4450");
+        int mov = table.ByLabel("mov")!.Value;
+        List<(int, Operand[])> code = [(mov, [G(0x8000), I(12)]), (mov, [G(0x9000), I(-1)]), .. SaveSetsTheCommentsLength(12)];
+
+        (VirtualMachine vm, RecordingWaits host) = Run(code, [AgercMap.NameLengthExportName], build: EngineBuilds.Age460B,
+                                                       abi: "SYS4450");
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Empty(host.Diagnostics);
+        Assert.Equal(0, vm.Globals[0x9000]);
+        Assert.Equal(12, Assert.Single(host.FullwidthTextEdits).MaxCharacters);
+    }
+
+    [Fact]
+    public void AnOlderDllHasNoSuchExport()
+    {
+        (VirtualMachine vm, RecordingWaits host) = Run([.. SaveSetsTheCommentsLength(18)], [AgercMap.NameLengthExportName],
+                                                       answer: ScriptErrorChoice.Ignore);
+
+        Assert.Contains("_SetNameLenMax@20のアドレス取得に失敗しました．", Assert.Single(host.Diagnostics).Text);
+        // Ignored, the call finds slot 1 bound to nothing.
+        Assert.StartsWith("agerc-export-unbound: ", vm.HaltReason);
+        Assert.False(AgercMap.HasExport(AgercMap.NameLengthExportName));
+        Assert.True(AgercMap.HasExport(AgercMap.NameLengthExportName, nameLengthExport: true));
+    }
+
+    [Fact]
+    public void TheExportReadsItsFirstCell()
+    {
+        var map = new AgercMap();
+        Assert.Null(map.NameLengthMax);
+        Assert.Equal(AgercCallStatus.CellsTooShort, map.Call(AgercMap.NameLengthExportName, []).Status);
+        Assert.Equal(0, Done(map.Call(AgercMap.NameLengthExportName, [18, 5])));
+        Assert.Equal(18, map.NameLengthMax);
     }
 
     [Fact]

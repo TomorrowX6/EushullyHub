@@ -1,0 +1,538 @@
+using System.Buffers;
+using Ome.Engine.Devices;
+using Ome.Engine.Model;
+
+namespace Ome.NativeHost;
+
+/// <summary>
+/// Lowers OpenMaidEngine's <see cref="FrameDescription"/> directly into batched GPU draw commands
+/// (<see cref="OmeGpuFrame"/>) for the native OpenGL ES 3.0 / OpenGL 3.3 Core backend.
+/// Mirrors <c>ReferenceRenderer</c> and <c>GpuRetainedRenderer</c> semantics pixel-accurately:
+/// integer-translation nearest vs. affine bilinear sampling, multiply and LERP tinting,
+/// color-key baking via pooled staging memory, 0/1/2-texture polygons, and full GPU screen transitions.
+/// </summary>
+internal sealed unsafe class GpuFrameSubmitter : IDisposable
+{
+    // Matches GPU_MAX_QUADS_PER_DRAW in gpu_gl.c (4096 quads * 4 verts = 16384 <= uint16 max).
+    private const uint MaxQuadsPerCmd = 4096;
+
+    private sealed class CachedGpuTex
+    {
+        public ulong TexId;
+        public int Width;
+        public int Height;
+        public WeakReference<byte[]> SourcePixels = null!;
+
+        public bool IsFrom(byte[] pixels)
+            => SourcePixels.TryGetTarget(out byte[]? src) && ReferenceEquals(src, pixels);
+    }
+
+    private readonly OmeHostCallbacks _cbs;
+    private readonly ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex> _textures;
+    private ulong _nextTexId = 1;
+    private bool _disposed;
+
+    private OmeGpuQuadVertex[] _quadVerts = new OmeGpuQuadVertex[1024];
+    private int _quadVertCount;
+
+    private OmeGpuPolyVertex[] _polyVerts = new OmeGpuPolyVertex[256];
+    private int _polyVertCount;
+
+    private OmeGpuDrawCmd[] _cmds = new OmeGpuDrawCmd[256];
+    private int _cmdCount;
+
+    private OmeGpuRect[] _revealRects = new OmeGpuRect[64];
+    private int _revealRectCount;
+
+    public GpuFrameSubmitter(OmeHostCallbacks cbs, long textureBudgetBytes)
+    {
+        _cbs = cbs;
+        _textures = new ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex>(
+            textureBudgetBytes,
+            (_, cached) =>
+            {
+                if (_cbs.GpuTexDelete != null && cached.TexId != 0)
+                    _cbs.GpuTexDelete(cached.TexId);
+            });
+    }
+
+    public void ForgetStaticTextures() => _textures.RemoveWhere(key => key.DynamicKey == 0);
+
+    public void Submit(FrameDescription frame)
+    {
+        if (_disposed || _cbs.GpuSubmitFrame == null) return;
+
+        if (!frame.AppendLayers)
+            _textures.BeginFrame();
+
+        _quadVertCount = 0;
+        _polyVertCount = 0;
+        _cmdCount = 0;
+        _revealRectCount = 0;
+
+        int sourceCmdCount;
+        int targetCmdCount = 0;
+        int preserveExisting;
+        int transKind = OmeGpuConsts.TransNone;
+        uint transOverlayRgb = 0;
+        int transAlpha = 0;
+        int transMosaicDot = 0;
+
+        if (frame.ScreenTransition is { } screen)
+        {
+            preserveExisting = 0;
+            EmitItems(screen.Source, coalesceFloor: 0);
+            sourceCmdCount = _cmdCount;
+
+            transOverlayRgb = (uint)(screen.OverlayRgb & 0x00ff_ffff);
+            transAlpha = Math.Clamp(screen.Alpha, 0, 256);
+            transMosaicDot = screen.MosaicDot;
+
+            if (transAlpha != 0)
+            {
+                EmitItems(screen.Target, coalesceFloor: sourceCmdCount);
+                targetCmdCount = _cmdCount - sourceCmdCount;
+
+                if (screen.Patterned)
+                {
+                    transKind = OmeGpuConsts.TransPatterned;
+                    int rectCount = screen.Reveal.Count;
+                    EnsureRevealCapacity(rectCount);
+                    for (int i = 0; i < rectCount; i++)
+                    {
+                        FrameRect r = screen.Reveal[i];
+                        _revealRects[i] = new OmeGpuRect
+                        {
+                            Left = r.Left,
+                            Top = r.Top,
+                            Right = r.Right,
+                            Bottom = r.Bottom,
+                        };
+                    }
+                    _revealRectCount = rectCount;
+                }
+                else
+                {
+                    transKind = OmeGpuConsts.TransFade;
+                }
+            }
+            else if (transMosaicDot > 1)
+            {
+                transKind = OmeGpuConsts.TransMosaic;
+            }
+        }
+        else
+        {
+            preserveExisting = frame.PreserveExistingPixels ? 1 : 0;
+            EmitItems(frame.Items, coalesceFloor: 0);
+            sourceCmdCount = _cmdCount;
+        }
+
+        fixed (OmeGpuQuadVertex* pQuads = _quadVerts)
+        fixed (OmeGpuPolyVertex* pPolys = _polyVerts)
+        fixed (OmeGpuDrawCmd* pCmds = _cmds)
+        fixed (OmeGpuRect* pRects = _revealRects)
+        {
+            var gpuFrame = new OmeGpuFrame
+            {
+                CanvasW = frame.Width,
+                CanvasH = frame.Height,
+                BackgroundRgb = (uint)(frame.BackgroundRgb & 0x00ff_ffff),
+                PreserveExisting = preserveExisting,
+
+                QuadVerts = _quadVertCount > 0 ? pQuads : null,
+                QuadVertCount = _quadVertCount,
+                Pad0 = 0,
+
+                PolyVerts = _polyVertCount > 0 ? pPolys : null,
+                PolyVertCount = _polyVertCount,
+                Pad1 = 0,
+
+                Cmds = _cmdCount > 0 ? pCmds : null,
+                CmdCount = sourceCmdCount,
+                TargetCmdCount = targetCmdCount,
+
+                TransitionKind = transKind,
+                TransitionOverlayRgb = transOverlayRgb,
+                TransitionAlpha = transAlpha,
+                TransitionMosaicDot = transMosaicDot,
+
+                RevealRects = _revealRectCount > 0 ? pRects : null,
+                RevealRectCount = _revealRectCount,
+                Pad2 = 0,
+            };
+
+            _cbs.GpuSubmitFrame(&gpuFrame);
+        }
+
+        _textures.Trim();
+    }
+
+    private void EmitItems(List<FrameItem> items, int coalesceFloor)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            FrameItem item = items[i];
+            if (item.Kind == FrameItemKind.Fill)
+                EmitFill(item, coalesceFloor);
+            else if (item.Kind == FrameItemKind.Polygon)
+                EmitPolygon(item, coalesceFloor);
+            else
+                EmitTexture(item, coalesceFloor);
+        }
+    }
+
+    private void EmitFill(in FrameItem item, int coalesceFloor)
+    {
+        if (item.Width <= 0 || item.Height <= 0) return;
+        float opacity = Math.Clamp(item.Opacity, 0f, 1f);
+        if (opacity <= 0f) return;
+
+        float tr = ((item.Tint >> 16) & 0xff) / 255f;
+        float tg = ((item.Tint >> 8) & 0xff) / 255f;
+        float tb = (item.Tint & 0xff) / 255f;
+
+        EmitQuad(
+            texId: 0,
+            blend: OmeGpuConsts.BlendAlpha,
+            filter: OmeGpuConsts.FilterNearest,
+            width: item.Width,
+            height: item.Height,
+            matrix: item.Matrix,
+            u0: 0f, v0: 0f, u1: 1f, v1: 1f,
+            mr: tr, mg: tg, mb: tb, ma: opacity,
+            lr: 0f, lg: 0f, lb: 0f, ls: 0f,
+            coalesceFloor: coalesceFloor);
+    }
+
+    private void EmitTexture(in FrameItem item, int coalesceFloor)
+    {
+        float opacity = Math.Clamp(item.Opacity, 0f, 1f);
+        if (opacity <= 0f && item.Blend != BlendKind.CopyAll) return;
+        if (item.Pixels is not { } source) return;
+
+        int srcX = item.SourceX;
+        int srcY = item.SourceY;
+        int width = item.Width;
+        int height = item.Height;
+        Affine2D matrix = item.Matrix;
+
+        if (!FrameItem.ClipSourceToImage(source.Width, source.Height,
+                                         ref srcX, ref srcY, ref width, ref height, ref matrix))
+            return;
+
+        ulong texId = ResolveTexture(source, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey);
+
+        uint filter = SoftwareAffineRasterizer.IsIntegerTranslation(matrix)
+            ? OmeGpuConsts.FilterNearest
+            : OmeGpuConsts.FilterLinear;
+
+        uint blend = item.Blend switch
+        {
+            BlendKind.Additive    => OmeGpuConsts.BlendAdditive,
+            BlendKind.Subtractive => OmeGpuConsts.BlendSubtractive,
+            BlendKind.Copy        => OmeGpuConsts.BlendCopy,
+            BlendKind.CopyAll     => OmeGpuConsts.BlendCopyAll,
+            // BlendKind.Opaque and BlendKind.Alpha share SRCALPHA/INVSRCALPHA so color-keyed alpha=0
+            // texels stay transparent and adjacent Opaque/Alpha quads coalesce into one draw call.
+            _                     => OmeGpuConsts.BlendAlpha,
+        };
+
+        float invW = 1.0f / source.Width;
+        float invH = 1.0f / source.Height;
+        float u0 = srcX * invW;
+        float v0 = srcY * invH;
+        float u1 = (srcX + width) * invW;
+        float v1 = (srcY + height) * invH;
+
+        float tr = ((item.Tint >> 16) & 0xff) / 255f;
+        float tg = ((item.Tint >> 8) & 0xff) / 255f;
+        float tb = (item.Tint & 0xff) / 255f;
+
+        float mr, mg, mb, lr, lg, lb, ls;
+        if (item.MultiplyTint)
+        {
+            mr = tr; mg = tg; mb = tb;
+            lr = 0f; lg = 0f; lb = 0f; ls = 0f;
+        }
+        else
+        {
+            mr = 1f; mg = 1f; mb = 1f;
+            lr = tr; lg = tg; lb = tb;
+            ls = Math.Clamp(item.TintStrength / 255f, 0f, 1f);
+        }
+
+        EmitQuad(texId, blend, filter, width, height, matrix, u0, v0, u1, v1,
+                 mr, mg, mb, opacity, lr, lg, lb, ls, coalesceFloor);
+    }
+
+    private void EmitQuad(
+        ulong texId, uint blend, uint filter,
+        int width, int height, Affine2D matrix,
+        float u0, float v0, float u1, float v1,
+        float mr, float mg, float mb, float ma,
+        float lr, float lg, float lb, float ls,
+        int coalesceFloor)
+    {
+        uint quadIndex = (uint)(_quadVertCount >> 2);
+        EnsureQuadCapacity(_quadVertCount + 4);
+
+        var p0 = matrix.Apply(0, 0);
+        var p1 = matrix.Apply(width, 0);
+        var p2 = matrix.Apply(width, height);
+        var p3 = matrix.Apply(0, height);
+
+        int idx = _quadVertCount;
+        _quadVerts[idx] = new OmeGpuQuadVertex
+        {
+            X = (float)p0.X, Y = (float)p0.Y, U = u0, V = v0,
+            MR = mr, MG = mg, MB = mb, MA = ma,
+            LR = lr, LG = lg, LB = lb, LS = ls,
+        };
+        _quadVerts[idx + 1] = new OmeGpuQuadVertex
+        {
+            X = (float)p1.X, Y = (float)p1.Y, U = u1, V = v0,
+            MR = mr, MG = mg, MB = mb, MA = ma,
+            LR = lr, LG = lg, LB = lb, LS = ls,
+        };
+        _quadVerts[idx + 2] = new OmeGpuQuadVertex
+        {
+            X = (float)p2.X, Y = (float)p2.Y, U = u1, V = v1,
+            MR = mr, MG = mg, MB = mb, MA = ma,
+            LR = lr, LG = lg, LB = lb, LS = ls,
+        };
+        _quadVerts[idx + 3] = new OmeGpuQuadVertex
+        {
+            X = (float)p3.X, Y = (float)p3.Y, U = u0, V = v1,
+            MR = mr, MG = mg, MB = mb, MA = ma,
+            LR = lr, LG = lg, LB = lb, LS = ls,
+        };
+        _quadVertCount = idx + 4;
+
+        if (_cmdCount > coalesceFloor)
+        {
+            ref OmeGpuDrawCmd last = ref _cmds[_cmdCount - 1];
+            if (last.Kind == OmeGpuConsts.CmdQuads
+                && last.Tex0 == texId
+                && last.Blend == blend
+                && last.Filter == filter
+                && last.Count < MaxQuadsPerCmd
+                && last.Offset + last.Count == quadIndex)
+            {
+                last.Count++;
+                return;
+            }
+        }
+
+        EnsureCmdCapacity(_cmdCount + 1);
+        _cmds[_cmdCount++] = new OmeGpuDrawCmd
+        {
+            Tex0 = texId,
+            Tex1 = 0,
+            Kind = OmeGpuConsts.CmdQuads,
+            Blend = blend,
+            Filter = filter,
+            Offset = quadIndex,
+            Count = 1,
+            Pad = 0,
+        };
+    }
+
+    private void EmitPolygon(in FrameItem item, int coalesceFloor)
+    {
+        FramePolygonGeometry? geom = item.Polygon;
+        if (geom == null || geom.Vertices.Length < 3) return;
+
+        float opacity = Math.Clamp(item.Opacity, 0f, 1f);
+        if (opacity <= 0f && geom.Blend != FramePolygonBlend.Replace) return;
+
+        ulong tex0 = item.Pixels is { Width: > 0, Height: > 0 } firstPixels
+            ? ResolveTexture(firstPixels, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey)
+            : 0;
+        ulong tex1 = item.SecondTexture is { Pixels: { Width: > 0, Height: > 0 } secondPixels } secondTex
+            ? ResolveTexture(secondPixels, secondTex.AssetId, secondTex.ColorKey, secondTex.Dynamic, secondTex.DynamicKey)
+            : 0;
+
+        // Native binds available textures to stages in order: a second texture without a first becomes stage 0.
+        if (tex0 == 0 && tex1 != 0)
+        {
+            tex0 = tex1;
+            tex1 = 0;
+        }
+
+        int vertCount = geom.Vertices.Length - (geom.Vertices.Length % 3);
+        uint firstVert = (uint)_polyVertCount;
+        EnsurePolyCapacity(_polyVertCount + vertCount);
+
+        FramePolygonVertex[] src = geom.Vertices;
+        for (int i = 0; i < vertCount; i++)
+        {
+            FramePolygonVertex v = src[i];
+            uint argb = v.Argb;
+            _polyVerts[_polyVertCount++] = new OmeGpuPolyVertex
+            {
+                X = v.X,
+                Y = v.Y,
+                U = v.U,
+                V = v.V,
+                R = ((argb >> 16) & 0xff) / 255f,
+                G = ((argb >> 8) & 0xff) / 255f,
+                B = (argb & 0xff) / 255f,
+                A = (((argb >> 24) & 0xff) / 255f) * opacity,
+            };
+        }
+
+        uint blend = geom.Blend switch
+        {
+            FramePolygonBlend.Additive    => OmeGpuConsts.BlendAdditive,
+            FramePolygonBlend.Subtractive => OmeGpuConsts.BlendSubtractive,
+            FramePolygonBlend.Replace     => OmeGpuConsts.BlendCopyAll,
+            _                             => OmeGpuConsts.BlendAlpha,
+        };
+
+        if (_cmdCount > coalesceFloor)
+        {
+            ref OmeGpuDrawCmd last = ref _cmds[_cmdCount - 1];
+            if (last.Kind == OmeGpuConsts.CmdPolygon
+                && last.Tex0 == tex0
+                && last.Tex1 == tex1
+                && last.Blend == blend
+                && last.Offset + last.Count == firstVert)
+            {
+                last.Count += (uint)vertCount;
+                return;
+            }
+        }
+
+        EnsureCmdCapacity(_cmdCount + 1);
+        _cmds[_cmdCount++] = new OmeGpuDrawCmd
+        {
+            Tex0 = tex0,
+            Tex1 = tex1,
+            Kind = OmeGpuConsts.CmdPolygon,
+            Blend = blend,
+            Filter = OmeGpuConsts.FilterLinear,
+            Offset = firstVert,
+            Count = (uint)vertCount,
+            Pad = 0,
+        };
+    }
+
+    private ulong ResolveTexture(RgbaImage source, int assetId, long colorKey, bool dynamic, long dynamicKey)
+    {
+        var key = (assetId, colorKey, dynamic ? dynamicKey : 0L);
+        long texBytes = (long)source.Width * source.Height * 4;
+
+        if (!_textures.TryGet(key, out CachedGpuTex? cached))
+        {
+            ulong texId = _nextTexId++;
+            UploadPixels(texId, source, colorKey, isUpdate: false);
+            cached = new CachedGpuTex
+            {
+                TexId = texId,
+                Width = source.Width,
+                Height = source.Height,
+                SourcePixels = new WeakReference<byte[]>(source.Pixels),
+            };
+            _textures.Set(key, cached, texBytes);
+            return texId;
+        }
+
+        if (!cached.IsFrom(source.Pixels) || cached.Width != source.Width || cached.Height != source.Height)
+        {
+            bool sameDims = cached.Width == source.Width && cached.Height == source.Height;
+            UploadPixels(cached.TexId, source, colorKey, isUpdate: sameDims);
+            cached.SourcePixels = new WeakReference<byte[]>(source.Pixels);
+            if (!sameDims)
+            {
+                cached.Width = source.Width;
+                cached.Height = source.Height;
+                _textures.Set(key, cached, texBytes);
+            }
+        }
+
+        return cached.TexId;
+    }
+
+    private void UploadPixels(ulong texId, RgbaImage source, long colorKey, bool isUpdate)
+    {
+        if (_cbs.GpuTexUpload == null) return;
+        byte[] srcPixels = source.Pixels;
+
+        if (!BlendMath.HasColorKey(colorKey))
+        {
+            fixed (byte* p = srcPixels)
+            {
+                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+            }
+            return;
+        }
+
+        int byteLen = srcPixels.Length;
+        byte[] scratch = ArrayPool<byte>.Shared.Rent(byteLen);
+        try
+        {
+            Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
+            BakeColorKey(scratch, byteLen, colorKey);
+            fixed (byte* p = scratch)
+            {
+                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
+    }
+
+    private static void BakeColorKey(byte[] px, int length, long colorKey)
+    {
+        byte kr = (byte)((colorKey >> 16) & 0xff);
+        byte kg = (byte)((colorKey >> 8) & 0xff);
+        byte kb = (byte)(colorKey & 0xff);
+        for (int i = 0; i + 3 < length; i += 4)
+        {
+            if (px[i] == kr && px[i + 1] == kg && px[i + 2] == kb)
+                px[i + 3] = 0;
+        }
+    }
+
+    private void EnsureQuadCapacity(int needed)
+    {
+        if (needed <= _quadVerts.Length) return;
+        int cap = _quadVerts.Length;
+        while (cap < needed) cap *= 2;
+        Array.Resize(ref _quadVerts, cap);
+    }
+
+    private void EnsurePolyCapacity(int needed)
+    {
+        if (needed <= _polyVerts.Length) return;
+        int cap = _polyVerts.Length;
+        while (cap < needed) cap *= 2;
+        Array.Resize(ref _polyVerts, cap);
+    }
+
+    private void EnsureCmdCapacity(int needed)
+    {
+        if (needed <= _cmds.Length) return;
+        int cap = _cmds.Length;
+        while (cap < needed) cap *= 2;
+        Array.Resize(ref _cmds, cap);
+    }
+
+    private void EnsureRevealCapacity(int needed)
+    {
+        if (needed <= _revealRects.Length) return;
+        int cap = _revealRects.Length;
+        while (cap < needed) cap *= 2;
+        Array.Resize(ref _revealRects, cap);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _textures.Clear();
+    }
+}

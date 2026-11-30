@@ -1,0 +1,32 @@
+# 天結いキャッスルマイスター: the title's debug battle, which draws two units' Live2D models (the live2d design's §10,
+# M3). The debug menu needs example.amayui-debug-menu, which deletes the title's QUIT call so Quit opens the menu: the
+# port takes the mod, native AGE the exported TITLE.BIN in a scratch install of its own.
+#   py -3.11 -X utf8 tools/drive.py --game amayui port start --mod oms/examples/mods/example.amayui-debug-menu
+#   Ome.Cli omp export --game amayui --output-dir OUT --mod oms/examples/mods/example.amayui-debug-menu
+#   py -3.11 -X utf8 tools/native_scratch.py --game amayui --name dbg --overlay OUT/TITLE.BIN
+#   py -3.11 -X utf8 tools/drive.py --game amayui native start --exe build/games/amayui/native-scratch-dbg/AGE.EXE
+#   py -3.11 -X utf8 tools/drive.py --game amayui native|port run tools/drive/scenarios/amayui-debug-battle.steps
+# 戦闘 runs DEBUGBTL, which places エウシュリーちゃん (unit 20, BM020A) on the player's side and 女騎士キスニル (unit 140,
+# BM140A) against her, both at level 99, then BTL, which plays one exchange by itself. BTL loads the two models only
+# in its full mode: a combatant of side 1 and 戦闘アニメ on (effects_off_bits bit 0 clear). They draw for about six
+# seconds; a check against native (tools/live2d_check.py --model BM140A.MOC --motion BM140A.MTN --frames 16) is
+# started right after the wait for BTL below. After the exchange BTL waits, and one click returns to the title (a
+# `script=TITLE` condition holds in the battle too, since TITLE calls BTL). The battle moves on its own clock, so the
+# two targets' shots are of nearby moments: on 2026-11-29 both caught the cut-in over the two models, 1% of the screen
+# more than 24 apart, most of it in the sliding cut-in.
+
+rand-seed 13
+wait-state script=TITLE timeout=180
+wait 4
+click title.quit hold=600                 # the debug menu (デバッグメニュー)
+wait-state script=BUNKI timeout=30
+wait 2
+shot amayui-debug-menu
+click 640 545 hold=600                    # 戦闘
+wait-state script=BTL timeout=60
+wait 1.5
+shot amayui-debug-battle
+wait 10
+click adv.next                            # back to the title
+wait 4
+state

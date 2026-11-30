@@ -272,6 +272,47 @@ public class NumberedSaveVmTests
         }
     }
 
+    [Fact]
+    public void TheHeadersSecondWordIsTheSavingFramesParent()
+    {
+        // context_state_serialize writes the cutoff frame's parent context at +4: 1 for a save from a third frame, as
+        // 天結いキャッスルマイスター's SAVE under NOVEL and SN0000 has it (2026-11-29).
+        string root = NewTemporaryDirectory();
+        try
+        {
+            var store = new DirectoryNativeDatStore(root, Identity);
+            int callScript = Table.ByLabel("call-script")!.Value;
+            Script top = WithPackedId(ScriptAssembler.Assemble(Table, "TOP.BIN",
+            [
+                (callScript, [new Operand(Immediate, 0x89)]),
+                (0x2, Array.Empty<Operand>()),
+            ], []), 0x88);
+            Script middle = WithPackedId(ScriptAssembler.Assemble(Table, "MIDDLE.BIN",
+            [
+                (callScript, [new Operand(Immediate, 0x91)]),
+                (0x2, Array.Empty<Operand>()),
+            ], []), 0x89);
+            Script saver = WithPackedId(ScriptAssembler.Assemble(Table, "SAVER.BIN",
+            [
+                (0x19e, [new Operand(LocalInt, 0), new Operand(Immediate, 2)]),
+                (0x2, Array.Empty<Operand>()),
+            ], []), 0x91);
+            var vm = new VirtualMachine(top, Table, new RecordingWaits(),
+                                        provider: new MapProvider(new() { [0x89] = middle, [0x91] = saver }),
+                                        saves: new SavesAndSettings(store: store));
+
+            vm.Run();
+
+            NativeNumberedSaveState state = NativeNumberedSaveCodec.Decode(store.LoadNumberedFile(2)!.Document.Payload);
+            Assert.Equal([-1, 0, 1], state.Frames.Select(frame => frame.ParentContext));
+            Assert.Equal(1, state.SavedFrameOwner);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(0x2d4)]
     [InlineData(0x2e4)]
