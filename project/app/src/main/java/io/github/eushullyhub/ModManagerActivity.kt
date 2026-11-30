@@ -1,9 +1,12 @@
 package io.github.eushullyhub
 
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
@@ -11,10 +14,14 @@ import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.ListView
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Lossless Chinese patch / MOD overlay manager styled after AliceHub's ModManagerActivity.
@@ -26,8 +33,15 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         private const val REQ_PICK_PATCH = 4001
         private const val BACKUP_DIR_NAME = ".eushullyhub_backup"
         private const val ADDED_MANIFEST = ".added_files.txt"
+        private const val PRESERVE_CN_MARKER = ".preserve_cn_marker"
         private const val CN_MARKER = "cn_patch.marker"
+        private const val STATE_RUNNING = 0
+        private const val STATE_CANCELLED = 1
+        private const val STATE_APPLYING = 2
+        private val PAYLOAD_DIR_NAMES = setOf("mai", "bgm", "voice", "se", "movie", "data", "script", "cg")
     }
+
+    private enum class ApplyResult { APPLIED, WIN_ONLY, LEGACY_BUNDLED_CN, UNMANAGED_MAI_CN }
 
     private lateinit var gameId: String
     private lateinit var descriptor: GameDescriptor
@@ -39,6 +53,9 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     private var backedUpFiles: List<File> = emptyList()
     private lateinit var adapter: BackupAdapter
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
+    private var activeProgressDialog: Dialog? = null
 
     override fun activeGameAccentColor(): Int =
         if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
@@ -72,12 +89,20 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
         btnUpdate.background = UiKit.accentButtonBackground(this, accent, 14f)
         btnUpdate.setTextColor(UiKit.contrastOn(accent))
-        btnLocal.visibility = View.GONE
-        (btnUpdate.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = 0
+        val cdnBase = if (descriptor.hasOnlineChinesePack) OnlineInstaller.cdnUrlForGame(gameId) else null
+        if (cdnBase != null) {
+            btnUpdate.setText(R.string.mod_mgr_btn_install_online_cn)
+            btnUpdate.setOnClickListener { onOnlineCnPatchClicked(cdnBase) }
+            btnLocal.visibility = View.VISIBLE
+            UiKit.styleTonalAccentButton(btnLocal, accent)
+            btnLocal.setOnClickListener { pickPatchArchive() }
+        } else {
+            btnLocal.visibility = View.GONE
+            (btnUpdate.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.marginEnd = 0
+            btnUpdate.setOnClickListener { pickPatchArchive() }
+        }
         UiKit.styleTonalAccentButton(btnDir, accent)
         UiKit.styleWhiteDangerButton(btnRestore)
-
-        btnUpdate.setOnClickListener { pickPatchArchive() }
         btnDir.setOnClickListener {
             val path = gameRoot?.absolutePath ?: "-"
             AlertDialog.Builder(this)
@@ -104,6 +129,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onDestroy() {
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
+        try { if (activeProgressDialog?.isShowing == true) activeProgressDialog?.dismiss() } catch (_: Throwable) {}
+        activeProgressDialog = null
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -118,27 +147,40 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun backupDir(): File? = gameRoot?.let { File(it, BACKUP_DIR_NAME) }
 
+    private fun isBackupMetadataFile(bdir: File, file: File): Boolean {
+        if (file.parentFile != bdir) return false
+        return file.name == ADDED_MANIFEST ||
+            file.name == PRESERVE_CN_MARKER ||
+            file.name == "$ADDED_MANIFEST.tmp" ||
+            file.name == "$PRESERVE_CN_MARKER.tmp"
+    }
+
+    private fun listBackedUpFiles(bdir: File?): List<File> {
+        if (bdir == null || !bdir.isDirectory) return emptyList()
+        return bdir.walkTopDown()
+            .filter { it.isFile && !isBackupMetadataFile(bdir, it) }
+            .sortedBy { it.name }
+            .toList()
+    }
+
     private fun refresh() {
         titleView.text = descriptor.localizedTitle(this)
         val bdir = backupDir()
-        backedUpFiles = if (bdir != null && bdir.isDirectory) {
-            bdir.walkTopDown()
-                .filter { it.isFile && it.name != ADDED_MANIFEST }
-                .sortedBy { it.name }
-                .toList()
-        } else emptyList()
+        backedUpFiles = listBackedUpFiles(bdir)
 
         val addedCount = readAddedManifest(bdir).size
         val hasMai = gameRoot?.let { GameList.detectMaiPatch(it) } == true
+        val hasCnMarker = gameRoot?.let { File(it, CN_MARKER).isFile } == true
+        val hasCnInstalled = hasMai || hasCnMarker
         val totalTouched = backedUpFiles.size + addedCount
         summaryView.text = when {
-            hasMai -> getString(R.string.mod_mgr_status_cn_installed)
+            hasCnInstalled -> getString(R.string.mod_mgr_status_cn_installed)
             totalTouched > 0 -> getString(R.string.mod_mgr_status_files, totalTouched)
             else -> getString(R.string.mod_mgr_status_none)
         }
 
         if (backedUpFiles.isEmpty()) {
-            val emptyText = if (hasMai) {
+            val emptyText = if (hasCnInstalled) {
                 getString(R.string.mod_mgr_status_cn_installed)
             } else {
                 getString(R.string.mod_mgr_empty)
@@ -151,7 +193,45 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         adapter.notifyDataSetChanged()
     }
 
+    private fun isLegacyBundledNonMaiCn(root: File): Boolean {
+        if (GameList.detectMaiPatch(root) || !File(root, CN_MARKER).isFile) return false
+        val bdir = File(root, BACKUP_DIR_NAME)
+        if (File(bdir, PRESERVE_CN_MARKER).isFile) return true
+        val hasBackups = listBackedUpFiles(bdir).isNotEmpty()
+        val hasAdded = readAddedManifest(bdir).isNotEmpty()
+        return !hasBackups && !hasAdded
+    }
+
+    private fun isUnmanagedMaiCn(root: File): Boolean {
+        if (!GameList.detectMaiPatch(root)) return false
+        val bdir = File(root, BACKUP_DIR_NAME)
+        val added = readAddedManifest(bdir)
+        return added.none {
+            val low = it.lowercase(Locale.ROOT)
+            low == "word.mai" || low.endsWith("/word.mai") || low.startsWith("mai/sc/")
+        }
+    }
+
+    private fun showLegacyBundledCnDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mod_mgr_activity_title)
+            .setMessage(R.string.mod_mgr_legacy_bundled_cn_hint)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+    }
+
+    private fun showUnmanagedMaiCnDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mod_mgr_activity_title)
+            .setMessage(R.string.mod_mgr_unmanaged_mai_cn_hint)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+    }
+
     private fun pickPatchArchive() {
+        if (activeCancelFlag != null) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -170,6 +250,187 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private fun safeDismissActiveProgress(dlg: Dialog) {
+        if (activeProgressDialog === dlg) {
+            activeProgressDialog = null
+        }
+        try {
+            if (dlg.isShowing) dlg.dismiss()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun onOnlineCnPatchClicked(cdnBase: String) {
+        val root = gameRoot ?: return
+        if (isLegacyBundledNonMaiCn(root)) {
+            showLegacyBundledCnDialog()
+            return
+        }
+        if (isUnmanagedMaiCn(root)) {
+            showUnmanagedMaiCnDialog()
+            return
+        }
+        if (!AppSettings.isOnlineInstallEnabled(this)) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.online_disclaimer_title)
+                .setMessage(buildOnlineDisclaimerText())
+                .setPositiveButton(R.string.online_disclaimer_agree) { _, _ ->
+                    AppSettings.setOnlineInstallEnabled(this, true)
+                    installOnlineCnPatch(cdnBase)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+                .applyOnlineDisclaimerTypography()
+                .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+            return
+        }
+        installOnlineCnPatch(cdnBase)
+    }
+
+    private fun installOnlineCnPatch(cdnBase: String) {
+        val root = gameRoot ?: return
+        if (activeCancelFlag != null) return
+        val cancelled = AtomicBoolean(false)
+        val opState = AtomicInteger(STATE_RUNNING)
+        activeCancelFlag = cancelled
+
+        val onColor = UiKit.accentOnSurface(this, descriptor.accentColor)
+        val dlg = Dialog(this).apply {
+            setContentView(R.layout.progress_dialog)
+            setTitle(R.string.mod_mgr_activity_title)
+            setCancelable(false)
+            setCanceledOnTouchOutside(false)
+            findViewById<TextView>(R.id.text)?.text = getString(R.string.mod_mgr_online_fetching)
+            findViewById<ProgressBar>(R.id.progress_bar)?.apply {
+                visibility = View.VISIBLE
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(onColor)
+                progressTintList = ColorStateList.valueOf(onColor)
+            }
+            findViewById<View>(R.id.btn_bg_install)?.visibility = View.GONE
+            findViewById<View>(R.id.btn_pause_install)?.visibility = View.GONE
+            findViewById<Button>(R.id.btn_cancel_install)?.apply {
+                visibility = View.VISIBLE
+                setOnClickListener {
+                    if (opState.compareAndSet(STATE_RUNNING, STATE_CANCELLED)) {
+                        cancelled.set(true)
+                        isEnabled = false
+                    }
+                }
+            }
+        }
+        activeProgressDialog = dlg
+        if (!isFinishing && !isDestroyed) dlg.show()
+
+        val textView = dlg.findViewById<TextView>(R.id.text)
+        val bar = dlg.findViewById<ProgressBar>(R.id.progress_bar)
+        val cancelBtn = dlg.findViewById<Button>(R.id.btn_cancel_install)
+        var lastUiUpdateMs = 0L
+
+        ioExecutor.execute {
+            val stage = File(AppStorage.cacheDir(this), "online_patch_${System.currentTimeMillis()}")
+            try {
+                val manifest = OnlineInstaller.fetchManifest(cdnBase)
+                if (cancelled.get()) throw InstallCancelledException()
+                val cnEntries = OnlineInstaller.findOnlineCnPatchEntries(manifest)
+                if (cnEntries.isEmpty()) {
+                    runOnUiThread {
+                        safeDismissActiveProgress(dlg)
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, R.string.mod_mgr_online_not_found, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return@execute
+                }
+                val zipDir = File(stage, ".zips").apply { mkdirs() }
+                val extractDir = File(stage, "payload").apply { mkdirs() }
+                for (entry in cnEntries) {
+                    if (cancelled.get()) throw InstallCancelledException()
+                    val destZip = File(zipDir, entry.path.substringAfterLast('/'))
+                    OnlineInstaller.downloadAndVerifyPatchZip(
+                        cdnBase = cdnBase,
+                        entry = entry,
+                        destZip = destZip,
+                        cancelled = cancelled
+                    ) { done, total, phase ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (phase == "download" && now - lastUiUpdateMs < 150L && done < total) return@downloadAndVerifyPatchZip
+                        lastUiUpdateMs = now
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed || !dlg.isShowing) return@runOnUiThread
+                            if (phase == "verify") {
+                                bar?.isIndeterminate = true
+                                textView?.text = getString(R.string.mod_mgr_online_verifying)
+                            } else {
+                                bar?.isIndeterminate = false
+                                bar?.progress = if (total > 0L) ((done * 1000L) / total).toInt().coerceIn(0, 1000) else 0
+                                textView?.text = getString(
+                                    R.string.mod_mgr_online_downloading,
+                                    OnlineInstaller.formatSize(done),
+                                    OnlineInstaller.formatSize(total)
+                                )
+                            }
+                        }
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || !dlg.isShowing) return@runOnUiThread
+                        bar?.isIndeterminate = true
+                        textView?.text = getString(R.string.mod_mgr_online_applying)
+                    }
+                    OnlineInstaller.extractVerifiedZip(destZip, extractDir, cancelled)
+                    destZip.delete()
+                }
+                if (cancelled.get() || !opState.compareAndSet(STATE_RUNNING, STATE_APPLYING)) {
+                    throw InstallCancelledException()
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && dlg.isShowing) {
+                        cancelBtn?.isEnabled = false
+                    }
+                }
+                val applyResult = applyStagedPatchDir(extractDir, root)
+                stage.deleteRecursively()
+                runOnUiThread {
+                    safeDismissActiveProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        when (applyResult) {
+                            ApplyResult.WIN_ONLY -> {
+                                AlertDialog.Builder(this)
+                                    .setTitle(R.string.mod_mgr_activity_title)
+                                    .setMessage(R.string.mod_mgr_win_only_error)
+                                    .setPositiveButton(R.string.ok, null)
+                                    .show()
+                                    .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+                            }
+                            ApplyResult.LEGACY_BUNDLED_CN -> showLegacyBundledCnDialog()
+                            ApplyResult.UNMANAGED_MAI_CN -> showUnmanagedMaiCnDialog()
+                            ApplyResult.APPLIED -> {
+                                refresh()
+                                Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            } catch (_: InstallCancelledException) {
+                stage.deleteRecursively()
+                runOnUiThread { safeDismissActiveProgress(dlg) }
+            } catch (e: Exception) {
+                stage.deleteRecursively()
+                runOnUiThread {
+                    safeDismissActiveProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
+                    }
+                }
+            } finally {
+                if (activeCancelFlag === cancelled) {
+                    activeCancelFlag = null
+                }
+            }
+        }
+    }
+
     private fun installPatchArchive(uri: Uri) {
         val root = gameRoot ?: return
         val progress = InstallManager.showIndefiniteDialog(
@@ -178,6 +439,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             getString(R.string.import_extracting),
             descriptor.accentColor
         )
+        activeProgressDialog = progress
         ioExecutor.execute {
             val stage = File(AppStorage.cacheDir(this), "patch_${System.currentTimeMillis()}")
             try {
@@ -185,90 +447,184 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 if (res.passwordProtected) {
                     stage.deleteRecursively()
                     runOnUiThread {
-                        progress.dismiss()
-                        Toast.makeText(this, R.string.import_encrypted_hint, Toast.LENGTH_LONG).show()
-                    }
-                    return@execute
-                }
-                val payloadRoot = unwrapPatchDir(stage)
-                val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
-                var copied = 0
-                var hasMaiPatch = GameList.detectMaiPatch(payloadRoot)
-                var hasBinOrAgf = false
-                var hasWinHookOnly = false
-                val patchFiles = payloadRoot.walkTopDown().filter { it.isFile }.toList()
-                for (f in patchFiles) {
-                    val low = f.name.lowercase()
-                    if (low == "word.mai") hasMaiPatch = true
-                    if (low.endsWith(".bin") || low.endsWith(".agf") || low.endsWith(".alf") || low.endsWith(".aai")) hasBinOrAgf = true
-                    if (low.endsWith(".exe") || low.endsWith(".dll")) hasWinHookOnly = true
-                }
-                if (hasWinHookOnly && !hasBinOrAgf && !hasMaiPatch) {
-                    stage.deleteRecursively()
-                    runOnUiThread {
-                        progress.dismiss()
-                        AlertDialog.Builder(this)
-                            .setTitle(R.string.mod_mgr_activity_title)
-                            .setMessage(R.string.mod_mgr_win_only_error)
-                            .setPositiveButton(R.string.ok, null)
-                            .show()
-                            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
-                    }
-                    return@execute
-                }
-                val patchLooksGbk = !hasMaiPatch && GameList.sampleLooksGbk(payloadRoot)
-                val addedSet = readAddedManifest(bdir).toMutableSet()
-                patchFiles.forEach { src ->
-                    val low = src.name.lowercase()
-                    if (hasMaiPatch && (low.endsWith(".exe") || low.endsWith(".dll"))) return@forEach
-                    val rel = src.relativeTo(payloadRoot).path
-                    val dst = File(root, rel)
-                    if (dst.exists()) {
-                        val bak = File(bdir, rel)
-                        if (!bak.exists()) {
-                            bak.parentFile?.mkdirs()
-                            dst.copyTo(bak, overwrite = false)
+                        safeDismissActiveProgress(progress)
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(this, R.string.import_encrypted_hint, Toast.LENGTH_LONG).show()
                         }
-                    } else {
-                        addedSet.add(rel)
                     }
-                    dst.parentFile?.mkdirs()
-                    src.copyTo(dst, overwrite = true)
-                    copied++
+                    return@execute
                 }
-                if (addedSet.isNotEmpty()) {
-                    File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
-                }
-                if (hasMaiPatch) {
-                    File(root, CN_MARKER).delete()
-                    AppSettings.setGameCodePage(this, gameId, 0)
-                } else if (patchLooksGbk) {
-                    File(root, CN_MARKER).writeText("applied=${System.currentTimeMillis()}\n")
-                    AppSettings.setGameCodePage(this, gameId, 0)
-                } else if (hasBinOrAgf) {
-                    AppSettings.setGameCodePage(this, gameId, 0)
-                }
+                val applyResult = applyStagedPatchDir(stage, root)
                 stage.deleteRecursively()
                 runOnUiThread {
-                    progress.dismiss()
-                    refresh()
-                    Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
+                    safeDismissActiveProgress(progress)
+                    if (!isFinishing && !isDestroyed) {
+                        when (applyResult) {
+                            ApplyResult.WIN_ONLY -> {
+                                AlertDialog.Builder(this)
+                                    .setTitle(R.string.mod_mgr_activity_title)
+                                    .setMessage(R.string.mod_mgr_win_only_error)
+                                    .setPositiveButton(R.string.ok, null)
+                                    .show()
+                                    .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+                            }
+                            ApplyResult.LEGACY_BUNDLED_CN -> showLegacyBundledCnDialog()
+                            ApplyResult.UNMANAGED_MAI_CN -> showUnmanagedMaiCnDialog()
+                            ApplyResult.APPLIED -> {
+                                refresh()
+                                Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 stage.deleteRecursively()
                 runOnUiThread {
-                    progress.dismiss()
-                    Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
+                    safeDismissActiveProgress(progress)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
     }
 
-    private fun unwrapPatchDir(dir: File): File {
+    private fun applyStagedPatchDir(stage: File, root: File): ApplyResult {
+        val payloadRoot = unwrapPatchDir(stage, root)
+        var hasMaiPatch = GameList.detectMaiPatch(payloadRoot)
+        var hasCnMarkerFile = false
+        var hasBinOrAgf = false
+        var hasWinHookOnly = false
+        val patchFiles = payloadRoot.walkTopDown().filter { it.isFile }.toList()
+        for (f in patchFiles) {
+            val low = f.name.lowercase(Locale.ROOT)
+            if (low == "word.mai") hasMaiPatch = true
+            if (low == CN_MARKER) hasCnMarkerFile = true
+            if (low.endsWith(".bin") || low.endsWith(".agf") || low.endsWith(".alf") || low.endsWith(".aai")) hasBinOrAgf = true
+            if (low.endsWith(".exe") || low.endsWith(".dll")) hasWinHookOnly = true
+        }
+        if (hasWinHookOnly && !hasBinOrAgf && !hasMaiPatch) {
+            return ApplyResult.WIN_ONLY
+        }
+        val patchLooksGbk = !hasMaiPatch && (hasCnMarkerFile || GameList.sampleLooksGbk(payloadRoot))
+        val wasLegacyBundled = isLegacyBundledNonMaiCn(root)
+        if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
+            return ApplyResult.LEGACY_BUNDLED_CN
+        }
+        if (isUnmanagedMaiCn(root) && (hasMaiPatch || patchLooksGbk)) {
+            return ApplyResult.UNMANAGED_MAI_CN
+        }
+        val bdir = File(root, BACKUP_DIR_NAME)
+        if (bdir.exists() && !bdir.isDirectory) {
+            throw java.io.IOException("Backup path is not a directory: ${bdir.absolutePath}")
+        }
+        if (!bdir.isDirectory && !bdir.mkdirs()) {
+            throw java.io.IOException("Cannot create backup directory: ${bdir.absolutePath}")
+        }
+        val canonRoot = root.canonicalFile
+        val canonPrefix = canonRoot.path + File.separator
+        val addedSet = readAddedManifest(bdir).toMutableSet()
+
+        val plannedOps = ArrayList<Triple<File, String, File>>(patchFiles.size)
+        for (src in patchFiles) {
+            val low = src.name.lowercase(Locale.ROOT)
+            if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) continue
+            val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
+            val dst = File(canonRoot, rel).canonicalFile
+            if (!dst.path.startsWith(canonPrefix)) continue
+            if (!dst.exists() && !File(bdir, rel).exists()) {
+                addedSet.add(rel)
+            }
+            plannedOps.add(Triple(src, rel, dst))
+        }
+        if (patchLooksGbk && !File(root, CN_MARKER).exists()) {
+            addedSet.add(CN_MARKER)
+        }
+
+        // Write-ahead metadata: atomically persist added-files manifest (and legacy marker flag)
+        // before mutating any game file so uninstall/restore can recover even after a mid-copy failure.
+        if (wasLegacyBundled && !File(bdir, PRESERVE_CN_MARKER).isFile) {
+            writeFileAtomically(File(bdir, PRESERVE_CN_MARKER), "1\n")
+        }
+        if (addedSet.isNotEmpty()) {
+            writeFileAtomically(File(bdir, ADDED_MANIFEST), addedSet.sorted().joinToString("\n") + "\n")
+        }
+
+        for ((src, rel, dst) in plannedOps) {
+            val low = src.name.lowercase(Locale.ROOT)
+            val existedBefore = dst.exists()
+            if (existedBefore) {
+                val bak = File(bdir, rel)
+                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
+                    bak.parentFile?.mkdirs()
+                    try {
+                        dst.copyTo(bak, overwrite = false)
+                    } catch (e: Throwable) {
+                        runCatching { bak.delete() }
+                        throw e
+                    }
+                }
+            }
+            dst.parentFile?.mkdirs()
+            if (existedBefore || !src.renameTo(dst)) {
+                src.copyTo(dst, overwrite = true)
+                src.delete()
+            }
+        }
+        if (hasMaiPatch) {
+            File(root, CN_MARKER).delete()
+            AppSettings.setGameCodePage(this, gameId, 0)
+        } else if (patchLooksGbk) {
+            writeFileAtomically(File(root, CN_MARKER), "applied=${System.currentTimeMillis()}\n")
+            AppSettings.setGameCodePage(this, gameId, 0)
+        } else if (hasBinOrAgf) {
+            AppSettings.setGameCodePage(this, gameId, 0)
+        }
+        return ApplyResult.APPLIED
+    }
+
+    private fun writeFileAtomically(target: File, content: String) {
+        val parent = target.parentFile ?: throw java.io.IOException("Missing parent for ${target.absolutePath}")
+        parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            throw t
+        }
+    }
+
+    private fun isPreservedPayloadDir(dir: File, gameRoot: File): Boolean {
+        val name = dir.name.lowercase(Locale.ROOT)
+        if (name == "mai") return true
+        val children = dir.listFiles() ?: return false
+        val wrapsRootContent = children.any { child ->
+            (child.isDirectory && child.name.equals("mai", ignoreCase = true)) ||
+                (child.isFile && child.name.lowercase(Locale.ROOT).let {
+                    it == "sys4ini.bin" || it == "sys3ini.bin" || it == CN_MARKER ||
+                        it.endsWith(".alf") || it.endsWith(".aai")
+                })
+        }
+        if (wrapsRootContent) return false
+        return name in PAYLOAD_DIR_NAMES &&
+            gameRoot.listFiles()?.any { it.isDirectory && it.name.equals(dir.name, ignoreCase = true) } == true
+    }
+
+    private fun unwrapPatchDir(dir: File, gameRoot: File): File {
         var cur = dir
         repeat(3) {
             val kids = cur.listFiles() ?: return cur
-            if (kids.size == 1 && kids[0].isDirectory) cur = kids[0] else return cur
+            if (kids.size == 1 && kids[0].isDirectory && !isPreservedPayloadDir(kids[0], gameRoot)) {
+                cur = kids[0]
+            } else {
+                return cur
+            }
         }
         return cur
     }
@@ -281,44 +637,86 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun confirmRestore() {
+        if (activeCancelFlag != null) return
         val root = gameRoot ?: return
         val bdir = backupDir() ?: return
+        val currentBackups = listBackedUpFiles(bdir)
         val added = readAddedManifest(bdir)
         val hasMai = GameList.detectMaiPatch(root)
-        if (backedUpFiles.isEmpty() && added.isEmpty() && !hasMai) {
-            Toast.makeText(this, R.string.mod_mgr_no_backup_toast, Toast.LENGTH_SHORT).show()
+        val hasCnMarker = File(root, CN_MARKER).isFile
+        val hasRestoreRecords = currentBackups.isNotEmpty() || added.isNotEmpty()
+        if (!hasRestoreRecords && !hasMai) {
+            if (hasCnMarker) {
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.mod_mgr_restore_backup)
+                    .setMessage(R.string.mod_mgr_legacy_bundled_cn_hint)
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+                    .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+            } else {
+                Toast.makeText(this, R.string.mod_mgr_no_backup_toast, Toast.LENGTH_SHORT).show()
+            }
             return
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.mod_mgr_restore_backup)
             .setMessage(R.string.mod_mgr_restore_confirm)
             .setPositiveButton(R.string.confirm) { _, _ ->
-                val canonRoot = root.canonicalFile
-                val canonPrefix = canonRoot.path + File.separator
-                backedUpFiles.forEach { bak ->
-                    val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
-                    val dst = File(canonRoot, rel).canonicalFile
-                    if (!dst.path.startsWith(canonPrefix)) return@forEach
-                    dst.parentFile?.mkdirs()
-                    bak.copyTo(dst, overwrite = true)
-                }
-                added.forEach { rawRel ->
-                    val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
-                    val target = File(canonRoot, rel).canonicalFile
-                    if (target.path.startsWith(canonPrefix) && target.isFile) target.delete()
-                }
-                val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
-                if (maiDir != null) {
-                    maiDir.walkBottomUp().forEach { f ->
-                        if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
+                try {
+                    val canonRoot = root.canonicalFile
+                    val canonPrefix = canonRoot.path + File.separator
+                    val backupsToRestore = listBackedUpFiles(bdir)
+                    val addedToRemove = readAddedManifest(bdir)
+                    val hasMaiNow = GameList.detectMaiPatch(root)
+                    val restoredPaths = HashSet<String>()
+                    backupsToRestore.forEach { bak ->
+                        val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
+                        val dst = File(canonRoot, rel).canonicalFile
+                        if (!dst.path.startsWith(canonPrefix)) return@forEach
+                        dst.parentFile?.mkdirs()
+                        bak.copyTo(dst, overwrite = true)
+                        restoredPaths.add(dst.path)
                     }
-                    if (added.isEmpty() && hasMai) maiDir.deleteRecursively()
+                    addedToRemove.forEach { rawRel ->
+                        val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
+                        val target = File(canonRoot, rel).canonicalFile
+                        if (target.path.startsWith(canonPrefix) &&
+                            target.path !in restoredPaths &&
+                            target.isFile
+                        ) {
+                            target.delete()
+                            var p = target.parentFile
+                            while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {
+                                if (p.list()?.isEmpty() == true) {
+                                    p.delete()
+                                    p = p.parentFile
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
+                    if (maiDir != null) {
+                        maiDir.walkBottomUp().forEach { f ->
+                            if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
+                        }
+                        if (backupsToRestore.isEmpty() && addedToRemove.isEmpty() && hasMaiNow) {
+                            maiDir.deleteRecursively()
+                        }
+                    }
+                    val preserveLegacyMarker = File(bdir, PRESERVE_CN_MARKER).isFile
+                    bdir.deleteRecursively()
+                    if (!preserveLegacyMarker) {
+                        File(root, CN_MARKER).delete()
+                    }
+                    AppSettings.setGameCodePage(this, gameId, 0)
+                    refresh()
+                    Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    refresh()
+                    Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
                 }
-                bdir.deleteRecursively()
-                File(root, CN_MARKER).delete()
-                AppSettings.setGameCodePage(this, gameId, 0)
-                refresh()
-                Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton(R.string.cancel, null)
             .show()

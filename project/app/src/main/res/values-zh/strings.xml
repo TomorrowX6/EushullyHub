@@ -79,6 +79,14 @@
     <!-- Mod / Patch manager -->
     <string name="mod_mgr_activity_title">补丁管理</string>
     <string name="mod_mgr_btn_install_latest">安装补丁</string>
+    <string name="mod_mgr_btn_install_online_cn">在线汉化</string>
+    <string name="mod_mgr_online_fetching">正在获取在线汉化补丁信息…</string>
+    <string name="mod_mgr_online_not_found">暂未找到该游戏的在线汉化补丁</string>
+    <string name="mod_mgr_online_downloading">正在下载汉化补丁（%1$s / %2$s）…</string>
+    <string name="mod_mgr_online_verifying">正在校验补丁完整性…</string>
+    <string name="mod_mgr_online_applying">正在解压并安装汉化补丁…</string>
+    <string name="mod_mgr_legacy_bundled_cn_hint">当前汉化为旧版直接整合安装，缺少补丁备份记录，无法单独卸载。如需恢复日文原版，请删除后重新安装游戏本体。</string>
+    <string name="mod_mgr_unmanaged_mai_cn_hint">检测到已有旧版整合或手动安装的 mai/ 汉化补丁，请先点击「卸载补丁」清理后再安装新的汉化补丁。</string>
     <string name="mod_mgr_restore_backup">卸载补丁</string>
     <string name="mod_mgr_empty">未安装补丁</string>
     <string name="mod_mgr_status_none">未安装补丁</string>
@@ -156,13 +164,11 @@
     <string name="palette_violet">丁香紫</string>
     <string name="palette_violet_short">丁香</string>
 
-    <string name="game_sort_catalog">默认（目录顺序）</string>
+    <string name="game_sort_catalog">默认（已安装、熟肉优先）</string>
     <string name="game_sort_name">名称（升序）</string>
-    <string name="game_sort_rating">已安装优先</string>
     <string name="game_sort_release_date">发行时间（由新到旧）</string>
     <string name="game_sort_catalog_short">默认</string>
     <string name="game_sort_name_short">名称</string>
-    <string name="game_sort_rating_short">已安装</string>
     <string name="game_sort_release_date_short">发行时间</string>
 
     <!-- Onboarding & Storage -->

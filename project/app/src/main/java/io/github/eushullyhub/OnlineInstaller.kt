@@ -61,11 +61,71 @@ class InstallCancelledException : IOException("Cancelled")
 object OnlineInstaller {
     const val CDN_ROOT = "https://eushully.000.moe"
     private const val USER_AGENT = "EushullyHub/1.0 (Android)"
+    private const val STAGING_BASE_ONLY_MARKER = ".staging_base_only_v2"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
     fun cdnUrlForGame(gameId: String): String? {
         val clean = gameId.trim().lowercase(Locale.ROOT)
         return if (GameCatalog.isBuiltInGameId(clean)) "$CDN_ROOT/$clean" else null
+    }
+
+    fun isOnlineCnPatchEntry(entry: OnlineManifestEntry): Boolean {
+        if (!entry.extract) return false
+        val name = entry.path.substringAfterLast('/').lowercase(Locale.ROOT)
+        return name == "mai_cn_patch.zip" || name == "patch_cn.zip" || name.contains("cn_patch")
+    }
+
+    fun findOnlineCnPatchEntries(manifest: OnlineManifest): List<OnlineManifestEntry> =
+        manifest.files.filter(::isOnlineCnPatchEntry)
+
+    fun baseInstallEntries(manifest: OnlineManifest): List<OnlineManifestEntry> =
+        manifest.files.filterNot(::isOnlineCnPatchEntry)
+
+    fun baseInstallTotalBytes(manifest: OnlineManifest): Long =
+        baseInstallEntries(manifest).sumOf { it.size }
+
+    fun downloadAndVerifyPatchZip(
+        cdnBase: String,
+        entry: OnlineManifestEntry,
+        destZip: File,
+        cancelled: AtomicBoolean,
+        onProgress: (doneBytes: Long, totalBytes: Long, phase: String) -> Unit
+    ) {
+        fun checkAbort() {
+            if (cancelled.get()) throw InstallCancelledException()
+        }
+        destZip.parentFile?.mkdirs()
+        val partFile = File(destZip.parentFile, "${destZip.name}.part")
+        val encodedKey = entry.key.split("/").joinToString("/") {
+            URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+        }
+        val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
+        downloadWithResume(
+            url = fileUrl,
+            partFile = partFile,
+            expectedSize = entry.size,
+            checkAbort = ::checkAbort
+        ) { done, _ ->
+            onProgress(done.coerceAtMost(entry.size), entry.size, "download")
+        }
+        checkAbort()
+        onProgress(entry.size, entry.size, "verify")
+        val actualSha = sha256Hex(partFile)
+        if (actualSha != entry.sha256) {
+            partFile.delete()
+            throw IOException("SHA-256 mismatch for ${entry.path}")
+        }
+        if (destZip.exists()) destZip.delete()
+        if (!partFile.renameTo(destZip)) {
+            partFile.copyTo(destZip, overwrite = true)
+            partFile.delete()
+        }
+    }
+
+    fun extractVerifiedZip(zipFile: File, destDir: File, cancelled: AtomicBoolean) {
+        extractZipSafe(zipFile, destDir) {
+            if (cancelled.get()) throw InstallCancelledException()
+        }
     }
 
     fun formatSize(bytes: Long): String {
@@ -154,18 +214,21 @@ object OnlineInstaller {
         val cdnBase = cdnUrlForGame(gameId)
             ?: throw IOException("Online install is not available for $gameId yet")
         val manifest = fetchManifest(cdnBase)
-        AppSettings.setCachedBaseGameSize(context, cdnBase, manifest.totalBytes)
+        val baseFiles = baseInstallEntries(manifest)
+        val baseTotalBytes = baseInstallTotalBytes(manifest)
+        AppSettings.setCachedBaseGameSize(context, cdnBase, baseTotalBytes)
 
         val gamesDir = AppStorage.gamesDir(context)
         gamesDir.mkdirs()
 
         val staging = File(gamesDir, ".staging_${manifest.baseName}")
+        sanitizeLegacyStagingIfNeeded(staging, baseFiles)
         val existingStagedBytes = if (staging.isDirectory) {
             staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         } else 0L
 
         val stat = StatFs(gamesDir.absolutePath)
-        val needed = (manifest.totalBytes - existingStagedBytes).coerceAtLeast(0L) + 256L * 1024L * 1024L
+        val needed = (baseTotalBytes - existingStagedBytes).coerceAtLeast(0L) + 256L * 1024L * 1024L
         if (stat.availableBytes < needed) {
             throw IOException(
                 "存储空间不足：还需约 ${formatSize(needed)}，当前可用 ${formatSize(stat.availableBytes)}"
@@ -173,14 +236,18 @@ object OnlineInstaller {
         }
 
         staging.mkdirs()
+        val stagingMarker = File(staging, STAGING_BASE_ONLY_MARKER)
+        if (!stagingMarker.isFile) {
+            stagingMarker.writeText("base_only=2\n")
+        }
 
         fun checkAbort() {
             if (cancelled.get()) throw InstallCancelledException()
             if (paused.get()) throw InstallPausedException()
         }
 
-        val totalBytes = manifest.totalBytes
-        val fileCount = manifest.files.size
+        val totalBytes = baseTotalBytes
+        val fileCount = baseFiles.size
         val completedFiles = AtomicInteger(0)
         val fileBytesMap = ConcurrentHashMap<String, Long>()
         val windowStartMs = AtomicLong(SystemClock.elapsedRealtime())
@@ -218,16 +285,18 @@ object OnlineInstaller {
         }
 
         val concurrency = AppSettings.getDownloadConcurrency(context)
-            .coerceIn(1, manifest.files.size.coerceAtLeast(1))
+            .coerceIn(1, baseFiles.size.coerceAtLeast(1))
         val pool = Executors.newFixedThreadPool(concurrency)
         val failure = AtomicReference<Throwable?>(null)
         val stopWorkers = AtomicBoolean(false)
 
-        // Phase 1: Download & SHA-256 verify all entries concurrently.
-        // Zip bundles (entry.extract == true) are staged as verified archives here and extracted
+        // Phase 1: Download & SHA-256 verify all base-game entries concurrently.
+        // Zip bundles (e.g. official_patch.zip) are staged as verified archives here and extracted
         // sequentially in manifest order in Phase 2 to prevent concurrent overwrite races.
+        // Chinese translation patches (mai_cn_patch.zip / patch_cn.zip) are excluded here and
+        // installed separately via ModManagerActivity.
         try {
-            val futures = manifest.files.map { entry ->
+            val futures = baseFiles.map { entry ->
                 pool.submit {
                     try {
                         if (stopWorkers.get()) return@submit
@@ -277,9 +346,9 @@ object OnlineInstaller {
             throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
         }
 
-        // Phase 2: Extract verified zip bundles sequentially in exact manifest order
+        // Phase 2: Extract verified base-game zip bundles sequentially in exact manifest order
         try {
-            for (entry in manifest.files) {
+            for (entry in baseFiles) {
                 if (!entry.extract) continue
                 checkAbort()
                 val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
@@ -303,6 +372,7 @@ object OnlineInstaller {
 
         staging.listFiles()?.forEach { f ->
             if (f.isFile && (
+                f.name == STAGING_BASE_ONLY_MARKER ||
                 (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
                 (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
             )) {
@@ -327,6 +397,42 @@ object OnlineInstaller {
         }
         backupOld?.let { runCatching { it.deleteRecursively() } }
         return finalDir
+    }
+
+    /**
+     * Purges unknown/extracted files left in a legacy `.staging_<baseName>` directory created by an
+     * older release that bundled Chinese patch extraction into base installation, while preserving
+     * resumable base-game downloads (`.ALF`, `.part`, and `.pending_<hash>.zip` for base entries).
+     */
+    private fun sanitizeLegacyStagingIfNeeded(staging: File, baseFiles: List<OnlineManifestEntry>) {
+        if (!staging.isDirectory) return
+        val marker = File(staging, STAGING_BASE_ONLY_MARKER)
+        if (marker.isFile) return
+
+        val allowedFiles = HashSet<String>(baseFiles.size * 3)
+        for (entry in baseFiles) {
+            val target = safeChild(staging, entry.path)
+            if (entry.extract) {
+                allowedFiles.add(File(staging, ".pending_${entry.sha256.take(16)}.zip").canonicalPath)
+                allowedFiles.add(File(target.parentFile, "${target.name}.part").canonicalPath)
+            } else {
+                allowedFiles.add(target.canonicalPath)
+                allowedFiles.add(File(target.parentFile, "${target.name}.part").canonicalPath)
+            }
+        }
+        staging.walkBottomUp().forEach { f ->
+            if (f == staging) return@forEach
+            if (f.isFile) {
+                if (f.canonicalPath !in allowedFiles) {
+                    f.delete()
+                }
+            } else if (f.isDirectory) {
+                if (f.list()?.isEmpty() == true) {
+                    f.delete()
+                }
+            }
+        }
+        marker.writeText("base_only=2\n")
     }
 
     /**
