@@ -88,8 +88,9 @@ public sealed partial class SavesAndSettings
         }
         catch (Exception error) when (
             error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentOutOfRangeException or OverflowException)
+            or ArgumentException or InvalidOperationException or OverflowException)
         {
+            Console.Error.WriteLine($"[save] SaveNumbered(slot={slot}) failed: {error.GetType().Name}: {error.Message}");
             return 1;
         }
     }
@@ -131,8 +132,9 @@ public sealed partial class SavesAndSettings
         }
         catch (Exception error) when (
             error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentOutOfRangeException or OverflowException)
+            or ArgumentException or InvalidOperationException or OverflowException)
         {
+            Console.Error.WriteLine($"[save] LoadNumbered(slot={slot}) failed: {error.GetType().Name}: {error.Message}");
             _loaded = null;
             return NumberedLoad.Failed;
         }

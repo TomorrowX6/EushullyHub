@@ -36,8 +36,8 @@ internal sealed unsafe class EngineSession : IDisposable
 {
     private const int EngineThreadStackBytes = 8 << 20;
 #if EUSHULLY_ANDROID
-    private const long DecodedImageBudgetBytes = 64L << 20;
-    private const long GpuTextureBudgetBytes   = 96L << 20;
+    private const long DecodedImageBudgetBytes = 96L << 20;
+    private const long GpuTextureBudgetBytes   = 128L << 20;
 #else
     private const long DecodedImageBudgetBytes = 128L << 20;
     private const long GpuTextureBudgetBytes   = 192L << 20;
@@ -63,6 +63,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly InputAndWaits _waits;
     private readonly VirtualMachine _vm;
     private readonly PageLocatorState _locator;
+    private readonly Sys4AssetStore? _assetStore;
 
     private readonly Thread _engineThread;
     private readonly bool _selftest;
@@ -103,9 +104,11 @@ internal sealed unsafe class EngineSession : IDisposable
         _glyphRasterizer = new CallbackGlyphRasterizer(cbs, Log);
         _frontEnd = new CallbackFrontEndDevices(cbs, Log);
 
+        // Clear any leftover word.mai mapping from a previous session; real games resolve exact codepage below.
         int codePage = cfg.CodePage == 936 ? 936 : 932;
         Sys4TextEncoding.SetActiveCodePage(codePage);
-        Log(0, $"[eushully] active text codepage = CP{Sys4TextEncoding.ActiveCodePage}");
+        if (_selftest)
+            Log(0, $"[eushully] active text codepage = CP{Sys4TextEncoding.ActiveCodePage}");
 
         float initialSpeed = float.IsFinite(cfg.InitialSpeed) && cfg.InitialSpeed > 0f
             ? Math.Clamp(cfg.InitialSpeed, 0.05f, 8.0f)
@@ -228,6 +231,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         // Auto-detect open-file mai/ Chinese translation patch (mai/word.mai + mai/sc/ + mai/img/).
         var looseRoots = new List<string>();
+        bool wordMaiLoaded = false;
         string? maiDir = FindDirectoryCaseInsensitive(gameRoot, "mai");
         if (maiDir != null)
         {
@@ -239,19 +243,27 @@ internal sealed unsafe class EngineSession : IDisposable
             string? wordMaiPath = FindFileCaseInsensitive(maiDir, "word.mai");
             if (wordMaiPath != null)
             {
-                byte[] wordMaiBytes = File.ReadAllBytes(wordMaiPath);
-                if (wordMaiBytes.Length >= 0x10000)
+                if (cfg.CodePage == 936)
                 {
-                    bool usesMaiHhFloor = FindFileCaseInsensitive(gameRoot, "MaiHH.dll") != null
-                        || selectedProfile.Profile.Id.Equals("fukan", StringComparison.OrdinalIgnoreCase);
-                    int slotFloor = usesMaiHhFloor ? 0x889F : 0x8140;
-                    int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes, slotFloor);
-                    codePage = 932;
-                    Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; slotFloor=0x{slotFloor:X4}; loose roots={looseRoots.Count})");
+                    Log(0, "[eushully] explicit CP936 requested; skipping mai/word.mai override");
                 }
                 else
                 {
-                    Log(1, $"[eushully] ignoring truncated mai/word.mai ({wordMaiBytes.Length} bytes)");
+                    byte[] wordMaiBytes = File.ReadAllBytes(wordMaiPath);
+                    if (wordMaiBytes.Length >= 0x10000)
+                    {
+                        bool usesMaiHhFloor = FindFileCaseInsensitive(gameRoot, "MaiHH.dll") != null
+                            || selectedProfile.Profile.Id.Equals("fukan", StringComparison.OrdinalIgnoreCase);
+                        int slotFloor = usesMaiHhFloor ? 0x889F : 0x8140;
+                        int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes, slotFloor);
+                        codePage = 932;
+                        wordMaiLoaded = true;
+                        Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; slotFloor=0x{slotFloor:X4}; loose roots={looseRoots.Count})");
+                    }
+                    else
+                    {
+                        Log(1, $"[eushully] ignoring truncated mai/word.mai ({wordMaiBytes.Length} bytes)");
+                    }
                 }
             }
             else if (looseRoots.Count > 0)
@@ -319,7 +331,34 @@ internal sealed unsafe class EngineSession : IDisposable
         _saves = new SavesAndSettings(shared, nativeSaveStore, settingsStore, noSaveDat: false);
         _shell = new ShellServices(settingsStore, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
 
-        IAssetStore rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        var rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        _assetStore = rawAssetStore;
+        string bootName = selectedProfile.Profile.NaturalBootScript;
+
+        // Content-based CP932 vs CP936 auto-detection when CodePage == 0 (Auto) and no mai/word.mai is active.
+        // Must run BEFORE loading bootScript so script strings decode with the resolved code page!
+        if (!wordMaiLoaded)
+        {
+            if (cfg.CodePage == 0)
+            {
+                CodePageDetectionResult detectedCp = ScriptCodePageDetector.Detect(
+                    catalog, rawAssetStore, opcodeTable, looseRoots, bootName, sys4IniPath);
+                codePage = detectedCp.CodePage;
+                Sys4TextEncoding.SetActiveCodePage(codePage);
+                Log(0, $"[eushully] auto-detected text codepage = CP{codePage} " +
+                       $"(scripts={detectedCp.ScriptsInspected}, sjisScore={detectedCp.SjisScore}, " +
+                       $"sjisKana={detectedCp.SjisKanaCount}, sjisInvalid={detectedCp.SjisInvalidCount}, " +
+                       $"gbkScore={detectedCp.GbkScore}, gbkCommon={detectedCp.GbkCommonCount}, " +
+                       $"gbkInvalid={detectedCp.GbkInvalidCount}, reason={detectedCp.Reason})");
+            }
+            else
+            {
+                codePage = cfg.CodePage == 936 ? 936 : 932;
+                Sys4TextEncoding.SetActiveCodePage(codePage);
+                Log(0, $"[eushully] explicit text codepage = CP{codePage}");
+            }
+        }
+
         shared.ConfigureCatalogUnlockSlots(
             catalog.RawSlots.Count,
             catalog.AppendPacks.Select(pair => new KeyValuePair<int, int>(pair.Key, pair.Value.RawSlots.Count)));
@@ -327,7 +366,6 @@ internal sealed unsafe class EngineSession : IDisposable
             rawAssetStore, entry => shared.MarkCatalogResourceOpened(entry.PackedId));
 
         var scripts = new Sys4ScriptProvider(opcodeTable, catalog, trackedStore);
-        string bootName = selectedProfile.Profile.NaturalBootScript;
         Script bootScript = scripts.RequireByName(bootName);
         var resources = new ResourceMap(scripts.Catalog, trackedStore, msg => Log(1, msg), allowBmpAsAgf: true);
 
@@ -395,7 +433,10 @@ internal sealed unsafe class EngineSession : IDisposable
             liveTextRedraw: build.Rules.Text.LiveTextRedraw,
             liveTextRedrawFirstLayout: build.Rules.Text.LiveTextRedrawFirstLayout,
             liveTextRedrawClearsEmptyLayouts: build.Rules.Text.LiveTextRedrawClearsEmptyLayouts,
-            fontSizes: build.Rules.Text.FontSizes);
+            fontSizes: build.Rules.Text.FontSizes)
+        {
+            MaxEmittedEntries = 4096,
+        };
 
         _waits = new InputAndWaits(
             skipAndAutoNative, _audio, engineTick, _graphics, _movies, _shell, _text, _clock, _locator,
@@ -499,6 +540,12 @@ internal sealed unsafe class EngineSession : IDisposable
                 _lastError = compat.ToString();
                 return -2;
             }
+            if (_vm.HaltReason is { } halt && halt != "exit" && halt != "exit-request")
+            {
+                _lastError = halt;
+                Log(2, $"[vm] halted: {halt}");
+                return -2;
+            }
             return -1;
         }
         return 0;
@@ -580,6 +627,7 @@ internal sealed unsafe class EngineSession : IDisposable
         _movies.Shutdown();
         _locator.Dispose();
         _gpuSubmitter?.Dispose();
+        _assetStore?.Dispose();
         if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
     }
 

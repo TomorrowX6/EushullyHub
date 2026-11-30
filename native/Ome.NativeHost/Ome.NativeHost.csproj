@@ -19,8 +19,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
-    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
 
   <!-- Android arm64-v8a (linux-bionic-arm64) cross-compilation flags -->
@@ -31,7 +31,7 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
-    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="268435456" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="536870912" />
     <LinkerArg Include="-Wl,-z,max-page-size=16384" />
     <LinkerArg Include="-Wl,-soname,libome_engine.so" />
   </ItemGroup>

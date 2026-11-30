@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -78,7 +79,10 @@ public static class NativeSaveContainerCodec
     private const ushort MultiplierIncrement = 0x0b02;
     private const uint MsbPolynomial = 0x04c11db7;
     private const uint ReflectedPolynomial = 0xedb88320;
+    private static readonly uint[] Crc32MsbTable = BuildMsbTable();
+    private static readonly uint[] Crc32ReflectedTable = BuildReflectedTable();
     private static readonly Encoding ShiftJis = CreateShiftJis();
+    private static readonly Encoding ShiftJisReplacing = CreateShiftJisReplacing();
 
     public static byte[] Encode(
         ReadOnlySpan<byte> payload,
@@ -93,27 +97,48 @@ public static class NativeSaveContainerCodec
         options ??= NativeSaveEncodingOptions.Random();
         ValidateMultiplier(options.Multiplier);
 
-        byte[] checkedLogical = new byte[payload.Length + 8];
-        payload.CopyTo(checkedLogical.AsSpan(8));
-        WriteLogicalChecksums(checkedLogical);
+        int checkedLogicalLength = checked(payload.Length + 8);
+        byte[] checkedLogicalPool = ArrayPool<byte>.Shared.Rent(checkedLogicalLength);
+        byte[]? wrapperPool = null;
+        try
+        {
+            Span<byte> checkedLogical = checkedLogicalPool.AsSpan(0, checkedLogicalLength);
+            payload.CopyTo(checkedLogical[8..]);
+            WriteLogicalChecksums(checkedLogical);
 
-        byte[] transformInput = Compresses(metadata)
-            ? BuildCompressedWrapper(checkedLogical)
-            : checkedLogical;
-        byte[] encoded = ExpandTransform(transformInput, options.XorSeed, options.Multiplier);
+            ReadOnlySpan<byte> transformInput;
+            if (Compresses(metadata))
+            {
+                int wrapperLength = BuildCompressedWrapper(checkedLogical, out wrapperPool);
+                transformInput = wrapperPool.AsSpan(0, wrapperLength);
+            }
+            else
+            {
+                transformInput = checkedLogical;
+            }
 
-        byte[] result = new byte[checked(HeaderSize + CodecFrameSize + encoded.Length)];
-        WriteHeader(result.AsSpan(0, HeaderSize), metadata);
-        BinaryPrimitives.WriteUInt32LittleEndian(
-            result.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogical.Length));
-        Span<byte> frame = result.AsSpan(HeaderSize, CodecFrameSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(frame, checked((uint)(encoded.Length / 4)));
-        BinaryPrimitives.WriteUInt32LittleEndian(frame[4..], Crc32Msb(encoded));
-        BinaryPrimitives.WriteUInt32LittleEndian(frame[8..], Crc32Reflected(encoded));
-        BinaryPrimitives.WriteUInt32LittleEndian(frame[12..], options.XorSeed);
-        BinaryPrimitives.WriteUInt32LittleEndian(frame[16..], options.Multiplier);
-        encoded.CopyTo(result.AsSpan(FixedPrefixSize));
-        return result;
+            int encodedLength = checked(transformInput.Length * 2);
+            byte[] result = new byte[checked(HeaderSize + CodecFrameSize + encodedLength)];
+            WriteHeader(result.AsSpan(0, HeaderSize), metadata);
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                result.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogicalLength));
+
+            Span<byte> encoded = result.AsSpan(FixedPrefixSize, encodedLength);
+            ExpandTransformInto(transformInput, encoded, options.XorSeed, options.Multiplier);
+
+            Span<byte> frame = result.AsSpan(HeaderSize, CodecFrameSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame, checked((uint)(encodedLength / 4)));
+            BinaryPrimitives.WriteUInt32LittleEndian(frame[4..], Crc32Msb(encoded));
+            BinaryPrimitives.WriteUInt32LittleEndian(frame[8..], Crc32Reflected(encoded));
+            BinaryPrimitives.WriteUInt32LittleEndian(frame[12..], options.XorSeed);
+            BinaryPrimitives.WriteUInt32LittleEndian(frame[16..], options.Multiplier);
+            return result;
+        }
+        finally
+        {
+            if (wrapperPool != null) ArrayPool<byte>.Shared.Return(wrapperPool);
+            ArrayPool<byte>.Shared.Return(checkedLogicalPool);
+        }
     }
 
     public static NativeSaveDocument Decode(ReadOnlySpan<byte> source)
@@ -180,25 +205,19 @@ public static class NativeSaveContainerCodec
 
     public static uint Crc32Msb(ReadOnlySpan<byte> data)
     {
+        uint[] table = Crc32MsbTable;
         uint crc = uint.MaxValue;
-        foreach (byte value in data)
-        {
-            crc ^= (uint)value << 24;
-            for (int bit = 0; bit < 8; bit++)
-                crc = (crc & 0x80000000) != 0 ? crc << 1 ^ MsbPolynomial : crc << 1;
-        }
+        for (int i = 0; i < data.Length; i++)
+            crc = (crc << 8) ^ table[(byte)(crc >> 24) ^ data[i]];
         return ~crc;
     }
 
     public static uint Crc32Reflected(ReadOnlySpan<byte> data)
     {
+        uint[] table = Crc32ReflectedTable;
         uint crc = uint.MaxValue;
-        foreach (byte value in data)
-        {
-            crc ^= value;
-            for (int bit = 0; bit < 8; bit++)
-                crc = (crc & 1) != 0 ? crc >> 1 ^ ReflectedPolynomial : crc >> 1;
-        }
+        for (int i = 0; i < data.Length; i++)
+            crc = (crc >> 8) ^ table[(byte)(crc ^ data[i])];
         return ~crc;
     }
 
@@ -210,7 +229,11 @@ public static class NativeSaveContainerCodec
 
         if (metadata.GameId.Contains('\0'))
             throw new ArgumentException("Native save game id cannot contain NUL.", nameof(metadata));
-        byte[] gameId = ShiftJis.GetBytes(metadata.GameId);
+        // Use CP932 replacing encoder (never throws EncoderFallbackException on non-CP932 characters,
+        // and stays Shift-JIS compatible even when CP936 or word.mai is active for script strings).
+        byte[] gameId = Sys4TextEncoding.ActiveCodePage == 932 && !Sys4TextEncoding.IsWordMaiActive
+            ? Sys4TextEncoding.Replacing.GetBytes(metadata.GameId)
+            : ShiftJisReplacing.GetBytes(metadata.GameId);
         if (gameId.Length >= GameIdAreaSize)
             throw new ArgumentException(
                 $"Native save game id must fit in {GameIdAreaSize - 1} Shift-JIS bytes.", nameof(metadata));
@@ -269,16 +292,22 @@ public static class NativeSaveContainerCodec
             BinaryPrimitives.ReadInt32LittleEndian(header[0x120..]));
     }
 
-    private static byte[] BuildCompressedWrapper(ReadOnlySpan<byte> checkedLogical)
+    private static int BuildCompressedWrapper(ReadOnlySpan<byte> checkedLogical, out byte[] pooled)
     {
         byte[] stored = LzssEncoder.EncodeOrVerbatim(checkedLogical);
         int nativeDwordCount = checked(stored.Length / 4 + 0x0d);
-        byte[] wrapper = new byte[checked(nativeDwordCount * 4)];
+        int wrapperLength = checked(nativeDwordCount * 4);
+        pooled = ArrayPool<byte>.Shared.Rent(wrapperLength);
+        Span<byte> wrapper = pooled.AsSpan(0, wrapperLength);
         BinaryPrimitives.WriteUInt32LittleEndian(wrapper, checked((uint)checkedLogical.Length));
-        BinaryPrimitives.WriteUInt32LittleEndian(wrapper.AsSpan(4), checked((uint)checkedLogical.Length));
-        BinaryPrimitives.WriteUInt32LittleEndian(wrapper.AsSpan(8), checked((uint)stored.Length));
-        stored.CopyTo(wrapper.AsSpan(12));
-        return wrapper;
+        BinaryPrimitives.WriteUInt32LittleEndian(wrapper[4..], checked((uint)checkedLogical.Length));
+        BinaryPrimitives.WriteUInt32LittleEndian(wrapper[8..], checked((uint)stored.Length));
+        stored.CopyTo(wrapper[12..]);
+        // ArrayPool buffers are not zero-initialized; clear trailing padding bytes explicitly.
+        int tailStart = 12 + stored.Length;
+        if (tailStart < wrapperLength)
+            wrapper[tailStart..].Clear();
+        return wrapperLength;
     }
 
     private static byte[] DecodeCompressedWrapper(ReadOnlySpan<byte> wrapper)
@@ -300,20 +329,18 @@ public static class NativeSaveContainerCodec
             : LzssDecoder.Decode(stored, (int)originalLength, "native save LZSS");
     }
 
-    private static byte[] ExpandTransform(ReadOnlySpan<byte> source, uint seed, ushort multiplier)
+    private static void ExpandTransformInto(ReadOnlySpan<byte> source, Span<byte> encoded, uint seed, ushort multiplier)
     {
         if ((source.Length & 3) != 0)
             throw new InvalidDataException("Native save transform input is not DWORD-aligned.");
-        byte[] encoded = new byte[checked(source.Length * 2)];
         for (int input = 0, output = 0; input < source.Length; input += 4, output += 8)
         {
             uint mixed = BinaryPrimitives.ReadUInt32LittleEndian(source[input..]) ^ seed;
-            BinaryPrimitives.WriteUInt32LittleEndian(encoded.AsSpan(output), (mixed >> 16) * multiplier);
-            BinaryPrimitives.WriteUInt32LittleEndian(encoded.AsSpan(output + 4), (mixed & 0xffff) * multiplier);
+            BinaryPrimitives.WriteUInt32LittleEndian(encoded[output..], (mixed >> 16) * multiplier);
+            BinaryPrimitives.WriteUInt32LittleEndian(encoded[(output + 4)..], (mixed & 0xffff) * multiplier);
             seed = unchecked(seed + SeedIncrement);
             multiplier = unchecked((ushort)(multiplier + MultiplierIncrement));
         }
-        return encoded;
     }
 
     private static byte[] InverseTransform(ReadOnlySpan<byte> encoded, uint seed, ushort multiplier)
@@ -377,5 +404,37 @@ public static class NativeSaveContainerCodec
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         return Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    }
+
+    private static Encoding CreateShiftJisReplacing()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(932, EncoderFallback.ReplacementFallback, DecoderFallback.ExceptionFallback);
+    }
+
+    private static uint[] BuildMsbTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i << 24;
+            for (int bit = 0; bit < 8; bit++)
+                c = (c & 0x80000000) != 0 ? (c << 1) ^ MsbPolynomial : c << 1;
+            table[i] = c;
+        }
+        return table;
+    }
+
+    private static uint[] BuildReflectedTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int bit = 0; bit < 8; bit++)
+                c = (c & 1) != 0 ? (c >> 1) ^ ReflectedPolynomial : c >> 1;
+            table[i] = c;
+        }
+        return table;
     }
 }
