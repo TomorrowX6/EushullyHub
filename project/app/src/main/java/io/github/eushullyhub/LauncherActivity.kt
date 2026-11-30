@@ -2,7 +2,9 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -35,6 +37,7 @@ class LauncherActivity : ThemedActivity() {
         private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
         private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
         private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
+        private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
     }
 
     private lateinit var listView: ListView
@@ -42,6 +45,7 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var searchInput: EditText
     private lateinit var searchEmpty: TextView
     private lateinit var activeInstallBanner: TextView
+    private lateinit var updateBanner: TextView
     private lateinit var fabImport: ImageButton
 
     private var allGames: List<InstalledGame> = emptyList()
@@ -49,6 +53,7 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var adapter: GameCardAdapter
     private var progressDialog: Dialog? = null
     private var onboardingLaunched = false
+    private var availableRelease: String? = null
     private var storagePermissionPrompted = false
     private var migratingStorage = false
     private var searchBackCallback: Any? = null
@@ -71,13 +76,16 @@ class LauncherActivity : ThemedActivity() {
         title = getString(R.string.select_game_title)
 
         onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
+        availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
 
         listView = findViewById(R.id.list)
         searchBar = findViewById(R.id.search_bar_container)
         searchInput = findViewById(R.id.search_input)
         searchEmpty = findViewById(R.id.search_empty_view)
         activeInstallBanner = findViewById(R.id.active_install_banner)
+        updateBanner = findViewById(R.id.update_banner)
         fabImport = findViewById(R.id.fab_import_game)
+        renderUpdateBanner()
 
         UiKit.bindEmptyState(searchEmpty, R.drawable.ic_search, getString(R.string.search_empty))
 
@@ -91,6 +99,17 @@ class LauncherActivity : ThemedActivity() {
         }
 
         activeInstallBanner.setOnClickListener { onActiveInstallBannerClick() }
+        updateBanner.setOnClickListener {
+            val tag = availableRelease ?: return@setOnClickListener
+            val url = UpdateCheck.releaseUrl(tag)
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                availableRelease = null
+                renderUpdateBanner()
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this, url, Toast.LENGTH_LONG).show()
+            }
+        }
 
         findViewById<ImageButton>(R.id.btn_search_clear).setOnClickListener {
             if (searchInput.text.isNotEmpty()) {
@@ -126,11 +145,36 @@ class LauncherActivity : ThemedActivity() {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(this, OnboardingActivity::class.java), REQ_ONBOARDING)
         }
+
+        if (savedInstanceState == null && AppSettings.isUpdateCheckEnabled(this)) {
+            Thread({
+                val tag = UpdateCheck.fetchNewRelease(BuildConfig.GIT_COMMIT, BuildConfig.VERSION_NAME)
+                if (tag != null) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && AppSettings.isUpdateCheckEnabled(this)) {
+                            availableRelease = tag
+                            renderUpdateBanner()
+                        }
+                    }
+                }
+            }, "EushullyHub update check").apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun renderUpdateBanner() {
+        if (!::updateBanner.isInitialized) return
+        if (!AppSettings.isUpdateCheckEnabled(this)) availableRelease = null
+        val tag = availableRelease
+        updateBanner.visibility = if (tag == null) View.GONE else View.VISIBLE
+        if (tag != null) {
+            updateBanner.text = getString(R.string.update_available_message, tag)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ONBOARDING_LAUNCHED, onboardingLaunched)
+        outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
         outState.putBoolean(STATE_SEARCH_VISIBLE, ::searchBar.isInitialized && searchBar.visibility == View.VISIBLE)
         outState.putString(STATE_SEARCH_QUERY, if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty() else "")
     }
@@ -140,7 +184,9 @@ class LauncherActivity : ThemedActivity() {
         InstallManager.addListener(installListener)
         reloadGames()
         renderInstallState(InstallManager.state)
+        renderUpdateBanner()
         checkPublicStorageState()
+        ErrorReportKit.checkAndShowPendingCrash(this)
     }
 
     private fun checkPublicStorageState() {
@@ -164,6 +210,7 @@ class LauncherActivity : ThemedActivity() {
                     }
                     .setNegativeButton(GamepadBridge.tr(this, "改用应用专属目录", "アプリ専用に変更", "Use App-Private")) { _, _ ->
                         AppSettings.setPublicStorage(this, false)
+                        ErrorReportKit.markExistingCrashesSeen(this)
                     }
                     .setNeutralButton(R.string.cancel, null)
                     .show()
@@ -189,7 +236,9 @@ class LauncherActivity : ThemedActivity() {
         val appCtx = applicationContext
         Thread({
             val moved = try {
-                AppStorage.migratePrivateToPublic(appCtx)
+                val count = AppStorage.migratePrivateToPublic(appCtx)
+                ErrorReportKit.markExistingCrashesSeen(appCtx)
+                count
             } finally {
                 migratingStorage = false
             }

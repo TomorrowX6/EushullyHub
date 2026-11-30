@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -33,6 +34,7 @@ object AppSettings {
     private const val KEY_LANGUAGE = "app_language"
     private const val KEY_GAME_SORT = "game_sort"
     private const val KEY_ONLINE_INSTALL = "online_install_enabled"
+    private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
     private const val KEY_PUBLIC_STORAGE = "public_storage"
     private const val KEY_AUTO_DETECT_ENCODING = "auto_detect_encoding"
@@ -308,6 +310,13 @@ object AppSettings {
         prefs(context).edit().putBoolean(KEY_ONLINE_INSTALL, enabled).apply()
     }
 
+    fun isUpdateCheckEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CHECK_FOR_UPDATES, true)
+
+    fun setUpdateCheckEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CHECK_FOR_UPDATES, enabled).apply()
+    }
+
     fun isAutoDetectEncodingEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_AUTO_DETECT_ENCODING, true)
 
@@ -441,6 +450,7 @@ open class ThemedActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        ErrorReportKit.installUncaughtExceptionHandler(this)
         appliedThemeMode = AppSettings.getThemeMode(this)
         appliedNightBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         appliedColorPalette = AppSettings.getColorPalette(this)
@@ -455,6 +465,13 @@ open class ThemedActivity : Activity() {
             }
         } catch (_: Throwable) {
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        ErrorReportKit.handleActivityResult(this, requestCode, resultCode, data)
     }
 
     override fun onResume() {
@@ -477,6 +494,16 @@ open class ThemedActivity : Activity() {
         ) {
             recreate()
         }
+    }
+    override fun onPause() {
+        ErrorReportKit.cancelPendingCrashCheck()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ErrorReportKit.cancelPendingCrashCheck()
+        ErrorReportKit.dismissActiveDialogIfOwnedBy(this)
+        super.onDestroy()
     }
 }
 
@@ -521,6 +548,13 @@ object AppStorage {
         val roots = LinkedHashSet<File>()
         publicRoot(context)?.let { roots.add(File(it, "games")) }
         roots.add(File(privateRoot(context), "games"))
+        return roots.toList()
+    }
+
+    fun saveRoots(context: Context): List<File> {
+        val roots = LinkedHashSet<File>()
+        publicRoot(context)?.let { roots.add(File(it, "saves")) }
+        roots.add(File(privateRoot(context), "saves"))
         return roots.toList()
     }
 

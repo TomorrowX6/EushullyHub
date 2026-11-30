@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Ome.NativeHost;
 
@@ -9,7 +10,37 @@ namespace Ome.NativeHost;
 public static unsafe class NativeExports
 {
     private static readonly object Gate = new();
-    private static EngineSession? _session;
+    private static volatile EngineSession? _session;
+    private static volatile string _lastError = "";
+
+    private static int WriteUtf8Safe(string? value, byte* buf, int cap)
+    {
+        if (buf == null || cap <= 0) return 0;
+        if (string.IsNullOrEmpty(value) || cap == 1)
+        {
+            buf[0] = 0;
+            return 0;
+        }
+        int maxBytes = cap - 1;
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        int count = bytes.Length;
+        if (count > maxBytes)
+        {
+            count = maxBytes;
+            // Avoid splitting a multi-byte UTF-8 sequence when truncating.
+            while (count > 0 && (bytes[count] & 0xC0) == 0x80)
+                count--;
+        }
+        if (count > 0)
+        {
+            fixed (byte* src = bytes)
+            {
+                Buffer.MemoryCopy(src, buf, maxBytes, count);
+            }
+        }
+        buf[count] = 0;
+        return count;
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_version")]
     public static int Version() => 2;
@@ -20,14 +51,19 @@ public static unsafe class NativeExports
         try
         {
             string? root = NativeUtf8.Read(gameRoot);
-            if (string.IsNullOrWhiteSpace(root)) return -1;
+            if (string.IsNullOrWhiteSpace(root))
+            {
+                WriteUtf8Safe("", outJson, outCap);
+                return -1;
+            }
             string json = EngineSession.ProbeGameJson(root);
-            NativeUtf8.Write(json, outJson, outCap);
+            WriteUtf8Safe(json, outJson, outCap);
             return 0;
         }
         catch (Exception ex)
         {
-            NativeUtf8.Write(ex.Message, outJson, outCap);
+            _lastError = EngineSession.FormatBoundedError(ex.ToString());
+            WriteUtf8Safe(ex.Message, outJson, outCap);
             return -1;
         }
     }
@@ -37,13 +73,15 @@ public static unsafe class NativeExports
     {
         if (cfg == null || cbs == null)
         {
-            NativeUtf8.Write("null config or callbacks", outErr, outErrCap);
+            _lastError = "null config or callbacks";
+            WriteUtf8Safe(_lastError, outErr, outErrCap);
             return -1;
         }
         lock (Gate)
         {
             try
             {
+                _lastError = "";
                 _session?.Dispose();
                 _session = null;
                 _session = new EngineSession(*cfg, *cbs);
@@ -51,7 +89,9 @@ public static unsafe class NativeExports
             }
             catch (Exception ex)
             {
-                NativeUtf8.Write(ex.ToString(), outErr, outErrCap);
+                string formatted = EngineSession.FormatBoundedError(ex.ToString());
+                _lastError = formatted;
+                WriteUtf8Safe(formatted, outErr, outErrCap);
                 return -1;
             }
         }
@@ -74,11 +114,21 @@ public static unsafe class NativeExports
     {
         EngineSession? s = _session;
         if (s == null) return -1;
-        int rc = s.StepFrame(timeoutMs, out byte* px, out int w, out int h);
-        if (outPixels != null) *outPixels = px;
-        if (outW != null) *outW = w;
-        if (outH != null) *outH = h;
-        return rc;
+        try
+        {
+            int rc = s.StepFrame(timeoutMs, out byte* px, out int w, out int h);
+            if (outPixels != null) *outPixels = px;
+            if (outW != null) *outW = w;
+            if (outH != null) *outH = h;
+            return rc;
+        }
+        catch (Exception ex)
+        {
+            string formatted = EngineSession.FormatBoundedError(ex.ToString());
+            _lastError = formatted;
+            s.SetLastError(formatted);
+            return -2;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_pointer_move")]
@@ -135,7 +185,12 @@ public static unsafe class NativeExports
 
     [UnmanagedCallersOnly(EntryPoint = "ome_get_last_error")]
     public static int GetLastError(byte* outBuf, int outCap)
-        => NativeUtf8.Write(_session?.LastError ?? "", outBuf, outCap);
+    {
+        string? err = _session?.LastError;
+        if (string.IsNullOrEmpty(err))
+            err = _lastError;
+        return WriteUtf8Safe(err, outBuf, outCap);
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_read_global_int")]
     public static int ReadGlobalInt(int addr, long* outVal)

@@ -84,7 +84,8 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             startActivityForResult(intent, REQ_IMPORT_ZIP)
         }
         btnExport.setOnClickListener {
-            if (files.isEmpty()) {
+            val exportable = files.filterNot { ErrorReportKit.isLogFile(it) }
+            if (exportable.isEmpty()) {
                 Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -166,6 +167,34 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun showSaveFileMenu(f: File) {
         val rel = f.relativeTo(saveDir).path
+        if (ErrorReportKit.isLogFile(f)) {
+            val options = arrayOf(
+                getString(R.string.error_report_view),
+                getString(R.string.error_report_share),
+                getString(R.string.error_report_btn_export),
+                getString(R.string.save_delete)
+            )
+            AlertDialog.Builder(this)
+                .setTitle("$rel · ${OnlineInstaller.formatSize(f.length())}")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> ErrorReportKit.showFromFile(this, f)
+                        1 -> ErrorReportKit.shareFromFile(this, f)
+                        2 -> {
+                            val report = ErrorReportKit.buildFromLogFile(this, f)
+                            ErrorReportKit.startExport(this, report.exportText, f.name)
+                        }
+                        3 -> {
+                            f.delete()
+                            refresh()
+                        }
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+                .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(rel)
             .setMessage("${OnlineInstaller.formatSize(f.length())} · ${dateFmt.format(Date(f.lastModified()))}")
@@ -199,7 +228,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     private fun exportZip(uri: Uri) {
         try {
             val base = saveDir.canonicalFile
-            val snapshot = collectFiles(saveDir)
+            val snapshot = collectFiles(saveDir).filterNot { ErrorReportKit.isLogFile(it) }
             contentResolver.openOutputStream(uri)?.use { os ->
                 ZipOutputStream(os).use { zos ->
                     snapshot.forEach { f ->
@@ -251,10 +280,15 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             view.findViewById<TextView>(R.id.title).text = rel
             view.findViewById<TextView>(R.id.meta).text =
                 "${(f.length() + 1023) / 1024} KB · ${dateFmt.format(Date(f.lastModified()))}"
+            val isLog = ErrorReportKit.isLogFile(f)
             val ext = f.extension.uppercase(Locale.ROOT)
-            val chips = if (ext.isNotEmpty()) listOf(UiKit.Chip(ext, UiKit.Tone.PRIMARY)) else emptyList()
+            val chips = when {
+                isLog -> listOf(UiKit.Chip(getString(R.string.save_tag_log), UiKit.Tone.WARNING))
+                ext.isNotEmpty() -> listOf(UiKit.Chip(ext, UiKit.Tone.PRIMARY))
+                else -> emptyList()
+            }
             UiKit.bindChips(view, chips)
-            if (chips.isNotEmpty()) {
+            if (chips.isNotEmpty() && !isLog) {
                 view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
             }
             return view

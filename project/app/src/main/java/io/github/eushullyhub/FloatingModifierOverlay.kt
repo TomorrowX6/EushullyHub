@@ -39,7 +39,7 @@ class FloatingModifierOverlay(
     private val onOpenGamepadConfig: () -> Unit,
     private val onRightClick: () -> Unit,
     private val onReturnToTitle: () -> Unit,
-    private val onSaveAndExit: () -> Unit
+    private val onExitGame: () -> Unit
 ) {
     private var rootOverlay: FrameLayout? = null
     private var floatingBtn: View? = null
@@ -337,7 +337,7 @@ class FloatingModifierOverlay(
                     3 -> onOpenGamepadConfig()
                     4 -> onRightClick()
                     5 -> onReturnToTitle()
-                    6 -> onSaveAndExit()
+                    6 -> onExitGame()
                 }
             }
             .setNegativeButton(R.string.cancel, null)

@@ -142,6 +142,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
         renderInstallState(InstallManager.state)
         refreshOnlineSizeIfNeeded()
+        ErrorReportKit.checkAndShowPendingCrash(this)
     }
 
     override fun onPause() {

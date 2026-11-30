@@ -16,6 +16,7 @@
     <string name="action_delete_base_game">ゲーム本体を削除</string>
     <string name="delete_base_game_message">%1$s のゲーム本体を削除しますか？セーブは保持されます。</string>
     <string name="action_uninstall_mod">パッチを解除</string>
+    <string name="action_error_logs">エラーログ</string>
     <string name="action_licenses">オープンソースライセンス</string>
     <string name="action_github">GitHub</string>
     <string name="action_qq_group">QQ交流グループ</string>
@@ -106,6 +107,7 @@
     <string name="save_import_failed_toast">インポート失敗</string>
     <string name="save_export_failed_toast">エクスポート失敗</string>
     <string name="save_delete">削除</string>
+    <string name="save_tag_log">ログ</string>
 
     <!-- Settings sections & items -->
     <string name="settings_section_appearance">外観と表示</string>
@@ -186,7 +188,7 @@
     <!-- Online disclaimer -->
     <string name="online_disclaimer_title">免責事項および利用規約</string>
     <string name="online_disclaimer_agree">同意して有効化</string>
-    <string name="online_disclaimer_msg">「オンライン導入」を有効にする前に、以下の規約をご確認のうえ同意してください。\n\n第1条 · オープンソース・非営利プロジェクト\n1. EushullyHub は無料のオープンソース実行環境であり、互換性研究および個人バックアップ管理のみを目的としています。\n2. アプリ本体には商用ゲームの資産は一切含まれていません。\n\n第2条 · 著作権と合法的な利用\n1. 関連作品の知的財産権はすべて原著作権者に帰属します。\n2. 正規のライセンスをお持ちの作品にのみご利用ください。商用利用・再配布は禁止されています。</string>
+    <string name="online_disclaimer_msg">「オンラインインストール」を有効にして利用する前に、以下のすべての条項を最後までお読みになり、内容をご確認ください。「同意して有効化」を選択すると、本規約を十分に理解し、自らの意思でこれに拘束されることに同意したものとみなします。\n\n第1条 · 本アプリの性質と非商用に関する声明\n1. EushullyHub は、無料かつオープンソースのクロスプラットフォーム実行環境およびローカルファイル管理ツールです。エンジンの互換性研究、個人の技術学習およびローカルリソース管理のみを目的としています。\n2. 本アプリのインストールパッケージには、商用ゲーム本体、シナリオ、画像、音声、フォントその他著作権で保護される素材は一切含まれず、内蔵も同梱もされていません。\n3. 本プロジェクトは非営利のオープンソースプロジェクトです。開発者は有料会員制度、有料リソース、ダウンロード代行または商用サービスを提供しません。本アプリの名を使った料金の徴収、転売、他のサイトやサービスへの誘導は、開発者とは一切関係ありません。\n\n第2条 · リモートリソースと知的財産権の帰属\n1. 「オンラインインストール」は初期状態では無効です。利用者が自ら本規約を読み、同意し、手動でダウンロードを開始した場合にのみ、利用者の指示に従ってリモートのインデックスおよびファイル配信サーバーに接続し、データを取得します。\n2. この経路で取得されるデータパッケージ、中国語化パッチ、MOD、拡張パッチおよび関連メタデータは、インターネット上の公開情報源や第三者のコミュニティから収集されたもの、またはそれらを出所とするものです。開発者はこれらを制作せず、これらに関するいかなる権利も主張せず、保有しません。\n3. 対象ゲームならびにその画像、音楽、テキスト、商標およびプログラムに関するすべての知的財産権は、原著作権者、販売元および各制作チームに帰属します。EushullyHub およびその開発者は、原権利者に所属せず、その許諾や推奨を受けておらず、提携関係にもありません。\n\n第3条 · 正規ライセンスと禁止行為\n1. 利用者は、正規の経路で対象作品の有効なライセンスを取得した場合に限り、個人でのクロスプラットフォーム動作検証、互換性テストおよび個人バックアップの復元に本機能を利用することを表明し、保証します。\n2. 対象作品の正規ライセンスを取得していない場合は、公式の販売経路で正規版を購入してください。関連ファイルのダウンロード、使用または保管は禁止します。誤ってダウンロードした場合は、直ちに使用を中止し、端末上の関連データをすべて完全に削除してください。\n3. 本アプリおよび本機能を通じて取得したファイルの商用利用、有償でのインストール代行、パッケージにまとめての販売、有料グループでの配布、広告への誘導、再パッケージ化しての再配布、ダウンロードリンクの公開、公開ライブ配信、画面録画の公開、その他権利者の権利や利益を侵害する行為を固く禁じます。\n\n第4条 · 年齢区分と地域の法令遵守\n1. 一部のゲームおよび関連する拡張コンテンツには、成人のみを対象とした題材や映像が含まれる場合があります。\n2. 利用者は、所在する国または法域で定められた法定成年年齢（満18歳以上とし、現地法がそれより高い年齢を定める場合はその年齢）に達し、完全な民事上の行為能力を有することを確認し、未成年者に関連コンテンツを見せたり、提供したり、配布したりしないことを約束します。\n3. 利用者は、所在する国または地域におけるデジタルコンテンツへのアクセス、ダウンロード、保存および利用に関するすべての適用法令を自ら確認し、厳格に遵守してください。現地法が本機能の利用または関連コンテンツの所持を禁じている場合は、直ちに利用を中止してください。\n\n第5条 · 権利者からの通知と削除対応\n著作権者または正当な権利者が、本アプリのオンラインインデックスに自己の正当な権利や利益を侵害するおそれのある項目やリンクが含まれていると考える場合は、プロジェクトの GitHub リポジトリまたは公開されている連絡先を通じて、権利を証明する有効な資料と対象項目の詳細をご提供ください。開発者は確認後、速やかに該当するインデックスのリンクを無効にするか、対象項目を削除します。この対応により追加の賠償責任を負うことはありません。\n\n第6条 · プライバシー、ネットワークおよびリスクに関する免責\n1. 本機能を有効にした場合、本アプリは利用者が自らカタログを更新し、リソースを確認し、またはファイルをダウンロードするときに限り、必要な通信を行います。利用者個人を識別できる情報を収集せず、端末上のゲームファイルや個人のセーブデータをアップロードすることもありません。\n2. オンライン機能、第三者のパッチおよび MOD は「現状有姿」かつ「提供可能な状態」で提供されます。開発者は、ネットワーク接続、ダウンロード速度、ファイルの完全性、安全性、互換性や安定性、継続的な利用可能性について、明示または黙示を問わず、いかなる保証も行いません。\n3. 開発者は、事前の通知なく、いつでもオンライン機能の保守、通信制限、掲載項目の変更、サービスの一時停止または恒久的な終了を行うことができます。\n4. 本機能または第三者のパッチや MOD の利用によって生じる端末の不具合、ストレージの使用、通信料金、セーブデータの破損やデータの消失、および利用者の法令違反または本規約違反に起因する一切の紛争、請求および法的責任は、利用者本人のみが負担し、EushullyHub およびその開発者は責任を負いません。\n\n第7条 · 規約の発効、変更および分離可能性\n1. 「同意して有効化」を選択すると、本規約のすべてを最後まで読み、十分に理解し、無条件で受け入れたものとみなします。いずれかの条項に同意しない場合は、「キャンセル」を選択し、無効のままにしてください。\n2. 「オンラインインストール」は、アプリの設定からいつでも無効にできます。すでに端末にダウンロードしたファイルは、ご自身で管理または削除してください。\n3. 開発者は、法令の変更やプロジェクトの必要に応じて、いつでも本規約を改定することができます。改定後も本機能を利用し続ける場合は、改定後の規約に同意したものとみなします。\n4. 特定の法域において本規約の一部が無効または執行不能と判断された場合、その部分は法令で認められる範囲で必要最小限の修正が加えられるか、分離されたものとみなします。その他の条項の有効性および執行可能性には影響しません。</string>
 
     <!-- Import & Encoding -->
     <string name="import_no_space">空き容量が不足しています</string>
@@ -218,6 +220,35 @@
     <string name="ingame_gamepad">パッド設定</string>
     <string name="ingame_modifier">ライブ改造</string>
     <string name="ingame_return_title">タイトルに戻る</string>
-    <string name="ingame_exit">保存して終了</string>
+    <string name="ingame_exit">ゲーム終了</string>
     <string name="ingame_loading">読み込み中…</string>
+
+    <!-- Game exit confirmation -->
+    <string name="game_exit_title">ゲーム終了</string>
+    <string name="game_exit_message">ゲームを終了しますか？\n※未保存のデータは失われます</string>
+
+    <!-- Error reports -->
+    <string name="error_report_title">エラーレポート</string>
+    <string name="error_report_kind_fatal">致命的エラー</string>
+    <string name="error_report_kind_signal">異常終了</string>
+    <string name="error_report_kind_script">スクリプトエラー</string>
+    <string name="error_report_kind_runtime">実行時エラー</string>
+    <string name="error_report_details_label">診断ログ</string>
+    <string name="error_report_lines_meta">%1$d 行 · %2$s</string>
+    <string name="error_report_btn_export">保存</string>
+    <string name="error_report_btn_share">共有</string>
+    <string name="error_report_btn_close">閉じる</string>
+    <string name="error_report_exported_toast">エラーレポートを保存しました</string>
+    <string name="error_report_export_failed_toast">保存に失敗しました</string>
+    <string name="error_report_share_failed_toast">共有画面を開けませんでした</string>
+    <string name="error_report_view">エラーレポートを表示</string>
+    <string name="error_report_share">エラーレポートを共有</string>
+    <string name="error_report_empty_toast">エラーログはありません</string>
+    <string name="update_available_message">EushullyHub %1$s が利用可能です</string>
+    <string name="action_check_update_now">今すぐアップデートを確認</string>
+    <string name="update_checking_toast">アップデートを確認中…</string>
+    <string name="update_up_to_date_toast">最新バージョンです</string>
+    <string name="update_check_failed_toast">アップデートの確認に失敗しました</string>
+    <string name="update_dialog_title">新しいバージョンがあります</string>
+    <string name="update_dialog_download">ダウンロード</string>
 </resources>
