@@ -23,7 +23,7 @@
 
 ## 下载与快速上手
 
-- **Android (`arm64-v8a`, Android 8.0+)**：前往 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml) 下载最新成功构建的 **`EushullyHub-Android-arm64`** Artifact（含 Debug / Release APK）。
+- **Android (`arm64-v8a`, Android 8.0+)**：前往 [GitHub Releases（最新版）](https://github.com/TomorrowX6/EushullyHub/releases/latest) 直接下载永久固定签名 APK（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。
 - **导入或安装游戏**：
   - **本地导入**：支持直接导入游戏目录或 `.zip` / `.rar` / `.7z` / `.iso` 压缩包（内置 `libarchive_jni`，自动识别 `SYS4INI.BIN` 与 `SYS3INI.BIN` 并修复中日文文件名编码）。
   - **在线安装（可选）**：在引导页或设置中开启后，可从内置目录直接下载全部 **23 款** 游戏资源，支持多线程并发、HTTP `Range` 断点续传、SHA-256 逐文件校验与补丁包自动解压。
