@@ -503,19 +503,32 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
         if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction &&
             prev->sa_sigaction != crash_signal_handler) {
             prev->sa_sigaction(sig, info, ucontext);
-            /* If the chained handler handled the signal and returned normally, re-arm our reporter. */
-            (void)sigaction(sig, &g_crash_sigaction, NULL);
-            atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
-            atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            /* Only re-arm if the chained handler kept itself installed (recoverable fault).
+               Fatal handlers like Android debuggerd install SIG_DFL and queue redelivery before returning. */
+            struct sigaction cur;
+            memset(&cur, 0, sizeof(cur));
+            if (sigaction(sig, NULL, &cur) == 0 &&
+                (cur.sa_flags & SA_SIGINFO) &&
+                cur.sa_sigaction == prev->sa_sigaction) {
+                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+                atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            }
             return;
         }
         if (!(prev->sa_flags & SA_SIGINFO) &&
             prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN &&
             prev->sa_handler != NULL) {
             prev->sa_handler(sig);
-            (void)sigaction(sig, &g_crash_sigaction, NULL);
-            atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
-            atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            struct sigaction cur;
+            memset(&cur, 0, sizeof(cur));
+            if (sigaction(sig, NULL, &cur) == 0 &&
+                !(cur.sa_flags & SA_SIGINFO) &&
+                cur.sa_handler == prev->sa_handler) {
+                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
+                atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
+            }
             return;
         }
         break;
