@@ -66,7 +66,7 @@
                 android:layout_height="match_parent"
                 android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:text="@string/save_manager_switch_dir" />
+                android:text="@string/mod_mgr_game_dir" />
 
             <Button
                 android:id="@+id/btn_mod_mgr_restore"

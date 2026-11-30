@@ -96,6 +96,7 @@
     <string name="save_manager_export">Export Saves</string>
     <string name="save_manager_clear">Clear Saves</string>
     <string name="save_manager_switch_dir">Directory</string>
+    <string name="mod_mgr_game_dir">Game Directory</string>
     <string name="save_manager_empty">Save directory is empty</string>
     <string name="save_manager_dir_summary">%1$d files · %2$s</string>
     <string name="save_clear_confirm_msg">Delete all %1$d save files? This cannot be undone.</string>

@@ -62,8 +62,17 @@ internal fun Activity.requestSharedStorageAccess(): Boolean {
         )
         true
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, R.string.public_storage_settings_unavailable, Toast.LENGTH_LONG).show()
-        false
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                STORAGE_PERMISSION_REQUEST
+            )
+            true
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.public_storage_settings_unavailable, Toast.LENGTH_LONG).show()
+            false
+        }
     }
 }
 
@@ -158,6 +167,22 @@ class OnboardingActivity : ThemedActivity() {
 
     private fun finishStorageSelection() {
         awaitingPermission = false
+        if (publicSelected) {
+            if (AppStorage.hasPermission(this)) {
+                AppStorage.ensurePublicDirectories(this)
+            } else {
+                Toast.makeText(
+                    this,
+                    GamepadBridge.tr(
+                        this,
+                        "尚未授予文件访问权限，暂使用应用专属目录；可随时在设置中授权启用公共目录 EushullyHub",
+                        "ストレージ権限が未許可のためアプリ専用フォルダを使用します。設定からいつでも許可できます",
+                        "Storage permission not granted yet; using app-private storage until granted in Settings"
+                    ),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         page = 2
         showPage()
     }

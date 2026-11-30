@@ -45,6 +45,8 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var adapter: GameCardAdapter
     private var progressDialog: Dialog? = null
     private var onboardingLaunched = false
+    private var storagePermissionPrompted = false
+    private var migratingStorage = false
     private var searchBackCallback: Any? = null
 
     private val installListener: (InstallState) -> Unit = { st ->
@@ -129,6 +131,78 @@ class LauncherActivity : ThemedActivity() {
         InstallManager.addListener(installListener)
         reloadGames()
         renderInstallState(InstallManager.state)
+        checkPublicStorageState()
+    }
+
+    private fun checkPublicStorageState() {
+        if (!AppSettings.isOnboardingComplete(this)) return
+        if (!AppSettings.prefersPublicStorage(this)) return
+        if (!AppStorage.hasPermission(this)) {
+            if (!storagePermissionPrompted) {
+                storagePermissionPrompted = true
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.storage_location)
+                    .setMessage(
+                        GamepadBridge.tr(
+                            this,
+                            "当前尚未授予“所有文件访问权限”，游戏与存档会暂时存放在应用专属目录。\n\n授予权限后将自动启用公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                            "ストレージ権限がまだ許可されていないため、現在はアプリ専用フォルダに保存されます。\n\n許可すると共有フォルダ（${AppStorage.sharedStorageDirectory().absolutePath}）が有効になります。",
+                            "All-files storage access is not granted yet, so games and saves are temporarily stored in app-private storage.\n\nGrant access to use the shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                        )
+                    )
+                    .setPositiveButton(GamepadBridge.tr(this, "去授权", "許可する", "Grant Access")) { _, _ ->
+                        requestSharedStorageAccess()
+                    }
+                    .setNegativeButton(GamepadBridge.tr(this, "改用应用专属目录", "アプリ専用に変更", "Use App-Private")) { _, _ ->
+                        AppSettings.setPublicStorage(this, false)
+                    }
+                    .setNeutralButton(R.string.cancel, null)
+                    .show()
+                    .also { UiKit.tintAlertDialog(it, UiKit.primaryColor(this)) }
+            }
+            return
+        }
+        AppStorage.ensurePublicDirectories(this)
+        if (migratingStorage || InstallManager.isInstalling()) return
+        if (!AppStorage.hasPrivateDataToMigrate(this)) return
+        migratingStorage = true
+        val dlg = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.storage_location),
+            GamepadBridge.tr(
+                this,
+                "正在将游戏与存档迁移至公共目录 EushullyHub…",
+                "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
+                "Migrating games and saves to EushullyHub shared folder..."
+            ),
+            UiKit.primaryColor(this)
+        )
+        val appCtx = applicationContext
+        Thread({
+            val moved = try {
+                AppStorage.migratePrivateToPublic(appCtx)
+            } finally {
+                migratingStorage = false
+            }
+            runOnUiThread {
+                try { dlg.dismiss() } catch (_: Throwable) {}
+                if (!isFinishing && !isDestroyed) {
+                    reloadGames()
+                    if (moved > 0) {
+                        Toast.makeText(
+                            this,
+                            GamepadBridge.tr(
+                                this,
+                                "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }, "EushullyStorageMigration").start()
     }
 
     override fun onPause() {

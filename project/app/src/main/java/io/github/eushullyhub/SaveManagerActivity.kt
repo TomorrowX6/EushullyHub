@@ -97,10 +97,20 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             startActivityForResult(intent, REQ_EXPORT_ZIP)
         }
         btnPath.setOnClickListener {
+            val path = saveDir.absolutePath
             AlertDialog.Builder(this)
                 .setTitle(R.string.save_manager_switch_dir)
-                .setMessage(saveDir.absolutePath)
+                .setMessage(path)
                 .setPositiveButton(R.string.ok, null)
+                .setNeutralButton(GamepadBridge.tr(this, "复制路径", "パスをコピー", "Copy Path")) { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Save Directory", path))
+                    Toast.makeText(
+                        this,
+                        GamepadBridge.tr(this, "已复制路径", "パスをコピーしました", "Path copied"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 .show()
                 .also { UiKit.tintAlertDialog(it, accent) }
         }

@@ -96,6 +96,7 @@
     <string name="save_manager_export">导出存档</string>
     <string name="save_manager_clear">清空存档</string>
     <string name="save_manager_switch_dir">存档目录</string>
+    <string name="mod_mgr_game_dir">游戏目录</string>
     <string name="save_manager_empty">存档目录为空</string>
     <string name="save_manager_dir_summary">%1$d 个文件 · %2$s</string>
     <string name="save_clear_confirm_msg">确定清空全部 %1$d 个存档文件吗？此操作不可恢复。</string>

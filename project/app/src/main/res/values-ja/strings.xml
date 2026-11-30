@@ -96,6 +96,7 @@
     <string name="save_manager_export">エクスポート</string>
     <string name="save_manager_clear">全削除</string>
     <string name="save_manager_switch_dir">保存先</string>
+    <string name="mod_mgr_game_dir">ゲームフォルダ</string>
     <string name="save_manager_empty">セーブディレクトリは空です</string>
     <string name="save_manager_dir_summary">%1$d ファイル · %2$s</string>
     <string name="save_clear_confirm_msg">全 %1$d 個のセーブファイルを削除しますか？元に戻せません。</string>

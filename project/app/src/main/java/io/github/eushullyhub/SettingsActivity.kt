@@ -2,11 +2,16 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
@@ -20,10 +25,18 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioGroup
@@ -55,6 +68,7 @@ class SettingsActivity : ThemedActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var clearingCache: Boolean = false
+    private var migratingStorage: Boolean = false
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
@@ -113,7 +127,7 @@ class SettingsActivity : ThemedActivity() {
         val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
         val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
         val btnGithub = findViewById<Button>(R.id.btn_settings_github)
-        btnQqGroup.visibility = View.GONE
+        UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
         UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
         UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
 
@@ -131,6 +145,7 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_clear_cache).setOnClickListener { onClearCacheClicked() }
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
+        btnQqGroup.setOnClickListener { showQqGroupDialog() }
         btnLicenses.setOnClickListener {
             startActivity(Intent(this, LicensesActivity::class.java))
         }
@@ -144,18 +159,25 @@ class SettingsActivity : ThemedActivity() {
     override fun onResume() {
         super.onResume()
         refreshSettingsUi()
+        maybeMigrateToPublicStorage()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grantResults)
-        if (code == STORAGE_PERMISSION_REQUEST) refreshStorageLabel()
+        if (code == STORAGE_PERMISSION_REQUEST) {
+            refreshStorageLabel()
+            maybeMigrateToPublicStorage()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == STORAGE_PERMISSION_REQUEST) refreshStorageLabel()
+        if (requestCode == STORAGE_PERMISSION_REQUEST) {
+            refreshStorageLabel()
+            maybeMigrateToPublicStorage()
+        }
     }
 
     override fun onDestroy() {
@@ -200,11 +222,264 @@ class SettingsActivity : ThemedActivity() {
                     AppSettings.setPublicStorage(this, usePublic)
                     refreshStorageLabel()
                     if (usePublic) {
-                        requestSharedStorageAccess()
+                        if (!requestSharedStorageAccess()) {
+                            maybeMigrateToPublicStorage()
+                        }
                     }
                 }
                 .show()
         )
+    }
+
+    private fun maybeMigrateToPublicStorage() {
+        if (migratingStorage || InstallManager.isInstalling()) return
+        if (AppStorage.publicRoot(this) == null) return
+        AppStorage.ensurePublicDirectories(this)
+        if (!AppStorage.hasPrivateDataToMigrate(this)) return
+        migratingStorage = true
+        val progress = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.storage_location),
+            GamepadBridge.tr(
+                this,
+                "正在将游戏与存档迁移至公共目录 EushullyHub…",
+                "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
+                "Migrating games and saves to EushullyHub shared folder..."
+            ),
+            UiKit.primaryColor(this)
+        )
+        val appCtx = applicationContext
+        ioExecutor.execute {
+            val moved = try {
+                AppStorage.migratePrivateToPublic(appCtx)
+            } finally {
+                migratingStorage = false
+            }
+            mainHandler.post {
+                try { progress.dismiss() } catch (_: Throwable) {}
+                if (!isFinishing && !isDestroyed) {
+                    refreshStorageLabel()
+                    if (moved > 0) {
+                        Toast.makeText(
+                            this,
+                            GamepadBridge.tr(
+                                this,
+                                "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showQqGroupDialog() {
+        val qqNumber = "383917628"
+        val dm = resources.displayMetrics
+        val sheetWidth = if (dm.widthPixels > UiKit.dpInt(this, 520)) {
+            UiKit.dpInt(this, 440)
+        } else {
+            ViewGroup.LayoutParams.MATCH_PARENT
+        }
+        val qrWidth = (dm.widthPixels - UiKit.dpInt(this, 64))
+            .coerceIn(UiKit.dpInt(this, 220), UiKit.dpInt(this, 310))
+        val qrMaxHeight = (dm.heightPixels * 0.62f).toInt()
+        val accent = UiKit.primaryColor(this)
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val scrim = View(this).apply {
+            setBackgroundColor(0x8A000000.toInt())
+            alpha = 0f
+        }
+
+        val handleView = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = UiKit.dp(this@SettingsActivity, 2f)
+                setColor(UiKit.withAlpha(getColor(R.color.ui_text_tertiary), 0x66))
+            }
+        }
+
+        val qrBitmap = BitmapFactory.decodeResource(
+            resources,
+            R.drawable.qq_group_qr,
+            BitmapFactory.Options().apply {
+                inScaled = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+        )
+        val qrView = ImageView(this).apply {
+            if (qrBitmap != null) {
+                setImageBitmap(qrBitmap)
+            } else {
+                setImageResource(R.drawable.qq_group_qr)
+            }
+            adjustViewBounds = true
+            maxHeight = qrMaxHeight
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = UiKit.dp(this@SettingsActivity, 16f)
+                setColor(Color.WHITE)
+            }
+            clipToOutline = true
+        }
+
+        val copyBtn = Button(this).apply {
+            text = GamepadBridge.tr(
+                this@SettingsActivity,
+                "复制 QQ 群号：$qqNumber",
+                "QQ 番号をコピー：$qqNumber",
+                "Copy QQ Group: $qqNumber"
+            )
+            isAllCaps = false
+            background = UiKit.accentButtonBackground(this@SettingsActivity, accent, 14f)
+            setTextColor(UiKit.contrastOn(accent))
+            setPadding(UiKit.dpInt(this@SettingsActivity, 20), UiKit.dpInt(this@SettingsActivity, 10), UiKit.dpInt(this@SettingsActivity, 20), UiKit.dpInt(this@SettingsActivity, 10))
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("QQ Group", qqNumber))
+                Toast.makeText(
+                    this@SettingsActivity,
+                    GamepadBridge.tr(
+                        this@SettingsActivity,
+                        "已复制 QQ 群号：$qqNumber",
+                        "QQ 番号をコピーしました：$qqNumber",
+                        "Copied QQ Group: $qqNumber"
+                    ),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        val topRadius = UiKit.dp(this, 24f)
+        val basePadH = UiKit.dpInt(this, 24)
+        val basePadTop = UiKit.dpInt(this, 12)
+        val basePadBottom = UiKit.dpInt(this, 28)
+
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(basePadH, basePadTop, basePadH, basePadBottom)
+            elevation = UiKit.dp(this@SettingsActivity, 16f)
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
+                setColor(UiKit.surfaceDialogColor(this@SettingsActivity))
+            }
+            isClickable = true
+
+            addView(
+                handleView,
+                LinearLayout.LayoutParams(UiKit.dpInt(this@SettingsActivity, 36), UiKit.dpInt(this@SettingsActivity, 4)).apply {
+                    bottomMargin = UiKit.dpInt(this@SettingsActivity, 16)
+                }
+            )
+            addView(
+                qrView,
+                LinearLayout.LayoutParams(qrWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            addView(
+                copyBtn,
+                LinearLayout.LayoutParams(qrWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = UiKit.dpInt(this@SettingsActivity, 14)
+                }
+            )
+        }
+
+        val root = FrameLayout(this).apply {
+            addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(
+                sheet,
+                FrameLayout.LayoutParams(sheetWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            )
+            setOnApplyWindowInsetsListener { _, insets ->
+                @Suppress("DEPRECATION")
+                val bottomInset = insets.systemWindowInsetBottom.coerceAtLeast(0)
+                sheet.setPadding(basePadH, basePadTop, basePadH, basePadBottom + bottomInset)
+                insets
+            }
+        }
+
+        var dismissing = false
+        fun dismissSheet() {
+            if (dismissing) return
+            dismissing = true
+            val targetY = sheet.height.toFloat().coerceAtLeast(UiKit.dp(this, 320f))
+            scrim.animate().alpha(0f).setDuration(200L).start()
+            sheet.animate()
+                .translationY(targetY)
+                .setDuration(200L)
+                .setInterpolator(AccelerateInterpolator(1.6f))
+                .withEndAction {
+                    if (dialog.isShowing) dialog.dismiss()
+                }
+                .start()
+        }
+
+        scrim.setOnClickListener { dismissSheet() }
+
+        var touchDownRawY = 0f
+        sheet.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownRawY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = (event.rawY - touchDownRawY).coerceAtLeast(0f)
+                    sheet.translationY = dy
+                    val h = sheet.height.coerceAtLeast(1)
+                    scrim.alpha = (1f - (dy / h) * 0.7f).coerceIn(0f, 1f)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dy = (event.rawY - touchDownRawY).coerceAtLeast(0f)
+                    val h = sheet.height.coerceAtLeast(1)
+                    if (dy > h * 0.22f) {
+                        dismissSheet()
+                    } else {
+                        sheet.animate().translationY(0f).setDuration(180L).setInterpolator(DecelerateInterpolator(2f)).start()
+                        scrim.animate().alpha(1f).setDuration(180L).start()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        dialog.setContentView(root)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                dismissSheet()
+                true
+            } else false
+        }
+
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setWindowAnimations(0)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setGravity(Gravity.BOTTOM)
+            navigationBarColor = UiKit.surfaceDialogColor(this@SettingsActivity)
+        }
+
+        sheet.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                sheet.viewTreeObserver.removeOnPreDrawListener(this)
+                sheet.translationY = sheet.height.toFloat()
+                scrim.animate().alpha(1f).setDuration(220L).start()
+                sheet.animate().translationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator(2f)).start()
+                return true
+            }
+        })
+
+        dialog.show()
+        trackDialog(dialog)
     }
 
     private fun refreshSettingsUi() {

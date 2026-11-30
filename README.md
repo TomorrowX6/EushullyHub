@@ -4,6 +4,7 @@
   <p><strong>Eushully &amp; Anastasia AGE (SYS3 / SYS4) 全系列多平台原生启动器 · 沿用 AliceHub UI 与原生架构</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
+    <img src="https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-383917628-12B7F5.svg" alt="QQ 交流群: 383917628" />
     <img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" />
     <img src="https://img.shields.io/badge/Platform-Linux%20SDL2-1793D1.svg" alt="Linux SDL2" />
     <img src="https://img.shields.io/badge/Platform-iOS%2015%2B%20%28Scaffold%29-007AFF.svg" alt="iOS 15+" />

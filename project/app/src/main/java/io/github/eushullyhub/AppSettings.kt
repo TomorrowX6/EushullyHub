@@ -280,7 +280,7 @@ object AppSettings {
     }
 
     fun prefersPublicStorage(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_PUBLIC_STORAGE, false)
+        prefs(context).getBoolean(KEY_PUBLIC_STORAGE, true)
 
     fun setPublicStorage(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
@@ -466,6 +466,8 @@ open class ThemedActivity : Activity() {
 }
 
 object AppStorage {
+    private val MIGRATE_SUBDIRS = listOf("games", "saves", "fonts")
+
     fun hasPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= 30) {
             Environment.isExternalStorageManager()
@@ -475,11 +477,21 @@ object AppStorage {
         }
     }
 
+    fun sharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "EushullyHub")
+
     fun publicRoot(context: Context): File? {
         if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return null
-        val ext = Environment.getExternalStorageDirectory() ?: return null
-        val dir = File(ext, "EushullyHub")
-        return if (dir.exists() || dir.mkdirs()) dir else null
+        if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return null
+        val dir = sharedStorageDirectory()
+        return if ((dir.isDirectory || dir.mkdirs()) && dir.canWrite()) dir else null
+    }
+
+    fun ensurePublicDirectories(context: Context): File? {
+        val root = publicRoot(context) ?: return null
+        for (sub in MIGRATE_SUBDIRS) {
+            File(root, sub).mkdirs()
+        }
+        return root
     }
 
     fun privateRoot(context: Context): File {
@@ -503,4 +515,133 @@ object AppStorage {
     fun cacheDir(context: Context): File = File(context.cacheDir, "eushully_tmp").apply { mkdirs() }
     fun iconCacheDir(context: Context): File = File(context.cacheDir, "game_icons").apply { mkdirs() }
     fun fontsDir(context: Context): File = File(rootDir(context), "fonts").apply { mkdirs() }
+
+    private fun isMigratableEntry(f: File): Boolean {
+        val n = f.name
+        if (n.startsWith(".staging_") || n.startsWith(".import_") || n.startsWith(".migrating_") || n.endsWith(".tmp")) {
+            return false
+        }
+        return if (f.isDirectory) f.listFiles()?.isNotEmpty() == true else f.isFile
+    }
+
+    fun hasPrivateDataToMigrate(context: Context): Boolean {
+        val pub = publicRoot(context) ?: return false
+        val priv = privateRoot(context)
+        if (pub.canonicalFile == priv.canonicalFile) return false
+        for (sub in MIGRATE_SUBDIRS) {
+            val srcRoot = File(priv, sub)
+            if (!srcRoot.isDirectory) continue
+            val entries = srcRoot.listFiles()?.filter { isMigratableEntry(it) }.orEmpty()
+            if (entries.isEmpty()) continue
+            val dstRoot = File(pub, sub)
+            for (entry in entries) {
+                val dst = File(dstRoot, entry.name)
+                if (!dst.exists() || (dst.isDirectory && dst.list().isNullOrEmpty())) return true
+                if (sub != "games" && entry.isDirectory && dst.isDirectory) {
+                    val hasMissing = entry.walkTopDown().any { f ->
+                        f.isFile && !File(dst, f.relativeTo(entry).path).exists()
+                    }
+                    if (hasMissing) return true
+                }
+            }
+        }
+        return false
+    }
+
+    @Synchronized
+    fun migratePrivateToPublic(context: Context, onProgress: (String) -> Unit = {}): Int {
+        val pub = ensurePublicDirectories(context) ?: return 0
+        val priv = privateRoot(context)
+        if (pub.canonicalFile == priv.canonicalFile) return 0
+        var movedCount = 0
+        for (sub in MIGRATE_SUBDIRS) {
+            val srcRoot = File(priv, sub)
+            if (!srcRoot.isDirectory) continue
+            val dstRoot = File(pub, sub).apply { mkdirs() }
+            val entries = srcRoot.listFiles()?.filter { isMigratableEntry(it) }?.sortedBy { it.name }.orEmpty()
+            for (entry in entries) {
+                val dst = File(dstRoot, entry.name)
+                if (dst.exists() && dst.isDirectory && dst.list().isNullOrEmpty()) {
+                    dst.delete()
+                }
+                if (!dst.exists()) {
+                    onProgress("$sub/${entry.name}")
+                    if (movePathSafe(entry, dst)) {
+                        movedCount++
+                    }
+                } else if (sub != "games" && entry.isDirectory && dst.isDirectory) {
+                    onProgress("$sub/${entry.name}")
+                    var mergedAny = false
+                    entry.walkTopDown().filter { it.isFile }.forEach { srcFile ->
+                        val rel = srcFile.relativeTo(entry).path
+                        val dstFile = File(dst, rel)
+                        if (!dstFile.exists()) {
+                            dstFile.parentFile?.mkdirs()
+                            if (movePathSafe(srcFile, dstFile)) {
+                                mergedAny = true
+                            }
+                        }
+                    }
+                    if (mergedAny) movedCount++
+                    cleanupEmptyDirs(entry)
+                }
+            }
+        }
+        return movedCount
+    }
+
+    private fun movePathSafe(src: File, dst: File): Boolean {
+        dst.parentFile?.mkdirs()
+        if (src.renameTo(dst)) return true
+        val tmp = File(dst.parentFile, ".migrating_${System.currentTimeMillis()}_${dst.name}")
+        return try {
+            if (src.isDirectory) {
+                copyDirRecursive(src, tmp)
+                if (!verifyDirSizes(src, tmp)) {
+                    tmp.deleteRecursively()
+                    return false
+                }
+            } else {
+                src.copyTo(tmp, overwrite = true)
+                if (tmp.length() != src.length()) {
+                    tmp.delete()
+                    return false
+                }
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.deleteRecursively()
+                return false
+            }
+            src.deleteRecursively()
+            true
+        } catch (_: Throwable) {
+            tmp.deleteRecursively()
+            false
+        }
+    }
+
+    private fun copyDirRecursive(src: File, dst: File) {
+        dst.mkdirs()
+        src.listFiles()?.forEach { child ->
+            val target = File(dst, child.name)
+            if (child.isDirectory) copyDirRecursive(child, target)
+            else child.copyTo(target, overwrite = true)
+        }
+    }
+
+    private fun verifyDirSizes(src: File, dst: File): Boolean {
+        val srcFiles = src.walkTopDown().filter { it.isFile }.toList()
+        for (f in srcFiles) {
+            val rel = f.relativeTo(src).path
+            val df = File(dst, rel)
+            if (!df.isFile || df.length() != f.length()) return false
+        }
+        return true
+    }
+
+    private fun cleanupEmptyDirs(dir: File) {
+        dir.walkBottomUp().forEach { f ->
+            if (f.isDirectory && f.list().isNullOrEmpty()) f.delete()
+        }
+    }
 }

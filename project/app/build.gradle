@@ -42,28 +42,61 @@ android {
             releaseStorePassword &&
             releaseKeyAlias &&
             releaseKeyPassword
+    def explicitRequireSigning = (project.findProperty('CI_REQUIRE_RELEASE_SIGNING')
+            ?: System.getenv('CI_REQUIRE_RELEASE_SIGNING'))?.toString()?.trim()?.equalsIgnoreCase('true') ?: false
+    def isCi = (System.getenv('CI')?.equalsIgnoreCase('true')
+            || System.getenv('GITHUB_ACTIONS')?.equalsIgnoreCase('true'))
+    def requireReleaseSigning = explicitRequireSigning || isCi
+    def missingSigningMsg = "Release keystore credentials are missing (expected project/keystore.jks and KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+    def isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+        it.toLowerCase().contains('release')
+    }
+    if (!hasReleaseSigning && (isReleaseTaskRequested || explicitRequireSigning)) {
+        if (requireReleaseSigning) {
+            throw new GradleException("${missingSigningMsg} Debug signing fallback is forbidden in CI.")
+        } else {
+            logger.warn("WARNING: ${missingSigningMsg} Falling back to debug signing config for local release APK.")
+        }
+    }
+    if (requireReleaseSigning && !hasReleaseSigning) {
+        gradle.taskGraph.whenReady { graph ->
+            def hasReleasePackagingTask = graph.allTasks.any { task ->
+                task.project == project &&
+                        task.name.toLowerCase().contains('release') &&
+                        (task.name.startsWith('assemble') || task.name.startsWith('package') || task.name.startsWith('bundle'))
+            }
+            if (hasReleasePackagingTask) {
+                throw new GradleException("${missingSigningMsg} Debug signing fallback is forbidden in CI.")
+            }
+        }
+    }
 
     signingConfigs {
-        if (hasReleaseSigning) {
-            release {
+        release {
+            if (hasReleaseSigning) {
                 storeFile releaseKeystoreFile
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeyPassword
-                v1SigningEnabled true
-                v2SigningEnabled true
-                v3SigningEnabled true
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
             }
         }
     }
 
     buildTypes {
+        debug {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
-            } else {
+            } else if (!requireReleaseSigning) {
                 signingConfig signingConfigs.debug
             }
         }

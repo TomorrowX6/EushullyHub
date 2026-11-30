@@ -79,10 +79,20 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
         btnUpdate.setOnClickListener { pickPatchArchive() }
         btnDir.setOnClickListener {
+            val path = gameRoot?.absolutePath ?: "-"
             AlertDialog.Builder(this)
-                .setTitle(R.string.save_manager_switch_dir)
-                .setMessage(gameRoot?.absolutePath ?: "-")
+                .setTitle(R.string.mod_mgr_game_dir)
+                .setMessage(path)
                 .setPositiveButton(R.string.ok, null)
+                .setNeutralButton(GamepadBridge.tr(this, "复制路径", "パスをコピー", "Copy Path")) { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Game Directory", path))
+                    Toast.makeText(
+                        this,
+                        GamepadBridge.tr(this, "已复制路径", "パスをコピーしました", "Path copied"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 .show()
                 .also { UiKit.tintAlertDialog(it, accent) }
         }
