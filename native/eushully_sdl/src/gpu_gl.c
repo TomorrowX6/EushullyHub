@@ -786,11 +786,15 @@ int gpu_gl_init(void) {
 }
 
 void gpu_gl_shutdown(void) {
+    int has_ctx = (SDL_GL_GetCurrentContext() != NULL);
+
     if (g_tex_map) {
-        for (size_t i = 0; i < g_tex_cap; i++) {
-            uint64_t k = g_tex_map[i].key;
-            if (k != TEX_KEY_EMPTY && k != TEX_KEY_TOMBSTONE && g_tex_map[i].gl_tex != 0) {
-                GL(DeleteTextures)(1, &g_tex_map[i].gl_tex);
+        if (has_ctx) {
+            for (size_t i = 0; i < g_tex_cap; i++) {
+                uint64_t k = g_tex_map[i].key;
+                if (k != TEX_KEY_EMPTY && k != TEX_KEY_TOMBSTONE && g_tex_map[i].gl_tex != 0) {
+                    GL(DeleteTextures)(1, &g_tex_map[i].gl_tex);
+                }
             }
         }
         free(g_tex_map);
@@ -800,40 +804,59 @@ void gpu_gl_shutdown(void) {
         g_tex_tombstones = 0;
     }
 
-    if (g_fbo_canvas) { GL(DeleteFramebuffers)(1, &g_fbo_canvas); g_fbo_canvas = 0; }
-    if (g_tex_canvas) { GL(DeleteTextures)(1, &g_tex_canvas); g_tex_canvas = 0; }
-    if (g_fbo_trans)  { GL(DeleteFramebuffers)(1, &g_fbo_trans); g_fbo_trans = 0; }
-    if (g_tex_trans)  { GL(DeleteTextures)(1, &g_tex_trans); g_tex_trans = 0; }
+    if (has_ctx) {
+        if (g_fbo_canvas) GL(DeleteFramebuffers)(1, &g_fbo_canvas);
+        if (g_tex_canvas) GL(DeleteTextures)(1, &g_tex_canvas);
+        if (g_fbo_trans)  GL(DeleteFramebuffers)(1, &g_fbo_trans);
+        if (g_tex_trans)  GL(DeleteTextures)(1, &g_tex_trans);
+        if (g_tex_white)       GL(DeleteTextures)(1, &g_tex_white);
+        if (g_sampler_nearest) GL(DeleteSamplers)(1, &g_sampler_nearest);
+        if (g_sampler_linear)  GL(DeleteSamplers)(1, &g_sampler_linear);
+        if (g_vao_quad) GL(DeleteVertexArrays)(1, &g_vao_quad);
+        if (g_vbo_quad) GL(DeleteBuffers)(1, &g_vbo_quad);
+        if (g_ebo_quad) GL(DeleteBuffers)(1, &g_ebo_quad);
+        if (g_vao_poly) GL(DeleteVertexArrays)(1, &g_vao_poly);
+        if (g_vbo_poly) GL(DeleteBuffers)(1, &g_vbo_poly);
+        if (g_vao_blit) GL(DeleteVertexArrays)(1, &g_vao_blit);
+        if (g_prog_quad) GL(DeleteProgram)(g_prog_quad);
+        if (g_prog_poly) GL(DeleteProgram)(g_prog_poly);
+        if (g_prog_blit) GL(DeleteProgram)(g_prog_blit);
+    }
+
+    g_fbo_canvas = 0;
+    g_tex_canvas = 0;
+    g_fbo_trans = 0;
+    g_tex_trans = 0;
     g_canvas_w = g_canvas_h = 0;
     g_trans_w = g_trans_h = 0;
     g_has_canvas_frame = 0;
 
-    if (g_tex_white)       { GL(DeleteTextures)(1, &g_tex_white); g_tex_white = 0; }
-    if (g_sampler_nearest) { GL(DeleteSamplers)(1, &g_sampler_nearest); g_sampler_nearest = 0; }
-    if (g_sampler_linear)  { GL(DeleteSamplers)(1, &g_sampler_linear); g_sampler_linear = 0; }
+    g_tex_white = 0;
+    g_sampler_nearest = 0;
+    g_sampler_linear = 0;
 
-    if (g_vao_quad) { GL(DeleteVertexArrays)(1, &g_vao_quad); g_vao_quad = 0; }
-    if (g_vbo_quad) { GL(DeleteBuffers)(1, &g_vbo_quad); g_vbo_quad = 0; }
-    if (g_ebo_quad) { GL(DeleteBuffers)(1, &g_ebo_quad); g_ebo_quad = 0; }
+    g_vao_quad = 0;
+    g_vbo_quad = 0;
+    g_ebo_quad = 0;
     g_vbo_quad_cap = 0;
     g_quad_vbo_base = 0;
 
-    if (g_vao_poly) { GL(DeleteVertexArrays)(1, &g_vao_poly); g_vao_poly = 0; }
-    if (g_vbo_poly) { GL(DeleteBuffers)(1, &g_vbo_poly); g_vbo_poly = 0; }
+    g_vao_poly = 0;
+    g_vbo_poly = 0;
     g_vbo_poly_cap = 0;
 
-    if (g_vao_blit) { GL(DeleteVertexArrays)(1, &g_vao_blit); g_vao_blit = 0; }
+    g_vao_blit = 0;
 
-    if (g_prog_quad) { GL(DeleteProgram)(g_prog_quad); g_prog_quad = 0; }
-    if (g_prog_poly) { GL(DeleteProgram)(g_prog_poly); g_prog_poly = 0; }
-    if (g_prog_blit) { GL(DeleteProgram)(g_prog_blit); g_prog_blit = 0; }
+    g_prog_quad = 0;
+    g_prog_poly = 0;
+    g_prog_blit = 0;
 
     reset_uniform_caches();
     g_initialized = 0;
 }
 
 void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
-    if (!g_initialized || tex_id == 0 || w <= 0 || h <= 0 || !rgba) return;
+    if (!g_initialized || tex_id == 0 || w <= 0 || h <= 0 || !rgba || SDL_GL_GetCurrentContext() == NULL) return;
 
     int created = 0;
     GLuint gl_tex = tex_map_find(tex_id);
@@ -865,7 +888,7 @@ void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int i
 void gpu_gl_tex_delete(uint64_t tex_id) {
     if (!g_initialized || tex_id == 0) return;
     GLuint gl_tex = tex_map_remove(tex_id);
-    if (gl_tex != 0) {
+    if (gl_tex != 0 && SDL_GL_GetCurrentContext() != NULL) {
         GL(DeleteTextures)(1, &gl_tex);
     }
 }
@@ -1102,7 +1125,7 @@ static void blit_fullscreen(GLuint src_tex, GLuint sampler, int flip_y, int cw, 
 }
 
 void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
-    if (!g_initialized || !frame || frame->canvas_w <= 0 || frame->canvas_h <= 0) return;
+    if (!g_initialized || !frame || frame->canvas_w <= 0 || frame->canvas_h <= 0 || SDL_GL_GetCurrentContext() == NULL) return;
 
     const int cw = frame->canvas_w;
     const int ch = frame->canvas_h;
@@ -1220,7 +1243,7 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
 }
 
 void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h) {
-    if (!g_initialized || win_w <= 0 || win_h <= 0) return;
+    if (!g_initialized || win_w <= 0 || win_h <= 0 || SDL_GL_GetCurrentContext() == NULL) return;
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, 0);
     GL(Disable)(GL_SCISSOR_TEST);
@@ -1242,7 +1265,7 @@ void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h
 }
 
 int gpu_gl_read_canvas(uint8_t* out_rgba, int w, int h) {
-    if (!g_initialized || !g_has_canvas_frame || !out_rgba) return -1;
+    if (!g_initialized || !g_has_canvas_frame || !out_rgba || SDL_GL_GetCurrentContext() == NULL) return -1;
     if (w != g_canvas_w || h != g_canvas_h || g_fbo_canvas == 0) return -1;
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, g_fbo_canvas);

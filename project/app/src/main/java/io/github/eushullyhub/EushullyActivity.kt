@@ -59,6 +59,12 @@ class EushullyActivity : SDLActivity() {
     private var backInvokedCallback: Any? = null
     private var backHandledInCurrentGesture = false
     private var lastBackDispatchMs = 0L
+    private var exitRequested = false
+    private val fallbackFinishRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            finish()
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppSettings.wrapThemeContext(newBase))
@@ -133,10 +139,15 @@ class EushullyActivity : SDLActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { window?.decorView?.removeCallbacks(fallbackFinishRunnable) }
         unregisterModernBackCallback()
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
-        GamepadBridge.nativeClearVirtualInputs()
+        if (exitRequested) {
+            GamepadBridge.clearLocalVirtualInputState()
+        } else {
+            GamepadBridge.nativeClearVirtualInputs()
+        }
         try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
         exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
@@ -210,6 +221,9 @@ class EushullyActivity : SDLActivity() {
     }
 
     private fun handleGameBackPressed() {
+        if (exitRequested || isFinishing || isDestroyed) {
+            return
+        }
         if (exitConfirmDialog?.isShowing == true) {
             return
         }
@@ -222,7 +236,7 @@ class EushullyActivity : SDLActivity() {
     }
 
     private fun showExitConfirmDialog() {
-        if (isFinishing || isDestroyed) return
+        if (exitRequested || isFinishing || isDestroyed) return
         if (exitConfirmDialog?.isShowing == true) return
 
         // Release CTRL fast-forward via the authoritative bridge so gamepad & overlay stay in sync.
@@ -336,6 +350,8 @@ class EushullyActivity : SDLActivity() {
             background = uiCtx.getDrawable(R.drawable.bg_btn_filled)?.mutate()
             setTextColor(UiKit.onPrimaryColor(uiCtx))
             setOnClickListener {
+                if (exitRequested) return@setOnClickListener
+                exitRequested = true
                 if (exitConfirmDialog === dialog) {
                     exitConfirmDialog = null
                 }
@@ -343,8 +359,16 @@ class EushullyActivity : SDLActivity() {
                     dialog.dismiss()
                 } catch (_: Throwable) {
                 }
+                runCatching { GamepadBridge.nativeClearVirtualInputs() }
                 runCatching { EushullyBridge.nativeRequestQuit() }
-                finish()
+                runCatching { SDLActivity.nativeSendQuit() }
+                val sdlThread = mSDLThread
+                if (sdlThread == null || !sdlThread.isAlive) {
+                    finish()
+                } else {
+                    // Let SDLMain exit cleanly while Surface/EGL/Audio are still alive, then finish().
+                    window?.decorView?.postDelayed(fallbackFinishRunnable, 2500L)
+                }
             }
         }
 
@@ -389,10 +413,10 @@ class EushullyActivity : SDLActivity() {
             if (exitConfirmDialog === dialog) {
                 exitConfirmDialog = null
             }
-            if (!isFinishing && !isDestroyed) {
+            if (!exitRequested && !isFinishing && !isDestroyed) {
                 applyImmersiveFullscreen()
                 window.decorView.post {
-                    if (!isFinishing && !isDestroyed) {
+                    if (!exitRequested && !isFinishing && !isDestroyed) {
                         applyImmersiveFullscreen()
                     }
                 }

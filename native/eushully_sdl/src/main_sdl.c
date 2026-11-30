@@ -73,11 +73,13 @@ static atomic_uint g_log_ring_next = 0;
 static atomic_uint g_log_ring_gen[CRASH_LOG_RING_SLOTS];
 _Alignas(16) static unsigned char g_crash_alt_stack[65536];
 static atomic_int g_in_crash_handler = 0;
+static atomic_int g_suppress_crash_reports = 0;
 static atomic_uintptr_t g_crash_owner_thread = 0;
 static const int g_crash_signals[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
 #define NR_CRASH_SIGNALS (sizeof(g_crash_signals) / sizeof(g_crash_signals[0]))
 static struct sigaction g_old_sigactions[NR_CRASH_SIGNALS];
 static struct sigaction g_crash_sigaction;
+static int g_crash_handlers_installed = 0;
 #else
 static volatile int g_quit_requested = 0;
 static volatile unsigned int g_log_ring_next = 0;
@@ -478,6 +480,7 @@ static void crash_write_all_targets(int is_signal, int sig, uintptr_t fault_addr
 }
 
 static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
+    int suppressed = atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) != 0;
     uintptr_t self = (uintptr_t)pthread_self();
     if (atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) != 0) {
         if (atomic_load_explicit(&g_crash_owner_thread, memory_order_acquire) != self) {
@@ -491,10 +494,12 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     }
     atomic_store_explicit(&g_crash_owner_thread, self, memory_order_release);
 
-    uintptr_t fault_addr = info ? (uintptr_t)info->si_addr : 0u;
-    uint64_t epoch_sec = crash_now_epoch_sec();
-    crash_write_all_targets(1, sig, fault_addr, NULL, NULL, epoch_sec);
-    (void)crash_emit_report(STDERR_FILENO, 1, sig, fault_addr, NULL, NULL, epoch_sec);
+    if (!suppressed) {
+        uintptr_t fault_addr = info ? (uintptr_t)info->si_addr : 0u;
+        uint64_t epoch_sec = crash_now_epoch_sec();
+        crash_write_all_targets(1, sig, fault_addr, NULL, NULL, epoch_sec);
+        (void)crash_emit_report(STDERR_FILENO, 1, sig, fault_addr, NULL, NULL, epoch_sec);
+    }
 
     for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
         if (g_crash_signals[i] != sig) continue;
@@ -503,14 +508,16 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
         if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction &&
             prev->sa_sigaction != crash_signal_handler) {
             prev->sa_sigaction(sig, info, ucontext);
-            /* Only re-arm if the chained handler kept itself installed (recoverable fault).
-               Fatal handlers like Android debuggerd install SIG_DFL and queue redelivery before returning. */
+            /* Only re-arm if the chained handler kept itself installed (recoverable fault)
+               and crash reporting has not been suppressed during clean shutdown. */
             struct sigaction cur;
             memset(&cur, 0, sizeof(cur));
             if (sigaction(sig, NULL, &cur) == 0 &&
                 (cur.sa_flags & SA_SIGINFO) &&
                 cur.sa_sigaction == prev->sa_sigaction) {
-                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                if (!suppressed && atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) == 0) {
+                    (void)sigaction(sig, &g_crash_sigaction, NULL);
+                }
                 atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
                 atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
             }
@@ -525,7 +532,9 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
             if (sigaction(sig, NULL, &cur) == 0 &&
                 !(cur.sa_flags & SA_SIGINFO) &&
                 cur.sa_handler == prev->sa_handler) {
-                (void)sigaction(sig, &g_crash_sigaction, NULL);
+                if (!suppressed && atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) == 0) {
+                    (void)sigaction(sig, &g_crash_sigaction, NULL);
+                }
                 atomic_store_explicit(&g_crash_owner_thread, 0u, memory_order_release);
                 atomic_store_explicit(&g_in_crash_handler, 0, memory_order_release);
             }
@@ -544,6 +553,7 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
 }
 
 static void install_crash_signal_handlers(void) {
+    atomic_store_explicit(&g_suppress_crash_reports, 0, memory_order_release);
     stack_t ss;
     memset(&ss, 0, sizeof(ss));
     ss.ss_sp = g_crash_alt_stack;
@@ -559,7 +569,19 @@ static void install_crash_signal_handlers(void) {
     for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
         (void)sigaction(g_crash_signals[i], &g_crash_sigaction, &g_old_sigactions[i]);
     }
+    g_crash_handlers_installed = 1;
 }
+
+static void restore_crash_signal_handlers(void) {
+    atomic_store_explicit(&g_suppress_crash_reports, 1, memory_order_release);
+    if (!g_crash_handlers_installed) return;
+    for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
+        (void)sigaction(g_crash_signals[i], &g_old_sigactions[i], NULL);
+    }
+    g_crash_handlers_installed = 0;
+}
+#else
+static void restore_crash_signal_handlers(void) {}
 #endif /* !defined(_WIN32) */
 
 static void write_fatal_error_report(const char* summary, const char* detail) {
@@ -1007,6 +1029,7 @@ int main(int argc, char** argv) {
     }
 
     if (is_quit_requested()) {
+        restore_crash_signal_handlers();
         return 0;
     }
 
@@ -1016,13 +1039,18 @@ int main(int argc, char** argv) {
         LOGE("SDL_Init failed: %s", sdl_err);
         crash_log_ring_push(2, (sdl_err && sdl_err[0]) ? sdl_err : "SDL_Init failed");
         write_fatal_error_report("SDL initialization failed", sdl_err);
+        restore_crash_signal_handlers();
         return 1;
     }
 
     if (!g_headless) {
         SDL_AddEventWatch(lifecycle_event_watch, NULL);
         if (init_video_window(force_software) != 0) {
+            restore_crash_signal_handlers();
+            SDL_DelEventWatch(lifecycle_event_watch, NULL);
+#ifndef __ANDROID__
             SDL_Quit();
+#endif
             return 3;
         }
     }
@@ -1066,7 +1094,9 @@ int main(int argc, char** argv) {
         LOGE("ome_create failed: %s", detail);
         crash_log_ring_push(2, detail[0] ? detail : "ome_create failed");
         write_fatal_error_report("Engine initialization failed", detail);
+        restore_crash_signal_handlers();
         if (!g_headless) {
+            SDL_DelEventWatch(lifecycle_event_watch, NULL);
 #if !defined(__ANDROID__) && !defined(_WIN32)
             const char* disp = getenv("DISPLAY");
             const char* wayland = getenv("WAYLAND_DISPLAY");
@@ -1077,15 +1107,23 @@ int main(int argc, char** argv) {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "EushullyHub", detail, g_window);
 #endif
         }
+#ifdef __ANDROID__
+        if (!g_app_paused) {
+            eushully_audio_shutdown();
+        }
+#else
+        eushully_audio_shutdown();
+#endif
         if (g_use_gpu) {
             gpu_gl_shutdown();
             if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
         }
         if (g_renderer) { SDL_DestroyRenderer(g_renderer); g_renderer = NULL; }
         if (g_window) { SDL_DestroyWindow(g_window); g_window = NULL; }
-        eushully_audio_shutdown();
         eushully_font_shutdown();
+#ifndef __ANDROID__
         SDL_Quit();
+#endif
         return 2;
     }
 
@@ -1114,6 +1152,7 @@ int main(int argc, char** argv) {
     int frame_count = 0;
     int shot_saved = 0;
     int consecutive_idle = 0;
+    int vm_fatal_error = 0;
     TouchState touch = { 0, 0, 0, 0 };
 
     const Uint64 perf_freq = SDL_GetPerformanceFrequency();
@@ -1146,7 +1185,7 @@ int main(int argc, char** argv) {
                 consecutive_idle = 0;
             }
         }
-        if (!g_running) break;
+        if (!g_running || is_quit_requested()) break;
 
         if (click_at_frame > 0 && frame_count == click_at_frame) {
             ome_input_pointer_move(click_x, click_y);
@@ -1223,6 +1262,7 @@ int main(int argc, char** argv) {
                 LOGE("VM halted with error: %s", err);
                 crash_log_ring_push(2, err[0] ? err : "VM halted with error");
                 write_fatal_error_report("VM runtime error", err);
+                vm_fatal_error = 1;
             } else {
                 LOGI("VM exited cleanly");
             }
@@ -1250,7 +1290,7 @@ int main(int argc, char** argv) {
                 if (target_ticks - now > max_cap_wait_ticks) {
                     target_ticks = now + max_cap_wait_ticks;
                 }
-                while (g_running && !g_app_paused) {
+                while (g_running && !g_app_paused && !is_quit_requested()) {
                     now = SDL_GetPerformanceCounter();
                     if (now >= target_ticks) break;
                     Uint32 rem_ms = (Uint32)(((target_ticks - now) * 1000) / perf_freq);
@@ -1312,8 +1352,28 @@ int main(int argc, char** argv) {
         LOGI("Shutting down after %lld VM steps (%d frames)", (long long)steps, frame_count);
     }
 
+    if (!g_headless) {
+        SDL_DelEventWatch(lifecycle_event_watch, NULL);
+    }
+
+    if (vm_fatal_error) {
+        // Preserve the real VM fatal report; do not let shutdown signals overwrite it.
+        restore_crash_signal_handlers();
+    }
+
     // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly
     ome_destroy();
+
+    // Engine session & persistence flush completed cleanly; restore signal handlers before SDL/GL/audio teardown
+    // so platform teardown (AAudio/EGL/dlclose) never creates a false-positive crash report on normal exit.
+    restore_crash_signal_handlers();
+
+#ifdef __ANDROID__
+    // Stop audio before GL/window teardown only when not paused (avoids SDL2 AAudio pause-lock race).
+    if (!g_app_paused) {
+        eushully_audio_shutdown();
+    }
+#endif
     if (g_use_gpu) {
         gpu_gl_shutdown();
         if (g_gl_ctx) {
@@ -1321,11 +1381,24 @@ int main(int argc, char** argv) {
             g_gl_ctx = NULL;
         }
     }
-    if (g_texture) SDL_DestroyTexture(g_texture);
-    if (g_renderer) SDL_DestroyRenderer(g_renderer);
-    if (g_window) SDL_DestroyWindow(g_window);
+    if (g_texture) {
+        SDL_DestroyTexture(g_texture);
+        g_texture = NULL;
+    }
+    if (g_renderer) {
+        SDL_DestroyRenderer(g_renderer);
+        g_renderer = NULL;
+    }
+    if (g_window) {
+        SDL_DestroyWindow(g_window);
+        g_window = NULL;
+    }
+#ifndef __ANDROID__
     eushully_audio_shutdown();
+#endif
     eushully_font_shutdown();
+#ifndef __ANDROID__
     SDL_Quit();
+#endif
     return 0;
 }
