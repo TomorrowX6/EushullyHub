@@ -311,11 +311,13 @@ public class Sys4AssetStoreTests
             }
 
             File.WriteAllBytes(Path.Combine(loose, "TEST.BIN"), new byte[] { 4, 5 });
+            store.RefreshLooseRoots();
             Assert.Equal(new byte[] { 4, 5 }, store.ReadAll(entry));
             File.Delete(Path.Combine(loose, "TEST.BIN"));
             Assert.Equal(new byte[] { 1, 2, 3 }, store.ReadAll(entry));
 
             Directory.CreateDirectory(Path.Combine(loose, "TEST.BIN"));
+            store.RefreshLooseRoots();
             Assert.Equal(new byte[] { 1, 2, 3 }, store.ReadAll(entry));
             Directory.Delete(Path.Combine(loose, "TEST.BIN"));
 
@@ -443,11 +445,13 @@ public class Sys4AssetStoreTests
             Assert.Empty(store.ReadAll(entry));
             Assert.Equal("data.alf", Path.GetFileName(store.Locate(entry).Path), StringComparer.OrdinalIgnoreCase);
             File.WriteAllBytes(Path.Combine(overlay, "test.bin"), [1, 2]);
+            store.RefreshLooseRoots();
             Assert.Equal([1, 2], store.ReadAll(entry));
             AssetLocation location = store.Locate(entry);
             Assert.True(location.Loose);
             Assert.Equal([1, 2], File.ReadAllBytes(location.Path));
             File.WriteAllBytes(Path.Combine(temp, "$2$hello.bin"), [8]);
+            store.RefreshLooseRoots();
             Assert.Equal([8], store.ReadAll(hello));
         }
         finally
@@ -499,6 +503,64 @@ public class Sys4AssetStoreTests
             message => Assert.Equal(
                 "[asset-resolution] texture resource 0x0 selects TEST.BIN, expected an AGF record",
                 message));
+    }
+
+    [Fact]
+    public async Task CachedLooseRootsAndSafeFileHandleArchiveReadsAreThreadSafeAndDisposable()
+    {
+        string temp = Directory.CreateTempSubdirectory("ome-vfs-cached-").FullName;
+        string archives = Path.Combine(temp, "archives");
+        string looseHi = Path.Combine(temp, "loose-hi");
+        string looseLo = Path.Combine(temp, "loose-lo");
+        Directory.CreateDirectory(archives);
+        Directory.CreateDirectory(looseHi);
+        Directory.CreateDirectory(looseLo);
+        try
+        {
+            byte[] archiveBlob = new byte[4096];
+            for (int i = 0; i < archiveBlob.Length; i++) archiveBlob[i] = (byte)(i * 31 + 7);
+            File.WriteAllBytes(Path.Combine(archives, "data1.alf"), archiveBlob);
+            File.WriteAllBytes(Path.Combine(looseHi, "over.bin"), [0xaa, 0xbb, 0xcc]);
+            File.WriteAllBytes(Path.Combine(looseLo, "OVER.BIN"), [0x11]);
+            File.WriteAllBytes(Path.Combine(looseLo, "low.bin"), [0x22, 0x33]);
+
+            var catalog = Sys4AssetCatalog.Parse(Sys4StartupSettingsTests.BuildCatalog(includeTrailer: true));
+            var overEntry = new AssetEntry("OVER.BIN", "DATA1.ALF", 0, 16);
+            var lowEntry = new AssetEntry("LOW.BIN", "DATA1.ALF", 16, 16);
+            var sliceA = new AssetEntry("SLICEA.BIN", "DATA1.ALF", 100, 512);
+            var sliceB = new AssetEntry("SLICEB.BIN", "DATA1.ALF", 2048, 1024);
+
+            var store = new Sys4AssetStore(catalog, archives, looseHi, looseLo);
+            Assert.Equal([0xaa, 0xbb, 0xcc], store.ReadAll(overEntry));
+            Assert.Equal([0x22, 0x33], store.ReadAll(lowEntry));
+
+            // Concurrent ReadAll + Open/Seek/Read against the same cached SafeFileHandle.
+            Task[] workers = Enumerable.Range(0, 16).Select(worker => Task.Run(() =>
+            {
+                AssetEntry target = (worker & 1) == 0 ? sliceA : sliceB;
+                byte[] expected = archiveBlob.AsSpan((int)target.Offset, (int)target.Size).ToArray();
+                for (int iter = 0; iter < 16; iter++)
+                {
+                    Assert.Equal(expected, store.ReadAll(target));
+                    using Stream s = store.Open(target);
+                    Assert.Equal(target.Size, s.Length);
+                    s.Seek(10, SeekOrigin.Begin);
+                    byte[] tail = new byte[target.Size - 10];
+                    s.ReadExactly(tail);
+                    Assert.Equal(expected.AsSpan(10).ToArray(), tail);
+                }
+            })).ToArray();
+            await Task.WhenAll(workers);
+
+            store.Dispose();
+            store.Dispose(); // idempotent
+            Assert.Throws<ObjectDisposedException>(() => store.ReadAll(sliceA));
+            Assert.Throws<ObjectDisposedException>(() => store.Open(sliceB));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
     }
 
     private static byte[] ReadToEnd(Stream stream)

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
 
@@ -8,22 +10,23 @@ public sealed partial class VirtualMachine
     // 0x2c5: raw strlen(native encoded bytes)
     private StepResult OpByteStringLength(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string text = ReadStr(a[1]);
         Write(a[0], PresentedLength(a[1], text, pc, Localization.TextLengthKind.HalfCells)
                     ?? NativeStringByteLength(text));
         return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpLookupArray(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         LookupStore(a[0], BaseAddr(a[1]).Offset(Read(a[2])), pc); return StepResult.Next;
     }
 
     private StepResult OpLookupArray2d(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         LookupStore(a[0], BaseAddr(a[1]).Offset(Read(a[2]) * Read(a[3]) + Read(a[4])), pc); return StepResult.Next;
     }
 
@@ -37,7 +40,7 @@ public sealed partial class VirtualMachine
     // the other vector types halt.
     private StepResult OpBindVectorElement(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long index = Read(a[2]);
         if (index < 0)
             return YesNoScriptError(AgeBoxMessage.Keyed(AgeBoxText.VectorIndexInvalid,
@@ -61,7 +64,7 @@ public sealed partial class VirtualMachine
     // 0x63: pointer destination <- underlying address of operand 2
     private StepResult OpTakeAddress(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (!TryStoreAddress(a[0], BaseAddr(a[1])))
         {
             HaltReason ??= $"take-address-destination-type:{a[0].Type}";
@@ -74,23 +77,25 @@ public sealed partial class VirtualMachine
     // (op_0x64_copy_inline_int_array@0x426b00), and a count of 0 or less copies nothing.
     private StepResult OpCopyInlineIntArray(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long offset = Read(a[1]);
-        IReadOnlyList<uint> body = _cur.Script.BodyDwords;
-        if (IndexRefused(ins, "body offset", offset, body.Count, IndexTest.Unchecked) is { } refused) return refused;
-        int count = unchecked((int)body[(int)offset]);
-        int available = body.Count - (int)offset - 1;
+        uint[] body = _cur.Script.BodyDwordArray;
+        if (IndexRefused(ins, "body offset", offset, body.Length, IndexTest.Unchecked) is { } refused) return refused;
+        int off = (int)offset;
+        int count = unchecked((int)body[off]);
+        int available = body.Length - off - 1;
         if (count > 0 && IndexRefused(ins, "element count", count, available + 1, IndexTest.Unchecked) is { } tooMany)
             return tooMany;
+        Operand dst = a[0];
         for (int i = 0; i < count; i++)
-            WriteConsecutive(a[0], i, unchecked((int)body[(int)offset + 1 + i]));
+            WriteConsecutive(dst, i, unchecked((int)body[off + 1 + i]));
         return StepResult.Next;
     }
 
     // 0x1b0: memcpy(count * 4) across resolved integer-cell spans
     private StepResult OpCopyDwords(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int count = checked((int)Read(a[2]));
         if (count < 0)
         {
@@ -104,17 +109,26 @@ public sealed partial class VirtualMachine
         }
         VmAddress source = BaseAddr(a[0]);
         VmAddress destination = BaseAddr(a[1]);
-        var values = new long[count];
-        for (int i = 0; i < count; i++)
-            values[i] = unchecked((int)ReadIntCell(source.Offset(i)));
-        for (int i = 0; i < count; i++) WriteIntCell(destination.Offset(i), values[i]);
+        if (count == 0) return StepResult.Next;
+        long[] values = ArrayPool<long>.Shared.Rent(count);
+        try
+        {
+            for (int i = 0; i < count; i++)
+                values[i] = unchecked((int)ReadIntCell(source.Offset(i)));
+            for (int i = 0; i < count; i++)
+                WriteIntCell(destination.Offset(i), values[i]);
+        }
+        finally
+        {
+            ArrayPool<long>.Shared.Return(values);
+        }
         return StepResult.Next;
     }
 
     // 0x2d8: fill count consecutive resolved integer cells
     private StepResult OpFillIntArray(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         VmAddress destination = BaseAddr(a[0]);
         int value = unchecked((int)Read(a[1]));
         int count = unchecked((int)Read(a[2]));
@@ -122,6 +136,12 @@ public sealed partial class VirtualMachine
         {
             HaltReason ??= $"fill-int-array-count-too-large:{count}";
             return StepResult.Halt;
+        }
+        if (count <= 0) return StepResult.Next;
+        if (value == 0 && destination.Space == VmAddressSpace.Global)
+        {
+            _memory.ZeroIntegerRange(destination.Address, count);
+            return StepResult.Next;
         }
         for (int i = 0; i < count; i++)
             WriteIntCell(destination.Offset(i), value);
@@ -131,7 +151,7 @@ public sealed partial class VirtualMachine
     // 0x12e: inclusive rectangle intersection over addressed arrays
     private StepResult OpFindHitRectangle(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int previous = (int)Read(a[0]);
         int count = System.Math.Max(0, (int)Read(a[7]));
         long refLeft = ReadAddressedCell(a[1], 0);
@@ -164,7 +184,7 @@ public sealed partial class VirtualMachine
     // 0x12f: stable ascending permutation by signed key sum
     private StepResult OpSortIndicesByKeySum(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         VmAddress output = BaseAddr(a[0]);
 
         // Native seeds element zero, even for a count of zero or less, then insertion-sorts the indices 0..count-1
@@ -175,22 +195,34 @@ public sealed partial class VirtualMachine
         // it goes, but the op writes only the output's cells, and native writes those raw and encodes them in a last
         // pass, so a count or key sharing them reads garbage there; the port reads the count and keys once.
         int count = unchecked((int)Read(a[3]));
-        var order = new long[System.Math.Max(count, 1)];
-        for (int index = 0; index < count; index++)
+        if (count <= 0)
         {
-            int key = unchecked((int)ReadAddressedCell(a[1], index) + (int)ReadAddressedCell(a[2], index));
-            order[index] = ((long)key << 32) | (uint)index;
+            WriteIntCell(output, 0);
+            return StepResult.Next;
         }
-        System.Array.Sort(order);
-        for (int position = 0; position < order.Length; position++)
-            WriteIntCell(output.Offset(position), unchecked((int)order[position]));
+        long[] order = ArrayPool<long>.Shared.Rent(count);
+        try
+        {
+            for (int index = 0; index < count; index++)
+            {
+                int key = unchecked((int)ReadAddressedCell(a[1], index) + (int)ReadAddressedCell(a[2], index));
+                order[index] = ((long)key << 32) | (uint)index;
+            }
+            System.Array.Sort(order, 0, count);
+            for (int position = 0; position < count; position++)
+                WriteIntCell(output.Offset(position), unchecked((int)order[position]));
+        }
+        finally
+        {
+            ArrayPool<long>.Shared.Return(order);
+        }
         return StepResult.Next;
     }
 
     // 0x147: Win32 ALTERNATE-fill polygon membership
     private StepResult OpPointInPolygon(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int pointX = unchecked((int)Read(a[1]));
         int pointY = unchecked((int)Read(a[2]));
         int count = unchecked((int)Read(a[5]));
@@ -222,7 +254,7 @@ public sealed partial class VirtualMachine
     // 0x132: ten queues; native's test admits id 10, whose queue is stack 0's
     private StepResult OpResetIntQueue(Instruction ins, int pc)
     {
-        int queueId = unchecked((int)Read(ins.Args[0]));
+        int queueId = unchecked((int)Read(ins.ArgArray[0]));
         if (CollectionIdRefused(ins, "queue", queueId, "ResetQ") is { } refused) return refused;
         return CollectionStep(_memory.ResetQueue(queueId), "queue", queueId);
     }
@@ -230,7 +262,7 @@ public sealed partial class VirtualMachine
     // 0x133 (queue_id, value)
     private StepResult OpEnqueueInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int queueId = unchecked((int)Read(a[0]));
         if (CollectionIdRefused(ins, "queue", queueId, "AddQ") is { } refused) return refused;
         return CollectionStep(_memory.Enqueue(queueId, unchecked((int)Read(a[1]))), "queue", queueId);
@@ -239,7 +271,7 @@ public sealed partial class VirtualMachine
     // 0x134 (queue_id, out_success, out_value)
     private StepResult OpTryDequeueInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int queueId = unchecked((int)Read(a[0]));
         if (CollectionIdRefused(ins, "queue", queueId, "GetQ") is { } refused) return refused;
         ScriptCollectionStatus status = _memory.TryDequeue(queueId, out bool taken, out int value);
@@ -261,7 +293,7 @@ public sealed partial class VirtualMachine
     // 0x13e (queue_id, out_count): native's TotalQ
     private StepResult OpQueueCount(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int queueId = unchecked((int)Read(a[0]));
         if (CollectionIdRefused(ins, "queue", queueId, "TotalQ") is { } refused) return refused;
         ScriptCollectionStatus status = _memory.QueueCount(queueId, out int count);
@@ -273,7 +305,7 @@ public sealed partial class VirtualMachine
     // 0x137 (stack_id)
     private StepResult OpResetIntStack(Instruction ins, int pc)
     {
-        int stackId = unchecked((int)Read(ins.Args[0]));
+        int stackId = unchecked((int)Read(ins.ArgArray[0]));
         if (CollectionIdRefused(ins, "stack", stackId, "ResetStack") is { } refused) return refused;
         return CollectionStep(_memory.ResetStack(stackId), "stack", stackId);
     }
@@ -281,7 +313,7 @@ public sealed partial class VirtualMachine
     // 0x138 (stack_id, value)
     private StepResult OpPushIntStack(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int stackId = unchecked((int)Read(a[0]));
         if (CollectionIdRefused(ins, "stack", stackId, "Push") is { } refused) return refused;
         return CollectionStep(_memory.Push(stackId, unchecked((int)Read(a[1]))), "stack", stackId);
@@ -290,7 +322,7 @@ public sealed partial class VirtualMachine
     // 0x139 (stack_id, out_success, out_value)
     private StepResult OpTryPopIntStack(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int stackId = unchecked((int)Read(a[0]));
         if (CollectionIdRefused(ins, "stack", stackId, "Pop") is { } refused) return refused;
         ScriptCollectionStatus status = _memory.TryPop(stackId, out bool taken, out int value);
@@ -312,9 +344,12 @@ public sealed partial class VirtualMachine
     /// <summary>Native's test of a queue or stack id (op_0x132_reset_int_queue@0x4217d0 and its siblings): ids 0..10
     /// pass, and the rest are traced as <c>ResetQの引数が不正です．</c> and skipped. The ten tables are followed by the
     /// next one, so id 10 reads or writes there: a queue's lands on stack 0, a stack's on glyph style 0.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult? CollectionIdRefused(Instruction ins, string kind, int id, string command)
-        => IndexRefused(ins, kind + " id", id, ScriptMemory.CollectionSlots,
-                        IndexTest.Traced(BadArgumentTrace(command), 11));
+        => (uint)id < (uint)ScriptMemory.CollectionSlots
+            ? null
+            : IndexRefused(ins, kind + " id", id, ScriptMemory.CollectionSlots,
+                           IndexTest.Traced(BadArgumentTrace(command), 11));
 
     /// <summary>An integer queue or stack op's step: an id past the ten slots halts the run.</summary>
     private StepResult CollectionStep(ScriptCollectionStatus status, string kind, int id)
@@ -328,45 +363,69 @@ public sealed partial class VirtualMachine
     // trace the rest as SetBit, RemBit or GetBit's argument error, writing nothing.
     private StepResult OpBitSet(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long bit = Read(a[1]);
-        if (IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("SetBit"), 32)) is { } refused)
+        if ((ulong)bit >= 32
+            && IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("SetBit"), 32)) is { } refused)
             return refused;
         Write(a[0], I32(Read(a[0]) | (1L << (int)bit))); return StepResult.Next;
     }
 
     private StepResult OpBitReset(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long bit = Read(a[1]);
-        if (IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("RemBit"), 32)) is { } refused)
+        if ((ulong)bit >= 32
+            && IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("RemBit"), 32)) is { } refused)
             return refused;
         Write(a[0], I32(Read(a[0]) & ~(1L << (int)bit))); return StepResult.Next;
     }
 
     private StepResult OpCheckBit(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long bit = Read(a[2]);
-        if (IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("GetBit"), 32)) is { } refused)
+        if ((ulong)bit >= 32
+            && IndexRefused(ins, "bit", bit, 32, IndexTest.Traced(BadArgumentTrace("GetBit"), 32)) is { } refused)
             return refused;
         Write(a[0], (Read(a[1]) >> (int)bit) & 1); return StepResult.Next;
     }
 
     private StepResult OpZeroIntRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int count = System.Math.Max(0, checked((int)Read(a[1])));
-        for (int i = 0; i < count; i++) WriteConsecutive(a[0], i, 0);
+        if (count == 0) return StepResult.Next;
+        Operand dst = a[0];
+        if (dst.Type == T_GINT)
+        {
+            _memory.ZeroIntegerRange((int)dst.Value, count);
+            return StepResult.Next;
+        }
+        if (dst.Type == T_GPTR)
+        {
+            _memory.ZeroIntegerRange(_memory.IntegerPointer((int)dst.Value), count);
+            return StepResult.Next;
+        }
+        if (dst.Type == T_LPTR)
+        {
+            VmAddress addr = Ga(_cur.Locals.P, (int)dst.Value);
+            if (addr.Space == VmAddressSpace.Global)
+            {
+                _memory.ZeroIntegerRange(addr.Address, count);
+                return StepResult.Next;
+            }
+        }
+        for (int i = 0; i < count; i++) WriteConsecutive(dst, i, 0);
         return StepResult.Next;
     }
 
     // 0x60: native CRT rand() % bound
     private StepResult OpRandomModulo(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         // Native draws before it reads the bound, so a zero bound still spends a draw.
-        Instruction site = _cur.Script.Instructions[pc];
+        Instruction site = _cur.Script.InstructionArray[pc];
         int drawn = _memory.DrawRandom(_cur.Script.Name, _cur.Script.PackedId, site.Offset);
         long bound = Read(a[1]);
         if (bound == 0)

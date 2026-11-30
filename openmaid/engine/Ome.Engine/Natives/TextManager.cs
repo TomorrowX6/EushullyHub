@@ -136,6 +136,17 @@ public sealed partial class TextManager : ISurfaceListener
     /// script, hidden runs too. The engine thread appends to it.</summary>
     public List<(int Offset, string Text, string Script)> Emitted { get; } = new();
 
+    /// <summary>Optional cap on <see cref="Emitted"/> to prevent unbounded memory growth in long play sessions.
+    /// Defaults to <see cref="int.MaxValue"/> (unbounded) for tests and diagnostic tools.</summary>
+    public int MaxEmittedEntries { get; init; } = int.MaxValue;
+
+    private void RecordEmitted(int sourceOffset, string text, string script)
+    {
+        if (MaxEmittedEntries > 0 && Emitted.Count >= MaxEmittedEntries)
+            Emitted.RemoveRange(0, Math.Max(1, Emitted.Count / 2));
+        Emitted.Add((sourceOffset, text, script));
+    }
+
     /// <summary>The ADV layouts and the backlog (ops 0x70, 0x71, 0x79, 0x7a, 0x1c1, 0x198, 0x212, 0x213 and History's
     /// ops): what each layout draws from, and what was shown. A numbered save writes its tail
     /// (<see cref="WriteHistoryTail"/>).</summary>

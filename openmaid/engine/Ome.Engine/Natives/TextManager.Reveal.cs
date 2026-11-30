@@ -93,7 +93,7 @@ public sealed partial class TextManager
     public AdvRetainedTextRunResult? ShowRun(GfxState gfx, AdvLiveTextRun run, int layoutSlot, string script,
                                              TextLookup? lookup = null, bool endsLookupSpan = true)
     {
-        Emitted.Add((run.SourceOffset, run.Text, script));
+        RecordEmitted(run.SourceOffset, run.Text, script);
         TextPresenter? presenter = _presenter;
         if (lookup is { } asked && presenter != null) History.BeginLookupSpan(asked, presenter.Language.Tag);
         int delay = RevealDelay(run.Presented, presenter);
@@ -128,7 +128,7 @@ public sealed partial class TextManager
     /// one draws nothing. History records its source rows, and only the source cursor moves (§8).</summary>
     public void ShowHiddenRun(AdvLiveTextRun run, int layoutSlot, string script, bool endsLookupSpan)
     {
-        Emitted.Add((run.SourceOffset, run.Text, script));
+        RecordEmitted(run.SourceOffset, run.Text, script);
         foreach (ITextListener listener in _listeners) listener.HiddenRunShown(run);
         AdvTextSourceLayout? source = LayoutHiddenTextRun(History.GetLayoutObjectBinding(run.Layout.Slot), run);
         History.AppendText(layoutSlot, run.SourceOffset, run.Text, Style, rows: source?.Rows, ruby: source?.Ruby);
@@ -209,43 +209,44 @@ public sealed partial class TextManager
         TextPipeline text = ActiveText;
         string drawnText = run.Presented?.Text ?? run.Text;
         int targetSurface = _scene.DirectLayoutSurfaces.GetValueOrDefault(run.Layout.Slot, 0);
-        RgbaImage? current = _graphics.SurfacePixels(targetSurface);
-        RgbaImage dest;
-        if (current != null)
+        int originX = run.Layout.OriginX;
+        int originY = run.Layout.OriginY;
+        GlyphTextLayoutResult laid = default!;
+        IReadOnlyList<AdvRubyGlyph> ruby = [];
+
+        bool RenderDirectInto(RgbaImage dest)
         {
-            dest = new RgbaImage(current.Width, current.Height, (byte[])current.Pixels.Clone());
+            int rightBound = run.Layout.Right > 0 ? originX + run.Layout.Right : dest.Width;
+            int bottomBound = run.Layout.Bottom > 0 ? originY + run.Layout.Bottom : dest.Height;
+            laid = text.Layout.Render(
+                dest,
+                new GlyphTextLayoutOptions(
+                    originX + run.Layout.CursorX,
+                    originY + run.Layout.CursorY,
+                    originX + binding.ResetCursorX,
+                    rightBound,
+                    bottomBound,
+                    WrapHorizontally: true,
+                    run.Style,
+                    FontRealization: text.Realization),
+                Requests(drawnText, run.Style, text));
+
+            ruby = !string.IsNullOrEmpty(run.Ruby) && laid.Rows.Count > 0
+                ? text.Layout.RenderRuby(
+                    dest, drawnText, laid.Rows, run.Ruby, run.Style, text.Policy, _textAntialias, LiveRubyRules)
+                : [];
+            return true;
         }
-        else
+
+        if (!_graphics.MutateSurface(targetSurface, RenderDirectInto, updateSize: false, requestPresentation: true))
         {
             int w = Math.Max(1, _graphics.Canvas.Width > 0 ? _graphics.Canvas.Width : 800);
             int h = Math.Max(1, _graphics.Canvas.Height > 0 ? _graphics.Canvas.Height : 600);
-            dest = new RgbaImage(w, h, new byte[checked(w * h * 4)]);
+            var dest = new RgbaImage(w, h, new byte[checked(w * h * 4)]);
+            RenderDirectInto(dest);
+            _graphics.PublishSurfacePixels(targetSurface, dest, updateSize: false);
+            _graphics.RequestPresentation();
         }
-
-        int originX = run.Layout.OriginX;
-        int originY = run.Layout.OriginY;
-        int rightBound = run.Layout.Right > 0 ? originX + run.Layout.Right : dest.Width;
-        int bottomBound = run.Layout.Bottom > 0 ? originY + run.Layout.Bottom : dest.Height;
-        GlyphTextLayoutResult laid = text.Layout.Render(
-            dest,
-            new GlyphTextLayoutOptions(
-                originX + run.Layout.CursorX,
-                originY + run.Layout.CursorY,
-                originX + binding.ResetCursorX,
-                rightBound,
-                bottomBound,
-                WrapHorizontally: true,
-                run.Style,
-                FontRealization: text.Realization),
-            Requests(drawnText, run.Style, text));
-
-        IReadOnlyList<AdvRubyGlyph> ruby = !string.IsNullOrEmpty(run.Ruby) && laid.Rows.Count > 0
-            ? text.Layout.RenderRuby(
-                dest, drawnText, laid.Rows, run.Ruby, run.Style, text.Policy, _textAntialias, LiveRubyRules)
-            : [];
-
-        _graphics.PublishSurfacePixels(targetSurface, dest, updateSize: false);
-        _graphics.RequestPresentation();
         _scene.ActiveRunLayout = run.Layout.Slot;
         _lastRunLayout = run.Layout.Slot;
         IsRevealing = false;

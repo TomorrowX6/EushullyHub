@@ -405,35 +405,96 @@ public sealed partial class GfxState
         IReadOnlyList<MocMeshDraw> draws = pose.Draws;
         var meshes = new Live2DMeshRenderState[draws.Count];
         float offsetX = Live2DScreen.Width * 0.5f + 0.5f, offsetY = Live2DScreen.Height * 0.5f + 0.5f;
-        for (int m = 0; m < draws.Count; m++)
+        Span<FramePolygonVertex> stackVertices = stackalloc FramePolygonVertex[256];
+        FramePolygonVertex[]? rented = null;
+        try
         {
-            MocMeshDraw draw = draws[m];
-            MocMesh mesh = draw.Mesh;
-            uint alpha = (uint)System.Math.Clamp((int)(draw.Opacity * 255f), 0, 255);
-            Vector3 color = draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
-            uint argb = alpha << 24 | Channel(color.X) << 16 | Channel(color.Y) << 8 | Channel(color.Z);
-            IReadOnlyList<int> indices = mesh.Indices;
-            IReadOnlyList<float> uvs = mesh.Uvs;
-            List<FramePolygonVertex> vertices = _live2DVertices;
-            vertices.Clear();
-            for (int i = 0; i + 2 < indices.Count; i += 3)
+            for (int m = 0; m < draws.Count; m++)
             {
-                FramePolygonVertex a = Vertex(indices[i]), b = Vertex(indices[i + 1]), c = Vertex(indices[i + 2]);
-                // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
-                if (draw.Culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
-                vertices.Add(a);
-                vertices.Add(b);
-                vertices.Add(c);
-            }
-            FramePolygonBlend blend = mesh.Blend == MocBlend.Additive ? FramePolygonBlend.Additive : FramePolygonBlend.Alpha;
-            long texture = draw.Texture < Live2DTextureCount ? slot.Textures[draw.Texture] : -1;
-            meshes[m] = new Live2DMeshRenderState(new FramePolygonGeometry(vertices.ToArray(), blend), texture);
+                MocMeshDraw draw = draws[m];
+                MocMesh mesh = draw.Mesh;
+                uint alpha = (uint)System.Math.Clamp((int)(draw.Opacity * 255f), 0, 255);
+                Vector3 color = draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
+                uint argb = alpha << 24 | Channel(color.X) << 16 | Channel(color.Y) << 8 | Channel(color.Z);
+                IReadOnlyList<int> indices = mesh.Indices;
+                IReadOnlyList<float> uvs = mesh.Uvs;
+                List<FramePolygonVertex> vertices = _live2DVertices;
+                vertices.Clear();
 
-            FramePolygonVertex Vertex(int index)
-            {
-                Vector3 p = Vector3.Transform(new Vector3(draw.Points[2 * index], draw.Points[2 * index + 1], 0f), world);
-                return new FramePolygonVertex(p.X + offsetX, p.Y + offsetY, argb, uvs[2 * index], uvs[2 * index + 1]);
+                int indexCount = indices.Count;
+                if (indexCount >= 3)
+                {
+                    float[] points = draw.Points;
+                    int pointCount = System.Math.Min(points.Length, uvs.Count) >> 1;
+                    if (pointCount > stackVertices.Length && (rented == null || rented.Length < pointCount))
+                    {
+                        if (rented != null) System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(rented);
+                        rented = System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Rent(pointCount);
+                    }
+                    Span<FramePolygonVertex> transformed = pointCount <= stackVertices.Length
+                        ? stackVertices[..pointCount]
+                        : rented.AsSpan(0, pointCount);
+
+                    if (uvs is float[] uvArray)
+                    {
+                        for (int v = 0; v < pointCount; v++)
+                        {
+                            int pair = v << 1;
+                            Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
+                            transformed[v] = new FramePolygonVertex(
+                                p.X + offsetX, p.Y + offsetY, argb, uvArray[pair], uvArray[pair + 1]);
+                        }
+                    }
+                    else
+                    {
+                        for (int v = 0; v < pointCount; v++)
+                        {
+                            int pair = v << 1;
+                            Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
+                            transformed[v] = new FramePolygonVertex(
+                                p.X + offsetX, p.Y + offsetY, argb, uvs[pair], uvs[pair + 1]);
+                        }
+                    }
+
+                    bool culling = draw.Culling;
+                    if (indices is int[] indexArray)
+                    {
+                        for (int i = 0; i + 2 < indexCount; i += 3)
+                        {
+                            FramePolygonVertex a = transformed[indexArray[i]];
+                            FramePolygonVertex b = transformed[indexArray[i + 1]];
+                            FramePolygonVertex c = transformed[indexArray[i + 2]];
+                            // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
+                            if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
+                            vertices.Add(a);
+                            vertices.Add(b);
+                            vertices.Add(c);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i + 2 < indexCount; i += 3)
+                        {
+                            FramePolygonVertex a = transformed[indices[i]];
+                            FramePolygonVertex b = transformed[indices[i + 1]];
+                            FramePolygonVertex c = transformed[indices[i + 2]];
+                            // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
+                            if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
+                            vertices.Add(a);
+                            vertices.Add(b);
+                            vertices.Add(c);
+                        }
+                    }
+                }
+
+                FramePolygonBlend blend = mesh.Blend == MocBlend.Additive ? FramePolygonBlend.Additive : FramePolygonBlend.Alpha;
+                long texture = draw.Texture < Live2DTextureCount ? slot.Textures[draw.Texture] : -1;
+                meshes[m] = new Live2DMeshRenderState(new FramePolygonGeometry(vertices.ToArray(), blend), texture);
             }
+        }
+        finally
+        {
+            if (rented != null) System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(rented);
         }
         return meshes;
 

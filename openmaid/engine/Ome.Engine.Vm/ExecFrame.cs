@@ -22,14 +22,14 @@ internal sealed class ExecFrame
     public int CoroutineYieldHandlerA = -1;
     public int CoroutineYieldHandlerB = -1;
     public readonly Dictionary<int, int> CoroutineYieldVisits = new(); // instruction index -> visits
-    public readonly int[] InputCallbackTargets = Enumerable.Repeat(-1, 32).ToArray(); // op 0xfb
+    public readonly int[] InputCallbackTargets = CreateFilled(-1, 32); // op 0xfb
     public int PendingInputCallbackMask;                 // op 0xff snapshot consumed by op 0x100
     public int InputCallbackScanIndex;
     // AGE 4.38D's stepped callbacks (ops 0x102 to 0x105): a target for each action and step (native's 33 rows of
     // ten steps per frame; the idle row is the action count's, as op 0xfb's), the step this frame is at
     // (ctx+0x771b4), and how far op 0x104 scans, which op 0xff sets to the action count (ctx+0x772f4).
     public const int InputCallbackStepCount = 10;
-    public readonly int[] InputCallbackStepTargets = Enumerable.Repeat(-1, 33 * InputCallbackStepCount).ToArray();
+    public readonly int[] InputCallbackStepTargets = CreateFilled(-1, 33 * InputCallbackStepCount);
     public int InputCallbackStep;
     public int InputCallbackScanLimit;
     public readonly HotspotRegistry Hotspots = new();
@@ -39,4 +39,11 @@ internal sealed class ExecFrame
     // The script's hook table (Lua scripting spec §7.5), taken when the frame is entered; null for a script with none.
     public Ome.Engine.Modding.ScriptHooks? Hooks;
     public ExecFrame(Script script, int pc) { Script = script; Pc = pc; }
+
+    private static int[] CreateFilled(int value, int length)
+    {
+        var arr = new int[length];
+        Array.Fill(arr, value);
+        return arr;
+    }
 }

@@ -12,7 +12,7 @@ public sealed partial class VirtualMachine
     // 0x20f (packed resource)(surface)(movie flags)
     private StepResult OpPlayModalMovieToSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         long resourceId = Read(a[0]);
         int surfaceSlot = (int)Read(a[1]);
@@ -30,7 +30,7 @@ public sealed partial class VirtualMachine
     // 0x236 (resource)(surface)(movie flags)(start delay ms)
     private StepResult OpPlayMovieToSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         long resourceId = Read(a[0]);
         int surfaceSlot = (int)Read(a[1]);
@@ -50,7 +50,7 @@ public sealed partial class VirtualMachine
     // 0x241 (+ initial position ms)
     private StepResult OpPlayMovieToSurfaceAtPosition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         long resourceId = Read(a[0]);
         int surfaceSlot = unchecked((int)Read(a[1]));
@@ -65,7 +65,7 @@ public sealed partial class VirtualMachine
     // 0x23f (out_stop_time_ms)(surface_slot)
     private StepResult OpQuerySurfaceStopTimeMs(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         int surfaceSlot = (int)Read(a[1]);
         if (!Gfx.TryGetMovieStopTime(surfaceSlot, out long? stopTimeMs))
@@ -88,7 +88,7 @@ public sealed partial class VirtualMachine
     // 0x23a (out)(surface slot)
     private StepResult OpQueryMovieSurfaceActive(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         Write(a[0], _movies.IsSurfaceActive((int)Read(a[1])) ? 1 : 0); return StepResult.Next;
     }
@@ -96,7 +96,7 @@ public sealed partial class VirtualMachine
     // 0x246 (surface slot)(rate percent)
     private StepResult OpSetMoviePlaybackRate(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int surfaceSlot = unchecked((int)Read(a[0]));
         // The native handler checks the CMovieToTexture surface pointer before dereferencing
@@ -109,7 +109,7 @@ public sealed partial class VirtualMachine
     // 0x24d: captured retained range + movie green-channel mask
     private StepResult OpPlayMovieMaskTransition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         _movies.PlayMaskTransition(_cur.Script.Name, new MovieMaskTransitionRequest(
             Read(a[0]), unchecked((int)Read(a[1])),

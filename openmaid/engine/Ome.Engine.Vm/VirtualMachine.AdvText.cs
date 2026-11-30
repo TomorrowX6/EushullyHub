@@ -80,7 +80,7 @@ public sealed partial class VirtualMachine
 
     /// <summary>One show-text run (op 0x6e's string, or op 0x196's base text with its ruby). False when the
     /// runaway-line guard halted the VM.</summary>
-    private bool ShowTextRun(Instruction ins, int pc, IReadOnlyList<Operand> a, Operand o, string? ruby)
+    private bool ShowTextRun(Instruction ins, int pc, Operand[] a, Operand o, string? ruby)
     {
         int off = o.Type == T_STR ? (int)o.Value : ins.Offset;
         string text = ReadStr(o);
@@ -98,7 +98,7 @@ public sealed partial class VirtualMachine
                 return false;
             }
         }
-        int layoutSlot = a.Count > 0 ? (int)Read(a[0]) : 0;
+        int layoutSlot = a.Length > 0 ? (int)Read(a[0]) : 0;
         string[] scriptStack;
         scriptStack = _activeFrameNames.ToArray();
         // Presented text carries no ruby: the catalog drops it, as the translators did (§18).
@@ -172,7 +172,7 @@ public sealed partial class VirtualMachine
     // it. The publishers move each glyph by its row's offset as they bind it. Layout 0 is the current one.
     private StepResult OpSetAdvTextRowAlignment(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetRowAlignment((int)Read(a[0]), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])));
         return StepResult.Next;
@@ -180,7 +180,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpShowText(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         // AGE 4.48I's op 0x6e tests no ReadTextSkip in a batch: op 0x305 does.
         if (!_text.TextBatchOpen) ApplyReadTextSkip();
@@ -195,7 +195,7 @@ public sealed partial class VirtualMachine
     // 0x196 (layout slot, base text, ruby)
     private StepResult OpDisplayFurigana(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // op_0x196_handler@0x41f2a0 builds the base text like show-text with the ruby as the builder's third
         // argument. Unlike op 0x6e it does not re-read message:ReadTextSkip; whether it re-arms the glyph timer
         // is the build's rule (TextRules.FuriganaArmsGlyphTimer).
@@ -207,7 +207,7 @@ public sealed partial class VirtualMachine
     // 0x70: configure layout and begin a logical retained group
     private StepResult OpDefineAdvTextLayout(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.DefineLayout((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]),
                                    (int)Read(a[3]), (int)Read(a[4]));
@@ -221,7 +221,7 @@ public sealed partial class VirtualMachine
     // 0x71: reset layout and begin the next logical retained group
     private StepResult OpResetAdvTextLayout(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int requestedSlot = (int)Read(a[0]);
         _text.History.ResetLayout(requestedSlot);
@@ -244,7 +244,7 @@ public sealed partial class VirtualMachine
     // 0x79: configure cursor restored by a later 0x71
     private StepResult OpSetAdvTextResetCursor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetResetCursor((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]));
         return StepResult.Next;
@@ -253,7 +253,7 @@ public sealed partial class VirtualMachine
     // 0x7a (layout slot, x, y); slot 0 means current natively
     private StepResult OpSetAdvTextCursor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetCursor((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]));
         _text.SetAdvTextCursor((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2])); return StepResult.Next;
@@ -262,7 +262,7 @@ public sealed partial class VirtualMachine
     // 0x1c1: layout-local right/bottom overflow boundaries
     private StepResult OpSetAdvTextBounds(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetBounds((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]));
         return StepResult.Next;
@@ -271,7 +271,7 @@ public sealed partial class VirtualMachine
     // 0x73: per-layout animated input-wait marker
     private StepResult OpConfigureAdvWaitIndicator(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         if (DrawSurfaceSlotRefused(ins, Read(a[3])) is { } surfaceRefused) return surfaceRefused;
         _text.ConfigureAdvWaitIndicator(new AdvWaitIndicatorConfig(
@@ -284,7 +284,7 @@ public sealed partial class VirtualMachine
     // 0x2bc: grid-atlas form with separate column/frame counts
     private StepResult OpConfigureAdvWaitIndicatorGrid(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         if (DrawSurfaceSlotRefused(ins, Read(a[3])) is { } surfaceRefused) return surfaceRefused;
         _text.ConfigureAdvWaitIndicator(new AdvWaitIndicatorConfig(
@@ -297,7 +297,7 @@ public sealed partial class VirtualMachine
     // 0x1ce: explicit marker service start/stop
     private StepResult OpSetAdvWaitIndicatorEnabled(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.SetAdvWaitIndicatorEnabled(Read(a[0]) != 0, Gfx);
         return StepResult.Next;
     }
@@ -305,7 +305,7 @@ public sealed partial class VirtualMachine
     // 0x1b1: marker origin optionally follows the final glyph
     private StepResult OpSetAdvWaitIndicatorFollowLastGlyph(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.SetAdvWaitIndicatorFollowLastGlyph(Read(a[0]) != 0);
         return StepResult.Next;
     }
@@ -313,7 +313,7 @@ public sealed partial class VirtualMachine
     // 0x20a: publish layout and current marker frame if active
     private StepResult OpPublishAdvTextLayout(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int requestedSlot = (int)Read(a[0]);
         AdvTextLayoutPresentationBinding binding =
@@ -325,7 +325,7 @@ public sealed partial class VirtualMachine
     // 0x204 (surface slot, x, y, string)
     private StepResult OpDrawString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (DrawSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int surface = (int)Read(a[0]), x = (int)Read(a[1]), y = (int)Read(a[2]);
         string text = ReadStr(a[3]);
@@ -338,7 +338,7 @@ public sealed partial class VirtualMachine
     // strings").
     private StepResult OpDrawVerticalString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (DrawSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int surface = (int)Read(a[0]), x = (int)Read(a[1]), y = (int)Read(a[2]);
         string text = ReadStr(a[3]);
@@ -354,7 +354,7 @@ public sealed partial class VirtualMachine
     // (docs/engine-re.md, "Op 0x89, a string drawn as the ADV text is").
     private StepResult OpDrawAdvString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         string text = ReadStr(a[3]);
         if (text.Length == 0) return StepResult.Next;
@@ -379,7 +379,7 @@ public sealed partial class VirtualMachine
     // 0x205 (surface slot, x, y, value, field width, flags)
     private StepResult OpDrawFormattedInteger(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (DrawSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int x = (int)Read(a[1]);
         string text = FormatIntegerForSurface(
@@ -390,73 +390,73 @@ public sealed partial class VirtualMachine
 
     private StepResult OpSetFontSize(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { PrimaryFontSize = (int)Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetRubyFontSize(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { RubyFontSize = (int)Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetTextLineSpacing(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { LineSpacing = (int)Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetFontBold(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { Bold = Read(a[0]) != 0 }; return StepResult.Next;
     }
 
     private StepResult OpSetTextColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { TextColor = Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetTextEffectColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { EffectColor = Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetTextRenderMode(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { RenderMode = (int)Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpSetTextAspectMode(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { AspectMode = (int)Read(a[0]) }; return StepResult.Next;
     }
 
     private StepResult OpGetFontFamilyCount(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _text.FontFamilyCount); return StepResult.Next;
     }
 
     private StepResult OpGetFontFamilyName(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         WriteStr(a[0], _text.GetFontFamilyName(unchecked((int)Read(a[1])))); return StepResult.Next;
     }
 
     private StepResult OpFindFontFamilyIndex(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _text.FindFontFamilyIndex(ReadStr(a[1]))); return StepResult.Next;
     }
 
     private StepResult OpSetTextEffectOffset(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with
         {
             EffectOffsetX = (int)Read(a[0]),
@@ -468,7 +468,7 @@ public sealed partial class VirtualMachine
     // 0x198; slot 0 selects the current layout
     private StepResult OpSetAdvTextLayoutOrigin(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int x = (int)Read(a[1]), y = (int)Read(a[2]);
         _text.MoveAdvWaitIndicatorOrigin(_text.History.SetLayoutOrigin((int)Read(a[0]), x, y), x, y);
@@ -478,14 +478,14 @@ public sealed partial class VirtualMachine
     // 0x7f
     private StepResult OpGetMessageGlyphDelay(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _text.MessageGlyphDelayMilliseconds); return StepResult.Next;
     }
 
     // 0x1b5
     private StepResult OpSetMessageGlyphDelay(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.SetMessageGlyphDelayMilliseconds((int)Read(a[0]));
         return StepResult.Next;
     }
@@ -493,21 +493,21 @@ public sealed partial class VirtualMachine
     // 0x74 (milliseconds): the glyph delay, without the setting op 0x1b5 also writes
     private StepResult OpSetGlyphDelay(Instruction ins, int pc)
     {
-        _text.SetMessageGlyphDelayOnly(unchecked((int)Read(ins.Args[0])));
+        _text.SetMessageGlyphDelayOnly(unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
     // 0x2ee (percent): MessageFade and its setting (AGE 4.43B)
     private StepResult OpSetMessageFade(Instruction ins, int pc)
     {
-        _text.SetMessageFade(unchecked((int)Read(ins.Args[0])));
+        _text.SetMessageFade(unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
     // 0x260 (left)(right)(top)(bottom): the glyph paddings (AGE 4.43B)
     private StepResult OpSetGlyphPaddings(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.SetGlyphPaddings(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])),
                                unchecked((int)Read(a[3])));
         return StepResult.Next;
@@ -516,7 +516,7 @@ public sealed partial class VirtualMachine
     // 0x261 (flags): bit 0 turns the paddings on (AGE 4.43B)
     private StepResult OpSetGlyphPaddingFlags(Instruction ins, int pc)
     {
-        _text.SetGlyphPaddingFlags(unchecked((int)Read(ins.Args[0])));
+        _text.SetGlyphPaddingFlags(unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
@@ -524,7 +524,7 @@ public sealed partial class VirtualMachine
     // 4.43B). Layout 0 is the current one; native indexes the window table unchecked.
     private StepResult OpSetTextLineImages(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetLineImages((int)Read(a[0]), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])),
                                     unchecked((int)Read(a[3])), unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
@@ -536,7 +536,7 @@ public sealed partial class VirtualMachine
     // layout object 0) and skips a window that was never allocated, which every slot of the table is.
     private StepResult OpSetTextLineImageHandles(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetLineImageHandles((int)Read(a[0]), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])));
         return StepResult.Next;
@@ -545,7 +545,7 @@ public sealed partial class VirtualMachine
     // 0x25e (layout)(delay)(duration)(alpha)(rgb): the line images' colour animation
     private StepResult OpSetTextLineImagesFade(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetLineImageFade((int)Read(a[0]), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])),
                                        PackedCappedColor(Read(a[3]), Read(a[4])));
@@ -555,7 +555,7 @@ public sealed partial class VirtualMachine
     // 0x25f (layout)(blend)(alpha)(rgb): the line images' blend mode and colour
     private StepResult OpSetTextLineImagesColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetLineImageColor((int)Read(a[0]), unchecked((int)Read(a[1])),
                                         PackedCappedColor(Read(a[2]), Read(a[3])));
@@ -572,7 +572,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpEndTextLine(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         // The line break moves the layout's cursors; the wait indicator can follow the presented one.
         // Inside a presented message only the source cursor moves: the sentence draws its own breaks (§6.2).
@@ -587,7 +587,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpSetFont(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _text.Style = _text.Style with { FontFace = ReadStr(a[0]) }; return StepResult.Next;
     }
 
@@ -598,7 +598,7 @@ public sealed partial class VirtualMachine
     // nothing.
     private StepResult OpStoreLayoutPair(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _ = Read(a[1]);
         _ = Read(a[2]);
@@ -610,8 +610,8 @@ public sealed partial class VirtualMachine
     // past layout 9 (LayoutSlotRefused).
     private StepResult OpRewindAdvTextLayout(Instruction ins, int pc)
     {
-        if (LayoutSlotRefused(ins, Read(ins.Args[0])) is { } refused) return refused;
-        _text.RewindPublishedAdvTextLayout(Gfx, unchecked((int)Read(ins.Args[0])));
+        if (LayoutSlotRefused(ins, Read(ins.ArgArray[0])) is { } refused) return refused;
+        _text.RewindPublishedAdvTextLayout(Gfx, unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
@@ -620,7 +620,7 @@ public sealed partial class VirtualMachine
     // "AGE Extend", and uses it all the same; the port's raster backend resolves the face as it resolves op 0x1a5's.
     private StepResult OpSetRubyFont(Instruction ins, int pc)
     {
-        _text.Style = _text.Style with { RubyFontFace = ReadStr(ins.Args[0]) };
+        _text.Style = _text.Style with { RubyFontFace = ReadStr(ins.ArgArray[0]) };
         return StepResult.Next;
     }
 
@@ -649,7 +649,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpRegisterNumericGlyphStyle(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int styleIndex = unchecked((int)Read(a[0]));
         if (GlyphStyleRefused(ins, styleIndex) is { } refused) return refused;
         Gfx.RegisterNumericGlyphStyle(styleIndex, unchecked((int)Read(a[1])),
@@ -660,7 +660,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpRegisterExtendedNumericGlyphStyle(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int styleIndex = unchecked((int)Read(a[0]));
         if (GlyphStyleRefused(ins, styleIndex) is { } refused) return refused;
         Gfx.RegisterNumericGlyphStyle(styleIndex, unchecked((int)Read(a[1])),
@@ -673,7 +673,7 @@ public sealed partial class VirtualMachine
     // 0x23b: retained decimal glyph draw
     private StepResult OpDrawDecimalGlyphs(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int styleIndex = unchecked((int)Read(a[1]));
         if (GlyphStyleRefused(ins, styleIndex) is { } refused) return refused;
         // An unregistered style gets the same trace, before anything is erased.
@@ -688,7 +688,7 @@ public sealed partial class VirtualMachine
     // 0x212 (layout)(retained handle)
     private StepResult OpSetAdvWaitIndicatorHandle(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         int requestedSlot = (int)Read(a[0]);
         // Ops 0x212 and 0x213 index the layout table themselves: slot 0 is layout object 0, not the current layout.
@@ -704,7 +704,7 @@ public sealed partial class VirtualMachine
     // 0x213 (layout)(first handle)(count)
     private StepResult OpSetAdvTextObjectRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.History.SetTextObjectRange((int)Read(a[0]), Read(a[1]), Read(a[2]));
         return StepResult.Next;

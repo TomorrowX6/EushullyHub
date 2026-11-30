@@ -21,7 +21,7 @@ public sealed partial class VirtualMachine
     // 0x88: persistent all-message fast-forward service state
     private StepResult OpSetMessageSkip(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _skip.SetMessageSkip(Read(a[0]) != 0);
         return StepResult.Next;
     }
@@ -29,7 +29,7 @@ public sealed partial class VirtualMachine
     // 0x19a: persistent state used by the SO001 active overlay
     private StepResult OpGetMessageSkipEnabled(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _skip.MessageSkipEnabled ? 1 : 0); return StepResult.Next;
     }
 
@@ -50,7 +50,7 @@ public sealed partial class VirtualMachine
     // 0x1c7: persistent Skip, read skip or held Ctrl: run-state 0x08000000
     private StepResult OpGetMessageSkip(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Native persistent state and the independently polled physical action-6 channel both re-arm the transient
         // run-state bit consumed by this query.
         Write(a[0], AdvFastForwardActive ? 1 : 0); return StepResult.Next;
@@ -59,14 +59,14 @@ public sealed partial class VirtualMachine
     // 0x1cc: per-message read/click skip service state
     private StepResult OpGetAdvReadSkipState(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _skip.ReadSkipActive ? 1 : 0); return StepResult.Next;
     }
 
     // 0x1ca: engine setting message:ReadTextSkip
     private StepResult OpSetReadMessageSkip(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // op_0x1ca_set_read_message_skip@0x41f880 only writes the setting; the next page reads it.
         _saves.Profile.ReadMessageSkipEnabled = Read(a[0]) != 0;
         return StepResult.Next;
@@ -75,7 +75,7 @@ public sealed partial class VirtualMachine
     // 0x1cb
     private StepResult OpGetReadMessageSkip(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _saves.Profile.ReadMessageSkipEnabled ? 1 : 0);
         return StepResult.Next;
     }
@@ -83,28 +83,28 @@ public sealed partial class VirtualMachine
     // 0x1b6: VM service state used by the ADV redraw callback
     private StepResult OpGetAutoMessage(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _skip.AutoMessageEnabled ? 1 : 0); return StepResult.Next;
     }
 
     // 0x1b7
     private StepResult OpSetAutoMessage(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _skip.SetAutoMessage(Read(a[0]) != 0); return StepResult.Next;
     }
 
     // 0x1b8 (selector 0=post-voice Time0, 1=unvoiced Time1, out)
     private StepResult OpGetAutoMessageTime(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[1], Read(a[0]) == 0 ? _skip.AutoMessageTime0Ms : _skip.AutoMessageTime1Ms); return StepResult.Next;
     }
 
     // 0x1b9 (selector, milliseconds)
     private StepResult OpSetAutoMessageTime(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _skip.SetAutoMessageTime((int)Read(a[0]), Read(a[1]));
         return StepResult.Next;
     }

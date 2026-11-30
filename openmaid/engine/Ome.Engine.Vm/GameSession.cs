@@ -132,6 +132,7 @@ public sealed partial class GameSession
     private static void Replace<T>(Dictionary<int, T> session, IReadOnlyDictionary<int, T> final)
     {
         session.Clear();
+        session.EnsureCapacity(final.Count);
         foreach (var kv in final) session[kv.Key] = kv.Value;
     }
 

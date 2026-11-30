@@ -38,6 +38,8 @@ public sealed partial class InputAndWaits : IFastForwardListener
     private readonly AutoResetEvent _inputCallbackSignal = new(false);      // input arrived for a wait's callbacks
     private readonly AutoResetEvent _frameSignal = new(false);   // the engine thread's wake: a frame turn, input, a request
     private readonly WaitHandle[] _blockHandles = new WaitHandle[2];
+    private readonly WaitHandle[] _serviceTriggerHandles;
+    private WaitHandle[]? _advPollHandles;
     // A stop, or a return to title from outside the script (the 終了 dialog's タイトルに戻る): every wait ends, until the
     // reload's scene reset takes it. The interpreter reads the same requests.
     private readonly StopAndReload _stopAndReload = new();
@@ -108,6 +110,7 @@ public sealed partial class InputAndWaits : IFastForwardListener
         _timeline = timeline;
         _synchronizeExplicitPresentation = synchronizeExplicitPresentation;
         _blockHandles[1] = _frameSignal;
+        _serviceTriggerHandles = [_inputCallbackSignal, _frameSignal];
         _stopAndReload.WakeWith(() => Post(WakeAllWaits));   // the front end asks; the engine thread ends its waits
         _skip.Listen(this);
         _movies.WakeWaitsWith(QueueWork);   // its frame service's frames and completions wait for the engine thread

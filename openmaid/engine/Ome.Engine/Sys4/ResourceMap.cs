@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using Ome.Engine.Model;
 
 namespace Ome.Engine.Sys4;
@@ -16,6 +17,7 @@ public sealed class ResourceMap
     private readonly Action<string>? _diagnostic;
     private readonly HashSet<string> _reportedDiagnostics = new(StringComparer.Ordinal);
     private readonly object _diagnosticLock = new();
+    private readonly ConcurrentDictionary<long, PictureLoadFailure?> _pictureCheckCache = new();
 
     public ResourceMap(Sys4AssetCatalog catalog, IAssetStore? store = null,
                        Action<string>? diagnostic = null, bool allowBmpAsAgf = false)
@@ -102,9 +104,13 @@ public sealed class ResourceMap
     /// would draw it. Nor is a PNG: the store serves one only for a language package's picture (localization spec §12),
     /// which stands for a record AGE reads as it ships.
     /// </summary>
+    /// <summary>Clears cached picture header verification results (e.g. after a language asset switch).</summary>
+    public void ClearPictureCheckCache() => _pictureCheckCache.Clear();
+
     public PictureLoadFailure? CheckPictureLoad(long resourceId)
     {
         if (_catalog.OpenFailure(resourceId) is { } refused) return new PictureLoadFailure(refused, Opened: false);
+        if (_pictureCheckCache.TryGetValue(resourceId, out PictureLoadFailure? cached)) return cached;
         if (_catalog.ResolvePacked(resourceId) is not { IsPlaceholder: false } entry) return null;
         Span<byte> header = stackalloc byte[BmpHeaderBytes];
         int read;
@@ -117,16 +123,135 @@ public sealed class ResourceMap
         {
             return null;   // a file the store cannot read: the port cannot say what AGE's open would report
         }
-        header = header[..read];
-        if (header.StartsWith(PngSignature)) return null;
-        bool accepted = header.Length >= 2 && header[0] == (byte)'B' && header[1] == (byte)'M'
+        PictureLoadFailure? result = IsAcceptedPictureHeader(header[..read])
+            ? null
+            : new PictureLoadFailure(AgeBoxMessage.Keyed(AgeBoxText.PictureLoadFailed, entry.Name), Opened: true);
+        _pictureCheckCache[resourceId] = result;
+        return result;
+    }
+
+    /// <summary>Lookup delegate for cached decoded textures (distinguishes a cache miss from a cached decode failure).</summary>
+    public delegate bool TryGetCachedTexture(int packedId, out RgbaImage? image);
+
+    /// <summary>
+    /// Combined picture header verification + single-read texture decode for <see cref="Natives.Graphics.LoadSurface"/>.
+    /// Avoids opening and reading the AGF/BMP asset twice (once in <see cref="CheckPictureLoad"/> and again in
+    /// <see cref="DecodeTexture"/>), and skips disk I/O completely when the image is already cached.
+    /// </summary>
+    public PictureLoadFailure? TryCheckAndDecodeTexture(
+        long resourceId,
+        TryGetCachedTexture? tryGetCached,
+        out AssetEntry? asset,
+        out RgbaImage? image,
+        out Exception? decodeError,
+        out bool fromCache)
+    {
+        asset = null;
+        image = null;
+        decodeError = null;
+        fromCache = false;
+
+        if (_catalog.OpenFailure(resourceId) is { } refused)
+            return new PictureLoadFailure(refused, Opened: false);
+
+        AssetEntry? entry = _catalog.ResolvePacked(resourceId);
+        if (entry is not { IsPlaceholder: false })
+        {
+            // Preserve the one-time asset-resolution diagnostic if any.
+            ResolveTexture(resourceId);
+            return null;
+        }
+
+        bool isAgf = entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase);
+
+        // Fast path: header was already verified before.
+        if (_pictureCheckCache.TryGetValue(resourceId, out PictureLoadFailure? cachedFailure))
+        {
+            if (cachedFailure != null) return cachedFailure;
+            if (!isAgf)
+            {
+                ResolveTexture(resourceId);
+                return null;
+            }
+            asset = entry;
+            if (tryGetCached != null && tryGetCached(entry.PackedId, out RgbaImage? cachedImg))
+            {
+                image = cachedImg;
+                fromCache = true;
+                return null;
+            }
+            try
+            {
+                image = DecodeTexture(entry);
+            }
+            catch (Exception ex)
+            {
+                decodeError = ex;
+            }
+            return null;
+        }
+
+        if (!isAgf)
+        {
+            PictureLoadFailure? nonAgfFailure = CheckPictureLoad(resourceId);
+            if (nonAgfFailure != null) return nonAgfFailure;
+            ResolveTexture(resourceId);
+            return null;
+        }
+
+        asset = entry;
+        // If already decoded into Graphics' image cache with valid pixels, skip I/O completely.
+        if (tryGetCached != null && tryGetCached(entry.PackedId, out RgbaImage? existingImg) && existingImg != null)
+        {
+            _pictureCheckCache[resourceId] = null;
+            image = existingImg;
+            fromCache = true;
+            return null;
+        }
+
+        // Single-read path: read the AGF/BMP/PNG bytes once, validate header in RAM, and decode immediately.
+        byte[] bytes;
+        bool png;
+        try
+        {
+            (bytes, png) = _store.ReadImage(entry);
+        }
+        catch (IOException ex)
+        {
+            decodeError = ex;
+            return null;
+        }
+
+        if (!png && !IsAcceptedPictureHeader(bytes))
+        {
+            var failure = new PictureLoadFailure(
+                AgeBoxMessage.Keyed(AgeBoxText.PictureLoadFailed, entry.Name), Opened: true);
+            _pictureCheckCache[resourceId] = failure;
+            return failure;
+        }
+
+        _pictureCheckCache[resourceId] = null;
+        try
+        {
+            image = png ? PngDecoder.Decode(bytes, entry.Name)
+                        : AgfDecoder.Decode(bytes, entry.Name, _allowBmpAsAgf);
+        }
+        catch (Exception ex)
+        {
+            decodeError = ex;
+        }
+        return null;
+    }
+
+    private static bool IsAcceptedPictureHeader(ReadOnlySpan<byte> header)
+    {
+        if (header.StartsWith(PngSignature)) return true;
+        return header.Length >= 2 && header[0] == (byte)'B' && header[1] == (byte)'M'
             ? header.Length >= BmpHeaderBytes
               && BinaryPrimitives.ReadUInt16LittleEndian(header[BmpBitCountOffset..]) is 1 or 4 or 8 or 24 or 32
             : header.Length >= AgfHeaderBytes
               && BinaryPrimitives.ReadInt32LittleEndian(header[4..]) is 1 or 2
               && BinaryPrimitives.ReadInt32LittleEndian(header[8..]) == 0;
-        return accepted ? null
-            : new PictureLoadFailure(AgeBoxMessage.Keyed(AgeBoxText.PictureLoadFailed, entry.Name), Opened: true);
     }
 
     // The bytes the header test reads: a BMP's file and information headers (14 + 40), whose bit count is at 28, and

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Ome.Engine.Hosting;
 using Ome.Engine.Localization;
 using Ome.Engine.Model;
@@ -10,91 +11,99 @@ public sealed partial class VirtualMachine
     /// <summary>A native integer cell's value: the low 32 bits, sign-extended. Native arithmetic wraps at 32 bits and
     /// compares signed 32-bit values; the port's cells are wider, and an immediate or a loaded save can hold either
     /// extension of the same 32 bits, so arithmetic results and compare operands go through this.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long I32(long value) => unchecked((int)value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpAdd(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) + Read(a[2]))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpSub(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) - Read(a[2]))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpMul(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) * Read(a[2]))); return StepResult.Next;
     }
 
     private StepResult OpDiv(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(NativeDiv(I32(Read(a[1])), I32(Read(a[2]))))); return StepResult.Next;
     }
 
     private StepResult OpMod(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(NativeMod(I32(Read(a[1])), I32(Read(a[2]))))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpAnd(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) & Read(a[2]))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpOr(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) | Read(a[2]))); return StepResult.Next;
     }
 
     private StepResult OpSar(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) >> (int)(Read(a[2]) & 31)); return StepResult.Next;
     }
 
     private StepResult OpShl(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1]) << (int)(Read(a[2]) & 31))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpEq(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) == I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpNe(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) != I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpStringEquals(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], string.Equals(ReadStr(a[1]), ReadStr(a[2]), StringComparison.Ordinal) ? 1 : 0);
         return StepResult.Next;
     }
 
     private StepResult OpStringNotEquals(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], string.Equals(ReadStr(a[1]), ReadStr(a[2]), StringComparison.Ordinal) ? 0 : 1);
         return StepResult.Next;
     }
 
     private StepResult OpConcat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string left = ReadStr(a[1]);
         string right = ReadStr(a[2]);
         WriteStr(a[0], left + right);
@@ -104,7 +113,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpToString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteStr(a[0], unchecked((int)Read(a[1])).ToString(System.Globalization.CultureInfo.InvariantCulture));
         RecordStringStore(a[0], pc);
         return StepResult.Next;
@@ -115,7 +124,7 @@ public sealed partial class VirtualMachine
     // which the registry's SYS4443 contract says (read-float, write-float).
     private StepResult OpAbsoluteValue(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (IsFloatOperand(ins, 1))
         {
             WriteFloat(a[0], MathF.Abs(ReadFloat(a[1])));
@@ -127,27 +136,31 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpLt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) <  I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpLte(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) <= I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpGr(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) >  I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpGre(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], I32(Read(a[1])) >= I32(Read(a[2])) ? 1 : 0); return StepResult.Next;
     }
 
@@ -156,39 +169,39 @@ public sealed partial class VirtualMachine
     // x87 that Direct3D set to single precision, so each result is rounded to a float once (SinglePrecision).
     private StepResult OpAddFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteFloat(a[0], SinglePrecision.Add(ReadFloatExact(a[1]), ReadFloatExact(a[2]))); return StepResult.Next;
     }
 
     private StepResult OpSubFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteFloat(a[0], SinglePrecision.Subtract(ReadFloatExact(a[1]), ReadFloatExact(a[2]))); return StepResult.Next;
     }
 
     private StepResult OpMulFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteFloat(a[0], SinglePrecision.Multiply(ReadFloatExact(a[1]), ReadFloatExact(a[2]))); return StepResult.Next;
     }
 
     // Native does not test the divisor: a zero gives the IEEE infinity or NaN.
     private StepResult OpDivFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteFloat(a[0], SinglePrecision.Divide(ReadFloatExact(a[1]), ReadFloatExact(a[2]))); return StepResult.Next;
     }
 
     private StepResult OpMovFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteFloat(a[0], (float)ReadFloatExact(a[1])); return StepResult.Next;
     }
 
     // __ftol2_sse on the fetched float, then the integer accessor's store.
     private StepResult OpFloatToInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], NativeTruncate(ReadFloatExact(a[1]))); return StepResult.Next;
     }
 
@@ -196,37 +209,37 @@ public sealed partial class VirtualMachine
     // the float accessor. A NaN is equal to nothing and neither less nor greater.
     private StepResult OpEqFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) == ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpNeFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) != ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpLtFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) < ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpLteFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) <= ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpGrFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) > ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
     private StepResult OpGreFloat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], ReadFloatExact(a[1]) >= ReadFloatExact(a[2]) ? 1 : 0); return StepResult.Next;
     }
 
@@ -237,22 +250,25 @@ public sealed partial class VirtualMachine
         WriteNumber(ins, 0, Math.Sqrt(ReadNumber(ins, 1))); return StepResult.Next;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpMov(Instruction ins, int pc)
     {
-        var a = ins.Args;
-        if (IsStr(a[0]) || IsStr(a[1]))
+        Operand[] a = ins.ArgArray;
+        Operand dst = a[0];
+        Operand src = a[1];
+        if (IsStr(dst) || IsStr(src))
         {
-            WriteStr(a[0], ReadStr(a[1]));
-            RecordStringStore(a[0], pc, copiedFrom: a[1]);
+            WriteStr(dst, ReadStr(src));
+            RecordStringStore(dst, pc, copiedFrom: src);
         }
-        else Write(a[0], Read(a[1]));
+        else Write(dst, Read(src));
         return StepResult.Next;
     }
 
     // 0x1a6: strlen(native encoded bytes) >> 1
     private StepResult OpHalfByteStringLength(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string text = ReadStr(a[1]);
         Write(a[0], PresentedLength(a[1], text, pc, TextLengthKind.Halved)
                     ?? NativeStringByteLength(text) >> 1);
@@ -262,7 +278,7 @@ public sealed partial class VirtualMachine
     // 0x144: blocking AGERc command-10 editor
     private StepResult OpEditFullwidthStringDialog(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string current = ReadStr(a[0]);
         string initial = ReadStr(a[1]);
         FullwidthTextEditResult result =
@@ -274,7 +290,7 @@ public sealed partial class VirtualMachine
     // 0x2c6: Japanese-locale _mbstrlen
     private StepResult OpCp932CharacterLength(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string text = ReadStr(a[1]);
         Write(a[0], PresentedLength(a[1], text, pc, TextLengthKind.Characters)
                     ?? Cp932Text.CharacterLength(text, _memory.Encoding));
@@ -286,7 +302,7 @@ public sealed partial class VirtualMachine
     // (TextRules.SubstringKeepsDoubleByteCharacters).
     private StepResult OpByteSubstring(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (!_rules.Text.SubstringKeepsDoubleByteCharacters) return OpPlainByteSubstring(ins);
         string result = Cp932Text.ByteSubstring(
             ReadStr(a[1]), unchecked((int)Read(a[2])), unchecked((int)Read(a[3])), _memory.Encoding,
@@ -308,7 +324,7 @@ public sealed partial class VirtualMachine
     // delete) take, so the program ends; the run halts there.
     private StepResult OpPlainByteSubstring(Instruction ins)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         string source = ReadStr(a[1]);
         int start = unchecked((int)Read(a[2]));
         string? result = Cp932Text.PlainByteSubstring(source, start, unchecked((int)Read(a[3])), _memory.Encoding);
@@ -326,19 +342,19 @@ public sealed partial class VirtualMachine
     // 0x2eb (AGE 4.38D): the game's version text, set:GameVersion
     private StepResult OpGetGameVersion(Instruction ins, int pc)
     {
-        WriteStr(ins.Args[0], _o.GameVersion); return StepResult.Next;
+        WriteStr(ins.ArgArray[0], _o.GameVersion); return StepResult.Next;
     }
 
     // 0x2e9 (AGE 4.38D): the characters Auto's per-character delay leaves out of the page's count
     private StepResult OpSetAutoMessageCountOffset(Instruction ins, int pc)
     {
-        _skip.SetAutoMessageCountOffset(unchecked((int)Read(ins.Args[0]))); return StepResult.Next;
+        _skip.SetAutoMessageCountOffset(unchecked((int)Read(ins.ArgArray[0]))); return StepResult.Next;
     }
 
     // 0x2e6 (AGE 4.38D): (selector 0=after a voice, 1=unvoiced, out) Auto's per-character delay
     private StepResult OpGetAutoMessagePitch(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (_skip.AutoMessagePitch(unchecked((int)Read(a[0]))) is { } pitch) Write(a[1], pitch);
         else ReportAutoPitchSelector(ins);
         return StepResult.Next;
@@ -347,7 +363,7 @@ public sealed partial class VirtualMachine
     // 0x2e7 (AGE 4.38D): (selector, milliseconds)
     private StepResult OpSetAutoMessagePitch(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (!_skip.SetAutoMessagePitch(unchecked((int)Read(a[0])), unchecked((int)Read(a[1]))))
             ReportAutoPitchSelector(ins);
         return StepResult.Next;
@@ -361,26 +377,26 @@ public sealed partial class VirtualMachine
     // 0x2e8 (AGE 4.38D): (value) message:AutoMessageOption
     private StepResult OpSetAutoMessageOption(Instruction ins, int pc)
     {
-        _skip.AutoMessageOption = unchecked((int)Read(ins.Args[0])); return StepResult.Next;
+        _skip.AutoMessageOption = unchecked((int)Read(ins.ArgArray[0])); return StepResult.Next;
     }
 
     // 0x2ea (AGE 4.38D): (out) message:AutoMessageOption
     private StepResult OpGetAutoMessageOption(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _skip.AutoMessageOption); return StepResult.Next;
+        Write(ins.ArgArray[0], _skip.AutoMessageOption); return StepResult.Next;
     }
 
     // 0x2ec (AGE 4.38D): a string as an integer, by atol
     private StepResult OpStringToInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         Write(a[0], NativeAtol(ReadStr(a[1]))); return StepResult.Next;
     }
 
     // 0x2c8: multibyte-character interval [start,start+count)
     private StepResult OpCp932Substring(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         WriteStr(a[0], Cp932Text.Substring(
             ReadStr(a[1]),
             unchecked((int)Read(a[2])),

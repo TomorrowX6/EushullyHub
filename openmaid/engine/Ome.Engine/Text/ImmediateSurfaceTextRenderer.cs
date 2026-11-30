@@ -21,7 +21,6 @@ public sealed class ImmediateSurfaceTextRenderer
 {
     public const string DefaultFontFace = "ＭＳ 明朝";
 
-    private static readonly Encoding Cp932 = CreateCp932();
     private readonly IGlyphMaskRasterizer _rasterizer;
     private readonly GlyphRasterPolicy _policy;
     private readonly GlyphCoverageAlpha _coverageAlpha;
@@ -352,23 +351,15 @@ public sealed class ImmediateSurfaceTextRenderer
         foreach (Rune rune in text.EnumerateRunes())
         {
             ushort? cp932Code = null;
-            try
+            if (Sys4.Sys4TextEncoding.TryEncodeRune(rune, out ushort encodedCode))
             {
-                byte[] encoded = Cp932.GetBytes(rune.ToString());
-                if (encoded.Length is < 1 or > 2)
-                    throw new ArgumentException(
-                        $"U+{rune.Value:X4} encoded to unsupported CP932 length {encoded.Length}.",
-                        nameof(text));
-                cp932Code = encoded.Length == 1
-                    ? encoded[0]
-                    : (ushort)((encoded[0] << 8) | encoded[1]);
+                cp932Code = encodedCode;
             }
-            catch (EncoderFallbackException error)
+            else if (policy == GlyphRasterPolicy.NativeCp932Gray4)
             {
-                if (policy == GlyphRasterPolicy.NativeCp932Gray4)
-                    throw new ArgumentException(
-                        $"U+{rune.Value:X4} is not representable in native CP932 text.",
-                        nameof(text), error);
+                throw new ArgumentException(
+                    $"U+{rune.Value:X4} is not representable in native CP932 text.",
+                    nameof(text));
             }
             // Outside ruby, aspect mode draws a single-byte glyph in a font calibrated against that character
             // (text_create_calibrated_single_byte_font@0x451b70). Ruby requests come without a realization.
@@ -381,7 +372,4 @@ public sealed class ImmediateSurfaceTextRenderer
         }
         return requests;
     }
-
-    // A raw unit of a script string (Sys4TextEncoding) asks GDI for its own code, as native does.
-    private static Encoding CreateCp932() => Sys4.Sys4TextEncoding.Strict;
 }

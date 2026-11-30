@@ -1,3 +1,4 @@
+using Ome.Engine.Devices;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
 using Ome.Engine.Sys4;
@@ -18,9 +19,38 @@ public sealed partial class Graphics
     /// the surface is released.</summary>
     public const long DecodedImageBudgetBytes = 256L << 20;
 
+    /// <summary>The bytes of colour-keyed catalog images kept for repeated surface pixel reads and blits.</summary>
+    public const long ColorKeyedImageBudgetBytes = 32L << 20;
+
+    /// <summary>The bytes of decoded standalone ACIF alpha masks (<c>.ACI</c>) kept for masked blits.</summary>
+    public const long DecodedAlphaMaskBudgetBytes = 8L << 20;
+
+    private sealed record CachedColorKeyedImage(RgbaImage Image, WeakReference<byte[]> Source)
+    {
+        public bool IsFrom(byte[] pixels) => Source.TryGetTarget(out byte[]? source) && ReferenceEquals(source, pixels);
+    }
+
+    // Copy-on-write ownership and auxiliary caches for surfaces. Held in one non-IEnumerable read-only part so scene
+    // resets keep surfaces intact and ownership checks stay isolated from per-scene state.
+    private sealed class SurfaceCoWState
+    {
+        // Slots whose current _surfaceImages[slot] buffer is privately owned (allocated or cloned since the last
+        // LowerFrame / ResolveSurfaceTexture / public SurfacePixels escape). Absent slots are treated as shared.
+        public readonly HashSet<int> PrivateSlots = new();
+        public readonly List<FrameItem> PublishItems = new();
+        public long Version;
+        public ByteBudgetCache<(int AssetId, long ColorKey), CachedColorKeyedImage> ColorKeyedImages =
+            new(ColorKeyedImageBudgetBytes);
+        public ByteBudgetCache<int, AciMask?> AciMasks = new(DecodedAlphaMaskBudgetBytes);
+    }
+
+    private static readonly string?[] SurfaceSlotNames = new string?[1000];
+    private static readonly string?[] MovieMaskSlotNames = new string?[1000];
+
     private readonly ByteBudgetCache<int, RgbaImage?> _images;            // packed catalog id -> decoded pixels
-    // Mutable AGE surfaces are published by replacing immutable RgbaImage snapshots, so a renderer can finish reading
-    // an old frame while the VM prepares a copied-rectangle update.
+    // Mutable AGE surfaces use copy-on-write: unpublished private buffers mutate in place with zero LOH cloning;
+    // once exposed to a lowered frame or an external reader, the next write clones once into a fresh RgbaImage so
+    // renderers and GPU texture caches observe immutable snapshots by array identity.
     private readonly Dictionary<int, RgbaImage> _surfaceImages = new();
     private readonly Dictionary<int, long> _surfaceColorKeys = new();
     private readonly Dictionary<int, long> _surfaceResources = new();    // surface slot -> packed catalog id
@@ -34,6 +64,18 @@ public sealed partial class Graphics
     // +0x464): it has no alpha channel, so what native draws into it (a clear, a present, a fill, a copy) samples
     // opaque.
     private readonly HashSet<int> _opaqueRenderTargets = new();
+    private readonly SurfaceCoWState _surfaceCoW = new();
+
+    /// <summary>Monotonic counter incremented whenever any surface's pixel contents are mutated.</summary>
+    public long SurfaceVersion => _surfaceCoW.Version;
+
+    internal bool IsSurfacePrivate(int slot) => _surfaceCoW.PrivateSlots.Contains(slot);
+
+    internal void SetAuxiliaryCacheBudgets(long colorKeyedBudgetBytes, long aciMaskBudgetBytes)
+    {
+        _surfaceCoW.ColorKeyedImages = new ByteBudgetCache<(int AssetId, long ColorKey), CachedColorKeyedImage>(colorKeyedBudgetBytes);
+        _surfaceCoW.AciMasks = new ByteBudgetCache<int, AciMask?>(aciMaskBudgetBytes);
+    }
 
     /// <summary>The engine build's <c>GfxRules.SpriteAlphaTest</c>: whether an object's draw keeps the alpha test
     /// D3DX's sprite turns on, so a copy (colour mode 2 into a kind-1 render target) leaves out its texels of alpha
@@ -74,24 +116,33 @@ public sealed partial class Graphics
     /// nothing.</summary>
     public AgeBoxMessage? LoadSurface(int slot, long resourceId, long colorKey, bool rawTextureMode = false)
     {
-        if (_res?.CheckPictureLoad(resourceId) is { } refused)
+        AssetEntry? asset = null;
+        RgbaImage? image = null;
+        Exception? decodeError = null;
+        bool fromCache = false;
+        if (_res != null)
         {
-            if (refused.Opened)
+            PictureLoadFailure? refused = _res.TryCheckAndDecodeTexture(
+                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            if (refused != null)
             {
-                ReleaseSurfacePixels(slot);
-                State.ClearSurface(slot);
+                if (refused.Opened)
+                {
+                    ReleaseSurfacePixels(slot);
+                    State.ClearSurface(slot);
+                }
+                else
+                {
+                    foreach (ISurfaceListener listener in _listeners) listener.SurfaceMovieDeleted(slot);
+                }
+                OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} refused"
+                                + (refused.Opened ? $" ({_res.RecordName(resourceId)}: not a picture)" : " (no record opens)"));
+                return refused.Box;
             }
-            else
-            {
-                foreach (ISurfaceListener listener in _listeners) listener.SurfaceMovieDeleted(slot);
-            }
-            OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} refused"
-                            + (refused.Opened ? $" ({_res.RecordName(resourceId)}: not a picture)" : " (no record opens)"));
-            return refused.Box;
         }
         ReleaseSurfacePixels(slot);
         State.SetSurface(slot, resourceId, colorKey, rawTextureMode);
-        LoadSurfacePixels(resourceId, slot, colorKey);
+        CommitLoadedSurfacePixels(resourceId, slot, colorKey, asset, image, decodeError, fromCache);
         return null;
     }
 
@@ -117,19 +168,28 @@ public sealed partial class Graphics
     /// gfx_surface_load_asset leaves it; a record that does not open leaves the slot and its restored record.</summary>
     public void ReloadSurface(int slot, long resourceId, long colorKey)
     {
-        if (_res?.CheckPictureLoad(resourceId) is { } refused)
+        AssetEntry? asset = null;
+        RgbaImage? image = null;
+        Exception? decodeError = null;
+        bool fromCache = false;
+        if (_res != null)
         {
-            if (refused.Opened)
+            PictureLoadFailure? refused = _res.TryCheckAndDecodeTexture(
+                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            if (refused != null)
             {
-                ReleaseSurfacePixels(slot);
-                State.ClearSurface(slot);
+                if (refused.Opened)
+                {
+                    ReleaseSurfacePixels(slot);
+                    State.ClearSurface(slot);
+                }
+                _print($"load: surface {slot} not restored: {refused.Box.Text(AgeBoxText.JapaneseText)} "
+                       + "(AGE writes it to its trace and goes on)");
+                return;
             }
-            _print($"load: surface {slot} not restored: {refused.Box.Text(AgeBoxText.JapaneseText)} "
-                   + "(AGE writes it to its trace and goes on)");
-            return;
         }
         State.SetSurface(slot, resourceId, colorKey);
-        LoadSurfacePixels(resourceId, slot, colorKey);
+        CommitLoadedSurfacePixels(resourceId, slot, colorKey, asset, image, decodeError, fromCache);
     }
 
     /// <summary>Op 0x1fa: release one surface. The release worker leaves a guarded slot as it is, record included
@@ -200,19 +260,15 @@ public sealed partial class Graphics
     public void FillSurfaceRect(SurfaceRectFill fill)
     {
         State.MarkSurfaceContentWritten(fill.SurfaceSlot);
-        RgbaImage? destination = SurfacePixels(fill.SurfaceSlot);
-        if (destination == null && _slotDims.TryGetValue(fill.SurfaceSlot, out var dimensions)
-            && dimensions.W >= 0 && dimensions.H >= 0)
-            destination = new RgbaImage(dimensions.W, dimensions.H,
-                new byte[checked(dimensions.W * dimensions.H * 4)]);
-        if (destination != null)
+        if (fill.Width > 0 && fill.Height > 0
+            && TryAcquireWriteTarget(fill.SurfaceSlot, fill.X, fill.Y, fill.Width, fill.Height,
+                                     out RgbaImage? updated, out bool inPlace)
+            && updated != null)
         {
-            var updated = new RgbaImage(destination.Width, destination.Height,
-                (byte[])destination.Pixels.Clone());
             if (RgbaSurfaceOps.FillRect(updated, fill.X, fill.Y, fill.Width, fill.Height,
                                         unchecked((byte)fill.Alpha), fill.Rgb))
             {
-                _surfaceImages[fill.SurfaceSlot] = KeepOpaque(fill.SurfaceSlot, updated);
+                CommitWriteTarget(fill.SurfaceSlot, updated, inPlace);
                 RequestPresentation();
             }
         }
@@ -250,8 +306,8 @@ public sealed partial class Graphics
 
     // Whether both of a copy's surfaces are there: native traces a missing one and copies nothing.
     private bool CopyResolves(SurfaceRectCopy copy)
-        => SurfacePixels(copy.SourceSurface) != null
-           && (SurfacePixels(copy.DestinationSurface) != null
+        => GetSurfacePixelsInternal(copy.SourceSurface) != null
+           && (GetSurfacePixelsInternal(copy.DestinationSurface) != null
                || _slotDims.TryGetValue(copy.DestinationSurface, out var dimensions)
                   && dimensions.W >= 0 && dimensions.H >= 0);
 
@@ -259,32 +315,34 @@ public sealed partial class Graphics
     public void CopySurfaceRect(SurfaceRectCopy copy)
     {
         State.MarkSurfaceContentWritten(copy.DestinationSurface);
-        RgbaImage? source = SurfacePixels(copy.SourceSurface);
-        RgbaImage? destination = SurfacePixels(copy.DestinationSurface);
-        if (destination == null && _slotDims.TryGetValue(copy.DestinationSurface, out var dimensions)
-            && dimensions.W >= 0 && dimensions.H >= 0)
-            destination = new RgbaImage(dimensions.W, dimensions.H,
-                new byte[checked(dimensions.W * dimensions.H * 4)]);
-        if (source == null || destination == null)
+        RgbaImage? source = GetSurfacePixelsInternal(copy.SourceSurface);
+        if (source == null || !CanResolveWriteTarget(copy.DestinationSurface))
         {
             System.Console.Error.WriteLine(
                 $"surface copy unresolved source={copy.SourceSurface} destination={copy.DestinationSurface}");
             return;
         }
 
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
-        bool copied = copy.Width == copy.DestinationWidth && copy.Height == copy.DestinationHeight
-            ? RgbaSurfaceOps.CopyRect(source, updated, copy.SourceX, copy.SourceY,
-                                      copy.Width, copy.Height, copy.DestinationX, copy.DestinationY)
-            : RgbaSurfaceOps.ScaleCopyRect(source, updated, copy.SourceX, copy.SourceY,
-                                           copy.Width, copy.Height, copy.DestinationX, copy.DestinationY,
-                                           copy.DestinationWidth, copy.DestinationHeight,
-                                           opaqueSource: SurfaceKind(copy.SourceSurface) != 0);
-        if (copied)
+        bool copied = false;
+        if (copy.Width > 0 && copy.Height > 0 && copy.DestinationWidth > 0 && copy.DestinationHeight > 0)
         {
-            _surfaceImages[copy.DestinationSurface] = KeepOpaque(copy.DestinationSurface, updated);
-            NoteCopySources(copy.SourceSurface, copy.DestinationSurface);
-            RequestPresentation();
+            RgbaImage? updated = AcquireWriteTarget(copy.DestinationSurface, out bool inPlace);
+            if (updated != null)
+            {
+                copied = copy.Width == copy.DestinationWidth && copy.Height == copy.DestinationHeight
+                    ? RgbaSurfaceOps.CopyRect(source, updated, copy.SourceX, copy.SourceY,
+                                              copy.Width, copy.Height, copy.DestinationX, copy.DestinationY)
+                    : RgbaSurfaceOps.ScaleCopyRect(source, updated, copy.SourceX, copy.SourceY,
+                                                   copy.Width, copy.Height, copy.DestinationX, copy.DestinationY,
+                                                   copy.DestinationWidth, copy.DestinationHeight,
+                                                   opaqueSource: SurfaceKind(copy.SourceSurface) != 0);
+                if (copied)
+                {
+                    CommitWriteTarget(copy.DestinationSurface, updated, inPlace);
+                    NoteCopySources(copy.SourceSurface, copy.DestinationSurface);
+                    RequestPresentation();
+                }
+            }
         }
         _timeline?.Event("surface-copy", new()
         {
@@ -323,12 +381,8 @@ public sealed partial class Graphics
             dot = -dot;   // one column, and the rows of -dot's blocks
         }
 
-        RgbaImage? source = SurfacePixels(copy.SourceSurface);
-        RgbaImage? destination = SurfacePixels(copy.DestinationSurface);
-        if (destination == null && _slotDims.TryGetValue(copy.DestinationSurface, out var dimensions)
-            && dimensions.W >= 0 && dimensions.H >= 0)
-            destination = new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
-        if (source == null || destination == null)
+        RgbaImage? source = GetSurfacePixelsInternal(copy.SourceSurface);
+        if (source == null || !CanResolveWriteTarget(copy.DestinationSurface))
         {
             System.Console.Error.WriteLine(
                 $"surface mosaic unresolved source={copy.SourceSurface} destination={copy.DestinationSurface}");
@@ -340,7 +394,7 @@ public sealed partial class Graphics
             return new(SurfaceMosaicOutcome.ReadsPastSource,
                        $"pixel ({lastX},{lastY}) of surface {copy.SourceSurface}, which is {source.Width}x{source.Height}");
 
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        RgbaImage updated = AcquireWriteTarget(copy.DestinationSurface, out bool inPlace)!;
         bool opaque = SurfaceKind(copy.SourceSurface) != 0;   // native forces the alpha of a kind other than 0
         byte[] from = source.Pixels, to = updated.Pixels;
         for (int y = 0; y < height; y++)
@@ -356,7 +410,7 @@ public sealed partial class Graphics
                 to[into + 3] = opaque ? (byte)255 : from[at + 3];
             }
         }
-        _surfaceImages[copy.DestinationSurface] = KeepOpaque(copy.DestinationSurface, updated);
+        CommitWriteTarget(copy.DestinationSurface, updated, inPlace);
         NoteCopySources(copy.SourceSurface, copy.DestinationSurface);
         RequestPresentation();
         _timeline?.Event("surface-mosaic", new()
@@ -406,18 +460,34 @@ public sealed partial class Graphics
         }
         else
         {
-            // A fresh buffer rather than an in-place clear, as every other surface write: the GPU texture cache
-            // sees a changed dynamic surface by its pixel array's identity, and the front end may be drawing a frame
-            // that holds the published one.
+            // Clear in-place if the buffer is still private since the last LowerFrame/escape; otherwise allocate a
+            // fresh buffer so any published frame and the GPU texture cache keep an immutable array identity.
             _surfaceCopySources.Remove(surfaceSlot);
             if (_surfaceImages.TryGetValue(surfaceSlot, out var image))
-                _surfaceImages[surfaceSlot] = KeepOpaque(
-                    surfaceSlot, new RgbaImage(image.Width, image.Height, new byte[image.Pixels.Length]));
+            {
+                if (_surfaceCoW.PrivateSlots.Contains(surfaceSlot))
+                {
+                    System.Array.Clear(image.Pixels);
+                    KeepOpaque(surfaceSlot, image);
+                    _surfaceCoW.Version++;
+                }
+                else
+                {
+                    _surfaceImages[surfaceSlot] = KeepOpaque(
+                        surfaceSlot, new RgbaImage(image.Width, image.Height, new byte[image.Pixels.Length]));
+                    _surfaceCoW.PrivateSlots.Add(surfaceSlot);
+                    _surfaceCoW.Version++;
+                }
+            }
             else if (_slotDims.TryGetValue(surfaceSlot, out var dimensions)
                      && dimensions.W > 0 && dimensions.H > 0)
+            {
                 _surfaceImages[surfaceSlot] = KeepOpaque(surfaceSlot, new RgbaImage(
                     dimensions.W, dimensions.H,
                     new byte[checked(dimensions.W * dimensions.H * 4)]));
+                _surfaceCoW.PrivateSlots.Add(surfaceSlot);
+                _surfaceCoW.Version++;
+            }
         }
         _timeline?.Event("render-target-clear", new() { ["surface"] = surfaceSlot });
     }
@@ -425,10 +495,10 @@ public sealed partial class Graphics
     // ---- pixels ----
 
     // A render target without an alpha channel (kind 2) takes every write at alpha 255, as an X8R8G8B8 texture samples.
-    // The image is the caller's fresh copy, set in place.
+    // The image is the caller's private buffer, set in place.
     private RgbaImage KeepOpaque(int slot, RgbaImage image)
     {
-        if (!_opaqueRenderTargets.Contains(slot)) return image;
+        if (_opaqueRenderTargets.Count == 0 || !_opaqueRenderTargets.Contains(slot)) return image;
         byte[] pixels = image.Pixels;
         for (int index = 3; index < pixels.Length; index += 4) pixels[index] = 255;
         return image;
@@ -444,27 +514,43 @@ public sealed partial class Graphics
         int safeHeight = System.Math.Max(0, height);
         _surfaceImages[slot] = new RgbaImage(safeWidth, safeHeight,
             new byte[checked(safeWidth * safeHeight * 4)]);
+        _surfaceCoW.PrivateSlots.Add(slot);
+        _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
         _slotDims[slot] = (safeWidth, safeHeight);
         if (TraceOps) _print($"[op] create-texture slot={slot} {width}x{height}");
     }
 
     // The catalog image is decoded synchronously on the VM thread, so a size queried at once sees its real size.
-    private void LoadSurfacePixels(long resourceId, int slot, long colorKey)
+    private void CommitLoadedSurfacePixels(
+        long resourceId, int slot, long colorKey,
+        AssetEntry? asset, RgbaImage? image, Exception? decodeError, bool fromCache)
     {
         _surfaceImages.Remove(slot);
+        _surfaceCoW.PrivateSlots.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
         _surfaceColorKeys[slot] = colorKey;
         _surfaceResources[slot] = resourceId;
-        var asset = _res?.ResolveTexture(resourceId);
-        var image = asset != null ? Decode(asset) : null;
+        if (asset != null && !fromCache)
+        {
+            if (decodeError != null)
+            {
+                _print($"AGF decode failed {asset.Name}: {decodeError.Message}");
+                image = null;
+            }
+            _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
+            _images.Trim();
+        }
         _slotDims[slot] = image != null ? (image.Width, image.Height) : (0, 0);
         if (TraceOps) _print($"[op] set-texture slot={slot} resId=0x{resourceId:x} -> {(asset?.Name ?? "<none>")}");
         OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} -> {(asset?.Name ?? "<unresolved>")}"
                         + (image == null ? " [NO AGF]" : ""));
     }
+
+    private bool TryGetCachedDecodedImage(int packedId, out RgbaImage? image)
+        => _images.TryGet(packedId, out image);
 
     private void ReleaseSlotPixels(int slot)
     {
@@ -472,6 +558,7 @@ public sealed partial class Graphics
         // Native deletes the slot's movie object first, finished or not.
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReleasing(slot);
         _surfaceImages.Remove(slot);
+        _surfaceCoW.PrivateSlots.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _surfaceColorKeys.Remove(slot);
         _surfaceResources.Remove(slot);
@@ -491,6 +578,7 @@ public sealed partial class Graphics
         {
             if (IsReleaseGuarded(slot)) continue;
             _surfaceImages.Remove(slot);
+            _surfaceCoW.PrivateSlots.Remove(slot);
             _surfaceCopySources.Remove(slot);
             _surfaceColorKeys.Remove(slot);
             _slotDims.Remove(slot);
@@ -506,7 +594,7 @@ public sealed partial class Graphics
     /// <summary>A stable copy of a surface's pixels, or null when it has none (op 0x1ae's thumbnail).</summary>
     public RgbaImage? CaptureSurfacePixels(int slot)
     {
-        RgbaImage? image = SurfacePixels(slot);
+        RgbaImage? image = GetSurfacePixelsInternal(slot);
         return image == null
             ? null
             : new RgbaImage(image.Width, image.Height, (byte[])image.Pixels.Clone());
@@ -524,6 +612,8 @@ public sealed partial class Graphics
             return false;
         _surfaceImages[slot] =
             new RgbaImage(image.Width, image.Height, (byte[])image.Pixels.Clone());
+        _surfaceCoW.PrivateSlots.Add(slot);
+        _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
         _surfaceResources.Remove(slot);
         _surfaceCopySources.Remove(slot);
@@ -533,17 +623,15 @@ public sealed partial class Graphics
     }
 
     /// <summary>A surface's current pixels: its own, or its resource's with the colour key applied; null when it has
-    /// neither.</summary>
+    /// neither. Calling this marks a private surface buffer as shared so subsequent mutations clone before writing.</summary>
     public RgbaImage? SurfacePixels(int slot)
     {
-        if (_surfaceImages.TryGetValue(slot, out var mutable)) return mutable;
-        long resourceId;
-        if (!_surfaceResources.TryGetValue(slot, out resourceId)) return null;
-        var resolved = ResolveResIdTexture(resourceId);
-        if (resolved == null) return null;
-        long colorKey;
-        colorKey = _surfaceColorKeys.GetValueOrDefault(slot, -1);
-        return RgbaSurfaceOps.WithColorKey(resolved.Value.Image, colorKey);
+        if (_surfaceImages.TryGetValue(slot, out var mutable))
+        {
+            _surfaceCoW.PrivateSlots.Remove(slot);
+            return mutable;
+        }
+        return GetResourceSurfacePixels(slot);
     }
 
     /// <summary>Publish new pixels for a surface (text drawn into it, a movie mask's capture). The surface keeps its
@@ -551,12 +639,33 @@ public sealed partial class Graphics
     public void PublishSurfacePixels(int slot, RgbaImage image, bool updateSize = true)
     {
         _surfaceImages[slot] = image;
+        // Caller retains a reference to image; treat as shared so later Graphics mutations never alias it.
+        _surfaceCoW.PrivateSlots.Remove(slot);
+        _surfaceCoW.Version++;
         if (updateSize) _slotDims[slot] = (image.Width, image.Height);
+    }
+
+    /// <summary>
+    /// Copy-on-write mutation helper for callers (such as text rendering) that draw into a surface slot. Reuses the
+    /// slot's buffer in place when it is still private since the last frame publication, or clones once when shared.
+    /// </summary>
+    public bool MutateSurface(int slot, Func<RgbaImage, bool> mutate, bool updateSize = false,
+                              bool requestPresentation = true)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+        RgbaImage? target = AcquireWriteTarget(slot, out bool inPlace);
+        if (target == null || target.Width <= 0 || target.Height <= 0) return false;
+        if (!mutate(target)) return false;
+        CommitWriteTarget(slot, target, inPlace);
+        if (updateSize) _slotDims[slot] = (target.Width, target.Height);
+        if (requestPresentation) RequestPresentation();
+        return true;
     }
 
     /// <summary>Take a surface's own pixels away (a movie starting on it keeps them until its first sample).</summary>
     public RgbaImage? TakeSurfacePixels(int slot)
     {
+        _surfaceCoW.PrivateSlots.Remove(slot);
         return _surfaceImages.Remove(slot, out RgbaImage? image) ? image : null;
     }
 
@@ -580,17 +689,17 @@ public sealed partial class Graphics
                                       int dx, int dy, bool useKey)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
-        if (source == null || destination == null) return;
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (source == null || destination == null || sw <= 0 || sh <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
         bool wrote = useKey
             ? RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, key)
             : RgbaSurfaceOps.CopyRect(source, updated, sx, sy, sw, sh, dx, dy);
         if (wrote)
         {
-            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
             if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
@@ -603,17 +712,17 @@ public sealed partial class Graphics
                                            int dx, int dy, int dw, int dh, bool useKey)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
-        if (source == null || destination == null) return;
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (source == null || destination == null || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
         bool wrote = useKey
             ? RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key)
             : RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh);
         if (wrote)
         {
-            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
             if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
@@ -624,13 +733,13 @@ public sealed partial class Graphics
                                       int x, int y, int w, int h, int alpha, long rgb)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = SurfacePixels(sourceSlot);
+        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
-        if (source == null || destination == null) return;
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (source == null || destination == null || w <= 0 || h <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         if (RgbaSurfaceOps.TintRect(source, updated, x, y, w, h, alpha, rgb))
         {
-            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
             if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
@@ -643,15 +752,15 @@ public sealed partial class Graphics
                                             int dx, int dy, int alpha)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = SurfacePixels(sourceSlot);
-        RgbaImage? bg = SurfacePixels(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
+        RgbaImage? bg = GetSurfacePixelsInternal(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
-        if (source == null || bg == null || destination == null) return;
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
         if (RgbaSurfaceOps.AlphaBlendOver(source, bg, updated, sx, sy, sw, sh, dx, dy, alpha, key))
         {
-            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
             if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
@@ -668,21 +777,16 @@ public sealed partial class Graphics
             DirectBlitSurfaceRect(sourceSlot, destinationSlot, sx, sy, sw, sh, dx, dy, useKey: true);
             return;
         }
-        AciMask mask;
-        try { mask = _res!.DecodeAlphaMask(aciEntry); }
-        catch (System.Exception ex)
-        {
-            _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
-            return;
-        }
-        RgbaImage? source = SurfacePixels(sourceSlot);
-        RgbaImage? bg = SurfacePixels(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        AciMask? mask = DecodeAlphaMask(aciEntry);
+        if (mask == null) return;
+        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
+        RgbaImage? bg = GetSurfacePixelsInternal(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
-        if (source == null || bg == null || destination == null) return;
-        var updated = new RgbaImage(destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         if (RgbaSurfaceOps.MaskedBlendOver(mask, source, bg, updated, sx, sy, sw, sh, dx, dy))
         {
-            _surfaceImages[destinationSlot] = KeepOpaque(destinationSlot, updated);
+            CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
             if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
@@ -701,7 +805,7 @@ public sealed partial class Graphics
     /// <summary>SYS3 DirectDraw: flip/present the active backbuffer (slot 3 if updated, else slot 0) (ops 0x014/0x00c).</summary>
     public void DirectFlipPrimarySurface()
     {
-        if (_scene.DirectDrawLastWrittenSlot == 3 && SurfacePixels(3) is { } back)
+        if (_scene.DirectDrawLastWrittenSlot == 3 && GetSurfacePixelsInternal(3) is { } back)
         {
             DirectBlitSurfaceRect(3, 0, 0, 0, back.Width, back.Height, 0, 0, useKey: false);
             _scene.DirectDrawLastWrittenSlot = 0;
@@ -721,6 +825,15 @@ public sealed partial class Graphics
         int remaining = System.Math.Abs(value);
         int digitCount = 1;
         for (int n = remaining / 10; n != 0; n /= 10) digitCount++;
+
+        State.MarkSurfaceContentWritten(destinationSlot);
+        RgbaImage? source = GetSurfacePixelsInternal(style.SurfaceSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || destination == null) return true;
+
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
+        long key = _surfaceColorKeys.GetValueOrDefault(style.SurfaceSlot, -1);
+        bool wroteAny = false;
 
         for (int slot = digitCapacity - 1; slot >= 0; slot--)
         {
@@ -747,22 +860,31 @@ public sealed partial class Graphics
             if (draw)
             {
                 int srcX = unchecked(style.AtlasX + digit * sourceCellAdvance);
-                DirectBlitSurfaceRect(style.SurfaceSlot, destinationSlot,
-                    srcX, style.AtlasY, style.DigitWidth, style.DigitHeight, drawX, y, useKey: true);
+                if (RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, srcX, style.AtlasY,
+                        style.DigitWidth, style.DigitHeight, drawX, y, key))
+                    wroteAny = true;
             }
             remaining /= 10;
+        }
+        if (wroteAny)
+        {
+            CommitWriteTarget(destinationSlot, updated, inPlace);
+            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
+            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
         }
         return true;
     }
 
     private RgbaImage? EnsureDirectDrawDestination(int slot)
     {
-        if (SurfacePixels(slot) is { } existing) return existing;
+        if (GetSurfacePixelsInternal(slot) is { } existing) return existing;
         if (_slotDims.TryGetValue(slot, out var dim) && dim.W > 0 && dim.H > 0)
         {
             var blank = new RgbaImage(dim.W, dim.H, new byte[checked(dim.W * dim.H * 4)]);
             RgbaSurfaceOps.FillRect(blank, 0, 0, dim.W, dim.H, 255, 0);
             _surfaceImages[slot] = blank;
+            _surfaceCoW.PrivateSlots.Add(slot);
+            _surfaceCoW.Version++;
             return blank;
         }
         if (slot == 0 && _screenWidth > 0 && _screenHeight > 0)
@@ -772,10 +894,178 @@ public sealed partial class Graphics
                 new byte[checked(_screenWidth * _screenHeight * 4)]);
             RgbaSurfaceOps.FillRect(primary, 0, 0, _screenWidth, _screenHeight, 255, 0);
             _surfaceImages[0] = primary;
+            _surfaceCoW.PrivateSlots.Add(0);
+            _surfaceCoW.Version++;
             return primary;
         }
         return null;
     }
+
+    private RgbaImage? GetSurfacePixelsInternal(int slot)
+        => _surfaceImages.TryGetValue(slot, out var mutable) ? mutable : GetResourceSurfacePixels(slot);
+
+    private RgbaImage? GetResourceSurfacePixels(int slot)
+    {
+        if (!_surfaceResources.TryGetValue(slot, out long resourceId)) return null;
+        var resolved = ResolveResIdTexture(resourceId);
+        if (resolved == null) return null;
+        long colorKey = _surfaceColorKeys.GetValueOrDefault(slot, -1);
+        return ResolveColorKeyedImage(resolved.Value.Image, resolved.Value.AssetId, resolved.Value.IsDynamic, colorKey);
+    }
+
+    private RgbaImage ResolveColorKeyedImage(RgbaImage raw, int assetId, bool dynamic, long colorKey)
+    {
+        if (!BlendMath.HasColorKey(colorKey)) return raw;
+        if (dynamic) return RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        var cacheKey = (assetId, colorKey);
+        var cache = _surfaceCoW.ColorKeyedImages;
+        if (cache.TryGet(cacheKey, out var cached) && cached.IsFrom(raw.Pixels))
+            return cached.Image;
+        RgbaImage keyed = RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        long bytes = keyed.Pixels.LongLength;
+        if (bytes <= cache.BudgetBytes)
+        {
+            cache.Set(cacheKey, new CachedColorKeyedImage(keyed, new WeakReference<byte[]>(raw.Pixels)), bytes);
+            cache.Trim();
+        }
+        return keyed;
+    }
+
+    private AciMask? DecodeAlphaMask(AssetEntry aciEntry)
+    {
+        var cache = _surfaceCoW.AciMasks;
+        if (cache.TryGet(aciEntry.PackedId, out AciMask? cached))
+            return cached;
+        AciMask? mask;
+        try { mask = _res!.DecodeAlphaMask(aciEntry); }
+        catch (System.Exception ex)
+        {
+            _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
+            mask = null;
+        }
+        long bytes = mask?.Alpha.LongLength ?? 0;
+        if (bytes <= cache.BudgetBytes)
+        {
+            cache.Set(aciEntry.PackedId, mask, bytes);
+            cache.Trim();
+        }
+        return mask;
+    }
+
+    private bool CanResolveWriteTarget(int slot)
+        => _surfaceImages.ContainsKey(slot)
+           || GetResourceSurfacePixels(slot) != null
+           || (_slotDims.TryGetValue(slot, out var dimensions) && dimensions.W >= 0 && dimensions.H >= 0);
+
+    private bool TryAcquireWriteTarget(int slot, int x, int y, int width, int height,
+                                       out RgbaImage? target, out bool inPlace)
+    {
+        if (_surfaceImages.TryGetValue(slot, out var existing))
+        {
+            if (x >= existing.Width || y >= existing.Height
+                || (long)x + width <= 0 || (long)y + height <= 0)
+            {
+                target = null;
+                inPlace = false;
+                return false;
+            }
+            if (_surfaceCoW.PrivateSlots.Contains(slot))
+            {
+                target = existing;
+                inPlace = true;
+                return true;
+            }
+            target = new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+            inPlace = false;
+            return true;
+        }
+        if (GetResourceSurfacePixels(slot) is { } resImg)
+        {
+            if (x >= resImg.Width || y >= resImg.Height
+                || (long)x + width <= 0 || (long)y + height <= 0)
+            {
+                target = null;
+                inPlace = false;
+                return false;
+            }
+            target = new RgbaImage(resImg.Width, resImg.Height, (byte[])resImg.Pixels.Clone());
+            inPlace = false;
+            return true;
+        }
+        if (_slotDims.TryGetValue(slot, out var dimensions) && dimensions.W >= 0 && dimensions.H >= 0)
+        {
+            if (x >= dimensions.W || y >= dimensions.H
+                || (long)x + width <= 0 || (long)y + height <= 0)
+            {
+                target = null;
+                inPlace = false;
+                return false;
+            }
+            target = new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
+            inPlace = false;
+            return true;
+        }
+        target = null;
+        inPlace = false;
+        return false;
+    }
+
+    private RgbaImage? AcquireWriteTarget(int slot, out bool inPlace)
+    {
+        if (_surfaceImages.TryGetValue(slot, out var existing))
+        {
+            if (_surfaceCoW.PrivateSlots.Contains(slot))
+            {
+                inPlace = true;
+                return existing;
+            }
+            inPlace = false;
+            return new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+        }
+        if (GetResourceSurfacePixels(slot) is { } resImg)
+        {
+            inPlace = false;
+            return new RgbaImage(resImg.Width, resImg.Height, (byte[])resImg.Pixels.Clone());
+        }
+        if (_slotDims.TryGetValue(slot, out var dimensions) && dimensions.W >= 0 && dimensions.H >= 0)
+        {
+            inPlace = false;
+            return new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
+        }
+        inPlace = false;
+        return null;
+    }
+
+    private RgbaImage AcquireWritableDirectDrawTarget(int slot, RgbaImage resolved, out bool inPlace)
+    {
+        if (_surfaceImages.TryGetValue(slot, out var current)
+            && ReferenceEquals(current, resolved)
+            && _surfaceCoW.PrivateSlots.Contains(slot))
+        {
+            inPlace = true;
+            return current;
+        }
+        inPlace = false;
+        return new RgbaImage(resolved.Width, resolved.Height, (byte[])resolved.Pixels.Clone());
+    }
+
+    private void CommitWriteTarget(int slot, RgbaImage target, bool inPlace)
+    {
+        RgbaImage finalImage = KeepOpaque(slot, target);
+        if (!inPlace) _surfaceImages[slot] = finalImage;
+        _surfaceCoW.PrivateSlots.Add(slot);
+        _surfaceCoW.Version++;
+    }
+
+    private static string SurfaceName(int slot)
+        => (uint)slot < (uint)SurfaceSlotNames.Length
+            ? SurfaceSlotNames[slot] ??= $"<surface:{slot}>"
+            : $"<surface:{slot}>";
+
+    private static string MovieMaskSurfaceName(int slot)
+        => (uint)slot < (uint)MovieMaskSlotNames.Length
+            ? MovieMaskSlotNames[slot] ??= $"<movie-mask:{slot}>"
+            : $"<movie-mask:{slot}>";
 
     /// <summary>Record a surface's size without pixels (a movie's before its first frame).</summary>
     public void SetSurfaceSize(int slot, int width, int height) => _slotDims[slot] = (width, height);
@@ -805,17 +1095,24 @@ public sealed partial class Graphics
     }
 
     /// <summary>What a surface shows: a movie mask's capture, a movie's frame, its own pixels, or its resource.
-    /// A movie bound without a frame shows nothing.</summary>
+    /// A movie bound without a frame shows nothing. Exposing a surface's own pixels marks its buffer shared so any
+    /// later write clones once instead of mutating the snapshot handed to a frame.</summary>
     public SurfaceTexture? ResolveSurfaceTexture(int surfaceSlot, long fallbackResourceId)
     {
         if (_movies.IsMaskedSurface(surfaceSlot))
             if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
-                return new SurfaceTexture(masked, $"<movie-mask:{surfaceSlot}>", int.MinValue + surfaceSlot, true);
+            {
+                _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+                return new SurfaceTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
+            }
         if (_movies.TryResolveSurface(surfaceSlot, out var movie) && movie != null)
             return new SurfaceTexture(movie.Image, movie.Name, movie.AssetId, true);
         if (_movies.IsBound(surfaceSlot)) return null;
         if (_surfaceImages.TryGetValue(surfaceSlot, out var surface))
-            return new SurfaceTexture(surface, $"<surface:{surfaceSlot}>", int.MinValue + surfaceSlot, true);
+        {
+            _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+            return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
+        }
         return fallbackResourceId != 0 ? ResolveResIdTexture(fallbackResourceId) : null;
     }
 
@@ -840,11 +1137,18 @@ public sealed partial class Graphics
     public void ForgetDecodedImages()
     {
         _images.Clear();
+        _surfaceCoW.ColorKeyedImages.Clear();
+        _surfaceCoW.AciMasks.Clear();
+        _res?.ClearPictureCheckCache();
     }
 
-    /// <summary>The bytes and count of the decoded catalog images the native keeps.</summary>
+    /// <summary>The bytes and count of the decoded catalog images, colour-keyed copies, and ACI masks kept.</summary>
     public long DecodedImageBytes => _images.Bytes;
     public int DecodedImageCount => _images.Count;
+    public long ColorKeyedImageBytes => _surfaceCoW.ColorKeyedImages.Bytes;
+    public int ColorKeyedImageCount => _surfaceCoW.ColorKeyedImages.Count;
+    public long DecodedAlphaMaskBytes => _surfaceCoW.AciMasks.Bytes;
+    public int DecodedAlphaMaskCount => _surfaceCoW.AciMasks.Count;
 
     private RgbaImage? Decode(AssetEntry asset)
     {

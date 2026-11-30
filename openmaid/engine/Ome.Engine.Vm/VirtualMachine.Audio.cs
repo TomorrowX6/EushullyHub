@@ -13,14 +13,14 @@ public sealed partial class VirtualMachine
     // 0xbf: an identical request keeps the stream; the build says whether the start mode must match too
     private StepResult OpPlayBgm(Instruction ins, int pc)
     {
-        _audio.PlayBgm(Read(ins.Args[0]), _rules.Audio.PlayComparesStartMode);
+        _audio.PlayBgm(Read(ins.ArgArray[0]), _rules.Audio.PlayComparesStartMode);
         return StepResult.Next;
     }
 
     // 0xb7: force start, including current-track/zero alias
     private StepResult OpRestartBgmLoop(Instruction ins, int pc)
     {
-        _audio.RestartBgm(Read(ins.Args[0]), 1);
+        _audio.RestartBgm(Read(ins.ArgArray[0]), 1);
         return StepResult.Next;
     }
 
@@ -34,20 +34,20 @@ public sealed partial class VirtualMachine
     // 0xb9: force start without decoder rewind at EOF
     private StepResult OpRestartBgmOnce(Instruction ins, int pc)
     {
-        _audio.RestartBgm(Read(ins.Args[0]), 0);
+        _audio.RestartBgm(Read(ins.ArgArray[0]), 0);
         return StepResult.Next;
     }
 
     // 0xc3 (track): end a running fade, then set the retained track without starting it
     private StepResult OpSetBgmTrack(Instruction ins, int pc)
     {
-        _audio.SetBgmTrack(Read(ins.Args[0]));
+        _audio.SetBgmTrack(Read(ins.ArgArray[0]));
         return StepResult.Next;
     }
 
     private StepResult OpGetCurrentBgmTrack(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _audio.CurrentBgmTrack);
+        Write(ins.ArgArray[0], _audio.CurrentBgmTrack);
         return StepResult.Next;
     }
 
@@ -60,7 +60,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpPlayVoice(Instruction ins, int pc)
     {
-        long voiceId = Read(ins.Args[0]);
+        long voiceId = Read(ins.ArgArray[0]);
         NoteVoiceStarted();
         _text.History.AppendVoice(voiceId, 0, _text.Style);
         _audio.PlayVoice(voiceId);
@@ -70,7 +70,7 @@ public sealed partial class VirtualMachine
     // 0x1bd: native voice start/history argument is one
     private StepResult OpPlayHistoryVoice(Instruction ins, int pc)
     {
-        long voiceId = Read(ins.Args[0]);
+        long voiceId = Read(ins.ArgArray[0]);
         NoteVoiceStarted();
         _text.History.AppendVoice(voiceId, 1, _text.Style);
         _audio.PlayHistoryVoice(voiceId);
@@ -81,7 +81,7 @@ public sealed partial class VirtualMachine
     // vtable +0x2c; Audio.ResetSoundList).
     private StepResult OpResetSoundList(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _audio.ResetSoundList(unchecked((int)Read(ins.Args[1]))));
+        Write(ins.ArgArray[0], _audio.ResetSoundList(unchecked((int)Read(ins.ArgArray[1]))));
         return StepResult.Next;
     }
 
@@ -89,7 +89,7 @@ public sealed partial class VirtualMachine
     // Audio.AddToSoundList).
     private StepResult OpAddToSoundList(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _audio.AddToSoundList(unchecked((int)Read(ins.Args[1])), unchecked((int)Read(ins.Args[2]))));
+        Write(ins.ArgArray[0], _audio.AddToSoundList(unchecked((int)Read(ins.ArgArray[1])), unchecked((int)Read(ins.ArgArray[2]))));
         return StepResult.Next;
     }
 
@@ -110,14 +110,14 @@ public sealed partial class VirtualMachine
     // 0x1cf: bit 0 suppresses automatic voice ducking
     private StepResult OpSetVoiceBgmDuckControl(Instruction ins, int pc)
     {
-        _audio.SetVoiceBgmDuckControl(Read(ins.Args[0]));
+        _audio.SetVoiceBgmDuckControl(Read(ins.ArgArray[0]));
         return StepResult.Next;
     }
 
     // 0x2c0: replace the pending delayed combat voice request
     private StepResult OpScheduleVoicePlayback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.ScheduleVoicePlayback(Read(a[0]), (int)Read(a[1]), Read(a[2]));
         return StepResult.Next;
     }
@@ -131,7 +131,7 @@ public sealed partial class VirtualMachine
     // with argument 0 (op_0x2f4_play_voice_n@0x425c00).
     private StepResult OpPlayVoiceN(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long voiceId = Read(a[0]);
         int playbackVariant = unchecked((int)Read(a[1]));
         long voice = Read(a[2]);
@@ -146,7 +146,7 @@ public sealed partial class VirtualMachine
     // (op_0x2f5_schedule_voice_playback_n@0x425d10).
     private StepResult OpScheduleVoicePlaybackN(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long voice = Read(a[3]);
         if (VoiceRefused(ins, voice) is { } refused) return refused;
         _audio.ScheduleVoicePlayback(Read(a[0]), unchecked((int)Read(a[1])), Read(a[2]), (int)voice);
@@ -157,7 +157,7 @@ public sealed partial class VirtualMachine
     // (op_0x2f6_stop_voice_n@0x425d60).
     private StepResult OpStopVoice(Instruction ins, int pc)
     {
-        long voice = Read(ins.Args[0]);
+        long voice = Read(ins.ArgArray[0]);
         if (VoiceRefused(ins, voice) is { } refused) return refused;
         _audio.StopVoice((int)voice);
         _skip.SetPendingVoice(_audio.IsVoicePlaying);
@@ -167,7 +167,7 @@ public sealed partial class VirtualMachine
     // 0x2f7 (4.45D): op 0x1d5 on voice N (op_0x2f7_mute_next_voice_n@0x425dc0)
     private StepResult OpMuteNextVoiceN(Instruction ins, int pc)
     {
-        long voice = Read(ins.Args[0]);
+        long voice = Read(ins.ArgArray[0]);
         if (VoiceRefused(ins, voice) is { } refused) return refused;
         _audio.MuteNextVoice((int)voice);
         return StepResult.Next;
@@ -177,18 +177,18 @@ public sealed partial class VirtualMachine
     // op_0x2ff_arm_next_voice_volume@0x426160). Native indexes its arrays with the voice unchecked.
     private StepResult OpArmNextVoiceVolume(Instruction ins, int pc)
     {
-        long voice = Read(ins.Args[0]);
+        long voice = Read(ins.ArgArray[0]);
         if (VoiceRefused(ins, voice) is { } refused) return refused;
-        _audio.ArmNextVoiceVolume((int)voice, unchecked((int)Read(ins.Args[1])));
+        _audio.ArmNextVoiceVolume((int)voice, unchecked((int)Read(ins.ArgArray[1])));
         return StepResult.Next;
     }
 
     // 0x302 (voice, scale): the voice playing on voice N goes to the scale now (op_0x302_set_voice_volume_now@0x426250).
     private StepResult OpSetVoiceVolume(Instruction ins, int pc)
     {
-        long voice = Read(ins.Args[0]);
+        long voice = Read(ins.ArgArray[0]);
         if (VoiceRefused(ins, voice) is { } refused) return refused;
-        _audio.SetVoiceVolume((int)voice, unchecked((int)Read(ins.Args[1])));
+        _audio.SetVoiceVolume((int)voice, unchecked((int)Read(ins.ArgArray[1])));
         return StepResult.Next;
     }
 
@@ -196,7 +196,7 @@ public sealed partial class VirtualMachine
     // a channel past 14 and skips it; a negative voice reaches another channel or outside the table).
     private StepResult OpSetVoicePan(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long voice = Read(a[0]);
         if (IndexRefused(ins, "voice", voice, _audio.Voices,
                          IndexTest.Traced("関数：dsSetVolume エラー：不正なSound番号です", Audio.MaxVoices, signed: true))
@@ -212,7 +212,7 @@ public sealed partial class VirtualMachine
     // write into the voice facade after it, and a negative channel passes the decoder's signed test.
     private StepResult OpSfxLoad(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long resourceId = Read(a[0]);
         long channel = Read(a[1]);
         if (channel >= _audio.ChannelCount)
@@ -232,7 +232,7 @@ public sealed partial class VirtualMachine
     // 0xb5 / semantics: sfx-start-once
     private StepResult OpSfxStart(Instruction ins, int pc)
     {
-        long channel = Read(ins.Args[0]);
+        long channel = Read(ins.ArgArray[0]);
         if (SoundStartRefused(ins, channel) is { } refused) return refused;
         _audio.StartSoundEffect((int)channel, 0);
         return StepResult.Next;
@@ -241,7 +241,7 @@ public sealed partial class VirtualMachine
     // 0xba / same worker, logical decoder rewind at EOF
     private StepResult OpSfxStartLoop(Instruction ins, int pc)
     {
-        long channel = Read(ins.Args[0]);
+        long channel = Read(ins.ArgArray[0]);
         if (SoundStartRefused(ins, channel) is { } refused) return refused;
         _audio.StartSoundEffect((int)channel, 1);
         return StepResult.Next;
@@ -269,7 +269,7 @@ public sealed partial class VirtualMachine
     // outside 0..9 writes outside the table.
     private StepResult OpSfxRelease(Instruction ins, int pc)
     {
-        long channel = Read(ins.Args[0]);
+        long channel = Read(ins.ArgArray[0]);
         if (IndexRefused(ins, "sound channel", channel, Audio.SoundEffectChannelCount, IndexTest.Unchecked)
             is { } refused)
             return refused;
@@ -281,7 +281,7 @@ public sealed partial class VirtualMachine
     // and its test is signed: a negative channel writes before its arrays.
     private StepResult OpScheduleSfxStart(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long channel = Read(a[0]);
         if (IndexRefused(ins, "sound channel", channel, Audio.SoundEffectChannelCount,
                          IndexTest.Traced("関数：SetDelay エラー：不正なSound番号です", Audio.SoundEffectChannelCount,
@@ -295,18 +295,20 @@ public sealed partial class VirtualMachine
     // three voices, whether any plays but a background voice (4.45D voice_any_playing@0x404c70).
     private StepResult OpVoiceIsPlaying(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _audio.IsVoicePlaying ? 1 : 0); return StepResult.Next;
+        Write(ins.ArgArray[0], _audio.IsVoicePlaying ? 1 : 0); return StepResult.Next;
     }
 
     // 0x1be (out boolean)(native channel 0..12, 0..14 with three voices). sound_channel_is_playing@0x483000 traces
     // channels past the manager's and writes 0; its test is signed, so a negative channel reads before its table.
     private StepResult OpGetSoundChannelPlaying(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         long channel = Read(a[1]);
-        if (IndexRefused(ins, "sound channel", channel, _audio.ChannelCount,
-                         IndexTest.Traced("関数：dsIsPlaying エラー：不正なSound番号です", _audio.ChannelCount,
-                                          signed: true)) is { } refused)
+        int count = _audio.ChannelCount;
+        if ((ulong)channel >= (ulong)count
+            && IndexRefused(ins, "sound channel", channel, count,
+                            IndexTest.Traced("関数：dsIsPlaying エラー：不正なSound番号です", count,
+                                             signed: true)) is { } refused)
         {
             if (refused.Continues) Write(a[0], 0);
             return refused;
@@ -324,7 +326,7 @@ public sealed partial class VirtualMachine
     // 0xc2 / semantics: fade-bgm (target in basis points: CONFIG passes setting × 100)
     private StepResult OpFadeBgm(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.FadeBgm((int)Read(a[0]), Read(a[1]), _rules.Audio.ZeroFadeClearsTrack, _o.TransferMusicVolume);
         return StepResult.Next;
     }
@@ -332,7 +334,7 @@ public sealed partial class VirtualMachine
     // 0xc5 (category)(out basis points)
     private StepResult OpGetAudioVolume(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int category = unchecked((int)Read(a[0]));
         if (_audio.TryGetVolume(category, out int basisPoints))
             Write(a[1], basisPoints);
@@ -344,7 +346,7 @@ public sealed partial class VirtualMachine
     // 0xc6 (category)(basis points)
     private StepResult OpSetAudioVolume(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int category = unchecked((int)Read(a[0]));
         if (!_audio.TrySetVolume(category, Read(a[1])))
             ReportSkipped(ins, "volume category", category, "0..4", BadArgumentTrace("SetVolume"));
@@ -354,7 +356,7 @@ public sealed partial class VirtualMachine
     // 0xc7 (category)(out boolean)
     private StepResult OpGetAudioRouteEnabled(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int category = unchecked((int)Read(a[0]));
         if (_audio.TryGetRouteEnabled(category, out bool enabled))
             Write(a[1], enabled ? 1 : 0);
@@ -366,7 +368,7 @@ public sealed partial class VirtualMachine
     // 0x1ba (category)(enabled)
     private StepResult OpSetAudioRouteEnabled(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int category = unchecked((int)Read(a[0]));
         if (!_audio.TrySetRouteEnabled(category, Read(a[1]) != 0))
             ReportSkipped(ins, "route category", category, "1..4", BadArgumentTrace("SetSoundMode"));

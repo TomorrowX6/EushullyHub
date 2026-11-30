@@ -79,7 +79,7 @@ public sealed partial class InputAndWaits
                     break;
                 }
                 if (_gate.Wait(0)) break;
-                WaitAnyAndTick(new[] { _gate.AvailableWaitHandle, _inputCallbackSignal, _frameSignal });
+                WaitAnyAndTick(_advPollHandles ??= [_gate.AvailableWaitHandle, _inputCallbackSignal, _frameSignal]);
                 if (_gate.Wait(0)) break;
             }
         }
@@ -148,7 +148,7 @@ public sealed partial class InputAndWaits
         {
             RequestSynchronizedPresentation();
             while (!Stopping && !triggered())
-                WaitAnyAndTick(new WaitHandle[] { _inputCallbackSignal, _frameSignal }, 50);
+                WaitAnyAndTick(_serviceTriggerHandles, 50);
         }
         finally
         {

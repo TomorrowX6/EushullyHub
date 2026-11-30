@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
@@ -23,10 +24,15 @@ public sealed partial class VirtualMachine
     private readonly Script _s;
     private readonly OpcodeTable _t;
     private readonly Handler?[] _handlers;   // _t's opcodes bound to their handlers (VirtualMachine.Handlers.cs)
+    private readonly FastOpTable _fastOps;   // dense fast-path dispatch for hottest ALU & control-flow ops
     private readonly ulong[] _floatOperands; // per opcode, bit i: _t's ABI reads or writes operand i as a float
     // The input and waits native (Ome.Engine/Natives/InputAndWaits*.cs), or a stand-in whose waits return at once.
     private readonly IInputAndWaits _waits;
+    private readonly InputAndWaits? _inputWaits;
+    private readonly bool _skipFrameYield;
     private readonly SkipAndAuto _skip;
+    private readonly bool _skipClickCancelEnabled;
+    private readonly bool _skipPacingEnabled;
     private readonly Graphics _graphics;
     private readonly VmOptions _o;
     // The engine build's rules (Ome.Engine.Vm/EngineBuilds.cs). The VM never reads the build's id or ABI.
@@ -41,6 +47,7 @@ public sealed partial class VirtualMachine
     private ExecFrame _cur = null!;
     private int _depth;
     private readonly ITraceSink _sink;
+    private readonly bool _hasTraceSink;
     private readonly List<string> _activeFrameNames = new();
     private readonly List<ExecFrame> _activeExecutionFrames = new();
     private int _restoreFrameIndex = -1;   // the saved frame a full load restores next (SavesAndSettings.RestoringFrames)
@@ -172,6 +179,7 @@ public sealed partial class VirtualMachine
         public bool CoroutineYieldActive;      // CoroutineResumePc is set; read when input is routed
         // The op-0xcc mouse callback is engine state, not frame state (op 0xcd checks the registrant).
         public int MouseCallbackTarget = -1;
+        public int MouseCallbackTargetIndex = -1;
         public Script? MouseCallbackOwner;
         // The op-0xce timed catch-up callback is engine state too (AGE 4.45D: on-time target +0x6914c, catch-up target
         // +0x69150, owner +0x69174; op 0xcf checks the registrant).
@@ -211,13 +219,17 @@ public sealed partial class VirtualMachine
                           TextManager? text = null, Scripting? scripting = null)
     {
         ArgumentNullException.ThrowIfNull(waits);
-        _s = s; _t = t; _handlers = BindHandlers(t); _floatOperands = FloatOperandMasks(t); _o = o ?? new VmOptions(); _provider = provider;
+        _s = s; _t = t; _handlers = BindHandlers(t); _fastOps = BindFastOps(t, _handlers.Length); _floatOperands = FloatOperandMasks(t); _o = o ?? new VmOptions(); _provider = provider;
         // Lua scripting spec §10: with Lua in the stack, the waits refuse while a handler's script call runs.
         _waits = scripting is { Setup.Stack.HasLua: true } ? new ModCallWaits(waits, this) : waits;
+        _skipFrameYield = _waits is HeadlessWaits;
+        _inputWaits = _waits as InputAndWaits;
         // Composition hands over the native its time device belongs to; tests and tools that give none get one over
         // the system clock. Waits that keep the effects of fast-forward hear it: the input and waits native already
         // listens to its own skip and auto native, and Listen adds a listener once.
         _skip = skipAndAuto ?? SkipAndAuto.WithSystemClock();
+        _skipClickCancelEnabled = _skip.Settings.CancelMessageSkipOnClick != 0;
+        _skipPacingEnabled = _skip.Settings.FastForwardOpMicroseconds > 0 || _skip.Settings.FastForwardPageMicroseconds > 0;
         if (waits is IFastForwardListener listener) _skip.Listen(listener);
         _rules = EngineBuilds.ForVm(build, t).Rules;
         InputBindings = new InputBindings(_rules.Input);
@@ -257,6 +269,7 @@ public sealed partial class VirtualMachine
         _scripting = scripting;
         scripting?.AttachInterpreter(this);
         _sink = sink ?? NullTraceSink.Instance;
+        _hasTraceSink = _sink is not NullTraceSink;
         // Without composition there is no save store: a numbered save fails, and the shared profile starts empty.
         _saves = saves ?? new SavesAndSettings();
         // Without composition the shell native has no window and no dialogs, and a menu request wakes this VM's waits.
@@ -544,16 +557,20 @@ public sealed partial class VirtualMachine
     private static long NativeDiv(long a, long b) => b == 0 ? 0 : a / b;
     private static long NativeMod(long a, long b) => b == 0 ? 0 : a % b;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsStr(Operand o) => o.Type is T_STR or T_GSTR or T_GSTRPTR or T_LSTR or T_LSTRPTR;
     private static bool SameOperand(Operand a, Operand b) => a.Type == b.Type && a.Value == b.Value;
 
     private const int CommentOpcode = 0x1a7;
 
     private static bool IsAdvLabeledYield(Script script, Instruction ins)
-        => ins.Opcode == 0x140 && ins.Args.Count >= 4
-           && ins.Args[1].Type == T_STR && ins.Args[2].Type == T_STR
-           && script.GetString((int)ins.Args[1].Value) == "LABEL"
-           && script.GetString((int)ins.Args[2].Value) == "J";
+    {
+        Operand[] args = ins.ArgArray;
+        return ins.Opcode == 0x140 && args.Length >= 4
+               && args[1].Type == T_STR && args[2].Type == T_STR
+               && script.GetString((int)args[1].Value) == "LABEL"
+               && script.GetString((int)args[2].Value) == "J";
+    }
 
     /// <summary>The ADV labeled yield's terminal is the scene loop head: the nearest <c>call</c> followed by
     /// <c>exit</c> before the yield. The script's own terminal immediate (the <c>mov</c> after the yield, compared
@@ -565,23 +582,25 @@ public sealed partial class VirtualMachine
     {
         terminal = 0;
         problem = null;
-        var instructions = _cur.Script.Instructions;
+        Instruction[] instructions = _cur.Script.InstructionArray;
         bool IsComment(int k) => instructions[k].Opcode == CommentOpcode;
-        int Next(int k) { do k++; while (k < instructions.Count && IsComment(k)); return k; }
+        int Next(int k) { do k++; while (k < instructions.Length && IsComment(k)); return k; }
         int Previous(int k) { do k--; while (k >= 0 && IsComment(k)); return k; }
-        int setAt = Next(pc), compareAt = setAt < instructions.Count ? Next(setAt) : setAt;
-        if (compareAt >= instructions.Count) return false;
-        var setTerminal = instructions[setAt];
-        var compare = instructions[compareAt];
-        if (_t.Label(setTerminal.Opcode) != "mov" || setTerminal.Args.Count < 2
-            || setTerminal.Args[1].Type != T_IMM
-            || _t.Label(compare.Opcode) != "eq" || compare.Args.Count < 3)
+        int setAt = Next(pc), compareAt = setAt < instructions.Length ? Next(setAt) : setAt;
+        if (compareAt >= instructions.Length) return false;
+        Instruction setTerminal = instructions[setAt];
+        Instruction compare = instructions[compareAt];
+        Operand[] setArgs = setTerminal.ArgArray;
+        Operand[] cmpArgs = compare.ArgArray;
+        if (_t.Label(setTerminal.Opcode) != "mov" || setArgs.Length < 2
+            || setArgs[1].Type != T_IMM
+            || _t.Label(compare.Opcode) != "eq" || cmpArgs.Length < 3)
             return false;
 
-        var terminalOperand = setTerminal.Args[0];
+        Operand terminalOperand = setArgs[0];
         bool comparesTerminalToOutput =
-            (SameOperand(compare.Args[1], terminalOperand) && SameOperand(compare.Args[2], output))
-            || (SameOperand(compare.Args[2], terminalOperand) && SameOperand(compare.Args[1], output));
+            (SameOperand(cmpArgs[1], terminalOperand) && SameOperand(cmpArgs[2], output))
+            || (SameOperand(cmpArgs[2], terminalOperand) && SameOperand(cmpArgs[1], output));
         if (!comparesTerminalToOutput) return false;
 
         int head = -1;
@@ -589,10 +608,17 @@ public sealed partial class VirtualMachine
             if (_t.Label(instructions[k].Opcode) == "exit" && Previous(k) is int call and >= 0
                 && _t.Label(instructions[call].Opcode) == "call")
                 head = call;
-        long immediate = Read(setTerminal.Args[1]);
+        long immediate = Read(setArgs[1]);
+        int named = 0;
         bool namesHead = head >= 0 && immediate >= 0 && immediate <= int.MaxValue
-                         && _cur.Script.IndexByOffset.TryGetValue((int)immediate, out int named) && named <= head
-                         && Enumerable.Range(named, head - named).All(IsComment);
+                         && _cur.Script.IndexByOffset.TryGetValue((int)immediate, out named) && named <= head;
+        if (namesHead)
+        {
+            for (int k = named; k < head; k++)
+            {
+                if (!IsComment(k)) { namesHead = false; break; }
+            }
+        }
         if (!namesHead)
         {
             problem = head < 0
@@ -612,33 +638,49 @@ public sealed partial class VirtualMachine
     /// and those the port has no cell for, among them 4.43B's global float reference, type 7, which no supported script
     /// passes) halt the VM, as they end native's script with an error (docs/engine-re.md, "VM value, array and call
     /// semantics").</summary>
-    private long Read(Operand op) => op.Type switch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private long Read(Operand op)
     {
-        T_IMM => ScriptMemory.IntegerCell(op.Value),   // an int32, as the loader keeps its bits zero-extended
+        int type = op.Type;
+        if (type == T_IMM) return unchecked((int)op.Value);
+        if (type == T_GINT) return _memory.Integer((int)op.Value);
+        if (type == T_LINT) return _cur.Locals.GetInteger((int)op.Value);
+        if (type == T_LPTR) return ReadIntCell(Ga(_cur.Locals.P, (int)op.Value));
+        if (type == T_GPTR) return _memory.Integer(_memory.IntegerPointer((int)op.Value));
+        return ReadSlow(op);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private long ReadSlow(Operand op) => op.Type switch
+    {
         T_FLOAT => NativeTruncate(BitConverter.Int32BitsToSingle(unchecked((int)op.Value))),
         T_STR or T_GSTR or T_LSTR => NativeAtol(ReadStr(op)),
-        T_GINT => ReadGlobal((int)op.Value),
         T_GFLOAT or T_LFLOAT or T_LFLOATPTR
             => NativeTruncate(BitConverter.Int32BitsToSingle(unchecked((int)FloatBits(op)))),
-        T_GPTR => _memory.Integer(GlobalPointer((int)op.Value)),
-        T_LINT => Gi(_cur.Locals.I, (int)op.Value),
-        T_LPTR => ReadIntCell(Ga(_cur.Locals.P, (int)op.Value)),
         _ => throw RejectedOperand(op, "read"),
     };
 
     /// <summary>Stores an integer as native's integer accessor (vm_operand_write) does: into an integer cell or what an
     /// integer reference names, and as <c>(float)value</c> into a float cell. Native throws on any other destination
     /// (an immediate, a string, a local float reference), and so does this.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Write(Operand op, long val)
+    {
+        int type = op.Type;
+        if (type == T_LINT) { _cur.Locals.SetInteger((int)op.Value, val); return; }
+        if (type == T_GINT) { _memory.SetInteger((int)op.Value, val); return; }
+        if (type == T_LPTR) { WriteIntCell(Ga(_cur.Locals.P, (int)op.Value), val); return; }
+        if (type == T_GPTR) { _memory.SetInteger(_memory.IntegerPointer((int)op.Value), val); return; }
+        WriteSlow(op, val);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void WriteSlow(Operand op, long val)
     {
         switch (op.Type)
         {
-            case T_GINT: _memory.SetInteger((int)op.Value, val); break;
             case T_GFLOAT: _memory.SetFloat((int)op.Value, NativeFloatBits(unchecked((int)val))); break;
-            case T_GPTR: _memory.SetInteger(GlobalPointer((int)op.Value), val); break;
-            case T_LINT: _cur.Locals.SetInteger((int)op.Value, val); break;
             case T_LFLOAT: _cur.Locals.F[(int)op.Value] = NativeFloatBits(unchecked((int)val)); break;
-            case T_LPTR: WriteIntCell(Ga(_cur.Locals.P, (int)op.Value), val); break;
             default: throw RejectedOperand(op, "write");
         }
     }
@@ -721,14 +763,14 @@ public sealed partial class VirtualMachine
     /// float accessor where this ABI's contract says <c>read-float</c> (<see cref="OpcodeDefinition.FloatOperands"/>),
     /// else through the integer one. SYS4433's transform family reads its vectors this way, SYS4422's as integers.</summary>
     private double ReadNumber(Instruction ins, int index)
-        => IsFloatOperand(ins, index) ? ReadFloat(ins.Args[index]) : Read(ins.Args[index]);
+        => IsFloatOperand(ins, index) ? ReadFloat(ins.ArgArray[index]) : Read(ins.ArgArray[index]);
 
     /// <summary>Stores a number into operand <paramref name="index"/> as its handler does: through the float accessor
     /// where this ABI's contract says <c>write-float</c>, else truncated through the integer one.</summary>
     private void WriteNumber(Instruction ins, int index, double value)
     {
-        if (IsFloatOperand(ins, index)) WriteFloat(ins.Args[index], (float)value);
-        else Write(ins.Args[index], NativeTruncate(value));
+        if (IsFloatOperand(ins, index)) WriteFloat(ins.ArgArray[index], (float)value);
+        else Write(ins.ArgArray[index], NativeTruncate(value));
     }
 
     private bool IsFloatOperand(Instruction ins, int index)
@@ -830,14 +872,43 @@ public sealed partial class VirtualMachine
     /// <summary>Native ascii_to_fullwidth_cp932_inplace: digits and letters become their full-width forms,
     /// '-' becomes '－', and anything else '？' (so a float's '.' too).</summary>
     private static string AsciiToFullwidth(string text)
-        => string.Concat(text.Select(c => c switch
+    {
+        if (text.Length == 0) return string.Empty;
+        return string.Create(text.Length, text, static (dst, src) =>
         {
-            >= '0' and <= '9' => (char)('０' + c - '0'),
-            '-' => '－',
-            >= 'A' and <= 'Z' => (char)('Ａ' + c - 'A'),
-            >= 'a' and <= 'z' => (char)('ａ' + c - 'a'),
-            _ => '？',
-        }));
+            for (int i = 0; i < src.Length; i++)
+            {
+                char c = src[i];
+                dst[i] = c switch
+                {
+                    >= '0' and <= '9' => (char)('０' + c - '0'),
+                    '-' => '－',
+                    >= 'A' and <= 'Z' => (char)('Ａ' + c - 'A'),
+                    >= 'a' and <= 'z' => (char)('ａ' + c - 'a'),
+                    _ => '？',
+                };
+            }
+        });
+    }
+
+    private static string AsciiToFullwidth(ReadOnlySpan<char> text)
+    {
+        if (text.Length == 0) return string.Empty;
+        Span<char> buf = text.Length <= 64 ? stackalloc char[text.Length] : new char[text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            buf[i] = c switch
+            {
+                >= '0' and <= '9' => (char)('０' + c - '0'),
+                '-' => '－',
+                >= 'A' and <= 'Z' => (char)('Ａ' + c - 'A'),
+                >= 'a' and <= 'z' => (char)('ａ' + c - 'a'),
+                _ => '？',
+            };
+        }
+        return new string(buf);
+    }
 
     private void WriteStr(Operand op, string val)
     {
@@ -855,7 +926,9 @@ public sealed partial class VirtualMachine
     private string FormatIntegerForSurface(ref int x, int value, int fieldWidth, int flags)
     {
         int width = Math.Max(0, fieldWidth);
-        var field = new char[Math.Max(1, width)];
+        int fieldLen = Math.Max(1, width);
+        Span<char> field = fieldLen <= 64 ? stackalloc char[fieldLen] : new char[fieldLen];
+        field.Clear();
         bool signed = value < 0
             || (value > 0 && (flags & 0x08) != 0)
             || (value == 0 && (flags & 0x30) != 0);
@@ -879,7 +952,7 @@ public sealed partial class VirtualMachine
 
         int length = first;
         while (length < field.Length && field[length] != '\0') length++;
-        string text = new(field, first, length - first);
+        ReadOnlySpan<char> slice = field.Slice(first, length - first);
 
         // Native uses the primary LOGFONT cell height as a fixed-width advance, halved for ASCII.
         // Odd heights (and the engine's 32/33-pixel special cases) are rounded down on font rebuild.
@@ -894,17 +967,18 @@ public sealed partial class VirtualMachine
             x += (cellAdvance * first) / divisor;
         }
 
-        if ((flags & 0x10000) == 0)
-            text = AsciiToFullwidth(text);
-        return text;
+        return (flags & 0x10000) == 0 ? AsciiToFullwidth(slice) : new string(slice);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static VmAddress Ga(Dictionary<int, VmAddress> d, int k)
         => d.TryGetValue(k, out var value) ? value : VmAddress.Global(0);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private long ReadIntCell(VmAddress address) => address.Space switch
     {
-        VmAddressSpace.LocalInteger => Gi(_cur.Locals.I, address.Address),
+        VmAddressSpace.Global => _memory.Integer(address.Address),
+        VmAddressSpace.LocalInteger => _cur.Locals.GetInteger(address.Address),
         VmAddressSpace.LocalFloat => Gi(_cur.Locals.F, address.Address),
         VmAddressSpace.GlobalFloat => _memory.Float(address.Address),
         VmAddressSpace.LocalIntegerVector => _cur.Locals.VectorElement(address.Address),
@@ -1012,9 +1086,9 @@ public sealed partial class VirtualMachine
     {
         return operand.Type switch
         {
-            T_LINT => Gi(_cur.Locals.I, checked((int)operand.Value + offset)),
+            T_LINT => _cur.Locals.GetInteger(checked((int)operand.Value + offset)),
             T_LFLOAT => Gi(_cur.Locals.F, checked((int)operand.Value + offset)),
-            T_GINT => ReadGlobal(checked((int)operand.Value + offset)),
+            T_GINT => _memory.Integer(checked((int)operand.Value + offset)),
             T_GFLOAT => _memory.Float(checked((int)operand.Value + offset)),
             T_LPTR => ReadIntCell(Ga(_cur.Locals.P, (int)operand.Value).Offset(offset)),
             T_LFLOATPTR => ReadFloatCell(FloatPointer(operand).Offset(offset)),
@@ -1081,7 +1155,7 @@ public sealed partial class VirtualMachine
     /// </summary>
     private ScriptErrorChoice PresentWaitScriptError(AgeBoxMessage error)
     {
-        ScriptErrorChoice choice = ShowScriptError(error, Math.Min(_cur.Pc + 1, _cur.Script.Instructions.Count - 1));
+        ScriptErrorChoice choice = ShowScriptError(error, Math.Min(_cur.Pc + 1, _cur.Script.InstructionArray.Length - 1));
         if (choice == ScriptErrorChoice.Ignore)
             _cur.IgnoredDwords += InstructionDwords(_cur.Script, _cur.Pc);
         return choice;
@@ -1144,7 +1218,7 @@ public sealed partial class VirtualMachine
     {
         string text = error.Text(AgeBoxText.JapaneseText);
         DiagnosticMessage message = AgeBox(new AgeBoxParts(error,
-            DiagnosticLocation(_cur.Script.Instructions[coordinateIndex]), buttons));
+            DiagnosticLocation(_cur.Script.InstructionArray[coordinateIndex]), buttons));
         _instructionRaisedScriptError = true;   // its after hooks do not fire (Lua scripting spec §7.1)
         RefuseScriptErrorInModCall(text);
         ScriptErrorChoice choice = _waits.ShowScriptError(message);
@@ -1159,9 +1233,9 @@ public sealed partial class VirtualMachine
     /// <summary>An instruction's encoded length in dwords: the opcode and two per operand.</summary>
     private static int InstructionDwords(Script script, int index)
     {
-        IReadOnlyList<Instruction> code = script.Instructions;
-        if ((uint)(index + 1) < (uint)code.Count) return code[index + 1].Offset - code[index].Offset;
-        return 1 + 2 * code[index].Args.Count;
+        Instruction[] code = script.InstructionArray;
+        if ((uint)(index + 1) < (uint)code.Length) return code[index + 1].Offset - code[index].Offset;
+        return 1 + 2 * code[index].ArgArray.Length;
     }
 
     /// <summary>Apply a pending 無視 skip once the waiting instruction completes: native resumes that many dwords
@@ -1171,9 +1245,10 @@ public sealed partial class VirtualMachine
     {
         if (!step.Continues) return step;
         int next = step.NextPc(pc);
-        if (frame.IgnoredDwords == 0 || (uint)next >= (uint)frame.Script.Instructions.Count)
+        Instruction[] code = frame.Script.InstructionArray;
+        if (frame.IgnoredDwords == 0 || (uint)next >= (uint)code.Length)
             return step;
-        int offset = frame.Script.Instructions[next].Offset + Take(ref frame.IgnoredDwords);
+        int offset = code[next].Offset + Take(ref frame.IgnoredDwords);
         if (frame.Script.IndexByOffset.TryGetValue(offset, out int index)) return StepResult.Jump(index);
         HaltReason ??= $"script-error-ignored: {frame.Script.Name} resumed at 0x{offset:x}, outside its instructions";
         return StepResult.Halt;
@@ -1546,8 +1621,9 @@ public sealed partial class VirtualMachine
 
     private static int FindRestoreRendezvous(Script script)
     {
-        for (int i = 0; i < script.Instructions.Count; i++)
-            if (script.Instructions[i].Opcode == 0xae) return i;
+        Instruction[] code = script.InstructionArray;
+        for (int i = 0; i < code.Length; i++)
+            if (code[i].Opcode == 0xae) return i;
         throw new VmHaltException($"restore-no-rendezvous:{script.Name}");
     }
 
@@ -1691,7 +1767,7 @@ public sealed partial class VirtualMachine
     /// <summary>Whether instruction <paramref name="pc"/> of <paramref name="script"/> is the run's stop site
     /// (<see cref="VmOptions.StopAt"/>). The offset is tested first, so the name is normalized only there.</summary>
     private static bool IsStopSite(RunStop stop, Script script, int pc)
-        => script.Instructions[pc].Offset == stop.Offset
+        => script.InstructionArray[pc].Offset == stop.Offset
            && string.Equals(Ome.Engine.Localization.TextCatalog.NormalizeScriptName(script.Name), stop.Script,
                             StringComparison.Ordinal);
 
@@ -1725,19 +1801,137 @@ public sealed partial class VirtualMachine
     private bool _instructionRaisedScriptError;
 
     private LoopEnd RunInstructionLoop(ExecFrame frame, int pc, bool waitCallback)
+        => _scripting == null
+            ? RunInstructionLoopFast(frame, pc, waitCallback)
+            : RunInstructionLoopScripting(frame, pc, waitCallback);
+
+    private LoopEnd RunInstructionLoopFast(ExecFrame frame, int pc, bool waitCallback)
     {
-        while (pc >= 0 && pc < frame.Script.Instructions.Count)
+        Script script = frame.Script;
+        Instruction[] instructions = script.InstructionArray;
+        int instructionCount = instructions.Length;
+        RunStop? stopAt = _o.StopAt;
+        long maxSteps = _o.MaxSteps;
+        bool hasTraceSink = _hasTraceSink;
+        bool checkOpcodeFlow = _checkOpcodeFlow;
+        bool skipClickCancel = _skipClickCancelEnabled;
+        bool skipPacing = _skipPacingEnabled;
+        bool skipFrameYield = _skipFrameYield;
+        InputAndWaits? concreteWaits = _inputWaits;
+
+        try
+        {
+            while ((uint)pc < (uint)instructionCount)
+            {
+                if (_stopAndReload.StopRequested) return LoopEnd.Stopped;
+                if (_stopAndReload.ReloadRequested) return LoopEnd.RootReload;
+                if (stopAt is not null && IsStopSite(stopAt, script, pc))
+                {
+                    // Game data export spec §6.2: the run ends here as a stop request ends it, before the site's instruction.
+                    HaltReason ??= stopAt.HaltReason;
+                    _stopAndReload.RequestStop();
+                    return LoopEnd.Stopped;
+                }
+                if (Steps >= maxSteps)
+                {
+                    HaltReason ??= "STEP-LIMIT";
+                    return LoopEnd.Halted;
+                }
+                Steps++;
+                frame.Pc = pc;
+                if (ServiceInstructionBoundaryNoModCalls(skipClickCancel) is { } boundaryOutcome)
+                {
+                    switch (boundaryOutcome)
+                    {
+                        case FrameOutcome.RootReload: return LoopEnd.RootReload;
+                        case FrameOutcome.ExitRequested: return LoopEnd.ExitRequested;
+                        case FrameOutcome.Halted: return LoopEnd.Halted;
+                    }
+                }
+                Instruction instruction = instructions[pc];
+                if (hasTraceSink && _sink.TracingSteps) _sink.Emit(TraceEvent.Step(pc, instruction, _depth));
+                StepResult step = checkOpcodeFlow ? CheckedStep(instruction, pc) : StepInstruction(instruction, pc);
+                if (frame.IgnoredDwords != 0) step = ApplyIgnoredDwords(frame, pc, step);
+                if (!skipFrameYield)
+                {
+                    if (concreteWaits != null) concreteWaits.FrameYield();
+                    else _waits.FrameYield();
+                }
+                if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0)
+                {
+                    var periodicOutcome = ServicePeriodicCallbackIfDue();
+                    if (periodicOutcome == FrameOutcome.Halted) return LoopEnd.Halted;
+                    if (periodicOutcome == FrameOutcome.RootReload) return LoopEnd.RootReload;
+                    if (periodicOutcome == FrameOutcome.ExitRequested) throw new ProcessExitRequestedException();
+                }
+                if (skipPacing) _skip.PaceOp();
+                StepKind kind = step.Kind;
+                if (kind == StepKind.Next)
+                {
+                    if (!waitCallback && _scene.DebugFrameReturnRequest != null && TryConsumeDebugFrameReturn(frame))
+                        return LoopEnd.DebugReturned;
+                    pc++;
+                    continue;
+                }
+                if (kind == StepKind.Jump)
+                {
+                    if (!waitCallback && _scene.DebugFrameReturnRequest != null && TryConsumeDebugFrameReturn(frame))
+                        return LoopEnd.DebugReturned;
+                    pc = step.NextPc(pc);
+                    continue;
+                }
+                switch (kind)
+                {
+                    case StepKind.FrameReturn: return LoopEnd.Returned;
+                    case StepKind.RootReload: return LoopEnd.RootReload;
+                    case StepKind.Halt: return LoopEnd.Halted;
+                }
+                if (!waitCallback && _scene.DebugFrameReturnRequest != null && TryConsumeDebugFrameReturn(frame))
+                    return LoopEnd.DebugReturned;
+                if (kind == StepKind.HotspotReturn) return LoopEnd.HotspotReturned;
+                pc = step.NextPc(pc);
+            }
+            return LoopEnd.RanOff;
+        }
+        catch (OverflowException)
+        {
+            Instruction ins = instructions[frame.Pc];
+            HaltReason ??= $"operand-overflow:{script.Name}@0x{ins.Offset:x}:op 0x{ins.Opcode:x}";
+            if (!skipFrameYield)
+            {
+                if (concreteWaits != null) concreteWaits.FrameYield();
+                else _waits.FrameYield();
+            }
+            if (skipPacing) _skip.PaceOp();
+            return LoopEnd.Halted;
+        }
+    }
+
+    private LoopEnd RunInstructionLoopScripting(ExecFrame frame, int pc, bool waitCallback)
+    {
+        Script script = frame.Script;
+        Instruction[] instructions = script.InstructionArray;
+        int instructionCount = instructions.Length;
+        RunStop? stopAt = _o.StopAt;
+        long maxSteps = _o.MaxSteps;
+        bool hasTraceSink = _hasTraceSink;
+        bool checkOpcodeFlow = _checkOpcodeFlow;
+        bool skipPacing = _skipPacingEnabled;
+        bool skipFrameYield = _skipFrameYield;
+        InputAndWaits? concreteWaits = _inputWaits;
+
+        while ((uint)pc < (uint)instructionCount)
         {
             if (_stopAndReload.StopRequested) return LoopEnd.Stopped;
             if (_stopAndReload.ReloadRequested) return LoopEnd.RootReload;
-            if (_o.StopAt is { } stop && IsStopSite(stop, frame.Script, pc))
+            if (stopAt is not null && IsStopSite(stopAt, script, pc))
             {
                 // Game data export spec §6.2: the run ends here as a stop request ends it, before the site's instruction.
-                HaltReason ??= stop.HaltReason;
+                HaltReason ??= stopAt.HaltReason;
                 _stopAndReload.RequestStop();
                 return LoopEnd.Stopped;
             }
-            if (Steps >= _o.MaxSteps)
+            if (Steps >= maxSteps)
             {
                 HaltReason ??= "STEP-LIMIT";
                 return LoopEnd.Halted;
@@ -1746,7 +1940,7 @@ public sealed partial class VirtualMachine
             frame.Pc = pc;
             // Lua scripting spec §5.7, §11, §13: a data-only load's session, a reload outside any wait, and
             // ome.session.resumed after a full load's last frame, at the first boundary, before its services run anything.
-            if (_scripting is { BoundaryPending: true } && _scripting.ServiceBoundary() is { } pendingHalt)
+            if (_scripting!.BoundaryPending && _scripting.ServiceBoundary() is { } pendingHalt)
             {
                 HaltReason ??= pendingHalt;
                 return LoopEnd.Halted;
@@ -1757,54 +1951,56 @@ public sealed partial class VirtualMachine
                 case FrameOutcome.ExitRequested: return LoopEnd.ExitRequested;
                 case FrameOutcome.Halted: return LoopEnd.Halted;
             }
-            if (_modCalls > 0) RefuseInstructionInModCall(frame.Script.Instructions[pc]);   // Lua scripting spec §10
-            HookSite? hooked = null;
+            Instruction instruction = instructions[pc];
+            if (_modCalls > 0) RefuseInstructionInModCall(instruction);   // Lua scripting spec §10
+            HookSite? hooked;
             long sessionMark = -1;
             bool skipped = false;
             int watchSlot = -1;
-            if (_scripting != null)
+            // Lua scripting spec §7.1, §13: the console's chunks, then the instruction's before hooks, after the
+            // boundary's services and before the opcode handler. A frame's table is null for a script with no hooks.
+            _scripting.ServiceRequests();
+            // Spec §7.3: with watches, the instruction's records start here, so its before hooks' writes are its own.
+            if (_scripting.Watching) watchSlot = _scripting.BeginInstruction(script, pc);
+            if ((hooked = frame.Hooks?.ByIndex[pc]) != null)
             {
-                // Lua scripting spec §7.1, §13: the console's chunks, then the instruction's before hooks, after the
-                // boundary's services and before the opcode handler. A frame's table is null for a script with no hooks.
-                _scripting.ServiceRequests();
-                // Spec §7.3: with watches, the instruction's records start here, so its before hooks' writes are its own.
-                if (_scripting.Watching) watchSlot = _scripting.BeginInstruction(frame.Script, pc);
-                if ((hooked = frame.Hooks?.ByIndex[pc]) != null)
+                if (_scripting.RunBefore(hooked, instruction, out skipped) is { } luaHalt)
                 {
-                    if (_scripting.RunBefore(hooked, frame.Script.Instructions[pc], out skipped) is { } luaHalt)
-                    {
-                        HaltReason ??= luaHalt;
-                        return LoopEnd.Halted;
-                    }
-                    if (hooked.HasAfter && !skipped) sessionMark = _scripting.SessionMark;
+                    HaltReason ??= luaHalt;
+                    return LoopEnd.Halted;
                 }
+                if (hooked.HasAfter && !skipped) sessionMark = _scripting.SessionMark;
             }
-            Instruction instruction = frame.Script.Instructions[pc];
             StepResult step;
             // Spec §7.1: a before handler skipped it, so it runs nothing and writes nothing, and fires no after hook. The
             // link allows a skip only on an instruction that goes on to the next one.
             if (skipped) step = StepResult.Next;
             else
             {
-                if (_sink.TracingSteps) _sink.Emit(TraceEvent.Step(pc, instruction, _depth));
+                if (hasTraceSink && _sink.TracingSteps) _sink.Emit(TraceEvent.Step(pc, instruction, _depth));
                 _instructionRaisedScriptError = false;
-                step = ApplyIgnoredDwords(frame, pc, _checkOpcodeFlow ? CheckedStep(instruction, pc) : Step(instruction, pc));
+                step = checkOpcodeFlow ? CheckedStep(instruction, pc) : Step(instruction, pc);
+                if (frame.IgnoredDwords != 0) step = ApplyIgnoredDwords(frame, pc, step);
                 // Spec §7.1: the after hooks, once the handler has returned and the frame goes on, unless the instruction
                 // raised a script error; before the front end's frame turn.
                 if (sessionMark >= 0 && step.Continues && !_instructionRaisedScriptError
-                    && _scripting!.RunAfter(hooked!, instruction, sessionMark) is { } afterHalt)
+                    && _scripting.RunAfter(hooked!, instruction, sessionMark) is { } afterHalt)
                 {
                     HaltReason ??= afterHalt;
                     return LoopEnd.Halted;
                 }
             }
             // Spec §7.3, §7.4: the watch records the instruction made, after its after hooks, unless it halted the run.
-            if (watchSlot >= 0 && _scripting!.EndInstruction(watchSlot, step.Kind != StepKind.Halt) is { } watchHalt)
+            if (watchSlot >= 0 && _scripting.EndInstruction(watchSlot, step.Kind != StepKind.Halt) is { } watchHalt)
             {
                 HaltReason ??= watchHalt;
                 return LoopEnd.Halted;
             }
-            _waits.FrameYield();
+            if (!skipFrameYield)
+            {
+                if (concreteWaits != null) concreteWaits.FrameYield();
+                else _waits.FrameYield();
+            }
             if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0)
             {
                 var periodicOutcome = ServicePeriodicCallbackIfDue();
@@ -1812,14 +2008,15 @@ public sealed partial class VirtualMachine
                 if (periodicOutcome == FrameOutcome.RootReload) return LoopEnd.RootReload;
                 if (periodicOutcome == FrameOutcome.ExitRequested) throw new ProcessExitRequestedException();
             }
-            _skip.PaceOp();
+            if (skipPacing) _skip.PaceOp();
             switch (step.Kind)
             {
                 case StepKind.FrameReturn: return LoopEnd.Returned;
                 case StepKind.RootReload: return LoopEnd.RootReload;
                 case StepKind.Halt: return LoopEnd.Halted;
             }
-            if (!waitCallback && TryConsumeDebugFrameReturn(frame)) return LoopEnd.DebugReturned;
+            if (!waitCallback && _scene.DebugFrameReturnRequest != null && TryConsumeDebugFrameReturn(frame))
+                return LoopEnd.DebugReturned;
             if (step.Kind == StepKind.HotspotReturn) return LoopEnd.HotspotReturned;
             pc = step.NextPc(pc);
         }
@@ -1842,26 +2039,63 @@ public sealed partial class VirtualMachine
 
     /// <summary>Run one instruction. An operand that overflows a checked address or count halts the VM with the
     /// instruction's location rather than ending the VM thread with an exception.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult Step(Instruction ins, int pc)
     {
-        Script script = _cur.Script;
         try
         {
             return StepInstruction(ins, pc);
         }
         catch (OverflowException)
         {
-            HaltReason ??= $"operand-overflow:{script.Name}@0x{ins.Offset:x}:op 0x{ins.Opcode:x}";
+            HaltReason ??= $"operand-overflow:{_cur.Script.Name}@0x{ins.Offset:x}:op 0x{ins.Opcode:x}";
             return StepResult.Halt;
         }
     }
 
     /// <summary>Run the instruction's handler. An opcode with no handler halts with a diagnostic (or, in probe mode,
     /// is skipped).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult StepInstruction(Instruction ins, int pc)
     {
         int op = ins.Opcode;
-        if ((uint)op < (uint)_handlers.Length && _handlers[op] is { } handler) return handler(this, ins, pc);
+        FastOp[] fastOps = _fastOps.Ops;
+        if ((uint)op < (uint)fastOps.Length)
+        {
+            FastOp fast = fastOps[op];
+            if (fast != FastOp.None)
+            {
+                return fast switch
+                {
+                    FastOp.Jcc => OpJcc(ins, pc),
+                    FastOp.Eq => OpEq(ins, pc),
+                    FastOp.Jmp => OpJmp(ins, pc),
+                    FastOp.And => OpAnd(ins, pc),
+                    FastOp.Or => OpOr(ins, pc),
+                    FastOp.Gr => OpGr(ins, pc),
+                    FastOp.Gre => OpGre(ins, pc),
+                    FastOp.Lt => OpLt(ins, pc),
+                    FastOp.Lte => OpLte(ins, pc),
+                    FastOp.Ne => OpNe(ins, pc),
+                    FastOp.Mov => OpMov(ins, pc),
+                    FastOp.Add => OpAdd(ins, pc),
+                    FastOp.Sub => OpSub(ins, pc),
+                    FastOp.Mul => OpMul(ins, pc),
+                    FastOp.Call => OpCall(ins, pc),
+                    FastOp.Ret => OpRet(ins, pc),
+                    FastOp.LookupArray => OpLookupArray(ins, pc),
+                    _ => _handlers[op]!(this, ins, pc),
+                };
+            }
+            if (_handlers[op] is { } handler) return handler(this, ins, pc);
+        }
+        return StepUnsupportedOpcode(ins, pc);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private StepResult StepUnsupportedOpcode(Instruction ins, int pc)
+    {
+        int op = ins.Opcode;
         if (!_t.TryGetDefinition(op, out OpcodeDefinition definition))
         {
             HaltReason = UnsupportedOpcodeDiagnostic.NotInAbi(_t, op);

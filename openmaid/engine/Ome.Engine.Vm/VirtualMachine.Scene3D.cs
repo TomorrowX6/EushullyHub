@@ -14,7 +14,7 @@ public sealed partial class VirtualMachine
     // operand, white for a handle with no object (op_0x33f_set_scene_effect_blend_color@0x4265f0).
     private StepResult OpSet3DEffectBlendColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long alpha = unchecked((int)Read(a[1])), rgb = unchecked((int)Read(a[2]));
         if (alpha < 0) alpha = ObjectColorOrWhite(Read(a[0])) >> 24;
         if (rgb < 0) rgb = ObjectColorOrWhite(Read(a[0]));
@@ -35,7 +35,7 @@ public sealed partial class VirtualMachine
     // 0x325 (first handle)(second handle): where the frame walk draws the effects
     private StepResult OpSet3DEffectHandles(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _graphics.SetEffectHandles(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
         return StepResult.Next;
     }
@@ -44,7 +44,7 @@ public sealed partial class VirtualMachine
     // slot unchecked, and traces a slot that holds no texture; the worker builds the effect with that many flakes.
     private StepResult OpSet3DEffectSnow(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int flakes = unchecked((int)Read(a[0]));
         long slot = Read(a[1]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
@@ -62,7 +62,7 @@ public sealed partial class VirtualMachine
     // 0x327 (drops): build the display's first effect, the rain, with that many drops
     private StepResult OpSet3DEffectRain(Instruction ins, int pc)
     {
-        int drops = unchecked((int)Read(ins.Args[0]));
+        int drops = unchecked((int)Read(ins.ArgArray[0]));
         if (drops > MaxScriptRunLength)
         {
             HaltReason ??= $"set-3d-effect-rain-drops-too-many:{drops}";
@@ -77,7 +77,7 @@ public sealed partial class VirtualMachine
     // mesh table with each slot, unchecked, and traces a slot that holds no mesh.
     private StepResult OpSet3DEffectLeaf(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int leaves = unchecked((int)Read(a[0]));
         int count = unchecked((int)Read(a[2]));
         if (count > MaxScriptRunLength)
@@ -109,7 +109,7 @@ public sealed partial class VirtualMachine
     // 「メッシュファイル %s の読み込みに失敗しました」 with flags 0x10007; the slot is indexed unchecked.
     private StepResult OpLoadMesh(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[1]);
         if (IndexRefused(ins, "mesh slot", slot, Scene3DState.MeshSlotCount, IndexTest.Unchecked) is { } refused)
             return refused;
@@ -122,7 +122,7 @@ public sealed partial class VirtualMachine
     // 0x32a (mesh slot): release a mesh slot
     private StepResult OpReleaseMesh(Instruction ins, int pc)
     {
-        long slot = Read(ins.Args[0]);
+        long slot = Read(ins.ArgArray[0]);
         if (IndexRefused(ins, "mesh slot", slot, Scene3DState.MeshSlotCount, IndexTest.Unchecked) is { } refused)
             return refused;
         _graphics.ReleaseMesh((int)slot);
@@ -138,7 +138,7 @@ public sealed partial class VirtualMachine
     // 0x32c (eye x)(eye y)(eye z)(target x)(target y)(target z): the camera, six floats
     private StepResult OpSetCameraLookAt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _graphics.SetCameraLookAt((ReadFloat(a[0]), ReadFloat(a[1]), ReadFloat(a[2])),
                                   (ReadFloat(a[3]), ReadFloat(a[4]), ReadFloat(a[5])));
         return StepResult.Next;
@@ -147,7 +147,7 @@ public sealed partial class VirtualMachine
     // 0x32d (alpha)(rgb): the ambient light colour; an alpha above 0xff is 0xff
     private StepResult OpSetAmbientLight(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _graphics.SetAmbientLight(LightColor(Read(a[0]), Read(a[1])));
         return StepResult.Next;
     }
@@ -156,7 +156,7 @@ public sealed partial class VirtualMachine
     // indexes its ten light records with the index unchecked.
     private StepResult OpSetLight(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long index = Read(a[0]);
         if (IndexRefused(ins, "light", index, Scene3DState.LightCount, IndexTest.Unchecked) is { } refused)
             return refused;
@@ -170,7 +170,7 @@ public sealed partial class VirtualMachine
     // 0x32f (index): disable a light
     private StepResult OpDisableLight(Instruction ins, int pc)
     {
-        long index = Read(ins.Args[0]);
+        long index = Read(ins.ArgArray[0]);
         if (IndexRefused(ins, "light", index, Scene3DState.LightCount, IndexTest.Unchecked) is { } refused)
             return refused;
         _graphics.DisableLight((int)index);

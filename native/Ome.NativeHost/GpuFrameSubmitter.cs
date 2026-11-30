@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Model;
 
@@ -442,7 +443,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         {
             bool sameDims = cached.Width == source.Width && cached.Height == source.Height;
             UploadPixels(cached.TexId, source, colorKey, isUpdate: sameDims);
-            cached.SourcePixels = new WeakReference<byte[]>(source.Pixels);
+            cached.SourcePixels.SetTarget(source.Pixels);
             if (!sameDims)
             {
                 cached.Width = source.Width;
@@ -490,6 +491,17 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         byte kr = (byte)((colorKey >> 16) & 0xff);
         byte kg = (byte)((colorKey >> 8) & 0xff);
         byte kb = (byte)(colorKey & 0xff);
+        if (BitConverter.IsLittleEndian)
+        {
+            uint keyRgb = (uint)kr | ((uint)kg << 8) | ((uint)kb << 16);
+            Span<uint> pixels = MemoryMarshal.Cast<byte, uint>(px.AsSpan(0, length & ~3));
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                if ((pixels[i] & 0x00ff_ffffu) == keyRgb)
+                    pixels[i] = keyRgb;
+            }
+            return;
+        }
         for (int i = 0; i + 3 < length; i += 4)
         {
             if (px[i] == kr && px[i + 1] == kg && px[i + 2] == kb)

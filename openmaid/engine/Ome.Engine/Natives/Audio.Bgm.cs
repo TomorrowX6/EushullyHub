@@ -20,8 +20,10 @@ public sealed partial class Audio
     private bool _bgmLoaded;                 // a track is live on channel 11
     // The track last decoded on channel 11, and whether the device holds it. The DirectSound backend's stop
     // (vtable 0x57977c +4, 0x468980) only stops the channel's buffer, and only a decode replaces it, so native's channel
-    // keeps the track after a stop; the port unloads the device and keeps the clip.
-    private AudioClip? _bgmChannelClip;
+    // keeps the track after a stop; the port keeps only track metadata (avoiding pinning 3-15 MB OGG byte[] in heap)
+    // and re-reads the track from _assets if ops 0xb5/0xba restart channel 11 after a stop unloaded the device.
+    private long _bgmChannelTrackId;
+    private string? _bgmChannelName;
     private bool _bgmChannelLoaded;
     private int _bgmLevel = FullLevel;       // bgm object +0x420: the committed envelope level, basis points
     private int _bgmChannelLevel = FullLevel;   // the level channel 11 was last given (a fade step is not committed)
@@ -247,7 +249,8 @@ public sealed partial class Audio
         _bgmLevel = FullLevel;
         _bgmChannelLevel = FullLevel;
         _bgmLoaded = true;
-        _bgmChannelClip = clip;
+        _bgmChannelTrackId = trackId;
+        _bgmChannelName = clip.Name;
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
         _device.Load(BgmChannel, AudioBus.Music, clip);
@@ -282,7 +285,8 @@ public sealed partial class Audio
         });
         if (clip == null) return;
         _bgmLoaded = true;
-        _bgmChannelClip = clip;
+        _bgmChannelTrackId = _scene.BgmTrack;
+        _bgmChannelName = clip.Name;
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
         _bgmChannelLevel = 0;
@@ -416,14 +420,19 @@ public sealed partial class Audio
     // The retained start mode, which the Music route restarts the track with, stays.
     private void StartBgmChannel(int startMode)
     {
-        if (_bgmChannelClip is not { } clip) return;
-        _timeline?.Event("sfx-start", new() { ["channel"] = BgmChannel, ["start_mode"] = startMode,
-            ["file"] = clip.Name });
+        if (_bgmChannelTrackId == 0) return;
+        string? name = _bgmChannelName;
         if (!_bgmChannelLoaded)
         {
+            AudioClip? clip = _assets.Bgm(_bgmChannelTrackId);
+            if (clip == null) return;
+            name = clip.Name;
+            _bgmChannelName = name;
             _device.Load(BgmChannel, AudioBus.Music, clip);
             _bgmChannelLoaded = true;
         }
+        _timeline?.Event("sfx-start", new() { ["channel"] = BgmChannel, ["start_mode"] = startMode,
+            ["file"] = name });
         _bgmChannelHeld = false;
         PlayChannel(BgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(_bgmChannelLevel));
     }

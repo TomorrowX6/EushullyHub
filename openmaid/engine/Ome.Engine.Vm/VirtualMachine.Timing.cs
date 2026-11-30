@@ -18,14 +18,14 @@ public sealed partial class VirtualMachine
 
     private StepResult OpGetMonotonicTimeMs(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], unchecked((int)_waits.InputClockMilliseconds)); return StepResult.Next;
     }
 
     // 0xc8 (duration) — the waits sleep duration ms; headless stand-ins return at once (parity). Frame pacing.
     private StepResult OpSleep(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // sleep_op_0xc8@0x420ec0 arms nothing while ADV fast-forward (run-state 0x08000000) is active.
         if (AdvFastForwardActive) return StepResult.Next;
         _waits.Sleep(Read(a[0])); return StepResult.Next;
@@ -42,7 +42,7 @@ public sealed partial class VirtualMachine
     // the earlier one.
     private StepResult OpRegisterTimedCatchUpCallback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _scene.TimedCatchUpOnTimeTarget = unchecked((int)Read(a[1]));
         _scene.TimedCatchUpLateTarget = unchecked((int)Read(a[2]));
         _scene.TimedCatchUpOwner = _cur.Script;
@@ -119,7 +119,7 @@ public sealed partial class VirtualMachine
     // 0xd4: (interval ms, count, on-time PC, catch-up PC)
     private StepResult OpAppendRelativeTimedCallbacks(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long intervalMs = Read(a[0]);
         int count = System.Math.Max(0, unchecked((int)Read(a[1])));
         if (count > MaxScriptRunLength - _scene.TimedCallbacks.Count)
@@ -141,7 +141,7 @@ public sealed partial class VirtualMachine
     // 0xd5: dispatch each scheduled local callback, resuming here after ret
     private StepResult OpRunTimedCallbackSequence(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // op_0xd5_handler@0x421090 starts the sequence when its cursor is 0: it records the abort pc and the
         // running script as the guard (+0x5f6b8) and starts the clock.
         if (_scene.TimedCallbackCursor == 0)

@@ -7,7 +7,7 @@ public sealed partial class VirtualMachine
 {
     private StepResult OpSetDisplayBackgroundColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Gfx.SetDisplayBackgroundColor(Read(a[0]));
         return StepResult.Next;
     }
@@ -15,7 +15,7 @@ public sealed partial class VirtualMachine
     // 0x25b (resource id): the display background's picture, native's mode 2 (GfxState.DisplayBackgroundPicture)
     private StepResult OpSetDisplayBackgroundPicture(Instruction ins, int pc)
     {
-        Gfx.SetDisplayBackgroundPicture(Read(ins.Args[0]));
+        Gfx.SetDisplayBackgroundPicture(Read(ins.ArgArray[0]));
         return StepResult.Next;
     }
 
@@ -28,7 +28,7 @@ public sealed partial class VirtualMachine
     // 0x258 (slot)(flags): bit 0 = numbered-load reload
     private StepResult OpSetSurfacePersistenceFlags(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         Gfx.SetSurfacePersistenceFlags(unchecked((int)Read(a[0])), Read(a[1]));
         return StepResult.Next;
@@ -37,9 +37,9 @@ public sealed partial class VirtualMachine
     // 0x1f8 (slot)(w)(h)(kind) — allocate a blank surface at the slot; kinds 1 and 2 are render targets
     private StepResult OpCreateTexture(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
-        _graphics.CreateSurface((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]), a.Count > 3 ? Read(a[3]) : 0);
+        _graphics.CreateSurface((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]), a.Length > 3 ? Read(a[3]) : 0);
         return StepResult.Next;
     }
 
@@ -47,13 +47,13 @@ public sealed partial class VirtualMachine
     // is no picture's, throws its box with flags 0x10007 (Graphics.LoadSurface); 無視 goes on at the next instruction.
     private StepResult OpSetTexture(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         long resourceId = Read(a[0]);
         if (_diagSetTexture)   // OME_DIAG_SETTEX: log the SLOT operand source (literal vs which global) — grey-BG slot dig
             System.Console.Error.WriteLine($"[settex] resId=0x{resourceId:x} slot={(int)Read(a[1])} " +
                 $"slotOp=(type={a[1].Type} val=0x{a[1].Value:x}){(a[1].Type == 3 ? $" G[0x{a[1].Value:x}]" : "")}");
-        long colorKey = a.Count > 2 ? Read(a[2]) : -1;
+        long colorKey = a.Length > 2 ? Read(a[2]) : -1;
         if (_graphics.LoadSurface((int)Read(a[1]), resourceId, colorKey) is { } loadFailure)
             return StepResult.Jump(RaiseInstructionScriptError(loadFailure, pc));
         return StepResult.Next;
@@ -62,7 +62,7 @@ public sealed partial class VirtualMachine
     // 0x248 (edge pixels)
     private StepResult OpSetTiledSurfaceEdgeLength(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Gfx.SetTiledSurfaceEdgeLength(Read(a[0]));
         return StepResult.Next;
     }
@@ -70,7 +70,7 @@ public sealed partial class VirtualMachine
     // 0x249 (packed resource id)(slot)(colorkey)
     private StepResult OpLoadRawTextureSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         // Native shares 0x1f9's release/load/colorkey path, but constructs its mode-1
         // surface subclass. Both texture opcodes receive the same universal packed id;
@@ -85,7 +85,7 @@ public sealed partial class VirtualMachine
     // 0x1fb (handle)(slot)(srcX)(srcY)(w)(h)(dstX)(dstY) — bind object -> surface + rect + pos
     private StepResult OpDrawTexture(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (DrawSurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         _graphics.DrawTexture(Read(a[0]), (int)Read(a[1]), (int)Read(a[2]), (int)Read(a[3]),
                               (int)Read(a[4]), (int)Read(a[5]), (int)Read(a[6]), (int)Read(a[7]));
@@ -95,7 +95,7 @@ public sealed partial class VirtualMachine
     // 0x208 (slot) (out_w) (out_h)
     private StepResult OpGetTextureSize(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         // gfx_surface_get_size refuses a slot past 999 unsigned, so -1 too, with its trace, and gives 0 x 0, which
         // the handler writes as for any slot. Slot -1 is op 0x215's "no such object": HIDEWIN.BIN passes op 0x215's
@@ -117,7 +117,7 @@ public sealed partial class VirtualMachine
     // is a counter AGE only ever sets to 0 (Verita 0x467eb2).
     private StepResult OpGetTextureMemory(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         var (renderTargets, others) = _graphics.TextureMemory();
         Write(a[0], renderTargets);
         Write(a[1], 0);
@@ -128,7 +128,7 @@ public sealed partial class VirtualMachine
     // 0x20b: clipped alpha/RGB fill of a mutable surface
     private StepResult OpFillSurfaceRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _graphics.FillSurfaceRect(new SurfaceRectFill(
             (int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]), (int)Read(a[3]), (int)Read(a[4]),
@@ -139,7 +139,7 @@ public sealed partial class VirtualMachine
     // 0x207: paired-clipped source-to-destination surface copy
     private StepResult OpCopySurfaceRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused2) return refused2;
         _graphics.CopySurfaceRect(new SurfaceRectCopy(
@@ -151,7 +151,7 @@ public sealed partial class VirtualMachine
     // 0x32: independent source/destination rectangle sizes
     private StepResult OpScaleCopySurfaceRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused2) return refused2;
         _graphics.ScaleCopySurfaceRect(new SurfaceRectCopy(
@@ -166,7 +166,7 @@ public sealed partial class VirtualMachine
     // unchecked, so a slot outside 0..999 halts; its own refusals trace and do nothing more.
     private StepResult OpMosaicCopySurfaceRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused2) return refused2;
         int Arg(int index) => unchecked((int)Read(a[index]));
@@ -193,7 +193,7 @@ public sealed partial class VirtualMachine
     // 0x20d: slot <1000 selects a surface; >=1000 restores backbuffer
     private StepResult OpSelectRenderTarget(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Native's test is unsigned, so any slot outside 0..999 selects the backbuffer: 1000 and up, and -1, which
         // both games' retail scripts pass (a Himegari save load and a Kamidori new game reach one; docs/engine-re.md,
         // "The 28 ops' native tests").
@@ -209,13 +209,13 @@ public sealed partial class VirtualMachine
     // 0x252 (flags): a present clears its render target first (AGE 4.38D)
     private StepResult OpSetPresentClear(Instruction ins, int pc)
     {
-        _graphics.SetPresentClear(unchecked((int)Read(ins.Args[0]))); return StepResult.Next;
+        _graphics.SetPresentClear(unchecked((int)Read(ins.ArgArray[0]))); return StepResult.Next;
     }
 
     // 0x1fa (surface slot)
     private StepResult OpGfxElemRelease(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _graphics.ReleaseSurface((int)Read(a[0]));
         return StepResult.Next;

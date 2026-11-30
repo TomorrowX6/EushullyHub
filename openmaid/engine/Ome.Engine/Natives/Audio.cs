@@ -51,6 +51,7 @@ public sealed partial class Audio : IFastForwardListener
     private readonly bool[] _playing = new bool[MaxChannelCount];
     private readonly int[] _playIds = new int[MaxChannelCount];
     private readonly int _voices;
+    private int _playingCount;
     private int _lastPlayId;
     // Whether Service has anything to do besides taking the device's reports: a fade runs, a delayed start waits, or
     // the duck release is due. Read at every instruction boundary.
@@ -168,12 +169,14 @@ public sealed partial class Audio : IFastForwardListener
     /// block, EngineTick); the voice duck release (run-state 0x4000); then the BGM fade (run-state 0x200).</summary>
     public void Service(bool withholdDelayedStarts)
     {
-        bool reported = _device.TryTakeEnded(out AudioChannelEnded ended);
+        if (_playingCount == 0 && !_timedWork) return;
+        AudioChannelEnded ended = default;
+        bool reported = _playingCount > 0 && _device.TryTakeEnded(out ended);
         if (!reported && !_timedWork) return;
         while (reported)
         {
             ChannelEnded(ended);
-            reported = _device.TryTakeEnded(out ended);
+            reported = _playingCount > 0 && _device.TryTakeEnded(out ended);
         }
         long now = _clock.NowMs;
         if (!withholdDelayedStarts)
@@ -189,7 +192,11 @@ public sealed partial class Audio : IFastForwardListener
     private void ChannelEnded(AudioChannelEnded ended)
     {
         if ((uint)ended.Channel >= MaxChannelCount || _playIds[ended.Channel] != ended.PlayId) return;   // an older play
-        _playing[ended.Channel] = false;
+        if (_playing[ended.Channel])
+        {
+            _playing[ended.Channel] = false;
+            _playingCount--;
+        }
     }
 
     private void UpdateTimedWork()
@@ -201,19 +208,31 @@ public sealed partial class Audio : IFastForwardListener
     {
         int playId = ++_lastPlayId;
         _playIds[channel] = playId;
-        _playing[channel] = true;
+        if (!_playing[channel])
+        {
+            _playing[channel] = true;
+            _playingCount++;
+        }
         _device.Play(channel, loop, volumeDb, playId);
     }
 
     private void StopChannel(int channel)
     {
-        _playing[channel] = false;
+        if (_playing[channel])
+        {
+            _playing[channel] = false;
+            _playingCount--;
+        }
         _device.Stop(channel);
     }
 
     private void UnloadChannel(int channel)
     {
-        _playing[channel] = false;
+        if (_playing[channel])
+        {
+            _playing[channel] = false;
+            _playingCount--;
+        }
         _device.Unload(channel);
     }
 

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Ome.Engine.Model;
 
 namespace Ome.Engine.Text;
@@ -147,21 +148,27 @@ public static class AgeGlyphMaskCompositor
     /// directions. Each value is stored as a float, moved 0.5 away from zero and truncated. For Himegari's (1,1) the
     /// twelve samples cover six neighbours: never (+1,-1) or (-1,+1).
     /// </summary>
+    private static readonly ConcurrentDictionary<(int Rx, int Ry), (int X, int Y)[]> Mode3OutlineCache = new();
+
     public static IReadOnlyList<(int X, int Y)> GetMode3OutlineOffsets(int radiusX, int radiusY)
     {
-        float root = (float)Math.Sqrt((float)((double)radiusY + radiusX));
-        double step = 360.0 / (float)(root * 8.0);
-        var result = new List<(int X, int Y)>();
-        float angle = 0f;
-        do
+        return Mode3OutlineCache.GetOrAdd((radiusX, radiusY), static key =>
         {
-            double argument = angle * 180.0 / Math.PI;
-            result.Add((
-                RoundAwayFromZero((float)(Math.Cos(argument) * radiusX)),
-                RoundAwayFromZero((float)(Math.Sin(argument) * radiusY))));
-            angle = (float)(angle + step);
-        } while (angle < 360f);
-        return result;
+            (int rx, int ry) = key;
+            float root = (float)Math.Sqrt((float)((double)ry + rx));
+            double step = 360.0 / (float)(root * 8.0);
+            var result = new List<(int X, int Y)>();
+            float angle = 0f;
+            do
+            {
+                double argument = angle * 180.0 / Math.PI;
+                result.Add((
+                    RoundAwayFromZero((float)(Math.Cos(argument) * rx)),
+                    RoundAwayFromZero((float)(Math.Sin(argument) * ry))));
+                angle = (float)(angle + step);
+            } while (angle < 360f);
+            return result.ToArray();
+        });
     }
 
     private static int RoundAwayFromZero(float value)

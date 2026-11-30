@@ -13,7 +13,7 @@ public sealed partial class VirtualMachine
     // 0x007 (u00417F90): (ms) — short frame/movement pacing wait
     private StepResult OpSys3SleepHint(Instruction ins, int pc)
     {
-        long ms = Read(ins.Args[0]);
+        long ms = Read(ins.ArgArray[0]);
         if (!AdvFastForwardActive && ms > 0)
             _waits.Sleep(ms);
         return StepResult.Next;
@@ -22,7 +22,7 @@ public sealed partial class VirtualMachine
     // 0x00a (u00424170): (resId)(slot) — load AGF image into DirectDraw surface slot (colorkey unset)
     private StepResult OpSys3LoadSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[1]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         long resourceId = Read(a[0]);
@@ -34,7 +34,7 @@ public sealed partial class VirtualMachine
     // 0x00b (u00418090): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh)(useKey) — DirectDraw scaled blit
     private StepResult OpSys3ScaleBlitSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int dst = unchecked((int)Read(a[1]));
         if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
@@ -59,7 +59,7 @@ public sealed partial class VirtualMachine
     // 0x00d (u004181A0): (slot)(width)(height)(flags) — allocate blank DirectDraw surface (opaque black)
     private StepResult OpSys3CreateSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[0]));
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         int w = unchecked((int)Read(a[1]));
@@ -74,7 +74,7 @@ public sealed partial class VirtualMachine
     // 0x00f (u00418300): (slot) — release DirectDraw surface
     private StepResult OpSys3ReleaseSurface(Instruction ins, int pc)
     {
-        long slot = Read(ins.Args[0]);
+        long slot = Read(ins.ArgArray[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         _graphics.ReleaseSurface((int)slot);
         return StepResult.Next;
@@ -83,7 +83,7 @@ public sealed partial class VirtualMachine
     // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(useKey) — DirectDraw rect blit
     private StepResult OpSys3BlitSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int dst = unchecked((int)Read(a[1]));
         if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
@@ -100,7 +100,7 @@ public sealed partial class VirtualMachine
     // 0x012 (u004183F0): (slot) — clear DirectDraw surface colorkey
     private StepResult OpSys3ClearColorKey(Instruction ins, int pc)
     {
-        long slot = Read(ins.Args[0]);
+        long slot = Read(ins.ArgArray[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         _graphics.ForgetSurfaceColorKey((int)slot);
         return StepResult.Next;
@@ -109,7 +109,7 @@ public sealed partial class VirtualMachine
     // 0x013 (u00418420): (slot)(r)(g)(b) — set DirectDraw surface colorkey by RGB components
     private StepResult OpSys3SetColorKeyRgb(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         long r = Read(a[1]);
@@ -132,7 +132,7 @@ public sealed partial class VirtualMachine
     // 0x015 (u00418490): (slot)(x)(y)(w)(h) — DirectDraw dirty-rect present to primary surface
     private StepResult OpSys3PresentRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[0]));
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         _graphics.DirectPresentSurfaceRect(
@@ -145,7 +145,7 @@ public sealed partial class VirtualMachine
     // 0x016 (u00418520): (slot)(rgb) — set DirectDraw surface colorkey by packed 24-bit RGB
     private StepResult OpSys3SetColorKeyPacked(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         _graphics.SetSurfaceColorKey((int)slot, Read(a[1]));
@@ -155,7 +155,7 @@ public sealed partial class VirtualMachine
     // 0x017 (u00418560): (slot)(flag) — DirectDraw surface mode/key helper
     private StepResult OpSys3SetSurfaceMode(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         long flag = Read(a[1]);
         if ((uint)slot < GfxState.SurfaceRecordCount && flag == 0)
@@ -166,7 +166,7 @@ public sealed partial class VirtualMachine
     // 0x01e (u004185B0): (src)(dst)(x)(y)(w)(h)(alpha16)(rgb) — DirectDraw tint/darken rect
     private StepResult OpSys3TintRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int dst = unchecked((int)Read(a[1]));
         if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
@@ -182,7 +182,7 @@ public sealed partial class VirtualMachine
     // 0x01f (u00418690): (src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bw)(bh)(alpha16) — DirectDraw alpha-blended blit
     private StepResult OpSys3AlphaBlendOver(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int bg = unchecked((int)Read(a[1]));
         int dst = unchecked((int)Read(a[2]));
@@ -203,7 +203,7 @@ public sealed partial class VirtualMachine
     // 0x020 (u004187C0): (slot)(x)(y)(w)(h)(rgb) — DirectDraw opaque solid rect fill
     private StepResult OpSys3FillRect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[0]));
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         _graphics.FillSurfaceRect(new SurfaceRectFill(
@@ -217,7 +217,7 @@ public sealed partial class VirtualMachine
     // 0x023 (fade-surface-in-from-white): (surface_slot)(timing_argument) — mode-2 sibling of 0x21/0x24
     private StepResult OpFadeSurfaceInFromWhite(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         if ((AdvFastForwardActive ? FinishedTransitionSurfaceRefused(ins, slot)
                                   : TransitionSurfaceSlotRefused(ins, slot)) is { } refused) return refused;
@@ -231,7 +231,7 @@ public sealed partial class VirtualMachine
     // 0x02d (u004190A0): (aciResId)(src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh) — ACIF alpha-masked blit
     private StepResult OpSys3MaskedBlend(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long aciResId = Read(a[0]);
         int src = unchecked((int)Read(a[1]));
         int bg = unchecked((int)Read(a[2]));
@@ -252,7 +252,7 @@ public sealed partial class VirtualMachine
     // 0x031 (u00419750): (slot)(p1)(p2)(p3) — DirectDraw minor transition/effect helper (tayuuta SHOPMAIN)
     private StepResult OpSys3Effect31(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         _ = Read(a[1]);
         _ = Read(a[2]);
@@ -269,7 +269,7 @@ public sealed partial class VirtualMachine
     // 0x038 (u00419DA0): (src)(dst)(sx)(sy)(sw)(sh)(...) — DirectDraw rotated/debug blit
     private StepResult OpSys3DebugBlit38(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int dst = unchecked((int)Read(a[1]));
         int sx = unchecked((int)Read(a[2]));
@@ -278,7 +278,7 @@ public sealed partial class VirtualMachine
         int sh = unchecked((int)Read(a[5]));
         int dx = unchecked((int)Read(a[8]));
         int dy = unchecked((int)Read(a[9]));
-        for (int i = 6; i < a.Count; i++) _ = Read(a[i]);
+        for (int i = 6; i < a.Length; i++) _ = Read(a[i]);
         if ((uint)src < GfxState.SurfaceRecordCount && (uint)dst < GfxState.SurfaceRecordCount)
             _graphics.DirectBlitSurfaceRect(src, dst, sx, sy, sw, sh, dx, dy, useKey: true);
         return StepResult.Next;
@@ -287,14 +287,14 @@ public sealed partial class VirtualMachine
     // 0x084 (u0041AFE0): (mode) — DirectDraw ADV text mode
     private StepResult OpSys3SetAdvTextMode(Instruction ins, int pc)
     {
-        _text.SetDirectAdvTextMode(unchecked((int)Read(ins.Args[0])));
+        _text.SetDirectAdvTextMode(unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
     // 0x08a (u0041B330): (slot)(x)(y)(value)(fieldWidth)(flags) — DirectDraw formatted integer draw (sibling of 0x205)
     private StepResult OpSys3DrawFormattedInteger(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         if (DrawSurfaceSlotRefused(ins, slot) is { } refused) return refused;
         int x = unchecked((int)Read(a[1]));
@@ -307,7 +307,7 @@ public sealed partial class VirtualMachine
     // 0x0b2 (u0041C590): (slot)(flags) — DirectDraw surface persistence flag (predecessor of 0x258)
     private StepResult OpSys3SetSurfacePersistence(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         Gfx.SetSurfacePersistenceFlags(unchecked((int)Read(a[0])), Read(a[1]));
         return StepResult.Next;
@@ -323,7 +323,7 @@ public sealed partial class VirtualMachine
     // 0x0d6 (u004267D0): (startOrMode)(count)(durationMs)(step)(primaryPc)(catchUpPc) — SYS3 relative timed callback schedule
     private StepResult OpSys3AppendTimedCallbacks(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _ = Read(a[0]);
         int count = Math.Clamp(unchecked((int)Read(a[1])), 0, 1024);
         long totalMs = Math.Max(0, Read(a[2]));
@@ -346,15 +346,15 @@ public sealed partial class VirtualMachine
     // 0x0fd (u0041E2D0): (a)(b) — SYS3 startup/input configuration flag
     private StepResult OpSys3StartupFlag(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
-        _ = Read(ins.Args[1]);
+        _ = Read(ins.ArgArray[0]);
+        _ = Read(ins.ArgArray[1]);
         return StepResult.Next;
     }
 
     // 0x13b (u0041F440): (styleIndex)(value)(dstSlot)(x)(y)(digitCapacity)(flags) — DirectDraw decimal atlas draw
     private StepResult OpSys3DrawDecimalGlyphs(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int styleIndex = unchecked((int)Read(a[0]));
         if (GlyphStyleRefused(ins, styleIndex) is { } refused) return refused;
         int dstSlot = unchecked((int)Read(a[2]));
@@ -372,23 +372,23 @@ public sealed partial class VirtualMachine
     // 0x13c (u0041F7E0): (param) — SYS3 map/helper control
     private StepResult OpSys3Helper13c(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
+        _ = Read(ins.ArgArray[0]);
         return StepResult.Next;
     }
 
     // 0x13d (u0041F840): (a)(b)(c) — SYS3 map/helper update
     private StepResult OpSys3Helper13d(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
-        _ = Read(ins.Args[1]);
-        _ = Read(ins.Args[2]);
+        _ = Read(ins.ArgArray[0]);
+        _ = Read(ins.ArgArray[1]);
+        _ = Read(ins.ArgArray[2]);
         return StepResult.Next;
     }
 
     // 0x1c0 (u0041DB70): (resourceId) — SYS3 modal movie playback (OP.MPG)
     private StepResult OpSys3PlayModalMovie(Instruction ins, int pc)
     {
-        long resourceId = Read(ins.Args[0]);
+        long resourceId = Read(ins.ArgArray[0]);
         OfferHeldTriggersToModalMovie();
         _waits.PlayModalMovieToSurface(resourceId, 0, movieFlags: 4);
         return StepResult.Next;
@@ -397,7 +397,7 @@ public sealed partial class VirtualMachine
     // 0x1c2 (u0041B860): (layoutSlot)(surfaceSlot) — bind ADV text layout to DirectDraw surface slot
     private StepResult OpSys3BindAdvTextSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _text.BindDirectLayoutSurface(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
         return StepResult.Next;
@@ -406,7 +406,7 @@ public sealed partial class VirtualMachine
     // 0x1c3 (u0041B8A0): (layoutSlot)(surfaceSlot) — associate ADV text backup/restore surface slot
     private StepResult OpSys3BindAdvTextBackupSurface(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int layout = unchecked((int)Read(a[0]));
         int surface = unchecked((int)Read(a[1]));
         if ((uint)layout < AdvTextHistory.LayoutCount)

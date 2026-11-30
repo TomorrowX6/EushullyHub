@@ -66,7 +66,7 @@ public static class Sys4Loader
         return offsets;
     }
 
-    private static (List<Instruction>, Dictionary<int, int>, Dictionary<int, string>)
+    private static (Instruction[], Dictionary<int, int>, Dictionary<int, string>)
         DecodeCode(uint[] dw, int[] fields, int nbody, OpcodeTable table,
                    string engineRevision, string scriptName, uint packedId)
     {
@@ -102,7 +102,7 @@ public static class Sys4Loader
                     Sys4OpcodeDecodeFailure.TruncatedOperands, table.AbiId, engineRevision,
                     scriptName, packedId, i, op, argc);
             }
-            var args = new Operand[argc];
+            var args = argc == 0 ? Array.Empty<Operand>() : new Operand[argc];
             for (int a = 0; a < argc; a++)
             {
                 int atype = (int)dw[baseI + 2 * a];
@@ -128,6 +128,6 @@ public static class Sys4Loader
             lastOp = op;
             i = baseI + 2 * argc;
         }
-        return (instrs, idx, strings);
+        return (instrs.ToArray(), idx, strings);
     }
 }

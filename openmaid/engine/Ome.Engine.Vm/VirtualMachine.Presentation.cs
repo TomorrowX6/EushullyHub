@@ -20,7 +20,7 @@ public sealed partial class VirtualMachine
     // 0x223: target surface crossfade over two object ranges
     private StepResult OpQueueSurfaceAlphaTransition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         _graphics.PrepareTransitionTarget((int)Read(a[1]));   // gfx_queue_surface_alpha_transition
         Gfx.QueueSurfaceAlphaTransition(Read(a[0]), (int)Read(a[1]), Read(a[2]), (int)Read(a[3]),
@@ -30,7 +30,7 @@ public sealed partial class VirtualMachine
     // 0x24f: type-2 two-range wipe/strip command
     private StepResult OpQueuePatternedSurfaceTransition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (SurfaceSlotRefused(ins, Read(a[1])) is { } refused) return refused;
         _graphics.PrepareTransitionTarget((int)Read(a[1]));   // gfx_queue_patterned_surface_transition
         Gfx.QueuePatternedSurfaceTransition(
@@ -42,7 +42,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpQueueDirectionalBlurRangeTransition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Gfx.QueueDirectionalBlurRangeTransition(
             Read(a[0]), (int)Read(a[1]), Read(a[2]), (int)Read(a[3]),
             Read(a[4]), Read(a[5]), Read(a[6]), Read(a[7]), Read(a[8]), Read(a[9]));
@@ -51,7 +51,7 @@ public sealed partial class VirtualMachine
 
     private StepResult OpQueueRadialBlurRangeTransition(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Gfx.QueueRadialBlurRangeTransition(
             Read(a[0]), (int)Read(a[1]), Read(a[2]), (int)Read(a[3]),
             Read(a[4]), Read(a[5]), Read(a[6]),
@@ -68,7 +68,7 @@ public sealed partial class VirtualMachine
     // 0x21: blocking black -> captured full-frame surface
     private StepResult OpFadeSurfaceInFromBlack(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Under fast-forward the handler finishes on the surface, where a negative slot is the black endpoint.
         if ((AdvFastForwardActive ? FinishedTransitionSurfaceRefused(ins, Read(a[0]))
                                   : TransitionSurfaceSlotRefused(ins, Read(a[0]))) is { } refused) return refused;
@@ -86,7 +86,7 @@ public sealed partial class VirtualMachine
     // 0x22: blocking captured full-frame surface -> black
     private StepResult OpFadeSurfaceOutToBlack(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Under fast-forward the handler finishes on black (finalize(-1)) and never reads the slot.
         if (!AdvFastForwardActive && TransitionSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         // Begin (mode 1) fills 0x20 and the fade's end releases it; under fast-forward finalize(-1, 0) fills it black.
@@ -102,7 +102,7 @@ public sealed partial class VirtualMachine
     // 0x24: blocking captured full-frame surface -> white
     private StepResult OpFadeSurfaceOutToWhite(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Under fast-forward the handler finishes on white (finalize(-1)) and never reads the slot.
         if (!AdvFastForwardActive && TransitionSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         // Begin (mode 3) fills 0x20 and the fade's end releases it; under fast-forward finalize(-1, 0xffffff) fills it
@@ -119,7 +119,7 @@ public sealed partial class VirtualMachine
     // 0x25: legacy full-frame surface alpha transition
     private StepResult OpCrossfadeSurfaces(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Under fast-forward the handler finishes on the target alone, where a negative slot is the black endpoint;
         // otherwise mode 4 draws both.
         if (AdvFastForwardActive)
@@ -148,7 +148,7 @@ public sealed partial class VirtualMachine
     /// </summary>
     private StepResult? PatternRevealRefused(Instruction ins, string command, int firstMode)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long type = Read(a[3]), slot = Read(a[0]), divisions = Read(a[2]);
         if (type is < 0 or > 4)
         {
@@ -175,7 +175,7 @@ public sealed partial class VirtualMachine
     // name and the mode their type 0 is.
     private StepResult RevealSurfaceWithPattern(Instruction ins, string command, int firstMode)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (PatternRevealRefused(ins, command, firstMode) is { } refused) return refused;
         // pattern_surface_transition_begin/_tick draw the surface itself; with no divisions or under fast-forward,
         // the handler finalizes on the surface.
@@ -209,7 +209,7 @@ public sealed partial class VirtualMachine
     // to show, and finishes on the surface at once.
     private StepResult OpRevealSurfaceInTiles(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long style = Read(a[4]);
         if (style is < 0 or > 4)
         {
@@ -264,7 +264,7 @@ public sealed partial class VirtualMachine
     // 0x36: the mosaic transition between two captured surfaces (screen_transition_begin mode 9)
     private StepResult OpMosaicTransitionSurfaces(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (AdvFastForwardActive)
         {
             // The handler finishes on the target alone, where a negative slot is the black endpoint.
@@ -300,21 +300,21 @@ public sealed partial class VirtualMachine
     // 0x222: publish pending retained changes in the selected range
     private StepResult OpPresentGfxObjectRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _waits.PresentObjectRange(Gfx, Read(a[0]), Read(a[1])); return StepResult.Next;
     }
 
     // 0x21b
     private StepResult OpSetTickPresentation(Instruction ins, int pc)
     {
-        _scene.TickPresentationEnabled = Read(ins.Args[0]) != 0;
+        _scene.TickPresentationEnabled = Read(ins.ArgArray[0]) != 0;
         return StepResult.Next;
     }
 
     // 0x247
     private StepResult OpQueryTickPresentation(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _scene.TickPresentationEnabled ? 1 : 0);
+        Write(ins.ArgArray[0], _scene.TickPresentationEnabled ? 1 : 0);
         return StepResult.Next;
     }
 }

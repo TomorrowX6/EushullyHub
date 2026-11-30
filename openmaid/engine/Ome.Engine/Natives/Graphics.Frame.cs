@@ -537,7 +537,7 @@ public sealed partial class Graphics
         var items = new List<FrameItem>();
         int lowered = LowerPublishedRange(visible, firstHandle, count, destination.Width, destination.Height, items,
                                           sceneEffects, copyTarget);
-        ReferenceRenderer.DrawItems(destination, items);
+        ReferenceRenderer.DrawItems(destination, items, ResolveColorKeyedImage);
         return lowered;
     }
 
