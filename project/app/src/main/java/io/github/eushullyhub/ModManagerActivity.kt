@@ -497,6 +497,20 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
         val addedSet = readAddedManifest(bdir).toMutableSet()
+        if (hasMaiPatch) {
+            canonRoot.listFiles()
+                ?.filter { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
+                ?.forEach { existingMaiDir ->
+                    existingMaiDir.walkTopDown().filter { it.isFile }.forEach { existing ->
+                        if (existing.canonicalFile.path.startsWith(canonPrefix)) {
+                            val existingRel = ArchiveExtractor.sanitizeRelPath(existing.relativeTo(canonRoot).path)
+                            if (existingRel != null) {
+                                addedSet.add(existingRel)
+                            }
+                        }
+                    }
+                }
+        }
 
         val plannedOps = ArrayList<Triple<File, String, File>>(patchFiles.size)
         for (src in patchFiles) {
@@ -505,7 +519,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
             val dst = File(canonRoot, rel).canonicalFile
             if (!dst.path.startsWith(canonPrefix)) continue
-            if (!dst.exists()) {
+            val isMaiOverlay = hasMaiPatch && (rel.startsWith("mai/", ignoreCase = true) || low == "word.mai")
+            if (!dst.exists() || isMaiOverlay) {
                 addedSet.add(rel)
             }
             plannedOps.add(Triple(src, rel, dst))
