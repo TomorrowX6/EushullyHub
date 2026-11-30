@@ -91,6 +91,8 @@ static PFNGLDELETEBUFFERSPROC        g_glDeleteBuffers;
 static PFNGLBINDBUFFERPROC           g_glBindBuffer;
 static PFNGLBUFFERDATAPROC           g_glBufferData;
 static PFNGLBUFFERSUBDATAPROC        g_glBufferSubData;
+static PFNGLMAPBUFFERRANGEPROC       g_glMapBufferRange;
+static PFNGLUNMAPBUFFERPROC          g_glUnmapBuffer;
 
 static PFNGLGENVERTEXARRAYSPROC      g_glGenVertexArrays;
 static PFNGLDELETEVERTEXARRAYSPROC   g_glDeleteVertexArrays;
@@ -164,6 +166,8 @@ static int load_gl_procs(void) {
     LOAD_GL(BindBuffer, PFNGLBINDBUFFERPROC);
     LOAD_GL(BufferData, PFNGLBUFFERDATAPROC);
     LOAD_GL(BufferSubData, PFNGLBUFFERSUBDATAPROC);
+    g_glMapBufferRange = (PFNGLMAPBUFFERRANGEPROC)SDL_GL_GetProcAddress("glMapBufferRange");
+    g_glUnmapBuffer = (PFNGLUNMAPBUFFERPROC)SDL_GL_GetProcAddress("glUnmapBuffer");
 
     LOAD_GL(GenVertexArrays, PFNGLGENVERTEXARRAYSPROC);
     LOAD_GL(DeleteVertexArrays, PFNGLDELETEVERTEXARRAYSPROC);
@@ -260,19 +264,20 @@ static void tex_map_rehash(size_t new_cap) {
 }
 
 static GLuint tex_map_find(uint64_t key) {
-    if (!g_tex_map || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return 0;
+    if (!g_tex_map || g_tex_cap == 0 || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return 0;
     size_t mask = g_tex_cap - 1;
     size_t idx = hash_u64(key) & mask;
-    for (;;) {
+    for (size_t step = 0; step < g_tex_cap; step++) {
         uint64_t k = g_tex_map[idx].key;
         if (k == key) return g_tex_map[idx].gl_tex;
         if (k == TEX_KEY_EMPTY) return 0;
         idx = (idx + 1) & mask;
     }
+    return 0;
 }
 
 static void tex_map_put(uint64_t key, GLuint gl_tex) {
-    if (!g_tex_map || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return;
+    if (!g_tex_map || g_tex_cap == 0 || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return;
     if ((g_tex_count + g_tex_tombstones + 1) * 2 >= g_tex_cap) {
         size_t target_cap = (g_tex_count * 4 >= g_tex_cap) ? (g_tex_cap * 2) : g_tex_cap;
         tex_map_rehash(target_cap);
@@ -280,7 +285,7 @@ static void tex_map_put(uint64_t key, GLuint gl_tex) {
     size_t mask = g_tex_cap - 1;
     size_t idx = hash_u64(key) & mask;
     size_t first_tomb = SIZE_MAX;
-    for (;;) {
+    for (size_t step = 0; step < g_tex_cap; step++) {
         uint64_t k = g_tex_map[idx].key;
         if (k == key) {
             g_tex_map[idx].gl_tex = gl_tex;
@@ -298,13 +303,19 @@ static void tex_map_put(uint64_t key, GLuint gl_tex) {
         }
         idx = (idx + 1) & mask;
     }
+    if (first_tomb != SIZE_MAX) {
+        g_tex_tombstones--;
+        g_tex_map[first_tomb].key = key;
+        g_tex_map[first_tomb].gl_tex = gl_tex;
+        g_tex_count++;
+    }
 }
 
 static GLuint tex_map_remove(uint64_t key) {
-    if (!g_tex_map || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return 0;
+    if (!g_tex_map || g_tex_cap == 0 || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return 0;
     size_t mask = g_tex_cap - 1;
     size_t idx = hash_u64(key) & mask;
-    for (;;) {
+    for (size_t step = 0; step < g_tex_cap; step++) {
         uint64_t k = g_tex_map[idx].key;
         if (k == key) {
             GLuint tex = g_tex_map[idx].gl_tex;
@@ -317,6 +328,7 @@ static GLuint tex_map_remove(uint64_t key) {
         if (k == TEX_KEY_EMPTY) return 0;
         idx = (idx + 1) & mask;
     }
+    return 0;
 }
 
 // ---- Shaders ----
@@ -422,18 +434,27 @@ static const char* BLIT_FS_SRC =
 
 // ---- Global GL State ----
 
+#define VBO_QUAD_INIT_CAP ((GLsizeiptr)65536)
+#define VBO_POLY_INIT_CAP ((GLsizeiptr)16384)
+
 static int    g_initialized = 0;
 
 static GLuint g_prog_quad = 0;
 static GLint  g_u_quad_canvas = -1;
 static GLint  g_u_quad_tex = -1;
 static GLint  g_u_quad_alpha_test = -1;
+static int    g_quad_u_cw = -1;
+static int    g_quad_u_ch = -1;
+static int    g_quad_u_alpha_test = -1;
 
 static GLuint g_prog_poly = 0;
 static GLint  g_u_poly_canvas = -1;
 static GLint  g_u_poly_tex0 = -1;
 static GLint  g_u_poly_tex1 = -1;
 static GLint  g_u_poly_tex_mode = -1;
+static int    g_poly_u_cw = -1;
+static int    g_poly_u_ch = -1;
+static int    g_poly_u_tex_mode = -1;
 
 static GLuint g_prog_blit = 0;
 static GLint  g_u_blit_flip_y = -1;
@@ -441,13 +462,21 @@ static GLint  g_u_blit_tex = -1;
 static GLint  g_u_blit_canvas = -1;
 static GLint  g_u_blit_mosaic = -1;
 static GLint  g_u_blit_opaque = -1;
+static int    g_blit_u_flip_y = -1;
+static int    g_blit_u_cw = -1;
+static int    g_blit_u_ch = -1;
+static float  g_blit_u_mosaic = -1.0f;
+static int    g_blit_u_opaque = -1;
 
-static GLuint g_vao_quad = 0;
-static GLuint g_vbo_quad = 0;
-static GLuint g_ebo_quad = 0;
+static GLuint     g_vao_quad = 0;
+static GLuint     g_vbo_quad = 0;
+static GLuint     g_ebo_quad = 0;
+static GLsizeiptr g_vbo_quad_cap = 0;
+static uint32_t   g_quad_vbo_base = 0;
 
-static GLuint g_vao_poly = 0;
-static GLuint g_vbo_poly = 0;
+static GLuint     g_vao_poly = 0;
+static GLuint     g_vbo_poly = 0;
+static GLsizeiptr g_vbo_poly_cap = 0;
 
 static GLuint g_vao_blit = 0;
 
@@ -466,6 +495,13 @@ static GLuint g_fbo_trans = 0;
 static GLuint g_tex_trans = 0;
 static int    g_trans_w = 0;
 static int    g_trans_h = 0;
+
+static void reset_uniform_caches(void) {
+    g_quad_u_cw = g_quad_u_ch = g_quad_u_alpha_test = -1;
+    g_poly_u_cw = g_poly_u_ch = g_poly_u_tex_mode = -1;
+    g_blit_u_flip_y = g_blit_u_cw = g_blit_u_ch = g_blit_u_opaque = -1;
+    g_blit_u_mosaic = -1.0f;
+}
 
 static GLuint compile_shader(GLenum type, const char* src, const char* label) {
     GLuint sh = GL(CreateShader)(type);
@@ -512,6 +548,7 @@ static GLuint link_program(const char* vs_src, const char* fs_src, const char* l
 }
 
 static void bind_quad_attribs(uint32_t base_quad) {
+    GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_quad);
     uintptr_t base = (uintptr_t)base_quad * 4u * sizeof(OmeGpuQuadVertex);
     GL(VertexAttribPointer)(0, 2, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(OmeGpuQuadVertex),
                             (const void*)(base + offsetof(OmeGpuQuadVertex, x)));
@@ -521,23 +558,65 @@ static void bind_quad_attribs(uint32_t base_quad) {
                             (const void*)(base + offsetof(OmeGpuQuadVertex, mr)));
     GL(VertexAttribPointer)(3, 4, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(OmeGpuQuadVertex),
                             (const void*)(base + offsetof(OmeGpuQuadVertex, lr)));
+    g_quad_vbo_base = base_quad;
+}
+
+static void upload_stream_vbo(GLuint vbo, GLsizeiptr* cap, const void* data, GLsizeiptr bytes) {
+    if (bytes <= 0 || !data) return;
+    GL(BindBuffer)(GL_ARRAY_BUFFER, vbo);
+    if (bytes > *cap) {
+        GLsizeiptr new_cap = (*cap > 0) ? *cap : VBO_POLY_INIT_CAP;
+        while (new_cap < bytes) new_cap *= 2;
+        GL(BufferData)(GL_ARRAY_BUFFER, new_cap, NULL, GL_STREAM_DRAW);
+        *cap = new_cap;
+        GL(BufferSubData)(GL_ARRAY_BUFFER, 0, bytes, data);
+        return;
+    }
+#ifdef __ANDROID__
+    void* dst = glMapBufferRange(GL_ARRAY_BUFFER, 0, bytes,
+                                 GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+    if (dst) {
+        memcpy(dst, data, (size_t)bytes);
+        if (glUnmapBuffer(GL_ARRAY_BUFFER) == GL_TRUE) {
+            return;
+        }
+    }
+#else
+    if (g_glMapBufferRange && g_glUnmapBuffer) {
+        void* dst = g_glMapBufferRange(GL_ARRAY_BUFFER, 0, bytes,
+                                       GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (dst) {
+            memcpy(dst, data, (size_t)bytes);
+            if (g_glUnmapBuffer(GL_ARRAY_BUFFER) == GL_TRUE) {
+                return;
+            }
+        }
+    }
+#endif
+    GL(BufferData)(GL_ARRAY_BUFFER, *cap, NULL, GL_STREAM_DRAW);
+    GL(BufferSubData)(GL_ARRAY_BUFFER, 0, bytes, data);
 }
 
 static int ensure_fbo(GLuint* fbo, GLuint* tex, int* cur_w, int* cur_h, int w, int h) {
     if (w <= 0 || h <= 0) return -1;
     if (*fbo != 0 && *tex != 0 && *cur_w == w && *cur_h == h) return 0;
 
+    int tex_created = 0;
     if (*fbo == 0) GL(GenFramebuffers)(1, fbo);
-    if (*tex == 0) GL(GenTextures)(1, tex);
+    if (*tex == 0) {
+        GL(GenTextures)(1, tex);
+        tex_created = 1;
+    }
 
-    GL(ActiveTexture)(GL_TEXTURE0);
     GL(BindTexture)(GL_TEXTURE_2D, *tex);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-    GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    if (tex_created) {
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    }
     GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, *fbo);
@@ -633,6 +712,7 @@ int gpu_gl_init(void) {
     GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     GL(PixelStorei)(GL_UNPACK_ALIGNMENT, 4);
+    GL(PixelStorei)(GL_PACK_ALIGNMENT, 4);
     GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white_px);
 
     // Static quad index buffer for 4096 quads (6 uint16 indices per quad)
@@ -656,7 +736,8 @@ int gpu_gl_init(void) {
 
     GL(GenBuffers)(1, &g_vbo_quad);
     GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_quad);
-    GL(BufferData)(GL_ARRAY_BUFFER, 1024 * (GLsizeiptr)sizeof(OmeGpuQuadVertex), NULL, GL_STREAM_DRAW);
+    g_vbo_quad_cap = VBO_QUAD_INIT_CAP;
+    GL(BufferData)(GL_ARRAY_BUFFER, g_vbo_quad_cap, NULL, GL_STREAM_DRAW);
 
     GL(GenBuffers)(1, &g_ebo_quad);
     GL(BindBuffer)(GL_ELEMENT_ARRAY_BUFFER, g_ebo_quad);
@@ -677,7 +758,8 @@ int gpu_gl_init(void) {
 
     GL(GenBuffers)(1, &g_vbo_poly);
     GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_poly);
-    GL(BufferData)(GL_ARRAY_BUFFER, 256 * (GLsizeiptr)sizeof(OmeGpuPolyVertex), NULL, GL_STREAM_DRAW);
+    g_vbo_poly_cap = VBO_POLY_INIT_CAP;
+    GL(BufferData)(GL_ARRAY_BUFFER, g_vbo_poly_cap, NULL, GL_STREAM_DRAW);
 
     GL(EnableVertexAttribArray)(0);
     GL(EnableVertexAttribArray)(1);
@@ -698,6 +780,7 @@ int gpu_gl_init(void) {
     GL(Disable)(GL_STENCIL_TEST);
     GL(Disable)(GL_SCISSOR_TEST);
 
+    reset_uniform_caches();
     g_initialized = 1;
     return 0;
 }
@@ -732,9 +815,12 @@ void gpu_gl_shutdown(void) {
     if (g_vao_quad) { GL(DeleteVertexArrays)(1, &g_vao_quad); g_vao_quad = 0; }
     if (g_vbo_quad) { GL(DeleteBuffers)(1, &g_vbo_quad); g_vbo_quad = 0; }
     if (g_ebo_quad) { GL(DeleteBuffers)(1, &g_ebo_quad); g_ebo_quad = 0; }
+    g_vbo_quad_cap = 0;
+    g_quad_vbo_base = 0;
 
     if (g_vao_poly) { GL(DeleteVertexArrays)(1, &g_vao_poly); g_vao_poly = 0; }
     if (g_vbo_poly) { GL(DeleteBuffers)(1, &g_vbo_poly); g_vbo_poly = 0; }
+    g_vbo_poly_cap = 0;
 
     if (g_vao_blit) { GL(DeleteVertexArrays)(1, &g_vao_blit); g_vao_blit = 0; }
 
@@ -742,33 +828,36 @@ void gpu_gl_shutdown(void) {
     if (g_prog_poly) { GL(DeleteProgram)(g_prog_poly); g_prog_poly = 0; }
     if (g_prog_blit) { GL(DeleteProgram)(g_prog_blit); g_prog_blit = 0; }
 
+    reset_uniform_caches();
     g_initialized = 0;
 }
 
 void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
     if (!g_initialized || tex_id == 0 || w <= 0 || h <= 0 || !rgba) return;
 
+    int created = 0;
     GLuint gl_tex = tex_map_find(tex_id);
     if (gl_tex == 0) {
         GL(GenTextures)(1, &gl_tex);
         if (gl_tex == 0) return;
         tex_map_put(tex_id, gl_tex);
+        created = 1;
         is_update = 0;
     }
 
-    GL(ActiveTexture)(GL_TEXTURE0);
     GL(BindTexture)(GL_TEXTURE_2D, gl_tex);
-    GL(PixelStorei)(GL_UNPACK_ALIGNMENT, 4);
 
     if (is_update) {
         GL(TexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     } else {
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        if (created) {
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+            GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        }
         GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     }
 }
@@ -781,26 +870,44 @@ void gpu_gl_tex_delete(uint64_t tex_id) {
     }
 }
 
-static void apply_blend_state(uint32_t blend, uint32_t* cur_blend) {
-    if (*cur_blend == blend) return;
-    *cur_blend = blend;
+enum {
+    BLEND_STATE_ALPHA       = 0,
+    BLEND_STATE_ADDITIVE    = 1,
+    BLEND_STATE_SUBTRACTIVE = 2,
+    BLEND_STATE_DISABLED    = 3,
+};
+
+static inline uint32_t canonical_blend_state(uint32_t blend) {
     switch (blend) {
-        case OME_BLEND_ADDITIVE:
+        case OME_BLEND_ADDITIVE:    return BLEND_STATE_ADDITIVE;
+        case OME_BLEND_SUBTRACTIVE: return BLEND_STATE_SUBTRACTIVE;
+        case OME_BLEND_COPY:
+        case OME_BLEND_COPY_ALL:    return BLEND_STATE_DISABLED;
+        case OME_BLEND_OPAQUE:
+        case OME_BLEND_ALPHA:
+        default:                    return BLEND_STATE_ALPHA;
+    }
+}
+
+static void apply_blend_state(uint32_t blend, uint32_t* cur_state) {
+    uint32_t state = canonical_blend_state(blend);
+    if (*cur_state == state) return;
+    *cur_state = state;
+    switch (state) {
+        case BLEND_STATE_ADDITIVE:
             GL(Enable)(GL_BLEND);
             GL(BlendEquation)(GL_FUNC_ADD);
             GL(BlendFunc)(GL_SRC_ALPHA, GL_ONE);
             break;
-        case OME_BLEND_SUBTRACTIVE:
+        case BLEND_STATE_SUBTRACTIVE:
             GL(Enable)(GL_BLEND);
             GL(BlendEquation)(GL_FUNC_REVERSE_SUBTRACT);
             GL(BlendFunc)(GL_SRC_ALPHA, GL_ONE);
             break;
-        case OME_BLEND_COPY:
-        case OME_BLEND_COPY_ALL:
+        case BLEND_STATE_DISABLED:
             GL(Disable)(GL_BLEND);
             break;
-        case OME_BLEND_OPAQUE:
-        case OME_BLEND_ALPHA:
+        case BLEND_STATE_ALPHA:
         default:
             GL(Enable)(GL_BLEND);
             GL(BlendEquation)(GL_FUNC_ADD);
@@ -813,48 +920,50 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
     if (!cmds || count <= 0) return;
 
     GLuint   cur_prog = 0;
-    uint32_t cur_blend = 0xFFFFFFFFu;
-    int      cur_alpha_test = -1;
-    int      cur_poly_mode = -1;
+    uint32_t cur_blend_state = 0xFFFFFFFFu;
     GLuint   cur_sampler0 = 0;
+    GLuint   cur_sampler1 = 0;
     GLuint   cur_tex0 = 0;
     GLuint   cur_tex1 = 0;
-    uint32_t cur_quad_base = 0;
-    int      quad_attribs_dirty = 1;
+    uint64_t cur_tex0_key = UINT64_MAX;
+    uint64_t cur_tex1_key = UINT64_MAX;
 
     for (int i = 0; i < count; i++) {
         const OmeGpuDrawCmd* cmd = &cmds[start_idx + i];
         if (cmd->count == 0) continue;
 
-        apply_blend_state(cmd->blend, &cur_blend);
+        apply_blend_state(cmd->blend, &cur_blend_state);
 
         if (cmd->kind == OME_CMD_QUADS) {
             if (cur_prog != g_prog_quad) {
                 cur_prog = g_prog_quad;
                 GL(UseProgram)(g_prog_quad);
-                GL(Uniform2f)(g_u_quad_canvas, (GLfloat)cw, (GLfloat)ch);
-                GL(BindVertexArray)(g_vao_quad);
-                GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_quad);
-                cur_alpha_test = -1;
-                if (quad_attribs_dirty) {
-                    bind_quad_attribs(0);
-                    cur_quad_base = 0;
-                    quad_attribs_dirty = 0;
+                if (g_quad_u_cw != cw || g_quad_u_ch != ch) {
+                    g_quad_u_cw = cw;
+                    g_quad_u_ch = ch;
+                    GL(Uniform2f)(g_u_quad_canvas, (GLfloat)cw, (GLfloat)ch);
                 }
+                GL(BindVertexArray)(g_vao_quad);
             }
 
             int want_alpha_test = (cmd->blend == OME_BLEND_COPY) ? 1 : 0;
-            if (cur_alpha_test != want_alpha_test) {
-                cur_alpha_test = want_alpha_test;
+            if (g_quad_u_alpha_test != want_alpha_test) {
+                g_quad_u_alpha_test = want_alpha_test;
                 GL(Uniform1i)(g_u_quad_alpha_test, want_alpha_test);
             }
 
-            GLuint gl_tex = (cmd->tex0 == 0) ? g_tex_white : tex_map_find(cmd->tex0);
-            if (gl_tex == 0) gl_tex = g_tex_white;
-            if (cur_tex0 != gl_tex) {
-                cur_tex0 = gl_tex;
-                GL(ActiveTexture)(GL_TEXTURE0);
-                GL(BindTexture)(GL_TEXTURE_2D, gl_tex);
+            if (cmd->tex0 != cur_tex0_key) {
+                GLuint gl_tex = (cmd->tex0 == 0) ? g_tex_white : tex_map_find(cmd->tex0);
+                if (gl_tex == 0) {
+                    gl_tex = g_tex_white;
+                    cur_tex0_key = 0;
+                } else {
+                    cur_tex0_key = cmd->tex0;
+                }
+                if (cur_tex0 != gl_tex) {
+                    cur_tex0 = gl_tex;
+                    GL(BindTexture)(GL_TEXTURE_2D, gl_tex);
+                }
             }
 
             GLuint want_sampler = (cmd->filter == OME_FILTER_NEAREST) ? g_sampler_nearest : g_sampler_linear;
@@ -864,9 +973,8 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
             }
 
             if (cmd->offset + cmd->count <= GPU_MAX_QUADS_PER_DRAW) {
-                if (cur_quad_base != 0) {
+                if (g_quad_vbo_base != 0) {
                     bind_quad_attribs(0);
-                    cur_quad_base = 0;
                 }
                 GL(DrawElements)(GL_TRIANGLES,
                                  (GLsizei)(cmd->count * 6u),
@@ -877,9 +985,8 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
                 uint32_t cursor = cmd->offset;
                 while (remaining > 0) {
                     uint32_t chunk = (remaining > GPU_MAX_QUADS_PER_DRAW) ? GPU_MAX_QUADS_PER_DRAW : remaining;
-                    if (cur_quad_base != cursor) {
+                    if (g_quad_vbo_base != cursor) {
                         bind_quad_attribs(cursor);
-                        cur_quad_base = cursor;
                     }
                     GL(DrawElements)(GL_TRIANGLES, (GLsizei)(chunk * 6u), GL_UNSIGNED_SHORT, (const void*)0);
                     cursor += chunk;
@@ -890,13 +997,27 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
             if (cur_prog != g_prog_poly) {
                 cur_prog = g_prog_poly;
                 GL(UseProgram)(g_prog_poly);
-                GL(Uniform2f)(g_u_poly_canvas, (GLfloat)cw, (GLfloat)ch);
+                if (g_poly_u_cw != cw || g_poly_u_ch != ch) {
+                    g_poly_u_cw = cw;
+                    g_poly_u_ch = ch;
+                    GL(Uniform2f)(g_u_poly_canvas, (GLfloat)cw, (GLfloat)ch);
+                }
                 GL(BindVertexArray)(g_vao_poly);
-                cur_poly_mode = -1;
             }
 
-            GLuint t0 = (cmd->tex0 != 0) ? tex_map_find(cmd->tex0) : 0;
-            GLuint t1 = (cmd->tex1 != 0) ? tex_map_find(cmd->tex1) : 0;
+            GLuint t0 = 0;
+            if (cmd->tex0 != 0) {
+                t0 = (cmd->tex0 == cur_tex0_key && cur_tex0 != 0 && cur_tex0 != g_tex_white)
+                     ? cur_tex0
+                     : tex_map_find(cmd->tex0);
+            }
+            GLuint t1 = 0;
+            if (cmd->tex1 != 0) {
+                t1 = (cmd->tex1 == cur_tex1_key && cur_tex1 != 0)
+                     ? cur_tex1
+                     : tex_map_find(cmd->tex1);
+            }
+
             int mode = 0;
             if (t0 != 0 && t1 != 0) {
                 mode = 2;
@@ -904,15 +1025,15 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
                 mode = 1;
             }
 
-            if (cur_poly_mode != mode) {
-                cur_poly_mode = mode;
+            if (g_poly_u_tex_mode != mode) {
+                g_poly_u_tex_mode = mode;
                 GL(Uniform1i)(g_u_poly_tex_mode, mode);
             }
 
             if (mode >= 1) {
+                cur_tex0_key = cmd->tex0;
                 if (cur_tex0 != t0) {
                     cur_tex0 = t0;
-                    GL(ActiveTexture)(GL_TEXTURE0);
                     GL(BindTexture)(GL_TEXTURE_2D, t0);
                 }
                 if (cur_sampler0 != g_sampler_linear) {
@@ -921,37 +1042,63 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
                 }
             }
             if (mode == 2) {
+                cur_tex1_key = cmd->tex1;
                 if (cur_tex1 != t1) {
                     cur_tex1 = t1;
                     GL(ActiveTexture)(GL_TEXTURE1);
                     GL(BindTexture)(GL_TEXTURE_2D, t1);
+                    GL(ActiveTexture)(GL_TEXTURE0);
                 }
-                GL(BindSampler)(1, g_sampler_linear);
+                if (cur_sampler1 != g_sampler_linear) {
+                    cur_sampler1 = g_sampler_linear;
+                    GL(BindSampler)(1, g_sampler_linear);
+                }
             }
 
             GL(DrawArrays)(GL_TRIANGLES, (GLint)cmd->offset, (GLsizei)cmd->count);
         }
     }
 
+    if (cur_sampler0 != 0) GL(BindSampler)(0, 0);
+    if (cur_sampler1 != 0) GL(BindSampler)(1, 0);
+    GL(BindVertexArray)(0);
+}
+
+static void blit_begin(GLuint src_tex, GLuint sampler, int flip_y, int cw, int ch,
+                       float mosaic_dot, int force_opaque) {
+    GL(UseProgram)(g_prog_blit);
+    if (g_blit_u_flip_y != flip_y) {
+        g_blit_u_flip_y = flip_y;
+        GL(Uniform1i)(g_u_blit_flip_y, flip_y);
+    }
+    if (g_blit_u_cw != cw || g_blit_u_ch != ch) {
+        g_blit_u_cw = cw;
+        g_blit_u_ch = ch;
+        GL(Uniform2f)(g_u_blit_canvas, (GLfloat)cw, (GLfloat)ch);
+    }
+    if (g_blit_u_mosaic != mosaic_dot) {
+        g_blit_u_mosaic = mosaic_dot;
+        GL(Uniform1f)(g_u_blit_mosaic, mosaic_dot);
+    }
+    if (g_blit_u_opaque != force_opaque) {
+        g_blit_u_opaque = force_opaque;
+        GL(Uniform1i)(g_u_blit_opaque, force_opaque);
+    }
+    GL(BindTexture)(GL_TEXTURE_2D, src_tex);
+    GL(BindSampler)(0, sampler);
+    GL(BindVertexArray)(g_vao_blit);
+}
+
+static void blit_end(void) {
     GL(BindSampler)(0, 0);
-    GL(BindSampler)(1, 0);
     GL(BindVertexArray)(0);
 }
 
 static void blit_fullscreen(GLuint src_tex, GLuint sampler, int flip_y, int cw, int ch,
                             float mosaic_dot, int force_opaque) {
-    GL(UseProgram)(g_prog_blit);
-    GL(Uniform1i)(g_u_blit_flip_y, flip_y);
-    GL(Uniform2f)(g_u_blit_canvas, (GLfloat)cw, (GLfloat)ch);
-    GL(Uniform1f)(g_u_blit_mosaic, mosaic_dot);
-    GL(Uniform1i)(g_u_blit_opaque, force_opaque);
-    GL(ActiveTexture)(GL_TEXTURE0);
-    GL(BindTexture)(GL_TEXTURE_2D, src_tex);
-    GL(BindSampler)(0, sampler);
-    GL(BindVertexArray)(g_vao_blit);
+    blit_begin(src_tex, sampler, flip_y, cw, ch, mosaic_dot, force_opaque);
     GL(DrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
-    GL(BindSampler)(0, 0);
-    GL(BindVertexArray)(0);
+    blit_end();
 }
 
 void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
@@ -963,18 +1110,14 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
     int canvas_created = ensure_fbo(&g_fbo_canvas, &g_tex_canvas, &g_canvas_w, &g_canvas_h, cw, ch);
     if (canvas_created < 0) return;
 
-    // Upload per-frame vertex streams with VBO orphaning (GL_STREAM_DRAW) to avoid GPU stalls
+    // Upload per-frame vertex streams via fixed power-of-2 capacity VBOs + MapBufferRange invalidation
     if (frame->quad_vert_count > 0 && frame->quad_verts) {
         GLsizeiptr bytes = (GLsizeiptr)frame->quad_vert_count * (GLsizeiptr)sizeof(OmeGpuQuadVertex);
-        GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_quad);
-        GL(BufferData)(GL_ARRAY_BUFFER, bytes, NULL, GL_STREAM_DRAW);
-        GL(BufferSubData)(GL_ARRAY_BUFFER, 0, bytes, frame->quad_verts);
+        upload_stream_vbo(g_vbo_quad, &g_vbo_quad_cap, frame->quad_verts, bytes);
     }
     if (frame->poly_vert_count > 0 && frame->poly_verts) {
         GLsizeiptr bytes = (GLsizeiptr)frame->poly_vert_count * (GLsizeiptr)sizeof(OmeGpuPolyVertex);
-        GL(BindBuffer)(GL_ARRAY_BUFFER, g_vbo_poly);
-        GL(BufferData)(GL_ARRAY_BUFFER, bytes, NULL, GL_STREAM_DRAW);
-        GL(BufferSubData)(GL_ARRAY_BUFFER, 0, bytes, frame->poly_verts);
+        upload_stream_vbo(g_vbo_poly, &g_vbo_poly_cap, frame->poly_verts, bytes);
     }
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, g_fbo_canvas);
@@ -1018,24 +1161,28 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
             GL(Viewport)(0, 0, cw, ch);
 
             if (frame->transition_kind == OME_TRANS_PATTERNED) {
-                GL(Disable)(GL_BLEND);
-                GL(Enable)(GL_SCISSOR_TEST);
-                for (int r = 0; r < frame->reveal_rect_count; r++) {
-                    int left   = frame->reveal_rects[r].left;
-                    int top    = frame->reveal_rects[r].top;
-                    int right  = frame->reveal_rects[r].right;
-                    int bottom = frame->reveal_rects[r].bottom;
-                    if (left < 0) left = 0;
-                    if (top < 0) top = 0;
-                    if (right > cw) right = cw;
-                    if (bottom > ch) bottom = ch;
-                    if (left < right && top < bottom) {
-                        // FBO row 0 == canvas y=0, so top-down canvas coords map directly to glScissor
-                        GL(Scissor)(left, top, right - left, bottom - top);
-                        blit_fullscreen(g_tex_trans, g_sampler_nearest, 0, cw, ch, 0.0f, 1);
+                if (frame->reveal_rect_count > 0 && frame->reveal_rects) {
+                    GL(Disable)(GL_BLEND);
+                    GL(Enable)(GL_SCISSOR_TEST);
+                    blit_begin(g_tex_trans, g_sampler_nearest, 0, cw, ch, 0.0f, 1);
+                    for (int r = 0; r < frame->reveal_rect_count; r++) {
+                        int left   = frame->reveal_rects[r].left;
+                        int top    = frame->reveal_rects[r].top;
+                        int right  = frame->reveal_rects[r].right;
+                        int bottom = frame->reveal_rects[r].bottom;
+                        if (left < 0) left = 0;
+                        if (top < 0) top = 0;
+                        if (right > cw) right = cw;
+                        if (bottom > ch) bottom = ch;
+                        if (left < right && top < bottom) {
+                            // FBO row 0 == canvas y=0, so top-down canvas coords map directly to glScissor
+                            GL(Scissor)(left, top, right - left, bottom - top);
+                            GL(DrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+                        }
                     }
+                    blit_end();
+                    GL(Disable)(GL_SCISSOR_TEST);
                 }
-                GL(Disable)(GL_SCISSOR_TEST);
             } else {
                 // OME_TRANS_FADE: target = source * (1 - alpha/256) + target * (alpha/256), dst.a = 1.0
                 int alpha = frame->transition_alpha;
