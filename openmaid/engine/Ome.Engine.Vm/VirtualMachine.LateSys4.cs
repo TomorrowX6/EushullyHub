@@ -74,14 +74,14 @@ public sealed partial class VirtualMachine
     // 0x30c (AGE 4.82J+): set-gamepad-xinput-mode (flags)
     private StepResult OpSetGamepadXInputMode(Instruction ins, int pc)
     {
-        _scene.GamepadXInputMode = unchecked((int)Read(ins.Args[0]));
+        _scene.GamepadXInputMode = unchecked((int)Read(ins.ArgArray[0]));
         return StepResult.Next;
     }
 
     // 0x1c9 (AGE 4.85S): set-agf-cursor-image (catalogEntryId)(hotX)(hotY)
     private StepResult OpSetAgfCursorImage(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _ = Read(a[0]);
         _ = Read(a[1]);
         _ = Read(a[2]);
@@ -91,27 +91,27 @@ public sealed partial class VirtualMachine
     // 0x262 / 0x263 (AGE 4.85S): LockTextureEx / UnLockTextureEx (texId) — RGBA surfaces are CPU-readable directly.
     private StepResult OpLockTextureEx(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
+        _ = Read(ins.ArgArray[0]);
         return StepResult.Next;
     }
 
     private StepResult OpUnlockTextureEx(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
+        _ = Read(ins.ArgArray[0]);
         return StepResult.Next;
     }
 
     // 0x358 / 0x35a (AGE 4.85S): XAudio2 channel DSP parameters (route, slot, p3, p4, p5)
     private StepResult OpXa2SetChannelDsp1(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _ = Read(a[0]); _ = Read(a[1]); _ = Read(a[2]); _ = Read(a[3]); _ = Read(a[4]);
         return StepResult.Next;
     }
 
     private StepResult OpXa2SetChannelDsp2(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _ = Read(a[0]); _ = Read(a[1]); _ = Read(a[2]); _ = Read(a[3]); _ = Read(a[4]);
         return StepResult.Next;
     }
@@ -119,7 +119,7 @@ public sealed partial class VirtualMachine
     // 0x363 (AGE 4.85S): set-audio-channel-meter-enabled (route, slot, enable)
     private StepResult OpXa2SetChannelMeterEnabled(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int route = unchecked((int)Read(a[0]));
         int slot = unchecked((int)Read(a[1]));
         bool enable = Read(a[2]) > 0;
@@ -130,7 +130,7 @@ public sealed partial class VirtualMachine
     // 0x364 (AGE 4.85S): get-audio-channel-meter (route, slot, outInt) — Live2D lip-sync voice RMS meter
     private StepResult OpXa2GetChannelMeter(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int route = unchecked((int)Read(a[0]));
         int slot = unchecked((int)Read(a[1]));
         int meter = 0;
@@ -150,7 +150,7 @@ public sealed partial class VirtualMachine
     // 0x384 (AGE 4.82J+): d2d-create-solid-brush (brushId, alpha, rgb)
     private StepResult OpD2DCreateSolidBrush(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         int alpha = Math.Clamp(unchecked((int)Read(a[1])), 0, 255);
         int rgb = unchecked((int)Read(a[2])) & 0x00ff_ffff;
@@ -166,7 +166,7 @@ public sealed partial class VirtualMachine
     // 0x386 (AGE 4.82J+): ComCRadialBrush (brushId, posFltArr*, alphaArr*, rgbArr*, stopCount, cx, cy, offX, offY, rx, ry)
     private StepResult OpD2DCreateRadialBrush(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         int stopCount = Math.Clamp(unchecked((int)Read(a[4])), 0, 64);
         var stops = new D2DGradientStop[stopCount];
@@ -202,7 +202,7 @@ public sealed partial class VirtualMachine
     // 0x391 (AGE 4.85S): d2d-create-bitmap-brush (brushId, texSlot)
     private StepResult OpD2DCreateBitmapBrush(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         int texSlot = unchecked((int)Read(a[1]));
         _scene.D2D.Brushes[id] = new D2DBrush
@@ -218,7 +218,7 @@ public sealed partial class VirtualMachine
     // 0x387 (AGE 4.82J+): dwrite-create-text-format (formatId, fontFamily, fontSizeFlt, weight, stretch, style, wordWrap, trimming)
     private StepResult OpDWriteCreateTextFormat(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         string family = ReadStr(a[1]);
         float size = ReadFloat(a[2]);
@@ -235,7 +235,7 @@ public sealed partial class VirtualMachine
     // 0x388 (AGE 4.82J+): dwrite-set-text-alignment (formatId, textAlign, paragraphAlign)
     private StepResult OpDWriteSetTextAlignment(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         if (_scene.D2D.Formats.TryGetValue(id, out var fmt))
         {
@@ -248,7 +248,7 @@ public sealed partial class VirtualMachine
     // 0x389 (AGE 4.82J+): dwrite-create-text-layout (layoutId, formatId, maxW, maxH, textStr, openTypeTag)
     private StepResult OpDWriteCreateTextLayout(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int id = unchecked((int)Read(a[0]));
         _scene.D2D.Layouts[id] = new DWriteLayout
         {
@@ -263,7 +263,7 @@ public sealed partial class VirtualMachine
     // 0x38f (AGE 4.82J+): d2d-queue-draw-text-layout (gfxObj, brushId, layoutId, xFlt, yFlt, flags)
     private StepResult OpD2DQueueDrawTextLayout(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long gfxObj = Read(a[0]);
         int brushId = unchecked((int)Read(a[1]));
         int layoutId = unchecked((int)Read(a[2]));
@@ -311,7 +311,7 @@ public sealed partial class VirtualMachine
     // 0x390 (AGE 4.82J+): d2d-queue-fill-ellipse (gfxObj, brushId, cx, cy, rx, ry, strokeW)
     private StepResult OpD2DQueueFillEllipse(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long gfxObj = Read(a[0]);
         int brushId = unchecked((int)Read(a[1]));
         float cx = ReadFloat(a[2]);
@@ -392,7 +392,7 @@ public sealed partial class VirtualMachine
     // 0x392 (AGE 4.82J+): d2d-release-resource (slotId)
     private StepResult OpD2DReleaseResource(Instruction ins, int pc)
     {
-        int id = unchecked((int)Read(ins.Args[0]));
+        int id = unchecked((int)Read(ins.ArgArray[0]));
         _scene.D2D.Brushes.Remove(id);
         _scene.D2D.Formats.Remove(id);
         _scene.D2D.Layouts.Remove(id);
@@ -402,7 +402,7 @@ public sealed partial class VirtualMachine
     // 0x393 (AGE 4.85S): ComDrawLine (gfxObj, brushId, xFltArr*, yFltArr*, pointCount, strokeWidth)
     private StepResult OpD2DDrawPolyline(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long gfxObj = Read(a[0]);
         int brushId = unchecked((int)Read(a[1]));
         int count = Math.Clamp(unchecked((int)Read(a[4])), 0, 1024);
@@ -472,7 +472,7 @@ public sealed partial class VirtualMachine
     // 0x396 (AGE 4.82J+): d2d-set-scale (gfxObj, pivotX, pivotY, scaleX_pct, scaleY_pct)
     private StepResult OpD2DSetScale(Instruction ins, int pc)
     {
-        long gfxObj = Read(ins.Args[0]);
+        long gfxObj = Read(ins.ArgArray[0]);
         double px = ReadNumber(ins, 1);
         double py = ReadNumber(ins, 2);
         double sx = ReadNumber(ins, 3);
@@ -485,7 +485,7 @@ public sealed partial class VirtualMachine
     // 0x398 (AGE 4.85S): d2d-set-translation (gfxObj, dxFlt, dyFlt)
     private StepResult OpD2DSetTranslation(Instruction ins, int pc)
     {
-        long gfxObj = Read(ins.Args[0]);
+        long gfxObj = Read(ins.ArgArray[0]);
         Gfx.SetTranslationChannel(gfxObj, 0, 0, (ReadNumber(ins, 1), ReadNumber(ins, 2), 0));
         return StepResult.Next;
     }
@@ -493,9 +493,9 @@ public sealed partial class VirtualMachine
     // 0x399 (AGE 4.82J+): d2d-animate-scale (gfxObj, delayMs, durationMs, pivotX, pivotY, targetScaleX_pct, targetScaleY_pct)
     private StepResult OpD2DAnimateScale(Instruction ins, int pc)
     {
-        long gfxObj = Read(ins.Args[0]);
-        long delay = Read(ins.Args[1]);
-        long duration = Read(ins.Args[2]);
+        long gfxObj = Read(ins.ArgArray[0]);
+        long delay = Read(ins.ArgArray[1]);
+        long duration = Read(ins.ArgArray[2]);
         Gfx.SetObjectAnchor(gfxObj, (ReadNumber(ins, 3), ReadNumber(ins, 4), 0));
         Gfx.SetScaleChannel(gfxObj, delay, duration, (ReadNumber(ins, 5), ReadNumber(ins, 6), 100));
         return StepResult.Next;
@@ -504,8 +504,8 @@ public sealed partial class VirtualMachine
     // 0x39b (AGE 4.85S): d2d-animate-translation (gfxObj, delayMs, durationMs, dxFlt, dyFlt)
     private StepResult OpD2DAnimateTranslation(Instruction ins, int pc)
     {
-        long gfxObj = Read(ins.Args[0]);
-        Gfx.SetTranslationChannel(gfxObj, Read(ins.Args[1]), Read(ins.Args[2]),
+        long gfxObj = Read(ins.ArgArray[0]);
+        Gfx.SetTranslationChannel(gfxObj, Read(ins.ArgArray[1]), Read(ins.ArgArray[2]),
             (ReadNumber(ins, 3), ReadNumber(ins, 4), 0));
         return StepResult.Next;
     }

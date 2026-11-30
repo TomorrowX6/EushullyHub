@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using Ome.Engine.Devices;
 
@@ -10,8 +11,13 @@ namespace Ome.NativeHost;
 /// </summary>
 internal sealed unsafe class CallbackAudioDevice : IAudioDevice
 {
+    // Rate-limit native mutex-acquiring AudioPollEnded P/Invoke calls on empty polls (~1 ms)
+    // so VM instruction-boundary ticks (100k-500k ops/sec) do not storm SDL_LockMutex.
+    private static readonly long EmptyPollIntervalTicks = Math.Max(1, Stopwatch.Frequency / 1000);
+
     private readonly OmeHostCallbacks _cbs;
     private readonly ConcurrentQueue<AudioChannelEnded> _ended = new();
+    private long _nextPollTimestamp;
 
     public CallbackAudioDevice(OmeHostCallbacks cbs)
     {
@@ -38,6 +44,7 @@ internal sealed unsafe class CallbackAudioDevice : IAudioDevice
 
     public void Play(int channel, bool loop, float volumeDb, int playId)
     {
+        _nextPollTimestamp = 0;
         if (_cbs.AudioPlay == null)
         {
             _ended.Enqueue(new AudioChannelEnded(channel, playId));
@@ -48,11 +55,13 @@ internal sealed unsafe class CallbackAudioDevice : IAudioDevice
 
     public void Stop(int channel)
     {
+        _nextPollTimestamp = 0;
         if (_cbs.AudioStop != null) _cbs.AudioStop(channel);
     }
 
     public void Unload(int channel)
     {
+        _nextPollTimestamp = 0;
         if (_cbs.AudioUnload != null) _cbs.AudioUnload(channel);
     }
 
@@ -81,11 +90,16 @@ internal sealed unsafe class CallbackAudioDevice : IAudioDevice
         if (_ended.TryDequeue(out ended)) return true;
         if (_cbs.AudioPollEnded != null)
         {
-            int ch = 0, playId = 0;
-            if (_cbs.AudioPollEnded(&ch, &playId) != 0)
+            long now = Stopwatch.GetTimestamp();
+            if (now >= _nextPollTimestamp)
             {
-                ended = new AudioChannelEnded(ch, playId);
-                return true;
+                int ch = 0, playId = 0;
+                if (_cbs.AudioPollEnded(&ch, &playId) != 0)
+                {
+                    ended = new AudioChannelEnded(ch, playId);
+                    return true;
+                }
+                _nextPollTimestamp = now + EmptyPollIntervalTicks;
             }
         }
         ended = default;

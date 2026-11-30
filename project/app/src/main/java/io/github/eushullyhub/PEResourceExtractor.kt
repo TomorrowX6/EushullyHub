@@ -312,9 +312,11 @@ class PEResourceExtractor private constructor(
                     return@withChannel null
                 }
                 val resBuf = readExactBuffer(ch, fileLength, offsetInFile, size) ?: return@withChannel null
-                val out = ByteArray(size)
-                resBuf.get(out)
-                out
+                if (resBuf.hasArray() && resBuf.arrayOffset() == 0 && resBuf.limit() == resBuf.array().size) {
+                    resBuf.array()
+                } else {
+                    ByteArray(size).also { resBuf.get(it) }
+                }
             }
         } catch (e: CancellationException) {
             throw e

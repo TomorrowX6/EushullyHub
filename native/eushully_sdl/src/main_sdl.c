@@ -27,10 +27,15 @@ static SDL_Texture* g_texture = NULL;
 static int g_use_gpu = 0;
 static int g_canvas_w = 800;
 static int g_canvas_h = 600;
+static int g_win_w = 800;
+static int g_win_h = 600;
+static int g_draw_w = 800;
+static int g_draw_h = 600;
 static SDL_Rect g_viewport = { 0, 0, 800, 600 };
 static volatile int g_running = 1;
 static volatile int g_app_paused = 0;
 static volatile int g_needs_present = 0;
+static volatile int g_metrics_dirty = 0;
 static int g_headless = 0;
 
 static void cb_log_msg(int level, const char* msg) {
@@ -49,12 +54,24 @@ static void cb_cursor_clear(void) {}
 static void cb_cursor_warp(int x, int y) { (void)x; (void)y; }
 
 static void cb_window_set_mode(int windowed) {
+#ifdef __ANDROID__
+    (void)windowed;
+    // Android always runs fullscreen; avoid calling SDL window APIs from the engine background thread.
+#else
     if (!g_window || g_headless) return;
     SDL_SetWindowFullscreen(g_window, windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+#endif
 }
 
 static void cb_dialog_message(const char* title, const char* body, int is_error) {
-    LOGI("[dialog] %s: %s", title ? title : "", body ? body : "");
+    if (is_error) {
+        LOGE("[dialog] %s: %s", title ? title : "", body ? body : "");
+    } else {
+        LOGI("[dialog] %s: %s", title ? title : "", body ? body : "");
+    }
+#ifndef __ANDROID__
+    // On Android this callback can be invoked from the C# ome-engine background thread where
+    // SDL_ShowSimpleMessageBox would crash JNI/Looper; log only on Android.
     if (!g_headless && g_window) {
         SDL_ShowSimpleMessageBox(
             is_error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
@@ -62,6 +79,7 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
             body ? body : "",
             g_window);
     }
+#endif
 }
 
 static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_bytes,
@@ -71,22 +89,6 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
         snprintf(out_buf, (size_t)out_buf_cap, "%s", initial_utf8 ? initial_utf8 : "");
     }
     return 1;
-}
-
-static void get_drawable_size(int* out_w, int* out_h) {
-    int w = 0, h = 0;
-    if (g_use_gpu && g_window) {
-        SDL_GL_GetDrawableSize(g_window, &w, &h);
-    } else if (g_renderer) {
-        SDL_GetRendererOutputSize(g_renderer, &w, &h);
-    } else if (g_window) {
-        SDL_GetWindowSize(g_window, &w, &h);
-    } else {
-        w = g_canvas_w;
-        h = g_canvas_h;
-    }
-    *out_w = w > 0 ? w : 1;
-    *out_h = h > 0 ? h : 1;
 }
 
 static void compute_viewport(int win_w, int win_h) {
@@ -100,6 +102,32 @@ static void compute_viewport(int win_w, int win_h) {
     g_viewport.y = (win_h - dst_h) / 2;
     g_viewport.w = dst_w > 0 ? dst_w : 1;
     g_viewport.h = dst_h > 0 ? dst_h : 1;
+}
+
+static void refresh_window_metrics(void) {
+    int ww = 0, wh = 0;
+    if (g_window) {
+        SDL_GetWindowSize(g_window, &ww, &wh);
+    } else {
+        ww = g_canvas_w;
+        wh = g_canvas_h;
+    }
+    g_win_w = ww > 0 ? ww : 1;
+    g_win_h = wh > 0 ? wh : 1;
+
+    int dw = 0, dh = 0;
+    if (g_use_gpu && g_window) {
+        SDL_GL_GetDrawableSize(g_window, &dw, &dh);
+    } else if (g_renderer) {
+        SDL_GetRendererOutputSize(g_renderer, &dw, &dh);
+    } else {
+        dw = g_win_w;
+        dh = g_win_h;
+    }
+    g_draw_w = dw > 0 ? dw : 1;
+    g_draw_h = dh > 0 ? dh : 1;
+
+    compute_viewport(g_draw_w, g_draw_h);
 }
 
 static void map_window_to_canvas(int wx, int wy, int* cx, int* cy) {
@@ -138,6 +166,7 @@ static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
         g_app_paused = 1;
     } else if (ev->type == SDL_APP_DIDENTERFOREGROUND) {
         g_app_paused = 0;
+        g_metrics_dirty = 1;
         g_needs_present = 1;
     } else if (ev->type == SDL_APP_TERMINATING) {
         g_running = 0;
@@ -152,74 +181,64 @@ typedef struct {
     int last_touch_y;
 } TouchState;
 
-static void handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
+// Returns 1 if the event represents user input or redraw activity (should exit idle pacing).
+static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
     switch (ev->type) {
         case SDL_QUIT:
         case SDL_APP_TERMINATING:
             g_running = 0;
-            break;
+            return 0;
         case SDL_APP_WILLENTERBACKGROUND:
             g_app_paused = 1;
-            break;
+            return 0;
         case SDL_APP_DIDENTERFOREGROUND: {
             g_app_paused = 0;
-            int rw = 0, rh = 0;
-            get_drawable_size(&rw, &rh);
-            compute_viewport(rw, rh);
+            g_metrics_dirty = 0;
+            refresh_window_metrics();
             g_needs_present = 1;
             ome_request_redraw();
-            break;
+            return 1;
         }
         case SDL_WINDOWEVENT:
             if (ev->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                 ev->window.event == SDL_WINDOWEVENT_RESIZED ||
-                ev->window.event == SDL_WINDOWEVENT_EXPOSED) {
-                int rw = 0, rh = 0;
-                get_drawable_size(&rw, &rh);
-                compute_viewport(rw, rh);
+                ev->window.event == SDL_WINDOWEVENT_EXPOSED ||
+                ev->window.event == SDL_WINDOWEVENT_RESTORED) {
+                g_metrics_dirty = 0;
+                refresh_window_metrics();
                 g_needs_present = 1;
                 ome_request_redraw();
+                return 1;
             }
-            break;
+            return 0;
         case SDL_MOUSEMOTION: {
             int cx, cy;
-            int win_w = 1, win_h = 1, out_w = 1, out_h = 1;
-            SDL_GetWindowSize(g_window, &win_w, &win_h);
-            if (win_w <= 0) win_w = 1;
-            if (win_h <= 0) win_h = 1;
-            get_drawable_size(&out_w, &out_h);
-            int sx = (int)((double)ev->motion.x * out_w / win_w);
-            int sy = (int)((double)ev->motion.y * out_h / win_h);
+            int sx = (int)((double)ev->motion.x * g_draw_w / g_win_w);
+            int sy = (int)((double)ev->motion.y * g_draw_h / g_win_h);
             map_window_to_canvas(sx, sy, &cx, &cy);
             ome_input_pointer_move(cx, cy);
-            break;
+            return 1;
         }
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP: {
             if (ev->button.button == SDL_BUTTON_LEFT || ev->button.button == SDL_BUTTON_RIGHT) {
                 int cx, cy;
-                int win_w = 1, win_h = 1, out_w = 1, out_h = 1;
-                SDL_GetWindowSize(g_window, &win_w, &win_h);
-                if (win_w <= 0) win_w = 1;
-                if (win_h <= 0) win_h = 1;
-                get_drawable_size(&out_w, &out_h);
-                int sx = (int)((double)ev->button.x * out_w / win_w);
-                int sy = (int)((double)ev->button.y * out_h / win_h);
+                int sx = (int)((double)ev->button.x * g_draw_w / g_win_w);
+                int sy = (int)((double)ev->button.y * g_draw_h / g_win_h);
                 map_window_to_canvas(sx, sy, &cx, &cy);
                 int btn = (ev->button.button == SDL_BUTTON_LEFT) ? 0 : 1;
                 ome_input_mouse_button(btn, ev->type == SDL_MOUSEBUTTONDOWN ? 1 : 0, cx, cy);
+                return 1;
             }
-            break;
+            return 0;
         }
         case SDL_MOUSEWHEEL:
             if (ev->wheel.y != 0) ome_input_mouse_wheel(ev->wheel.y * 120);
             if (ev->wheel.x != 0) ome_input_mouse_hwheel(ev->wheel.x * 120);
-            break;
+            return (ev->wheel.y != 0 || ev->wheel.x != 0) ? 1 : 0;
         case SDL_FINGERDOWN: {
-            int out_w = 1, out_h = 1;
-            get_drawable_size(&out_w, &out_h);
-            int sx = (int)(ev->tfinger.x * out_w);
-            int sy = (int)(ev->tfinger.y * out_h);
+            int sx = (int)(ev->tfinger.x * g_draw_w);
+            int sy = (int)(ev->tfinger.y * g_draw_h);
             map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
             touch->active_fingers++;
             if (touch->active_fingers == 1) {
@@ -231,22 +250,18 @@ static void handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 ome_input_mouse_button(0, 0, touch->last_touch_x, touch->last_touch_y);
                 ome_input_mouse_button(1, 1, touch->last_touch_x, touch->last_touch_y);
             }
-            break;
+            return 1;
         }
         case SDL_FINGERMOTION: {
-            int out_w = 1, out_h = 1;
-            get_drawable_size(&out_w, &out_h);
-            int sx = (int)(ev->tfinger.x * out_w);
-            int sy = (int)(ev->tfinger.y * out_h);
+            int sx = (int)(ev->tfinger.x * g_draw_w);
+            int sy = (int)(ev->tfinger.y * g_draw_h);
             map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
             ome_input_pointer_move(touch->last_touch_x, touch->last_touch_y);
-            break;
+            return 1;
         }
         case SDL_FINGERUP: {
-            int out_w = 1, out_h = 1;
-            get_drawable_size(&out_w, &out_h);
-            int sx = (int)(ev->tfinger.x * out_w);
-            int sy = (int)(ev->tfinger.y * out_h);
+            int sx = (int)(ev->tfinger.x * g_draw_w);
+            int sy = (int)(ev->tfinger.y * g_draw_h);
             map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
             if (touch->active_fingers > 0) touch->active_fingers--;
             if (touch->two_finger_gesture) {
@@ -257,25 +272,28 @@ static void handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             } else if (touch->active_fingers == 0) {
                 ome_input_mouse_button(0, 0, touch->last_touch_x, touch->last_touch_y);
             }
-            break;
+            return 1;
         }
         case SDL_KEYDOWN:
         case SDL_KEYUP: {
             if (!ev->key.repeat) {
                 int vk = sdl_scancode_to_win32_vk(ev->key.keysym.scancode);
-                if (vk != 0) ome_input_key(vk, ev->type == SDL_KEYDOWN ? 1 : 0);
+                if (vk != 0) {
+                    ome_input_key(vk, ev->type == SDL_KEYDOWN ? 1 : 0);
+                    return 1;
+                }
             }
-            break;
+            return 0;
         }
         case SDL_CONTROLLERBUTTONDOWN:
         case SDL_CONTROLLERBUTTONUP:
             ome_input_joy_button(ev->cbutton.button, ev->type == SDL_CONTROLLERBUTTONDOWN ? 1 : 0);
-            break;
+            return 1;
         case SDL_CONTROLLERAXISMOTION:
             ome_input_joy_axis(ev->caxis.axis, (float)ev->caxis.value / 32767.0f);
-            break;
+            return 1;
         default:
-            break;
+            return 0;
     }
 }
 
@@ -482,54 +500,71 @@ int main(int argc, char** argv) {
             g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888,
                                           SDL_TEXTUREACCESS_STREAMING, g_canvas_w, g_canvas_h);
         }
-        int rw = g_canvas_w, rh = g_canvas_h;
-        get_drawable_size(&rw, &rh);
-        compute_viewport(rw, rh);
+        refresh_window_metrics();
     }
 
     g_running = 1;
     g_needs_present = 0;
     int frame_count = 0;
     int shot_saved = 0;
+    int consecutive_idle = 0;
     TouchState touch = { 0, 0, 0, 0 };
 
     const Uint64 perf_freq = SDL_GetPerformanceFrequency();
     // 15.5 ms pacing target: zero extra wait on 60 Hz VSync, locks 120 Hz phones to 60 FPS
     const Uint64 min_frame_ticks = (perf_freq * 155) / 10000;
+    const Uint64 max_cap_wait_ticks = (perf_freq * 20) / 1000;
     Uint64 last_present_ticks = SDL_GetPerformanceCounter();
 
     while (g_running) {
         if (!g_headless && g_app_paused) {
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
-                handle_sdl_event(&ev, &touch);
+                if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                while (SDL_PollEvent(&ev)) {
+                    if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                }
             }
+            last_present_ticks = SDL_GetPerformanceCounter();
             continue;
+        }
+
+        if (!g_headless && g_metrics_dirty) {
+            g_metrics_dirty = 0;
+            refresh_window_metrics();
         }
 
         SDL_Event ev;
         while (!g_headless && SDL_PollEvent(&ev)) {
-            handle_sdl_event(&ev, &touch);
+            if (handle_sdl_event(&ev, &touch)) {
+                consecutive_idle = 0;
+            }
         }
         if (!g_running) break;
 
         if (click_at_frame > 0 && frame_count == click_at_frame) {
             ome_input_pointer_move(click_x, click_y);
             ome_input_mouse_button(0, 1, click_x, click_y);
+            consecutive_idle = 0;
         } else if (click_at_frame > 0 && frame_count == click_at_frame + 2) {
             ome_input_mouse_button(0, 0, click_x, click_y);
+            consecutive_idle = 0;
         }
         if (auto_click_every > 0 && frame_count > 0 && (frame_count % auto_click_every) == 0) {
             ome_input_mouse_button(0, 1, 400, 300);
+            consecutive_idle = 0;
         } else if (auto_click_every > 0 && frame_count > 2 && (frame_count % auto_click_every) == 2) {
             ome_input_mouse_button(0, 0, 400, 300);
+            consecutive_idle = 0;
         }
 
         const uint8_t* pixels = NULL;
         int fw = 0, fh = 0;
-        int rc = ome_step_frame(4, &pixels, &fw, &fh);
+        int step_timeout = (consecutive_idle < 4) ? 8 : 4;
+        int rc = ome_step_frame(step_timeout, &pixels, &fw, &fh);
 
         if (rc == 1) {
+            consecutive_idle = 0;
             if (fw > 0 && fh > 0 && (fw != g_canvas_w || fh != g_canvas_h)) {
                 g_canvas_w = fw;
                 g_canvas_h = fh;
@@ -538,9 +573,9 @@ int main(int argc, char** argv) {
                     g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888,
                                                   SDL_TEXTUREACCESS_STREAMING, g_canvas_w, g_canvas_h);
                 }
-                int rw = 0, rh = 0;
-                get_drawable_size(&rw, &rh);
-                compute_viewport(rw, rh);
+                if (!g_headless) {
+                    refresh_window_metrics();
+                }
             }
 
             int want_shot = (shot_path && !shot_saved);
@@ -588,10 +623,8 @@ int main(int argc, char** argv) {
         }
 
         if (!g_headless && !g_app_paused && g_needs_present) {
-            int rw = 0, rh = 0;
-            get_drawable_size(&rw, &rh);
             if (g_use_gpu) {
-                gpu_gl_present(rw, rh, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h);
+                gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h);
                 SDL_GL_SwapWindow(g_window);
             } else if (g_renderer && g_texture) {
                 SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
@@ -601,26 +634,59 @@ int main(int argc, char** argv) {
             }
             g_needs_present = 0;
 
-            // 60 FPS frame cap when active (prevents 120 Hz phones from spinning at 120 FPS)
+            // 60 FPS frame cap when active (prevents 120 Hz phones from spinning at 120 FPS).
+            // Drain any SDL events woken during pacing and anchor target_ticks to prevent timer drift.
             Uint64 now = SDL_GetPerformanceCounter();
-            Uint64 elapsed = now - last_present_ticks;
-            if (elapsed < min_frame_ticks) {
-                Uint32 sleep_ms = (Uint32)(((min_frame_ticks - elapsed) * 1000) / perf_freq);
-                if (sleep_ms > 0 && sleep_ms <= 20) {
-                    if (SDL_WaitEventTimeout(&ev, (int)sleep_ms)) {
-                        handle_sdl_event(&ev, &touch);
+            Uint64 target_ticks = last_present_ticks + min_frame_ticks;
+            if (now < target_ticks) {
+                if (target_ticks - now > max_cap_wait_ticks) {
+                    target_ticks = now + max_cap_wait_ticks;
+                }
+                while (g_running && !g_app_paused) {
+                    now = SDL_GetPerformanceCounter();
+                    if (now >= target_ticks) break;
+                    Uint32 rem_ms = (Uint32)(((target_ticks - now) * 1000) / perf_freq);
+                    if (rem_ms == 0) break;
+                    if (SDL_WaitEventTimeout(&ev, (int)rem_ms)) {
+                        if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                        while (SDL_PollEvent(&ev)) {
+                            if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                        }
                     }
                 }
-            }
-            last_present_ticks = SDL_GetPerformanceCounter();
-        } else if (rc == 0) {
-            // Idle frame: do NOT swap; sleep waiting for input/window events
-            if (!g_headless) {
-                if (SDL_WaitEventTimeout(&ev, 16)) {
-                    handle_sdl_event(&ev, &touch);
+                now = SDL_GetPerformanceCounter();
+                if (now >= target_ticks && (now - target_ticks) < (min_frame_ticks / 2)) {
+                    last_present_ticks = target_ticks;
+                } else {
+                    last_present_ticks = now;
                 }
             } else {
-                SDL_Delay(16);
+                last_present_ticks = now;
+            }
+        } else if (rc == 0) {
+            // Adaptive active/idle sleep: keep wait tiny (2 ms) during brief engine stalls/loads
+            // so active animations never drop to 30/20 FPS, then ramp up to 16 ms when truly idle.
+            int idle_wait_ms;
+            if (consecutive_idle < 4) {
+                idle_wait_ms = 2;
+            } else if (consecutive_idle < 6) {
+                idle_wait_ms = 4;
+            } else if (consecutive_idle < 8) {
+                idle_wait_ms = 8;
+            } else {
+                idle_wait_ms = 16;
+            }
+            if (consecutive_idle < 1000) consecutive_idle++;
+
+            if (!g_headless) {
+                if (SDL_WaitEventTimeout(&ev, idle_wait_ms)) {
+                    if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                    while (SDL_PollEvent(&ev)) {
+                        if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                    }
+                }
+            } else {
+                SDL_Delay((Uint32)idle_wait_ms);
             }
         } else if (g_headless) {
             SDL_Delay(16);

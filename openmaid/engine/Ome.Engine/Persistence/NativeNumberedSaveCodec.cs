@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ome.Engine.Persistence;
@@ -369,11 +370,17 @@ public static class NativeNumberedSaveCodec
 
     private static byte[] EncodeStrings(IReadOnlyList<string> strings)
     {
-        using var stream = new MemoryStream();
-        foreach (string text in strings)
+        int count = strings.Count;
+        // Pre-size for at least 1 NUL terminator per slot plus alignment padding.
+        using var stream = new MemoryStream(checked(count + 64));
+        for (int i = 0; i < count; i++)
         {
-            byte[] encoded = NativeEncoding.GetBytes(text ?? "");
-            stream.Write(encoded);
+            string text = strings[i];
+            if (!string.IsNullOrEmpty(text))
+            {
+                byte[] encoded = NativeEncoding.GetBytes(text);
+                stream.Write(encoded);
+            }
             stream.WriteByte(0);
         }
         // AGE sizes the blob as (unpadded bytes / 4) + 1 DWORDs, adding a whole zero DWORD when the strings already
@@ -425,6 +432,11 @@ public static class NativeNumberedSaveCodec
 
     private static void WriteIntList(Span<byte> destination, int offset, IReadOnlyList<int> values)
     {
+        if (BitConverter.IsLittleEndian && values is int[] array)
+        {
+            MemoryMarshal.AsBytes(array.AsSpan()).CopyTo(destination.Slice(offset));
+            return;
+        }
         for (int i = 0; i < values.Count; i++) WriteInt(destination, offset + i * 4, values[i]);
     }
 

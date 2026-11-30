@@ -23,11 +23,15 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
 
 class LauncherActivity : ThemedActivity() {
     companion object {
         private const val REQ_IMPORT_ARCHIVE = 1001
         private const val REQ_ONBOARDING = 1002
+        private const val REQ_IMPORT_FOLDER = 1003
         private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
         private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
         private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
@@ -48,6 +52,13 @@ class LauncherActivity : ThemedActivity() {
     private var storagePermissionPrompted = false
     private var migratingStorage = false
     private var searchBackCallback: Any? = null
+    private var cachedRunningGameId: String? = null
+    private var lastInstallingStateKey: String? = null
+    private val scanExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LauncherGameScan").apply { isDaemon = true }
+    }
+    private val scanGeneration = AtomicInteger(0)
+    private var hasLoadedGames = false
 
     private val installListener: (InstallState) -> Unit = { st ->
         renderInstallState(st)
@@ -115,8 +126,6 @@ class LauncherActivity : ThemedActivity() {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(this, OnboardingActivity::class.java), REQ_ONBOARDING)
         }
-
-        reloadGames()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -212,6 +221,8 @@ class LauncherActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        scanGeneration.incrementAndGet()
+        scanExecutor.shutdownNow()
         unregisterSearchBackCallback()
         dismissProgressDialog()
         super.onDestroy()
@@ -288,8 +299,24 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private fun reloadGames() {
-        allGames = GameList.scanAll(this)
-        applyFilter(searchInput.text?.toString().orEmpty())
+        cachedRunningGameId = AppSettings.getRunningGameId(this)
+        val gen = scanGeneration.incrementAndGet()
+        val appCtx = applicationContext
+        try {
+            scanExecutor.execute {
+                val scanned = runCatching {
+                    val lctx = AppSettings.wrapThemeContext(appCtx)
+                    GameList.scanAll(lctx)
+                }.getOrElse { emptyList() }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || scanGeneration.get() != gen) return@runOnUiThread
+                    hasLoadedGames = true
+                    allGames = scanned
+                    applyFilter(searchInput.text?.toString().orEmpty())
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     private fun applyFilter(query: String) {
@@ -309,7 +336,7 @@ class LauncherActivity : ThemedActivity() {
                     transLabel.contains(q)
             }
         }
-        val showEmpty = filteredGames.isEmpty()
+        val showEmpty = filteredGames.isEmpty() && (hasLoadedGames || q.isNotEmpty())
         searchEmpty.visibility = if (showEmpty) View.VISIBLE else View.GONE
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
         adapter.notifyDataSetChanged()
@@ -318,6 +345,7 @@ class LauncherActivity : ThemedActivity() {
     private fun renderInstallState(st: InstallState) {
         when (st) {
             is InstallState.Idle -> {
+                lastInstallingStateKey = null
                 activeInstallBanner.visibility = View.GONE
                 dismissProgressDialog()
             }
@@ -332,9 +360,14 @@ class LauncherActivity : ThemedActivity() {
                     val accent = st.targetGameId?.let { GameCatalog.findById(it)?.accentColor } ?: UiKit.primaryColor(this)
                     progressDialog = InstallManager.bindProgressDialog(this, progressDialog, st, accent)
                 }
-                adapter.notifyDataSetChanged()
+                val stateKey = "installing:${st.targetGameId.orEmpty()}"
+                if (lastInstallingStateKey != stateKey) {
+                    lastInstallingStateKey = stateKey
+                    adapter.notifyDataSetChanged()
+                }
             }
             is InstallState.Succeeded -> {
+                lastInstallingStateKey = null
                 activeInstallBanner.visibility = View.GONE
                 dismissProgressDialog()
                 InstallManager.consumeTerminalState()
@@ -342,6 +375,7 @@ class LauncherActivity : ThemedActivity() {
                 Toast.makeText(this, st.message, Toast.LENGTH_LONG).show()
             }
             is InstallState.Cancelled -> {
+                lastInstallingStateKey = null
                 activeInstallBanner.visibility = View.GONE
                 dismissProgressDialog()
                 InstallManager.consumeTerminalState()
@@ -353,6 +387,7 @@ class LauncherActivity : ThemedActivity() {
                 ).show()
             }
             is InstallState.Failed -> {
+                lastInstallingStateKey = null
                 activeInstallBanner.visibility = View.GONE
                 dismissProgressDialog()
                 InstallManager.consumeTerminalState()
@@ -389,34 +424,17 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private fun showImportDialog() {
-        val items = arrayOf(
-            getString(R.string.import_option_archive),
-            getString(R.string.import_option_folder)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.import_dialog_title)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> launchArchivePicker()
-                    1 -> {
-                        reloadGames()
-                        val installedCount = allGames.count { it.isInstalled }
-                        Toast.makeText(this, "${getString(R.string.status_installed)}: $installedCount", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-            .also { UiKit.tintAlertDialog(it, UiKit.primaryColor(this)) }
-    }
-
-    private fun launchArchivePicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
+        if (InstallManager.isInstalling()) {
+            Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
+            return
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, REQ_IMPORT_ARCHIVE)
+        GameCatalog.showLocalGameImportDialog(
+            activity = this,
+            titleRes = R.string.import_dialog_title,
+            archiveReqCode = REQ_IMPORT_ARCHIVE,
+            dirReqCode = REQ_IMPORT_FOLDER,
+            accentColor = UiKit.primaryColor(this)
+        )
     }
 
     @Deprecated("Deprecated in Java")
@@ -427,10 +445,18 @@ class LauncherActivity : ThemedActivity() {
             reloadGames()
             return
         }
-        if (requestCode == REQ_IMPORT_ARCHIVE && resultCode == RESULT_OK) {
+        if (resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            InstallForegroundService.requestNotificationPermissionIfNeeded(this)
-            InstallManager.startLocalArchiveImport(this, uri, targetGameId = null)
+            when (requestCode) {
+                REQ_IMPORT_ARCHIVE -> {
+                    InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+                    InstallManager.startLocalArchiveImport(this, uri, targetGameId = null)
+                }
+                REQ_IMPORT_FOLDER -> {
+                    InstallForegroundService.requestNotificationPermissionIfNeeded(this)
+                    InstallManager.startLocalFolderImport(this, uri, targetGameId = null)
+                }
+            }
         }
     }
 
@@ -476,7 +502,7 @@ class LauncherActivity : ThemedActivity() {
 
             val game = getItem(position)
             val desc = game.descriptor
-            val runningId = AppSettings.getRunningGameId(this@LauncherActivity)
+            val runningId = cachedRunningGameId
             val isInstalling = InstallManager.isInstallingForGame(desc.id)
             val isRunning = game.isInstalled && runningId == desc.id
             val night = UiKit.isNight(this@LauncherActivity)

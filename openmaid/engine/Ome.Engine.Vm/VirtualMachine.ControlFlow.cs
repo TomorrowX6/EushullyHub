@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Model;
 
@@ -100,37 +101,62 @@ public sealed partial class VirtualMachine
         return handlerB;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpJmp(Instruction ins, int pc)
     {
-        var a = ins.Args;
-        return StepResult.Jump(_cur.Script.IndexByOffset.GetValueOrDefault((int)a[0].Value, pc + 1));
+        Operand[] a = ins.ArgArray;
+        return StepResult.Jump(_cur.Script.ResolveTargetPrimary(pc, (int)a[0].Value, pc + 1));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpCall(Instruction ins, int pc)
     {
-        var a = ins.Args;
-        // A direct call names its target; `call *v` calls the code offset the variable holds. A value that is
-        // no instruction's offset calls nothing, and pushes no return address.
-        long target = a[0].Type == T_IMM ? a[0].Value : Read(a[0]);
-        if (target is < 0 or > int.MaxValue || !_cur.Script.IndexByOffset.TryGetValue((int)target, out int callee))
-            return StepResult.Next;
+        Operand[] a = ins.ArgArray;
+        Operand targetOp = a[0];
+        int callee;
+        if (targetOp.Type == T_IMM)
+        {
+            long raw = targetOp.Value;
+            if (raw is < 0 or > int.MaxValue
+                || !_cur.Script.TryResolveTargetPrimary(pc, (int)raw, out callee))
+                return StepResult.Next;
+        }
+        else
+        {
+            // Indirect `call *v`: target is dynamic, so look up without caching on pc.
+            long target = Read(targetOp);
+            if (target is < 0 or > int.MaxValue || !_cur.Script.IndexByOffset.TryGetValue((int)target, out callee))
+                return StepResult.Next;
+        }
         _cur.CallStack.Add(pc + 1);
         return StepResult.Jump(callee);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpRet(Instruction ins, int pc)
     {
-        if (_cur.CallStack.Count == 0) return StepResult.FrameReturn;   // empty intra-call stack => return from the script frame
-        int r = _cur.CallStack[^1];
-        _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
+        List<int> callStack = _cur.CallStack;
+        int count = callStack.Count;
+        if (count == 0) return StepResult.FrameReturn;   // empty intra-call stack => return from the script frame
+        int r = callStack[count - 1];
+        callStack.RemoveAt(count - 1);
         return r == HotspotReturnMarker ? StepResult.HotspotReturn : StepResult.Jump(r);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private StepResult OpJcc(Instruction ins, int pc)
     {
-        var a = ins.Args;
-        long tgt = Read(a[0]) != 0 ? a[1].Value : a[2].Value;
-        return StepResult.Jump(tgt == NoJump ? pc + 1 : _cur.Script.IndexByOffset.GetValueOrDefault((int)tgt, pc + 1));
+        Operand[] a = ins.ArgArray;
+        if (Read(a[0]) != 0)
+        {
+            long tgt = a[1].Value;
+            return StepResult.Jump(tgt == NoJump ? pc + 1 : _cur.Script.ResolveTargetPrimary(pc, (int)tgt, pc + 1));
+        }
+        else
+        {
+            long tgt = a[2].Value;
+            return StepResult.Jump(tgt == NoJump ? pc + 1 : _cur.Script.ResolveTargetSecondary(pc, (int)tgt, pc + 1));
+        }
     }
 
     private StepResult OpBeginValueSwitch(Instruction ins, int pc)
@@ -140,13 +166,13 @@ public sealed partial class VirtualMachine
 
     private StepResult OpAddValueSwitchCase(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         _scene.ValueSwitchTargets[ReadStr(a[0])] = checked((int)Read(a[1])); return StepResult.Next;
     }
 
     private StepResult OpValueSwitchJump(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         int target = _scene.ValueSwitchTargets.TryGetValue(ReadStr(a[0]), out int matched)
             ? matched : checked((int)Read(a[1]));
         return StepResult.Jump(_cur.Script.IndexByOffset.GetValueOrDefault(target, pc + 1));
@@ -155,7 +181,7 @@ public sealed partial class VirtualMachine
     // 0x7b: retain native handler metadata
     private StepResult OpCoroutineSaveYieldHandlers(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         _cur.CoroutineYieldHandlerA = (int)Read(a[0]);
         _cur.CoroutineYieldHandlerB = (int)Read(a[1]);
         return StepResult.Next;
@@ -212,7 +238,7 @@ public sealed partial class VirtualMachine
     private StepResult OpCoroutineLabelYield(Instruction ins, int pc)
     {
         int op = ins.Opcode;
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         if (!IsAdvLabeledYield(_cur.Script, ins))
         {
             if (_sink.TracingSteps) _sink.Emit(TraceEvent.Stub(op, pc));

@@ -249,6 +249,53 @@ public sealed class Sys4TextEncoding : Encoding
         return code is >= 0 and <= 0xFFFF;
     }
 
+    /// <summary>
+    /// Zero-allocation, non-throwing encoding of a single Unicode scalar into its 1- or 2-byte active codepage
+    /// (CP932 / CP936 / word.mai / raw unit) code. Returns false when the active codepage cannot represent
+    /// <paramref name="rune"/>.
+    /// </summary>
+    public static bool TryEncodeRune(Rune rune, out ushort code)
+    {
+        int scalar = rune.Value;
+        if (scalar < 0x80)
+        {
+            code = (ushort)scalar;
+            return true;
+        }
+        if (TryGetRawCode(scalar, out int rawCode))
+        {
+            code = (ushort)rawCode;
+            return true;
+        }
+        if (_wordMaiActive && _maiEncodeMap is { } maiMap && (uint)scalar < (uint)maiMap.Length)
+        {
+            ushort maiCode = maiMap[scalar];
+            if (maiCode != 0)
+            {
+                code = maiCode;
+                return true;
+            }
+        }
+
+        Encoding probe = _activeCodePage == 936 ? ProbeCp936 : ProbeCp932;
+        Span<char> chars = stackalloc char[2];
+        int charLen = rune.EncodeToUtf16(chars);
+        Span<byte> bytes = stackalloc byte[4];
+        int byteLen = probe.GetBytes(chars[..charLen], bytes);
+        if (byteLen == 1)
+        {
+            code = bytes[0];
+            return true;
+        }
+        if (byteLen == 2)
+        {
+            code = (ushort)((bytes[0] << 8) | bytes[1]);
+            return true;
+        }
+        code = 0;
+        return false;
+    }
+
     private static int DecodeUnit(Encoding probe, byte[] unit)
     {
         int code = unit.Length == 1 ? unit[0] : unit[0] << 8 | unit[1];

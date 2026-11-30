@@ -11,7 +11,7 @@ public sealed partial class VirtualMachine
     // cells for the positions and texture coordinates, integer cells for each vertex's alpha and RGB.
     private StepResult OpCreatePolygon(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int count = unchecked((int)Read(a[8]));
         if (count < 1)
         {
@@ -46,7 +46,7 @@ public sealed partial class VirtualMachine
     // pass 1, D3DCULL_NONE, before they build the map's polygons.
     private StepResult OpSetCullMode(Instruction ins, int pc)
     {
-        Gfx.SetCullMode(unchecked((int)Read(ins.Args[0])));
+        Gfx.SetCullMode(unchecked((int)Read(ins.ArgArray[0])));
         return StepResult.Next;
     }
 
@@ -54,7 +54,7 @@ public sealed partial class VirtualMachine
     // writes at record +0x1c + stage * 4 with no test, and the draw indexes the surface table with the slot.
     private StepResult OpSetPolygonTexture(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long stage = Read(a[1]);
         if (IndexRefused(ins, "texture stage", stage, 2, IndexTest.Unchecked) is { } refusedStage) return refusedStage;
         int slot = unchecked((int)Read(a[2]));
@@ -66,7 +66,7 @@ public sealed partial class VirtualMachine
     // 0x322 (handle)(blend mode)(alpha)(rgb): the polygon's colour and blend mode
     private StepResult OpSetPolygonColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long handle = Read(a[0]);
         uint color = Gfx.ResolvePolygonColor(handle, Read(a[2]), Read(a[3]));
         Gfx.SetPolygonColor(handle, unchecked((int)Read(a[1])), color);
@@ -76,7 +76,7 @@ public sealed partial class VirtualMachine
     // 0x323 (handle)(delay ms)(duration ms)(alpha)(rgb): fade the polygon's colour to a target
     private StepResult OpFadePolygonColor(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long handle = Read(a[0]);
         uint target = Gfx.ResolvePolygonColor(handle, Read(a[3]), Read(a[4]));
         Gfx.FadePolygonColor(handle, Read(a[1]), Read(a[2]), target);

@@ -81,10 +81,10 @@ public class SceneReloadTests
             // What plays keeps playing (a reset stops no channel and unloads none), with its BGM fade and duck. The BGM's
             // retained track, pause flag and start mode are the scene's: the reset zeroes them. A buffer op 0xc1 held
             // stays held, as the reset zeroes the flag without telling the backend.
-            "_playing", "_playIds", "_lastPlayId", "_soundEffectNames", "_soundEffectResourceIds", "_voicePlaybackVariants",
-            "_voiceLoaded", "_voiceChannelLevels", "_voiceChannelMuted", "_bgmLoaded", "_bgmChannelClip",
-            "_bgmChannelLoaded", "_bgmChannelHeld", "_bgmLevel", "_bgmChannelLevel", "_fade", "_duckActive",
-            "_duckReleaseArmed", "_duckRestoreLevel",
+            "_playing", "_playingCount", "_playIds", "_lastPlayId", "_soundEffectNames", "_soundEffectResourceIds",
+            "_voicePlaybackVariants", "_voiceLoaded", "_voiceChannelLevels", "_voiceChannelMuted", "_bgmLoaded",
+            "_bgmChannelTrackId", "_bgmChannelName", "_bgmChannelLoaded", "_bgmChannelHeld", "_bgmLevel",
+            "_bgmChannelLevel", "_fade", "_duckActive", "_duckReleaseArmed", "_duckRestoreLevel",
             // Whether anything is timed: the reset works it out again (UpdateTimedWork).
             "_timedWork",
             // AGE 4.60B's sound lists are the PCM's (ctx+0xaaa14), which no reset touches.
@@ -141,7 +141,7 @@ public class SceneReloadTests
             "_turn", "_turnRequested", "_turnAbandoned", "_turnPerf", "_turnDecisions", "_turnLowering", "_published",
             "_publishedLate", "_workQueued", "_requests", "_input", "_pointerPending", "_pendingPointerX",
             "_pendingPointerY", "_advanceQueued", "_frontendModalHolds",
-            "_blockHandles", "_engineThreadId", "SleepScale",
+            "_blockHandles", "_serviceTriggerHandles", "_advPollHandles", "_engineThreadId", "SleepScale",
             // What runs after the requests (the scripting console), registered once at composition.
             "_afterRequests",
             // The run's page counts (the reset posts a notice).

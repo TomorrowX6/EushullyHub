@@ -10,7 +10,7 @@ public sealed partial class VirtualMachine
     // 0x19d
     private StepResult OpIsCatalogResourceUnlocked(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _saves.Profile.IsCatalogResourceUnlocked(Read(a[1])) ? 1 : 0);
         return StepResult.Next;
     }
@@ -18,7 +18,7 @@ public sealed partial class VirtualMachine
     // 0x19e
     private StepResult OpSaveNumberedSlot(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _saves.SaveNumbered(unchecked((int)Read(a[1])), _saveRecords));
         // Lua scripting spec §11: a mod's state that did not serialize under --lua-errors halt ends the run once the
         // save is written.
@@ -33,7 +33,7 @@ public sealed partial class VirtualMachine
     // 0x19f
     private StepResult OpLoadNumberedSlotDataOnly(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryLoadNumberedState(unchecked((int)Read(a[1])), restoreHistory: false))
             Write(a[0], 1);
         else
@@ -49,7 +49,7 @@ public sealed partial class VirtualMachine
     // 0x1a1
     private StepResult OpLoadNumberedSlotAndResume(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryLoadNumberedState(unchecked((int)Read(a[1])), restoreHistory: true))
         {
             Write(a[0], 1);
@@ -106,7 +106,7 @@ public sealed partial class VirtualMachine
     // 0x1a0
     private StepResult OpQueryNumberedSaveMetadata(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int result = _saves.QueryNumbered(unchecked((int)Read(a[1])), out NativeSaveMetadata? metadata);
         if (result == 0 && metadata != null)
         {
@@ -125,7 +125,7 @@ public sealed partial class VirtualMachine
     // 0x1ab
     private StepResult OpDeleteNumberedSave(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _saves.DeleteNumbered(unchecked((int)Read(a[1]))));
         return StepResult.Next;
     }
@@ -133,7 +133,7 @@ public sealed partial class VirtualMachine
     // 0x1ac
     private StepResult OpCopyNumberedSave(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _saves.CopyNumbered(unchecked((int)Read(a[1])), unchecked((int)Read(a[2]))));
         return StepResult.Next;
     }
@@ -148,7 +148,7 @@ public sealed partial class VirtualMachine
     // 0x1ae
     private StepResult OpWriteNumberedSaveThumbnail(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // Native creates the .STH before it reads the surface slot; the port halts before it writes the file.
         if (DrawSurfaceSlotRefused(ins, Read(a[2])) is { } refused) return refused;
         Write(a[0], _saves.WriteThumbnail(_graphics, slot: unchecked((int)Read(a[1])), surface: unchecked((int)Read(a[2]))));
@@ -158,7 +158,7 @@ public sealed partial class VirtualMachine
     // 0x1af
     private StepResult OpLoadNumberedSaveThumbnail(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[1]));
         // Native opens the .STH first: without one it writes 1 and never reads the surface slot.
         if (!_saves.HasThumbnail(slot))
@@ -174,7 +174,7 @@ public sealed partial class VirtualMachine
     // 0x1a2
     private StepResult OpStoreSharedProfileInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryResolveSharedProfileCell(a[0], isString: false, out int address))
         {
             HaltReason ??= $"shared-profile-int-lvalue-type:{a[0].Type}";
@@ -187,7 +187,7 @@ public sealed partial class VirtualMachine
     // 0x1a3
     private StepResult OpLoadSharedProfileInt(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryResolveSharedProfileCell(a[0], isString: false, out int address))
         {
             HaltReason ??= $"shared-profile-int-lvalue-type:{a[0].Type}";
@@ -200,7 +200,7 @@ public sealed partial class VirtualMachine
     // 0x1a9
     private StepResult OpStoreSharedProfileString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryResolveSharedProfileCell(a[0], isString: true, out int address))
         {
             HaltReason ??= $"shared-profile-string-lvalue-type:{a[0].Type}";
@@ -213,7 +213,7 @@ public sealed partial class VirtualMachine
     // 0x1aa
     private StepResult OpLoadSharedProfileString(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryResolveSharedProfileCell(a[0], isString: true, out int address))
         {
             HaltReason ??= $"shared-profile-string-lvalue-type:{a[0].Type}";

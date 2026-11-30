@@ -14,7 +14,7 @@ public sealed partial class VirtualMachine
     /// value does nothing. The front end switches at its next frame.</summary>
     private StepResult OpRequestScreenMode(Instruction ins, int pc)
     {
-        long mode = Read(ins.Args[0]);
+        long mode = Read(ins.ArgArray[0]);
         if (mode is 0 or 1) _shell.RequestScreenMode(windowed: mode == 1);
         return StepResult.Next;
     }
@@ -25,7 +25,7 @@ public sealed partial class VirtualMachine
     /// 0x2cf.</summary>
     private StepResult OpGetWindowed(Instruction ins, int pc)
     {
-        Write(ins.Args[0], _shell.Windowed ? 1 : 0);
+        Write(ins.ArgArray[0], _shell.Windowed ? 1 : 0);
         return StepResult.Next;
     }
 }

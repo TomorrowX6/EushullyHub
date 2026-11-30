@@ -2,6 +2,8 @@ package io.github.eushullyhub
 
 import android.content.Context
 import android.net.Uri
+import android.os.StatFs
+import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -13,6 +15,9 @@ import java.nio.charset.CodingErrorAction
 
 object ArchiveExtractor {
     private const val TAG = "ArchiveExtractor"
+    private const val STAGE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
+    private const val STAGE_COPY_BUFFER_BYTES = 256 * 1024
+    private const val STAGE_SPACE_CHECK_INTERVAL_BYTES = 16L * 1024L * 1024L
     private val GBK: Charset by lazy { Charset.forName("GBK") }
     private val SJIS: Charset by lazy { Charset.forName("Shift_JIS") }
 
@@ -66,13 +71,34 @@ object ArchiveExtractor {
         return parts.joinToString("/")
     }
 
+    private fun querySafSizeBytes(context: Context, uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && cursor.moveToFirst() && !cursor.isNull(sizeIdx)) {
+                    cursor.getLong(sizeIdx)
+                } else {
+                    -1L
+                }
+            } ?: -1L
+        }.getOrDefault(-1L)
+    }
+
     fun extractUriToDirectory(
         context: Context,
         uri: Uri,
         destDir: File,
-        onProgress: ((Long, Int) -> Unit)? = null
+        onProgress: ((Long, Int) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
     ): ExtractResult {
         ensureLoaded()
+        if (isCancelled()) throw InstallCancelledException()
         destDir.mkdirs()
 
         // Stage seekable copy if the content FD isn't seekable (required by RAR5/7z/ZIP)
@@ -86,17 +112,45 @@ object ArchiveExtractor {
             if (nativeIsFdSeekable(fd)) {
                 useFd = fd
             } else {
-                tempFile = File(AppStorage.cacheDir(context), "import_${System.currentTimeMillis()}.bin")
+                val lctx = AppSettings.wrapThemeContext(context)
+                val cacheDir = AppStorage.cacheDir(context)
+                val safSize = querySafSizeBytes(context, uri).takeIf { it > 0L }
+                    ?: pfd.statSize.takeIf { it > 0L }
+                    ?: -1L
+                val availBefore = StatFs(cacheDir.absolutePath).availableBytes
+                val requiredBefore = if (safSize > 0L) safSize + STAGE_SPACE_MARGIN_BYTES else STAGE_SPACE_MARGIN_BYTES
+                if (availBefore < requiredBefore) {
+                    throw IOException(lctx.getString(R.string.import_no_space))
+                }
+                val stagedFile = File(cacheDir, "import_${System.currentTimeMillis()}.bin")
+                tempFile = stagedFile
+                val buf = ByteArray(STAGE_COPY_BUFFER_BYTES)
+                var stagedBytes = 0L
+                var lastSpaceCheck = 0L
                 FileInputStream(pfd.fileDescriptor).use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        input.copyTo(output, 256 * 1024)
+                    FileOutputStream(stagedFile).use { output ->
+                        while (true) {
+                            if (isCancelled()) throw InstallCancelledException()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            stagedBytes += n
+                            if (stagedBytes - lastSpaceCheck >= STAGE_SPACE_CHECK_INTERVAL_BYTES) {
+                                lastSpaceCheck = stagedBytes
+                                if (StatFs(cacheDir.absolutePath).availableBytes < STAGE_SPACE_MARGIN_BYTES) {
+                                    throw IOException(lctx.getString(R.string.import_no_space))
+                                }
+                            }
+                        }
                     }
                 }
-                stagedPfd = android.os.ParcelFileDescriptor.open(tempFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                if (isCancelled()) throw InstallCancelledException()
+                stagedPfd = android.os.ParcelFileDescriptor.open(stagedFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
                 useFd = stagedPfd.fd
             }
             try {
-                return extractSeekableFd(useFd, destDir, onProgress)
+                if (isCancelled()) throw InstallCancelledException()
+                return extractSeekableFd(useFd, destDir, onProgress, isCancelled)
             } finally {
                 stagedPfd?.close()
             }
@@ -109,30 +163,40 @@ object ArchiveExtractor {
     private fun extractSeekableFd(
         fd: Int,
         destDir: File,
-        onProgress: ((Long, Int) -> Unit)?
+        onProgress: ((Long, Int) -> Unit)?,
+        isCancelled: () -> Boolean
     ): ExtractResult {
         var count = 0
         var written = 0L
-        val rc = nativeExtractFd(fd, object : NativeCallback {
-            override fun onEntry(rawPath: ByteArray, entrySize: Long): String? {
-                val decoded = decodePath(rawPath)
-                val rel = sanitizeRelPath(decoded) ?: return null
-                val outFile = File(destDir, rel)
-                outFile.parentFile?.mkdirs()
-                count++
-                return outFile.absolutePath
-            }
+        val canonDest = destDir.canonicalPath + File.separator
+        val rc = try {
+            nativeExtractFd(fd, object : NativeCallback {
+                override fun onEntry(rawPath: ByteArray, entrySize: Long): String? {
+                    if (isCancelled()) throw InstallCancelledException()
+                    val decoded = decodePath(rawPath)
+                    val rel = sanitizeRelPath(decoded) ?: return null
+                    val outFile = File(destDir, rel)
+                    if (!outFile.canonicalPath.startsWith(canonDest)) return null
+                    outFile.parentFile?.mkdirs()
+                    count++
+                    return outFile.absolutePath
+                }
 
-            override fun onProgress(totalBytesWritten: Long) {
-                written = totalBytesWritten
-                onProgress?.invoke(totalBytesWritten, count)
-            }
-        })
-        Log.i(TAG, "nativeExtractFd rc=$rc files=$count bytes=$written")
-        if (rc != 0) {
-            if (count == 0 || written == 0L) {
+                override fun onProgress(totalBytesWritten: Long) {
+                    if (isCancelled()) throw InstallCancelledException()
+                    written = totalBytesWritten
+                    onProgress?.invoke(totalBytesWritten, count)
+                }
+            })
+        } catch (e: IOException) {
+            if (e.message?.startsWith("ENCRYPTED:") == true) {
+                Log.i(TAG, "Archive is password-protected: ${e.message}")
                 return ExtractResult(count, written, passwordProtected = true)
             }
+            throw e
+        }
+        Log.i(TAG, "nativeExtractFd rc=$rc files=$count bytes=$written")
+        if (rc < 0) {
             throw IOException("libarchive error code $rc")
         }
         return ExtractResult(count, written, passwordProtected = false)

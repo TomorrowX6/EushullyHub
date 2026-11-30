@@ -223,13 +223,16 @@ object OnlineInstaller {
         val failure = AtomicReference<Throwable?>(null)
         val stopWorkers = AtomicBoolean(false)
 
+        // Phase 1: Download & SHA-256 verify all entries concurrently.
+        // Zip bundles (entry.extract == true) are staged as verified archives here and extracted
+        // sequentially in manifest order in Phase 2 to prevent concurrent overwrite races.
         try {
             val futures = manifest.files.map { entry ->
                 pool.submit {
                     try {
                         if (stopWorkers.get()) return@submit
                         checkAbort()
-                        processEntry(
+                        val alreadyDone = downloadAndVerifyEntry(
                             cdnBase = cdnBase,
                             staging = staging,
                             entry = entry,
@@ -243,7 +246,9 @@ object OnlineInstaller {
                             }
                         )
                         fileBytesMap[entry.path] = entry.size
-                        completedFiles.incrementAndGet()
+                        if (!entry.extract || alreadyDone) {
+                            completedFiles.incrementAndGet()
+                        }
                         reportProgress(entry.path, "download", force = true)
                     } catch (t: Throwable) {
                         failure.compareAndSet(null, t)
@@ -272,40 +277,89 @@ object OnlineInstaller {
             throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
         }
 
-        checkAbort()
+        // Phase 2: Extract verified zip bundles sequentially in exact manifest order
+        try {
+            for (entry in manifest.files) {
+                if (!entry.extract) continue
+                checkAbort()
+                val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
+                if (extractMarker.isFile) continue
+                val pendingZip = File(staging, ".pending_${entry.sha256.take(16)}.zip")
+                if (!pendingZip.isFile) {
+                    throw IOException("Missing verified archive for extraction: ${entry.path}")
+                }
+                reportProgress(entry.path, "extract", force = true)
+                extractZipSafe(pendingZip, staging, ::checkAbort)
+                pendingZip.delete()
+                extractMarker.writeText("ok\n")
+                completedFiles.incrementAndGet()
+                reportProgress(entry.path, "extract", force = true)
+            }
+            checkAbort()
+        } catch (e: InstallCancelledException) {
+            staging.deleteRecursively()
+            throw e
+        }
 
         staging.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) {
+            if (f.isFile && (
+                (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
+                (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
+            )) {
                 f.delete()
             }
         }
 
         val finalDir = File(gamesDir, gameId)
-        if (finalDir.exists()) finalDir.deleteRecursively()
+        var backupOld: File? = null
+        if (finalDir.exists()) {
+            val candidate = File(gamesDir, ".import_old_${System.currentTimeMillis()}_$gameId")
+            if (!finalDir.renameTo(candidate)) {
+                throw IOException("Cannot back up existing $gameId; existing installation preserved")
+            }
+            backupOld = candidate
+        }
         if (!staging.renameTo(finalDir)) {
+            backupOld?.let { old ->
+                if (!finalDir.exists()) old.renameTo(finalDir)
+            }
             throw IOException("Failed to finalize install directory: ${finalDir.absolutePath}")
         }
+        backupOld?.let { runCatching { it.deleteRecursively() } }
         return finalDir
     }
 
-    private fun processEntry(
+    /**
+     * Downloads and SHA-256 verifies a single manifest entry.
+     * For `entry.extract == true`, saves the verified archive as `.pending_<hash>.zip` for Phase 2
+     * sequential extraction and returns `true` iff it was already extracted in a prior run.
+     */
+    private fun downloadAndVerifyEntry(
         cdnBase: String,
         staging: File,
         entry: OnlineManifestEntry,
         checkAbort: () -> Unit,
         onFileProgress: (bytesInFile: Long, deltaBytes: Long, phase: String) -> Unit
-    ) {
+    ): Boolean {
         val target = safeChild(staging, entry.path)
         val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
+        val pendingZip = File(staging, ".pending_${entry.sha256.take(16)}.zip")
 
         if (entry.extract && extractMarker.isFile) {
             onFileProgress(entry.size, 0L, "skip")
-            return
+            return true
+        }
+        if (entry.extract && pendingZip.isFile && pendingZip.length() == entry.size) {
+            onFileProgress(entry.size, 0L, "verify")
+            if (sha256Hex(pendingZip) == entry.sha256) {
+                return false
+            }
+            pendingZip.delete()
         }
         if (!entry.extract && target.isFile && target.length() == entry.size) {
             onFileProgress(entry.size, 0L, "verify")
             if (sha256Hex(target) == entry.sha256) {
-                return
+                return true
             }
         }
 
@@ -333,18 +387,13 @@ object OnlineInstaller {
             throw IOException("SHA-256 mismatch for ${entry.path}")
         }
 
-        if (entry.extract) {
-            onFileProgress(entry.size, 0L, "extract")
-            extractZipSafe(partFile, staging, checkAbort)
+        val dest = if (entry.extract) pendingZip else target
+        if (dest.exists()) dest.delete()
+        if (!partFile.renameTo(dest)) {
+            partFile.copyTo(dest, overwrite = true)
             partFile.delete()
-            extractMarker.writeText("ok\n")
-        } else {
-            if (target.exists()) target.delete()
-            if (!partFile.renameTo(target)) {
-                partFile.copyTo(target, overwrite = true)
-                partFile.delete()
-            }
         }
+        return !entry.extract
     }
 
     private fun downloadWithResume(

@@ -1,3 +1,6 @@
+using System.Collections;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using Ome.Engine.Natives;
 
 namespace Ome.Engine.Vm;
@@ -31,17 +34,74 @@ public readonly record struct VmAddress(VmAddressSpace Space, int Address)
 
 public sealed class Frame
 {
-    private readonly Dictionary<int, long> _integers = new();
+    /// <summary>Number of inline local integer slots [0..31] stored directly without Dictionary hashing.</summary>
+    public const int InlineIntegerCapacity = 32;
+
+    private readonly int[] _inlineIntegers = new int[InlineIntegerCapacity];
+    private uint _inlineIntegerPresent;
+    private Dictionary<int, long>? _overflowIntegers;
+    private LocalIntegerDictionaryView? _integersView;
+
     /// <summary>local-int, each cell in its one form (<see cref="ScriptMemory.IntegerCell"/>); written only through
     /// <see cref="SetInteger"/>.</summary>
-    public IReadOnlyDictionary<int, long> I => _integers;
+    public IReadOnlyDictionary<int, long> I => _integersView ??= new LocalIntegerDictionaryView(this);
     public Dictionary<int, long> F = new();   // local-float (raw)
     public Dictionary<int, string> S = new(); // local-string
     public Dictionary<int, VmAddress> P = new();  // local-ptr (retains local/global address domain)
     public Dictionary<int, VmAddress> SP = new(); // local-string-ptr (same, for the string banks)
     public Dictionary<int, VmAddress> FP = new(); // local-float-ptr (AGE 4.38D; a float cell of a frame or of the globals)
 
-    public void SetInteger(int index, long value) => _integers[index] = ScriptMemory.IntegerCell(value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long GetInteger(int index)
+    {
+        if ((uint)index < InlineIntegerCapacity)
+            return _inlineIntegers[index];
+        return _overflowIntegers != null && _overflowIntegers.TryGetValue(index, out long value) ? value : 0L;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetInteger(int index, long value)
+    {
+        int cell = unchecked((int)value);
+        if ((uint)index < InlineIntegerCapacity)
+        {
+            _inlineIntegers[index] = cell;
+            _inlineIntegerPresent |= 1u << index;
+            return;
+        }
+        SetOverflowInteger(index, cell);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetOverflowInteger(int index, int cell)
+        => (_overflowIntegers ??= new Dictionary<int, long>())[index] = cell;
+
+    public bool TryGetInteger(int index, out long value)
+    {
+        if ((uint)index < InlineIntegerCapacity)
+        {
+            if ((_inlineIntegerPresent & (1u << index)) != 0)
+            {
+                value = _inlineIntegers[index];
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+        if (_overflowIntegers != null) return _overflowIntegers.TryGetValue(index, out value);
+        value = 0;
+        return false;
+    }
+
+    public void ClearIntegers()
+    {
+        if (_inlineIntegerPresent != 0)
+        {
+            Array.Clear(_inlineIntegers);
+            _inlineIntegerPresent = 0;
+        }
+        _overflowIntegers?.Clear();
+    }
 
     // AGE 4.48I's local int vectors (operand type 0x8009). Native's local cell holds an encoded pointer to a heap
     // std::vector<int>, which vm_operand_resolve_address@0x429d50 makes empty on the cell's first use as a vector; the
@@ -83,5 +143,79 @@ public sealed class Frame
         List<long> elements = _vectors[vector];
         while (elements.Count <= index) elements.Add(0);
         elements[index] = ScriptMemory.IntegerCell(value);
+    }
+
+    private sealed class LocalIntegerDictionaryView(Frame frame) : IReadOnlyDictionary<int, long>
+    {
+        public int Count => BitOperations.PopCount(frame._inlineIntegerPresent) + (frame._overflowIntegers?.Count ?? 0);
+
+        public bool ContainsKey(int key)
+        {
+            if ((uint)key < InlineIntegerCapacity)
+                return (frame._inlineIntegerPresent & (1u << key)) != 0;
+            return frame._overflowIntegers != null && frame._overflowIntegers.ContainsKey(key);
+        }
+
+        public bool TryGetValue(int key, out long value) => frame.TryGetInteger(key, out value);
+
+        public long this[int key]
+            => frame.TryGetInteger(key, out long value)
+                ? value
+                : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public IEnumerable<int> Keys
+        {
+            get
+            {
+                uint bits = frame._inlineIntegerPresent;
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return index;
+                    bits &= bits - 1;
+                }
+                if (frame._overflowIntegers != null)
+                {
+                    foreach (int key in frame._overflowIntegers.Keys) yield return key;
+                }
+            }
+        }
+
+        public IEnumerable<long> Values
+        {
+            get
+            {
+                uint bits = frame._inlineIntegerPresent;
+                int[] values = frame._inlineIntegers;
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return values[index];
+                    bits &= bits - 1;
+                }
+                if (frame._overflowIntegers != null)
+                {
+                    foreach (long value in frame._overflowIntegers.Values) yield return value;
+                }
+            }
+        }
+
+        public IEnumerator<KeyValuePair<int, long>> GetEnumerator()
+        {
+            uint bits = frame._inlineIntegerPresent;
+            int[] values = frame._inlineIntegers;
+            while (bits != 0)
+            {
+                int index = BitOperations.TrailingZeroCount(bits);
+                yield return new KeyValuePair<int, long>(index, values[index]);
+                bits &= bits - 1;
+            }
+            if (frame._overflowIntegers != null)
+            {
+                foreach (KeyValuePair<int, long> kv in frame._overflowIntegers) yield return kv;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

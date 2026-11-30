@@ -28,8 +28,8 @@ public sealed partial class VirtualMachine : IInterpreterAccess
         for (int i = 0; i < frames.Length; i++)
         {
             ExecFrame frame = _activeExecutionFrames[i];
-            IReadOnlyList<Instruction> code = frame.Script.Instructions;
-            frames[i] = (frame.Script.Name, (uint)frame.Pc < (uint)code.Count ? code[frame.Pc].Offset : -1);
+            Instruction[] code = frame.Script.InstructionArray;
+            frames[i] = (frame.Script.Name, (uint)frame.Pc < (uint)code.Length ? code[frame.Pc].Offset : -1);
         }
         return frames;
     }
@@ -51,7 +51,7 @@ public sealed partial class VirtualMachine : IInterpreterAccess
         };
     }
 
-    long IInterpreterAccess.LocalInteger(int index) => Gi(_cur.Locals.I, index);
+    long IInterpreterAccess.LocalInteger(int index) => _cur.Locals.GetInteger(index);
     void IInterpreterAccess.SetLocalInteger(int index, long value) => _cur.Locals.SetInteger(index, value);
     long IInterpreterAccess.LocalFloat(int index) => Gi(_cur.Locals.F, index);
     void IInterpreterAccess.SetLocalFloat(int index, long bits) => _cur.Locals.F[index] = bits;
@@ -168,8 +168,8 @@ public sealed partial class VirtualMachine : IInterpreterAccess
     private string Here()
     {
         ExecFrame frame = _cur;
-        IReadOnlyList<Instruction> code = frame.Script.Instructions;
-        if ((uint)frame.Pc >= (uint)code.Count) return frame.Script.Name;
+        Instruction[] code = frame.Script.InstructionArray;
+        if ((uint)frame.Pc >= (uint)code.Length) return frame.Script.Name;
         Instruction instruction = code[frame.Pc];
         string label = _t.TryGetDefinition(instruction.Opcode, out OpcodeDefinition definition)
             ? " " + definition.CanonicalLabel

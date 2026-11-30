@@ -192,11 +192,17 @@
     <string name="import_no_space">空き容量が不足しています</string>
     <string name="import_dialog_title">ローカル導入</string>
     <string name="import_option_archive">アーカイブまたはディスクイメージから導入</string>
-    <string name="import_option_folder">ゲームフォルダを再スキャン</string>
+    <string name="import_option_folder">フォルダから導入</string>
+    <string name="import_scanning_folder">フォルダをスキャン中…</string>
+    <string name="import_copy_progress">%1$d / %2$d MB コピー済\n%3$s</string>
+    <string name="import_copy_progress_unknown">%1$d MB コピー済\n%2$s</string>
+    <string name="directory_no_game">有効なゲームファイルが見つかりません</string>
+    <string name="import_wrong_game">選択されたデータはこのゲームと一致しません</string>
+    <string name="picker_unavailable">ファイル選択アプリを開けません</string>
     <string name="import_extracting">展開中…</string>
     <string name="import_success">インストール完了</string>
     <string name="import_failed">インポート失敗：%1$s</string>
-    <string name="import_encrypted_hint">パスワード付きアーカイブです。先に解凍してから %1$s に配置し、再スキャンしてください。</string>
+    <string name="import_encrypted_hint">パスワード付きアーカイブです。先に端末で解凍してから「フォルダから導入」を選択してください。</string>
 
     <string name="encoding_dialog_title">文字コード</string>
     <string name="encoding_auto">自動</string>

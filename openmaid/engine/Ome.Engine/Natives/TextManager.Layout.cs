@@ -176,20 +176,24 @@ public sealed partial class TextManager
                 $"ADV layout {run.Layout.Slot} has invalid dimensions " +
                 $"{run.Layout.Width}x{run.Layout.Height}.");
 
-        RgbaImage destination = _graphics.SurfacePixels(binding.SourceSurfaceSlot)
-            ?? new RgbaImage(
+        RgbaImage? existing = _graphics.SurfacePixels(binding.SourceSurfaceSlot);
+        RgbaImage updated;
+        if (existing != null)
+        {
+            if (existing.Width != run.Layout.Width || existing.Height != run.Layout.Height)
+                throw new InvalidOperationException(
+                    $"ADV layout {run.Layout.Slot} surface {binding.SourceSurfaceSlot} is " +
+                    $"{existing.Width}x{existing.Height}; expected " +
+                    $"{run.Layout.Width}x{run.Layout.Height}.");
+            updated = new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+        }
+        else
+        {
+            updated = new RgbaImage(
                 run.Layout.Width,
                 run.Layout.Height,
                 new byte[checked(run.Layout.Width * run.Layout.Height * 4)]);
-        if (destination.Width != run.Layout.Width
-            || destination.Height != run.Layout.Height)
-            throw new InvalidOperationException(
-                $"ADV layout {run.Layout.Slot} surface {binding.SourceSurfaceSlot} is " +
-                $"{destination.Width}x{destination.Height}; expected " +
-                $"{run.Layout.Width}x{run.Layout.Height}.");
-
-        var updated = new RgbaImage(
-            destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
+        }
         // A presented run always draws with the Unicode rasterizer, even if the language changed meanwhile. It is laid out
         // as its source text would be (localization spec §7): the same style, aspect mode and rules.
         TextPipeline text = run.Presented != null ? _presentedText!.Value : ActiveText;
@@ -423,22 +427,18 @@ public sealed partial class TextManager
         foreach (ITextListener listener in _listeners)
             listener.VerticalStringDrawn(surfaceSlot, x, y, text, style, presented);
         if (_sourceText == null) return;
-        RgbaImage? destination = _graphics.SurfacePixels(surfaceSlot);
-        if (destination == null
-            && _graphics.TryGetSurfaceSize(surfaceSlot, out var dimensions)
-            && dimensions.W > 0
-            && dimensions.H > 0)
-            destination = new RgbaImage(
-                dimensions.W, dimensions.H,
-                new byte[checked(dimensions.W * dimensions.H * 4)]);
-        if (destination == null || destination.Width <= 0 || destination.Height <= 0) return;
         TextPipeline pipeline = presented != null ? _presentedText!.Value : ActiveText;
-        var updated = new RgbaImage(
-            destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
-        pipeline.Pixels.RenderVertical(updated, x, y, presented?.Text ?? text, style, _textAntialias,
-                                       pipeline.Realization, _blankExtentMode);
-        _graphics.PublishSurfacePixels(surfaceSlot, updated, updateSize: false);
-        _graphics.RequestPresentation();
+        if (!_graphics.MutateSurface(
+                surfaceSlot,
+                updated =>
+                {
+                    pipeline.Pixels.RenderVertical(updated, x, y, presented?.Text ?? text, style, _textAntialias,
+                                                   pipeline.Realization, _blankExtentMode);
+                    return true;
+                },
+                updateSize: false,
+                requestPresentation: true))
+            return;
         _timeline?.Event("draw-vertical-string", new()
         {
             ["surface"] = surfaceSlot,
@@ -460,60 +460,56 @@ public sealed partial class TextManager
         int surfaceSlot, int x, int y, string text, AdvTextStyle style, TextPipeline pipeline,
         Ome.Engine.Localization.PresentedText? presented)
     {
-        RgbaImage? destination = _graphics.SurfacePixels(surfaceSlot);
-        if (destination == null
-            && _graphics.TryGetSurfaceSize(surfaceSlot, out var dimensions)
-            && dimensions.W > 0
-            && dimensions.H > 0)
-            destination = new RgbaImage(
-                dimensions.W, dimensions.H,
-                new byte[checked(dimensions.W * dimensions.H * 4)]);
-        if (destination == null || destination.Width <= 0 || destination.Height <= 0)
+        string? placed = null;
+        bool mutated = _graphics.MutateSurface(
+            surfaceSlot,
+            updated =>
+            {
+                if (presented == null)
+                {
+                    pipeline.Pixels.Render(updated, x, y, text, style, _textAntialias, pipeline.Realization, _blankExtentMode);
+                }
+                else
+                {
+                    // Each row draws as its source string would (localization spec §7): the same style, aspect mode and rules. A
+                    // "\n" of the presented text starts a row at the same x, lower by the font's height and a gap (§7.1).
+                    AspectFontRealization? realization = pipeline.Realization;
+                    int height = style.PrimaryFontSize > 0 ? style.PrimaryFontSize : 24;
+                    int step = height + (presented.Entry?.RowGap ?? PresentedRowGap);
+                    string[] rows = presented.Text.Split('\n');
+                    ImmediateSurfaceTextResult Draw(RgbaImage? into, int at, int top, string row, int percent)
+                        => pipeline.Pixels.Render(into, at, top, row, style, _textAntialias, realization, _blankExtentMode, percent);
+                    // An entry's align and fit place its rows against what the source string would have covered (§7.2).
+                    Ome.Engine.Localization.TextAlign align = presented.Entry?.Align ?? Ome.Engine.Localization.TextAlign.Start;
+                    bool fit = presented.Entry?.Fit == Ome.Engine.Localization.TextFit.Shrink;
+                    TextExtent? source = align != Ome.Engine.Localization.TextAlign.Start || fit
+                        ? _sourceText!.Pixels.Render(null, x, y, text, style, _textAntialias, _sourceText!.Realization,
+                                                     _blankExtentMode).Ink
+                        : null;
+                    int percent = fit && source is { } fitted
+                        ? PresentedTextPlacement.FitPercent(
+                            at => rows.Max(row => Draw(null, 0, y, row, at).Ink?.Width ?? 0), fitted.Width, presented.MinFitScale)
+                        : 100;
+                    var shifts = new int[rows.Length];
+                    for (int row = 0; row < rows.Length; row++)
+                    {
+                        if (rows[row].Length == 0) continue;
+                        shifts[row] = source is { } target && align != Ome.Engine.Localization.TextAlign.Start
+                                      && Draw(null, x, y, rows[row], percent).Ink is { } extent
+                            ? PresentedTextPlacement.Shift(align, target, extent, 0, updated.Width)
+                            : 0;
+                        Draw(updated, checked(x + shifts[row]), checked(y + row * step), rows[row], percent);
+                    }
+                    if (source is { } placedAgainst)
+                        placed = $"source {placedAgainst.Left}..{placedAgainst.Right}, width {percent}%, shifts {string.Join(",", shifts)}";
+                }
+                return true;
+            },
+            updateSize: false,
+            requestPresentation: true);
+        if (!mutated)
             throw new InvalidOperationException(
                 $"Surface {surfaceSlot} has no rasterizable pixel allocation.");
-
-        var updated = new RgbaImage(
-            destination.Width, destination.Height, (byte[])destination.Pixels.Clone());
-        string? placed = null;
-        if (presented == null)
-            pipeline.Pixels.Render(updated, x, y, text, style, _textAntialias, pipeline.Realization, _blankExtentMode);
-        else
-        {
-            // Each row draws as its source string would (localization spec §7): the same style, aspect mode and rules. A
-            // "\n" of the presented text starts a row at the same x, lower by the font's height and a gap (§7.1).
-            AspectFontRealization? realization = pipeline.Realization;
-            int height = style.PrimaryFontSize > 0 ? style.PrimaryFontSize : 24;
-            int step = height + (presented.Entry?.RowGap ?? PresentedRowGap);
-            string[] rows = presented.Text.Split('\n');
-            ImmediateSurfaceTextResult Draw(RgbaImage? into, int at, int top, string row, int percent)
-                => pipeline.Pixels.Render(into, at, top, row, style, _textAntialias, realization, _blankExtentMode, percent);
-            // An entry's align and fit place its rows against what the source string would have covered (§7.2).
-            Ome.Engine.Localization.TextAlign align = presented.Entry?.Align ?? Ome.Engine.Localization.TextAlign.Start;
-            bool fit = presented.Entry?.Fit == Ome.Engine.Localization.TextFit.Shrink;
-            TextExtent? source = align != Ome.Engine.Localization.TextAlign.Start || fit
-                ? _sourceText!.Pixels.Render(null, x, y, text, style, _textAntialias, _sourceText!.Realization,
-                                             _blankExtentMode).Ink
-                : null;
-            int percent = fit && source is { } fitted
-                ? PresentedTextPlacement.FitPercent(
-                    at => rows.Max(row => Draw(null, 0, y, row, at).Ink?.Width ?? 0), fitted.Width, presented.MinFitScale)
-                : 100;
-            var shifts = new int[rows.Length];
-            for (int row = 0; row < rows.Length; row++)
-            {
-                if (rows[row].Length == 0) continue;
-                shifts[row] = source is { } target && align != Ome.Engine.Localization.TextAlign.Start
-                              && Draw(null, x, y, rows[row], percent).Ink is { } extent
-                    ? PresentedTextPlacement.Shift(align, target, extent, 0, updated.Width)
-                    : 0;
-                Draw(updated, checked(x + shifts[row]), checked(y + row * step), rows[row], percent);
-            }
-            if (source is { } placedAgainst)
-                placed = $"source {placedAgainst.Left}..{placedAgainst.Right}, width {percent}%, shifts {string.Join(",", shifts)}";
-        }
-
-        _graphics.PublishSurfacePixels(surfaceSlot, updated, updateSize: false);
-        _graphics.RequestPresentation();
         return placed;
     }
 

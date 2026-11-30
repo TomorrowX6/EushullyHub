@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ome.Engine.Model;
 
 namespace Ome.Engine.Sys4;
@@ -19,9 +20,19 @@ public static class RgbaSurfaceOps
         byte red = (byte)((rgb >> 16) & 0xff);
         byte green = (byte)((rgb >> 8) & 0xff);
         byte blue = (byte)(rgb & 0xff);
+        int fillWidth = (int)(right - left);
+        int dstWidth = destination.Width;
+        if (BitConverter.IsLittleEndian)
+        {
+            uint packed = (uint)red | ((uint)green << 8) | ((uint)blue << 16) | ((uint)alpha << 24);
+            Span<uint> dstPixels = MemoryMarshal.Cast<byte, uint>(destination.Pixels.AsSpan());
+            for (int row = (int)top; row < (int)bottom; row++)
+                dstPixels.Slice(row * dstWidth + (int)left, fillWidth).Fill(packed);
+            return true;
+        }
         for (int row = (int)top; row < (int)bottom; row++)
         {
-            int offset = checked((row * destination.Width + (int)left) * 4);
+            int offset = checked((row * dstWidth + (int)left) * 4);
             for (int column = (int)left; column < (int)right; column++, offset += 4)
             {
                 destination.Pixels[offset] = red;
@@ -37,15 +48,30 @@ public static class RgbaSurfaceOps
     {
         if (!Ome.Engine.Model.BlendMath.HasColorKey(colorKey)) return source;
         byte[] pixels = (byte[])source.Pixels.Clone();
-        for (int index = 0; index < pixels.Length; index += 4)
-            if (Ome.Engine.Model.BlendMath.ColorKeyMatches(
-                    pixels[index], pixels[index + 1], pixels[index + 2], colorKey))
-                pixels[index + 3] = 0;
+        if (BitConverter.IsLittleEndian)
+        {
+            uint keyRgb = (uint)(((colorKey >> 16) & 0xff)
+                               | (((colorKey >> 8) & 0xff) << 8)
+                               | ((colorKey & 0xff) << 16));
+            Span<uint> span = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
+            for (int i = 0; i < span.Length; i++)
+            {
+                if ((span[i] & 0x00ff_ffffu) == keyRgb)
+                    span[i] = keyRgb;
+            }
+        }
+        else
+        {
+            for (int index = 0; index < pixels.Length; index += 4)
+                if (Ome.Engine.Model.BlendMath.ColorKeyMatches(
+                        pixels[index], pixels[index + 1], pixels[index + 2], colorKey))
+                    pixels[index + 3] = 0;
+        }
         return new RgbaImage(source.Width, source.Height, pixels);
     }
 
-    /// <summary>Copy a rectangle while clipping source and destination together. A temporary buffer
-    /// preserves native blit behavior when the two rectangles overlap in the same surface.</summary>
+    /// <summary>Copy a rectangle while clipping source and destination together. Copies rows directly without
+    /// temporary allocation when buffers are distinct, and selects safe row direction for overlapping self-copies.</summary>
     public static bool CopyRect(RgbaImage source, RgbaImage destination,
                                 int sourceX, int sourceY, int width, int height,
                                 int destinationX, int destinationY)
@@ -67,17 +93,32 @@ public static class RgbaSurfaceOps
         int clippedWidth = checked((int)w);
         int clippedHeight = checked((int)h);
         int rowBytes = checked(clippedWidth * 4);
-        byte[] pixels = new byte[checked(rowBytes * clippedHeight)];
-        for (int row = 0; row < clippedHeight; row++)
+        int srcStride = checked(source.Width * 4);
+        int dstStride = checked(destination.Width * 4);
+        int srcXBytes = checked((int)sx * 4);
+        int dstXBytes = checked((int)dx * 4);
+        int srcY0 = (int)sy;
+        int dstY0 = (int)dy;
+
+        if (!ReferenceEquals(source.Pixels, destination.Pixels) || dstY0 <= srcY0)
         {
-            int sourceOffset = checked(((int)sy + row) * source.Width * 4 + (int)sx * 4);
-            source.Pixels.AsSpan(sourceOffset, rowBytes).CopyTo(pixels.AsSpan(row * rowBytes, rowBytes));
+            for (int row = 0; row < clippedHeight; row++)
+            {
+                int sourceOffset = checked((srcY0 + row) * srcStride + srcXBytes);
+                int destinationOffset = checked((dstY0 + row) * dstStride + dstXBytes);
+                source.Pixels.AsSpan(sourceOffset, rowBytes)
+                    .CopyTo(destination.Pixels.AsSpan(destinationOffset, rowBytes));
+            }
         }
-        for (int row = 0; row < clippedHeight; row++)
+        else
         {
-            int destinationOffset = checked(((int)dy + row) * destination.Width * 4 + (int)dx * 4);
-            pixels.AsSpan(row * rowBytes, rowBytes)
-                .CopyTo(destination.Pixels.AsSpan(destinationOffset, rowBytes));
+            for (int row = clippedHeight - 1; row >= 0; row--)
+            {
+                int sourceOffset = checked((srcY0 + row) * srcStride + srcXBytes);
+                int destinationOffset = checked((dstY0 + row) * dstStride + dstXBytes);
+                source.Pixels.AsSpan(sourceOffset, rowBytes)
+                    .CopyTo(destination.Pixels.AsSpan(destinationOffset, rowBytes));
+            }
         }
         return true;
     }
@@ -106,6 +147,12 @@ public static class RgbaSurfaceOps
         long right = System.Math.Min((long)destination.Width, (long)destinationX + destinationWidth);
         long bottom = System.Math.Min((long)destination.Height, (long)destinationY + destinationHeight);
         if (right <= left || bottom <= top) return false;
+
+        // Snapshot source pixels when scaling inside the same buffer so reads never observe partial writes.
+        byte[] srcPixels = ReferenceEquals(source.Pixels, destination.Pixels)
+            ? (byte[])source.Pixels.Clone()
+            : source.Pixels;
+        byte[] dstPixels = destination.Pixels;
 
         bool wrote = false;
         for (int y = (int)top; y < (int)bottom; y++)
@@ -136,19 +183,19 @@ public static class RgbaSurfaceOps
                         float weight = xWeight * yWeight;
                         int sourceOffset = checked((int)(imageRow * source.Width + imageColumn) * 4);
                         total += weight;
-                        alpha += source.Pixels[sourceOffset + 3] * weight;
-                        red += source.Pixels[sourceOffset] * weight;
-                        green += source.Pixels[sourceOffset + 1] * weight;
-                        blue += source.Pixels[sourceOffset + 2] * weight;
+                        alpha += srcPixels[sourceOffset + 3] * weight;
+                        red += srcPixels[sourceOffset] * weight;
+                        green += srcPixels[sourceOffset + 1] * weight;
+                        blue += srcPixels[sourceOffset + 2] * weight;
                     }
                 }
                 if (total <= 0) continue;
 
                 int destinationOffset = checked((y * destination.Width + x) * 4);
-                destination.Pixels[destinationOffset] = AverageByte(red, total);
-                destination.Pixels[destinationOffset + 1] = AverageByte(green, total);
-                destination.Pixels[destinationOffset + 2] = AverageByte(blue, total);
-                destination.Pixels[destinationOffset + 3] = opaqueSource ? (byte)255 : AverageByte(alpha, total);
+                dstPixels[destinationOffset] = AverageByte(red, total);
+                dstPixels[destinationOffset + 1] = AverageByte(green, total);
+                dstPixels[destinationOffset + 2] = AverageByte(blue, total);
+                dstPixels[destinationOffset + 3] = opaqueSource ? (byte)255 : AverageByte(alpha, total);
                 wrote = true;
             }
         }
@@ -340,8 +387,14 @@ public static class RgbaSurfaceOps
             ? System.Math.Clamp(alpha, 0, 16) * 255 / 16
             : System.Math.Clamp(alpha, 0, 255);
         bool hasKey = Ome.Engine.Model.BlendMath.HasColorKey(srcColorKey);
-        byte[] srcBuf = source.Pixels;
+        byte[] srcBuf = ReferenceEquals(source.Pixels, destination.Pixels)
+                        && (sX != dX || sY != dY || source.Width != destination.Width)
+            ? (byte[])source.Pixels.Clone()
+            : source.Pixels;
+        // Background is read at the exact same (dX, dY) pixel before writing destination; when background and
+        // destination share both the buffer and stride, in-place blending needs no full-surface clone.
         byte[] bgBuf = ReferenceEquals(background.Pixels, destination.Pixels)
+                       && background.Width != destination.Width
             ? (byte[])background.Pixels.Clone()
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;
@@ -391,8 +444,14 @@ public static class RgbaSurfaceOps
 
         int cw = checked((int)w);
         int ch = checked((int)h);
-        byte[] srcBuf = source.Pixels;
+        byte[] srcBuf = ReferenceEquals(source.Pixels, destination.Pixels)
+                        && (sX != dX || sY != dY || source.Width != destination.Width)
+            ? (byte[])source.Pixels.Clone()
+            : source.Pixels;
+        // Background is read at the exact same (dX, dY) pixel before writing destination; when background and
+        // destination share both the buffer and stride, in-place blending needs no full-surface clone.
         byte[] bgBuf = ReferenceEquals(background.Pixels, destination.Pixels)
+                       && background.Width != destination.Width
             ? (byte[])background.Pixels.Clone()
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;

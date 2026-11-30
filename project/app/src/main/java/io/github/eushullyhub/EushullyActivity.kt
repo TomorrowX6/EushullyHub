@@ -27,6 +27,7 @@ class EushullyActivity : SDLActivity() {
     private var gameId: String = GameCatalog.ID_BG0
     private var gamepadView: VirtualGamepadView? = null
     private var floatingOverlay: FloatingModifierOverlay? = null
+    private var gamepadConfigDialog: android.app.AlertDialog? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
 
     override fun attachBaseContext(newBase: Context) {
@@ -54,7 +55,7 @@ class EushullyActivity : SDLActivity() {
         }
         val root = intent?.getStringExtra(EXTRA_GAME_ROOT) ?: ""
         val saveDir = intent?.getStringExtra(EXTRA_SAVE_DIR) ?: AppStorage.gameSaveDir(this, gameId).absolutePath
-        val cp = intent?.getIntExtra(EXTRA_CODE_PAGE, 932) ?: 932
+        val cp = intent?.getIntExtra(EXTRA_CODE_PAGE, 0) ?: 0
         val args = mutableListOf(
             "--game-root", root,
             "--save-dir", saveDir,
@@ -91,6 +92,8 @@ class EushullyActivity : SDLActivity() {
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
         GamepadBridge.nativeClearVirtualInputs()
+        try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
+        gamepadConfigDialog = null
         floatingOverlay?.detach()
         AppSettings.setRunningGameId(this, null)
         super.onDestroy()
@@ -175,6 +178,7 @@ class EushullyActivity : SDLActivity() {
             "${GamepadBridge.tr(this, "实体手柄", "物理コントローラー", "Physical Controller")}: ${if (pOn) "ON" else "OFF"}",
             "${GamepadBridge.tr(this, "切换预设", "プリセット切替", "Switch Preset")}: ${GamepadBridge.presetShortName(this, currentGamepadProfile.virtual.presetId)}"
         )
+        try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         val dlg = android.app.AlertDialog.Builder(ctx)
             .setTitle("${desc.localizedTitle(this)} · ${getString(R.string.settings_gamepad)}")
             .setItems(items) { _, which ->
@@ -206,6 +210,7 @@ class EushullyActivity : SDLActivity() {
             .setNegativeButton(R.string.cancel, null)
             .show()
         UiKit.tintAlertDialog(dlg, desc.accentColor)
+        gamepadConfigDialog = dlg
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

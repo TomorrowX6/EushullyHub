@@ -85,22 +85,29 @@ object AppSettings {
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    @Volatile private var cachedThemeMode: Int? = null
+    @Volatile private var cachedColorPalette: String? = null
+    @Volatile private var cachedLanguageMode: String? = null
+
     // --- Theme (Day / Night / Auto) ---
 
     fun getThemeMode(context: Context): Int {
-        try {
+        cachedThemeMode?.let { return it }
+        val resolved = try {
             val f = File(context.filesDir, THEME_FILE_NAME)
             if (f.isFile) {
-                val parsed = f.readText(Charsets.UTF_8).trim().toIntOrNull()
-                if (parsed != null) return parsed.coerceIn(THEME_AUTO, THEME_DARK)
-            }
+                f.readText(Charsets.UTF_8).trim().toIntOrNull()?.coerceIn(THEME_AUTO, THEME_DARK)
+            } else null
         } catch (_: Throwable) {
-        }
-        return prefs(context).getInt(KEY_THEME_MODE, THEME_AUTO).coerceIn(THEME_AUTO, THEME_DARK)
+            null
+        } ?: prefs(context).getInt(KEY_THEME_MODE, THEME_AUTO).coerceIn(THEME_AUTO, THEME_DARK)
+        cachedThemeMode = resolved
+        return resolved
     }
 
     fun setThemeMode(context: Context, mode: Int) {
         val valid = mode.coerceIn(THEME_AUTO, THEME_DARK)
+        cachedThemeMode = valid
         prefs(context).edit().putInt(KEY_THEME_MODE, valid).apply()
         try {
             File(context.filesDir, THEME_FILE_NAME).writeText(valid.toString(), Charsets.UTF_8)
@@ -155,18 +162,22 @@ object AppSettings {
     }
 
     fun getColorPalette(context: Context): String {
-        try {
+        cachedColorPalette?.let { return it }
+        val resolved = try {
             val f = File(context.filesDir, PALETTE_FILE_NAME)
             if (f.isFile) {
-                return normalizeColorPalette(f.readText(Charsets.UTF_8))
-            }
+                normalizeColorPalette(f.readText(Charsets.UTF_8))
+            } else null
         } catch (_: Throwable) {
-        }
-        return normalizeColorPalette(prefs(context).getString(KEY_COLOR_PALETTE, null))
+            null
+        } ?: normalizeColorPalette(prefs(context).getString(KEY_COLOR_PALETTE, null))
+        cachedColorPalette = resolved
+        return resolved
     }
 
     fun setColorPalette(context: Context, palette: String) {
         val valid = normalizeColorPalette(palette)
+        cachedColorPalette = valid
         prefs(context).edit().putString(KEY_COLOR_PALETTE, valid).apply()
         try {
             File(context.filesDir, PALETTE_FILE_NAME).writeText(valid, Charsets.UTF_8)
@@ -195,16 +206,20 @@ object AppSettings {
     }
 
     fun getLanguageMode(context: Context): String {
-        try {
+        cachedLanguageMode?.let { return it }
+        val resolved = try {
             val f = File(context.filesDir, LANG_FILE_NAME)
-            if (f.isFile) return normalizeLang(f.readText(Charsets.UTF_8))
+            if (f.isFile) normalizeLang(f.readText(Charsets.UTF_8)) else null
         } catch (_: Throwable) {
-        }
-        return normalizeLang(prefs(context).getString(KEY_LANGUAGE, LANG_AUTO))
+            null
+        } ?: normalizeLang(prefs(context).getString(KEY_LANGUAGE, LANG_AUTO))
+        cachedLanguageMode = resolved
+        return resolved
     }
 
     fun setLanguageMode(context: Context, lang: String) {
         val valid = normalizeLang(lang)
+        cachedLanguageMode = valid
         prefs(context).edit().putString(KEY_LANGUAGE, valid).apply()
         try {
             File(context.filesDir, LANG_FILE_NAME).writeText(valid, Charsets.UTF_8)

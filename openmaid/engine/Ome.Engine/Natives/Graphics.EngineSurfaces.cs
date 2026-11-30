@@ -122,7 +122,7 @@ public sealed partial class Graphics
     {
         CreateSurface(ScratchSurface, _screenWidth, _screenHeight);
         var (width, height) = TransitionSize(surfaceSlot);
-        if (SurfacePixels(surfaceSlot) != null && width > 0 && height > 0)
+        if (GetSurfacePixelsInternal(surfaceSlot) != null && width > 0 && height > 0)
             CopySurfaceRect(new SurfaceRectCopy(surfaceSlot, ScratchSurface, 0, 0, width, height, 0, 0));
         CreateCompositeSurfaces();
     }

@@ -23,7 +23,7 @@ public sealed partial class VirtualMachine
     // (op_0x2ef_polygons_intersect@0x42f530).
     private StepResult OpPolygonsIntersect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         PolygonOperands first = ReadPolygonOperands(a, 1), second = ReadPolygonOperands(a, 6);
         if (BuildPolygonRegion(ins, first, out GdiRegion? one) is { } haltOne) return haltOne;
         if (one == null) return RegionRefused(ins, PolygonRegionTrace);
@@ -37,7 +37,7 @@ public sealed partial class VirtualMachine
     // 4.33G). Native ORs the four edge differences in 32-bit arithmetic and tests the sign.
     private StepResult OpBoxesOverlap(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         VmAddress first = BaseAddr(a[1]), second = BaseAddr(a[4]);
         int dx = unchecked((int)Read(a[2]) - (int)Read(a[5]));
         int dy = unchecked((int)Read(a[3]) - (int)Read(a[6]));
@@ -52,7 +52,7 @@ public sealed partial class VirtualMachine
     // (op_0x2f0_ellipse_polygon_intersect@0x42f720). The ellipse is made first.
     private StepResult OpEllipsePolygonIntersect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         EllipseOperands ellipse = ReadEllipseOperands(a, 1);
         PolygonOperands polygon = ReadPolygonOperands(a, 4);
         GdiRegion? one = BuildEllipseRegion(ellipse);
@@ -66,7 +66,7 @@ public sealed partial class VirtualMachine
     // (op_0x2f1_ellipses_intersect@0x42f9a0).
     private StepResult OpEllipsesIntersect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         EllipseOperands first = ReadEllipseOperands(a, 1), second = ReadEllipseOperands(a, 4);
         GdiRegion? one = BuildEllipseRegion(first);
         if (one == null) return RegionRefused(ins, EllipseRegionTrace);
@@ -79,7 +79,7 @@ public sealed partial class VirtualMachine
     // PtInRegion).
     private StepResult OpPointInEllipse(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int x = unchecked((int)Read(a[1])), y = unchecked((int)Read(a[2]));
         GdiRegion? region = BuildEllipseRegion(ReadEllipseOperands(a, 3));
         if (region == null) return RegionRefused(ins, EllipseRegionTrace);
@@ -122,7 +122,7 @@ public sealed partial class VirtualMachine
     private StepResult RegionRefused(Instruction ins, string trace)
     {
         _waits.ReportWarning($"{At(ins)}: GDI refuses the region; 0, as AGE writes it with the trace 「{trace}」");
-        Write(ins.Args[0], 0);
+        Write(ins.ArgArray[0], 0);
         return StepResult.Next;
     }
 
@@ -134,7 +134,7 @@ public sealed partial class VirtualMachine
             HaltReason ??= $"region-test-too-large:{rows}-rows";
             return StepResult.Halt;
         }
-        Write(ins.Args[0], one.Intersects(two) ? 1 : 0);
+        Write(ins.ArgArray[0], one.Intersects(two) ? 1 : 0);
         return StepResult.Next;
     }
 }

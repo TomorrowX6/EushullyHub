@@ -248,6 +248,22 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
             _graphics.SetSurfaceSize(surfaceSlot, _graphics.Canvas.Width, _graphics.Canvas.Height);
             sizedHere = true;
         }
+        if (_decoders == null)
+        {
+            _timeline?.Event("movie-start", new()
+            {
+                ["resource"] = resourceId, ["playback"] = playbackId,
+                ["surface"] = surfaceSlot, ["file"] = asset.Name,
+                ["flags"] = movieFlags, ["modal"] = modal,
+                ["initial_position_ms"] = Math.Max(0, initialPositionMs),
+                ["start_delay_ms"] = Math.Max(0, startDelayMs),
+                ["presentation_duration_ms"] = presentationDurationMs,
+                ["movie_mask"] = mask != null,
+            });
+            stopTimeMs = 0;
+            Complete(playbackId);
+            return false;
+        }
         try
         {
             MoviePayload movie = _assets.Read(asset);

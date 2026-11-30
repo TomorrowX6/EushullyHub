@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Model;
 
@@ -32,13 +33,26 @@ public sealed partial class VirtualMachine
     /// then any queued CALLBACK_SETTING.BIN or CALLBACK_WINDOW.BIN launch. Non-null only when the callback ends the enclosing
     /// frame. A queued launch waits while a statement block is open, and while a Lua script call runs (Lua scripting spec
     /// §10).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private FrameOutcome? ServiceInstructionBoundary()
     {
         _tick.Service();
-        if (_skip.ServiceClickCancel(InputBindings)) CancelMessageSkipFromClick();
-        ApplyMenuToggles();
-        if (_tick.StatementBlockOpen || _modCalls > 0 || _shell.TakeCallbackScript() is not { } callback) return null;
-        return RunCallbackScript(callback);
+        if (_skipClickCancelEnabled && _skip.ServiceClickCancel(InputBindings)) CancelMessageSkipFromClick();
+        if (_shell.HasMenuRequests) ApplyMenuToggles();
+        if (_tick.StatementBlockOpen || _modCalls > 0) return null;
+        string? callback = _shell.TakeCallbackScript();
+        return callback == null ? null : RunCallbackScript(callback);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private FrameOutcome? ServiceInstructionBoundaryNoModCalls(bool skipClickCancel)
+    {
+        _tick.Service();
+        if (skipClickCancel && _skip.ServiceClickCancel(InputBindings)) CancelMessageSkipFromClick();
+        if (_shell.HasMenuRequests) ApplyMenuToggles();
+        if (_tick.StatementBlockOpen) return null;
+        string? callback = _shell.TakeCallbackScript();
+        return callback == null ? null : RunCallbackScript(callback);
     }
 
     private void CancelMessageSkipFromClick()

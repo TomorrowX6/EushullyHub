@@ -550,6 +550,50 @@ public sealed partial class VirtualMachine
                && HandlersByName.ContainsKey(definition.CanonicalLabel);
     }
 
+    private enum FastOp : byte
+    {
+        None = 0,
+        Jcc,
+        Eq,
+        Jmp,
+        And,
+        Or,
+        Gr,
+        Gre,
+        Lt,
+        Lte,
+        Ne,
+        Mov,
+        Add,
+        Sub,
+        Mul,
+        Call,
+        Ret,
+        LookupArray,
+    }
+
+    private static readonly FrozenDictionary<string, FastOp> FastOpsByName = new Dictionary<string, FastOp>(StringComparer.Ordinal)
+    {
+        ["jcc"] = FastOp.Jcc,
+        ["eq"] = FastOp.Eq,
+        ["jmp"] = FastOp.Jmp,
+        ["and"] = FastOp.And,
+        ["or"] = FastOp.Or,
+        ["gr"] = FastOp.Gr,
+        ["gre"] = FastOp.Gre,
+        ["lt"] = FastOp.Lt,
+        ["lte"] = FastOp.Lte,
+        ["ne"] = FastOp.Ne,
+        ["mov"] = FastOp.Mov,
+        ["set-string"] = FastOp.Mov,
+        ["add"] = FastOp.Add,
+        ["sub"] = FastOp.Sub,
+        ["mul"] = FastOp.Mul,
+        ["call"] = FastOp.Call,
+        ["ret"] = FastOp.Ret,
+        ["lookup-array"] = FastOp.LookupArray,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
     /// <summary>Each opcode of <paramref name="table"/> bound to its handler, indexed by opcode; null for an opcode
     /// the table lacks or no handler implements.</summary>
     private static Handler?[] BindHandlers(OpcodeTable table)
@@ -562,5 +606,22 @@ public sealed partial class VirtualMachine
             if (definition.Opcode >= 0 && HandlersByName.TryGetValue(definition.CanonicalLabel, out Handler? handler))
                 handlers[definition.Opcode] = handler;
         return handlers;
+    }
+
+    private readonly struct FastOpTable(FastOp[] ops)
+    {
+        public readonly FastOp[] Ops = ops;
+    }
+
+    /// <summary>Dense opcode -> FastOp dispatch table built from <paramref name="table"/>'s canonical labels so the
+    /// hottest ALU/control-flow ops run through an inline switch without delegate invocation overhead.</summary>
+    private static FastOpTable BindFastOps(OpcodeTable table, int size)
+    {
+        var fastOps = new FastOp[size];
+        foreach (OpcodeDefinition definition in table.Entries)
+            if ((uint)definition.Opcode < (uint)size
+                && FastOpsByName.TryGetValue(definition.CanonicalLabel, out FastOp fast))
+                fastOps[definition.Opcode] = fast;
+        return new FastOpTable(fastOps);
     }
 }

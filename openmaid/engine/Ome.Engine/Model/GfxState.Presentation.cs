@@ -256,13 +256,53 @@ public sealed partial class GfxState
         return seeded;
     }
 
+    private bool HasActiveSurfaceTransition(long nowMs)
+    {
+        if (_scene.SurfaceTransitions.Count == 0) return false;
+        foreach (SurfaceTransition t in _scene.SurfaceTransitions.Values)
+            if (TransitionProgress(t, nowMs) < 1.0) return true;
+        return false;
+    }
+
+    private bool HasActivePatternedTransition(long nowMs)
+    {
+        if (_scene.PatternedSurfaceTransitions.Count == 0) return false;
+        foreach (PatternedSurfaceTransition t in _scene.PatternedSurfaceTransitions.Values)
+            if (TransitionProgress(t, nowMs) < 1.0) return true;
+        return false;
+    }
+
+    private bool HasActiveRadialBlurTransition(long nowMs)
+    {
+        if (_scene.RadialBlurTransitions.Count == 0) return false;
+        foreach (RadialBlurRangeTransition t in _scene.RadialBlurTransitions.Values)
+            if (TransitionProgress(t, nowMs) < 1.0) return true;
+        return false;
+    }
+
+    private bool HasActiveDirectionalBlurTransition(long nowMs)
+    {
+        if (_scene.DirectionalBlurTransitions.Count == 0) return false;
+        foreach (DirectionalBlurRangeTransition t in _scene.DirectionalBlurTransitions.Values)
+            if (TransitionProgress(t, nowMs) < 1.0) return true;
+        return false;
+    }
+
+    private bool HasIncompleteMovieMaskTransition()
+    {
+        if (_scene.MovieMaskTransitions.Count == 0) return false;
+        foreach (MovieMaskTransition t in _scene.MovieMaskTransitions.Values)
+            if (!t.Completed) return true;
+        return false;
+    }
+
     public bool HasActiveForegroundTransitions(long nowMs)
     {
-        return _scene.SurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0)
-               || _scene.PatternedSurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0)
-               || _scene.RadialBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0)
-               || _scene.DirectionalBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0)
-               || _scene.MovieMaskTransitions.Values.Any(t => !t.Completed);
+        return HasActiveSurfaceTransition(nowMs)
+               || HasActivePatternedTransition(nowMs)
+               || HasActiveRadialBlurTransition(nowMs)
+               || HasActiveDirectionalBlurTransition(nowMs)
+               || HasIncompleteMovieMaskTransition();
     }
 
     /// <summary>Native op 0x21c keeps presenting until both queued surface commands and finite one-shot
@@ -273,19 +313,21 @@ public sealed partial class GfxState
     /// render commits it (docs/engine-re.md, "Service waits end on the engine clock").</para></summary>
     public bool HasActiveTimedPresentation(long nowMs)
     {
-        return _scene.SurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.PatternedSurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.RadialBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.DirectionalBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.MovieMaskTransitions.Values.Any(t => !t.Completed) ||
-               HasRunningChannels(_scene.RangeTransform, nowMs) ||
-               _scene.Objects.Values.Any(o => o.Visible &&
-                                        (o.OneShotAnimationControlFlags & 1) == 0 &&
-                                        HasRunningChannels(o, nowMs)) ||
-               // A running polygon fade sets the flag the service polls (manager +0xb594), as a channel does.
-               _scene.Polygons.Values.Any(polygon => PolygonFadeRunning(polygon, nowMs)) ||
-               // So does a drawn Live2D record's timed translation (4.60B's +0xb5b4).
-               Live2DTimedTransformRunning(nowMs);
+        if (HasActiveForegroundTransitions(nowMs) || HasRunningChannels(_scene.RangeTransform, nowMs))
+            return true;
+        foreach (GfxObject o in _scene.Objects.Values)
+        {
+            if (o.Visible && (o.OneShotAnimationControlFlags & 1) == 0 && HasRunningChannels(o, nowMs))
+                return true;
+        }
+        // A running polygon fade sets the flag the service polls (manager +0xb594), as a channel does.
+        if (_scene.Polygons.Count > 0)
+        {
+            foreach (GfxPolygon polygon in _scene.Polygons.Values)
+                if (PolygonFadeRunning(polygon, nowMs)) return true;
+        }
+        // So does a drawn Live2D record's timed translation (4.60B's +0xb5b4).
+        return Live2DTimedTransformRunning(nowMs);
     }
 
     /// <summary>Whether anything finite still animates at <paramref name="nowMs"/>: what
@@ -293,7 +335,12 @@ public sealed partial class GfxState
     /// from it. Those are finite too (native clears the bit once none remains), and the screen changes until they end.
     /// The game driver's settle waits for this, as it waits on native AGE for the screen to stop changing.</summary>
     public bool HasRunningFiniteAnimation(long nowMs)
-        => HasActiveTimedPresentation(nowMs) || _scene.Objects.Values.Any(o => o.Visible && HasRunningChannels(o, nowMs));
+    {
+        if (HasActiveTimedPresentation(nowMs)) return true;
+        foreach (GfxObject o in _scene.Objects.Values)
+            if (o.Visible && HasRunningChannels(o, nowMs)) return true;
+        return false;
+    }
 
     /// <summary>Whether a finite one-shot channel is still running at <paramref name="nowMs"/>: enabled and either
     /// not yet seeded by a render or short of its end, as the samplers judge it.</summary>
@@ -367,22 +414,28 @@ public sealed partial class GfxState
     /// the interpreter is parked at an input wait. Static waits themselves are deliberately not animation.</summary>
     public bool HasActiveVisualPresentation(long nowMs)
     {
-        return _scene.SurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.PatternedSurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.RadialBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.DirectionalBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-               _scene.MovieMaskTransitions.Values.Any(t => !t.Completed) ||
-               _scene.RangeTransform.ScaleEnabled || _scene.RangeTransform.RotationChannelEnabled ||
-               _scene.RangeTransform.TranslationEnabled ||
-               _scene.Objects.Values.Any(o => o.Visible &&
-                   (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
-                    o.TranslationEnabled || o.SrcOneShotEnabled ||
-                    (o.SrcAnim && o.SrcPeriod > 0) ||
-                    (o.ColorAnim && o.ColorPeriod > 0) ||
-                    (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
-                    (o.RotationEnabled && o.RotationPeriodMs > 0) ||
-                    (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0))) ||
-               _scene.Polygons.Values.Any(polygon => polygon.Made && polygon.FadeEnabled);
+        if (HasActiveForegroundTransitions(nowMs) ||
+            _scene.RangeTransform.ScaleEnabled || _scene.RangeTransform.RotationChannelEnabled ||
+            _scene.RangeTransform.TranslationEnabled)
+            return true;
+        foreach (GfxObject o in _scene.Objects.Values)
+        {
+            if (o.Visible &&
+                (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
+                 o.TranslationEnabled || o.SrcOneShotEnabled ||
+                 (o.SrcAnim && o.SrcPeriod > 0) ||
+                 (o.ColorAnim && o.ColorPeriod > 0) ||
+                 (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
+                 (o.RotationEnabled && o.RotationPeriodMs > 0) ||
+                 (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)))
+                return true;
+        }
+        if (_scene.Polygons.Count > 0)
+        {
+            foreach (GfxPolygon polygon in _scene.Polygons.Values)
+                if (polygon.Made && polygon.FadeEnabled) return true;
+        }
+        return false;
     }
 
     /// <summary>Consume the native run-state-0x400 EffectSkipOnClick action and, when permitted, force its
@@ -445,7 +498,11 @@ public sealed partial class GfxState
             if ((o.OneShotAnimationControlFlags & 1) != 0) continue;
             completed += CountOneShotChannels(o);
         }
-        completed += _scene.Polygons.Values.Count(polygon => polygon.Made && polygon.FadeEnabled);
+        if (_scene.Polygons.Count > 0)
+        {
+            foreach (GfxPolygon polygon in _scene.Polygons.Values)
+                if (polygon.Made && polygon.FadeEnabled) completed++;
+        }
         completed += ForceCompleteLive2DTimedTransforms();
         ForceCompleteOneShotChannels();
 
@@ -591,21 +648,43 @@ public sealed partial class GfxState
             reasons |= GfxPresentationReason.RetainedMutation;
         }
 
-        if (_scene.SurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-            _scene.PatternedSurfaceTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-            _scene.RadialBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
-            _scene.DirectionalBlurTransitions.Values.Any(t => TransitionProgress(t, nowMs) < 1.0) ||
+        bool continuous = HasActiveSurfaceTransition(nowMs) ||
+            HasActivePatternedTransition(nowMs) ||
+            HasActiveRadialBlurTransition(nowMs) ||
+            HasActiveDirectionalBlurTransition(nowMs) ||
             _scene.RangeTransform.ScaleEnabled || _scene.RangeTransform.RotationChannelEnabled ||
-            _scene.RangeTransform.TranslationEnabled ||
-            _scene.Objects.Values.Any(o => o.Visible &&
-                (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
-                 o.TranslationEnabled || o.SrcOneShotEnabled ||
-                 (o.ColorAnim && o.ColorPeriod > 0) ||
-                 (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
-                 (o.RotationEnabled && o.RotationPeriodMs > 0) ||
-                 (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0))) ||
-            _scene.Polygons.Values.Any(polygon => polygon.Made && polygon.FadeEnabled) ||
-            Live2DAnimating())
+            _scene.RangeTransform.TranslationEnabled;
+        if (!continuous)
+        {
+            foreach (GfxObject o in _scene.Objects.Values)
+            {
+                if (o.Visible &&
+                    (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
+                     o.TranslationEnabled || o.SrcOneShotEnabled ||
+                     (o.ColorAnim && o.ColorPeriod > 0) ||
+                     (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
+                     (o.RotationEnabled && o.RotationPeriodMs > 0) ||
+                     (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)))
+                {
+                    continuous = true;
+                    break;
+                }
+            }
+        }
+        if (!continuous && _scene.Polygons.Count > 0)
+        {
+            foreach (GfxPolygon polygon in _scene.Polygons.Values)
+            {
+                if (polygon.Made && polygon.FadeEnabled)
+                {
+                    continuous = true;
+                    break;
+                }
+            }
+        }
+        if (!continuous && _scene.Live2DModels.Count > 0 && Live2DAnimating())
+            continuous = true;
+        if (continuous)
             reasons |= GfxPresentationReason.ContinuousChannel;
 
         foreach (var o in _scene.Objects.Values)

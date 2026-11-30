@@ -1,3 +1,4 @@
+using Ome.Engine.Devices;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
 using Ome.Engine.Sys4;
@@ -164,20 +165,48 @@ public sealed partial class Graphics
             || dimensions.W <= 0 || dimensions.H <= 0)
             return;
 
-        RgbaImage destination;
-        destination = _surfaceImages.TryGetValue(targetSlot, out var current)
-            ? new RgbaImage(current.Width, current.Height, (byte[])current.Pixels.Clone())
-            : new RgbaImage(dimensions.W, dimensions.H,
-                new byte[checked(dimensions.W * dimensions.H * 4)]);
-
         IReadOnlyList<RenderObject> visible = sampled ?? State.SnapshotVisibleObjects(_clock.NowMs);
+        // Lower the range first: any object reading from targetSlot calls ResolveSurfaceTexture(targetSlot), which
+        // marks targetSlot shared so the acquisition below clones instead of aliasing a source texture in-place.
+        List<FrameItem> items = _surfaceCoW.PublishItems;
+        items.Clear();
+        int rendered;
+        RgbaImage destination;
+        bool inPlace;
+        try
+        {
+            rendered = LowerPublishedRange(visible, firstHandle, count, dimensions.W, dimensions.H, items,
+                                           sceneEffects: true, copyTarget: _alphaRenderTargets.Contains(targetSlot));
+            if (_surfaceImages.TryGetValue(targetSlot, out var current))
+            {
+                if (_surfaceCoW.PrivateSlots.Contains(targetSlot))
+                {
+                    destination = current;
+                    inPlace = true;
+                }
+                else
+                {
+                    destination = new RgbaImage(current.Width, current.Height, (byte[])current.Pixels.Clone());
+                    inPlace = false;
+                }
+            }
+            else
+            {
+                destination = new RgbaImage(dimensions.W, dimensions.H,
+                    new byte[checked(dimensions.W * dimensions.H * 4)]);
+                inPlace = false;
+            }
+            ReferenceRenderer.DrawItems(destination, items, ResolveColorKeyedImage);
+        }
+        finally
+        {
+            items.Clear();
+        }
         // Native's frame render and range present draw the 3D effects into the render target too, then step them
         // (display_scene_effects_step_60hz@0x44f6f0), as a frame on the screen does.
-        int rendered = DrawObjectRange(destination, visible, firstHandle, count, sceneEffects: true,
-                                       copyTarget: _alphaRenderTargets.Contains(targetSlot));
         StepSceneEffects(_clock.NowMs);
 
-        _surfaceImages[targetSlot] = KeepOpaque(targetSlot, destination);
+        CommitWriteTarget(targetSlot, destination, inPlace);
         IReadOnlyList<RenderObject> retained = visible
             .Where(item => item.Handle >= firstHandle && item.Handle - firstHandle < count)
             .ToArray();
@@ -219,7 +248,7 @@ public sealed partial class Graphics
     private void SyncDirectDrawPrimaryAfterTransition(int targetSurface, long fillRgbIfNegative)
     {
         if (DrawMode != 0) return;
-        if (targetSurface >= 0 && SurfacePixels(targetSurface) is { } src)
+        if (targetSurface >= 0 && GetSurfacePixelsInternal(targetSurface) is { } src)
         {
             if (targetSurface != 0)
                 DirectBlitSurfaceRect(targetSurface, 0, 0, 0, src.Width, src.Height, 0, 0, useKey: false);

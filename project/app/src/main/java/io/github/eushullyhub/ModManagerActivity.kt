@@ -186,14 +186,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     stage.deleteRecursively()
                     runOnUiThread {
                         progress.dismiss()
-                        Toast.makeText(this, getString(R.string.import_encrypted_hint, root.absolutePath), Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, R.string.import_encrypted_hint, Toast.LENGTH_LONG).show()
                     }
                     return@execute
                 }
                 val payloadRoot = unwrapPatchDir(stage)
                 val bdir = File(root, BACKUP_DIR_NAME).apply { mkdirs() }
                 var copied = 0
-                var looksLikeGbkPatch = false
                 var hasMaiPatch = GameList.detectMaiPatch(payloadRoot)
                 var hasBinOrAgf = false
                 var hasWinHookOnly = false
@@ -217,6 +216,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     return@execute
                 }
+                val patchLooksGbk = !hasMaiPatch && GameList.sampleLooksGbk(payloadRoot)
                 val addedSet = readAddedManifest(bdir).toMutableSet()
                 patchFiles.forEach { src ->
                     val low = src.name.lowercase()
@@ -235,9 +235,6 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     dst.parentFile?.mkdirs()
                     src.copyTo(dst, overwrite = true)
                     copied++
-                    if (!hasMaiPatch && (low.endsWith(".bin") || low == "jprun.dll" || low == "winhook.dll")) {
-                        looksLikeGbkPatch = true
-                    }
                 }
                 if (addedSet.isNotEmpty()) {
                     File(bdir, ADDED_MANIFEST).writeText(addedSet.sorted().joinToString("\n") + "\n")
@@ -245,9 +242,11 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 if (hasMaiPatch) {
                     File(root, CN_MARKER).delete()
                     AppSettings.setGameCodePage(this, gameId, 0)
-                } else if (looksLikeGbkPatch) {
+                } else if (patchLooksGbk) {
                     File(root, CN_MARKER).writeText("applied=${System.currentTimeMillis()}\n")
-                    AppSettings.setGameCodePage(this, gameId, 936)
+                    AppSettings.setGameCodePage(this, gameId, 0)
+                } else if (hasBinOrAgf) {
+                    AppSettings.setGameCodePage(this, gameId, 0)
                 }
                 stage.deleteRecursively()
                 runOnUiThread {
@@ -294,15 +293,19 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             .setTitle(R.string.mod_mgr_restore_backup)
             .setMessage(R.string.mod_mgr_restore_confirm)
             .setPositiveButton(R.string.confirm) { _, _ ->
+                val canonRoot = root.canonicalFile
+                val canonPrefix = canonRoot.path + File.separator
                 backedUpFiles.forEach { bak ->
-                    val rel = bak.relativeTo(bdir).path
-                    val dst = File(root, rel)
+                    val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
+                    val dst = File(canonRoot, rel).canonicalFile
+                    if (!dst.path.startsWith(canonPrefix)) return@forEach
                     dst.parentFile?.mkdirs()
                     bak.copyTo(dst, overwrite = true)
                 }
-                added.forEach { rel ->
-                    val target = File(root, rel)
-                    if (target.isFile) target.delete()
+                added.forEach { rawRel ->
+                    val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
+                    val target = File(canonRoot, rel).canonicalFile
+                    if (target.path.startsWith(canonPrefix) && target.isFile) target.delete()
                 }
                 val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
                 if (maiDir != null) {

@@ -15,6 +15,12 @@ typedef struct {
     FT_Face face;
     uint8_t* mem_copy;
     int active;
+    int last_pixel_size;
+    int cached_ascent;
+    int cached_descent;
+    int has_os2;
+    int typo_ascender;
+    int typo_descender;
 } FontSlot;
 
 static FT_Library g_ft = NULL;
@@ -22,6 +28,26 @@ static SDL_mutex* g_font_mtx = NULL;
 static FontSlot g_slots[MAX_FONT_SLOTS];
 // 0 = sans JP, 1 = serif JP, 2 = sans SC, 3 = serif SC, >=4 = game/fallback fonts
 static int g_slot_count = 4;
+
+static void init_slot_face(int slot, FT_Face face, uint8_t* mem_copy) {
+    FontSlot* fs = &g_slots[slot];
+    fs->face = face;
+    fs->mem_copy = mem_copy;
+    fs->active = 1;
+    fs->last_pixel_size = 0;
+    fs->cached_ascent = 0;
+    fs->cached_descent = 0;
+    const TT_OS2* os2 = (const TT_OS2*)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+    if (os2 && os2->sTypoAscender > 0) {
+        fs->has_os2 = 1;
+        fs->typo_ascender = (int)os2->sTypoAscender;
+        fs->typo_descender = (int)os2->sTypoDescender;
+    } else {
+        fs->has_os2 = 0;
+        fs->typo_ascender = 0;
+        fs->typo_descender = 0;
+    }
+}
 
 static int face_name_is_sc(const char* name) {
     if (!name) return 0;
@@ -59,9 +85,7 @@ static int try_load_file_into_slot(int slot, const char* path, int prefer_sc) {
     }
 
     FT_Select_Charmap(face, FT_ENCODING_UNICODE);
-    g_slots[slot].face = face;
-    g_slots[slot].mem_copy = NULL;
-    g_slots[slot].active = 1;
+    init_slot_face(slot, face, NULL);
     SDL_Log("[font_ft] loaded slot %d: %s (%s, face_idx=%ld)",
             slot, path, face->family_name ? face->family_name : "?", (long)face->face_index);
     return 1;
@@ -197,9 +221,7 @@ void eushully_font_shutdown(void) {
         if (g_slots[i].active) {
             if (g_slots[i].face) FT_Done_Face(g_slots[i].face);
             if (g_slots[i].mem_copy) free(g_slots[i].mem_copy);
-            g_slots[i].face = NULL;
-            g_slots[i].mem_copy = NULL;
-            g_slots[i].active = 0;
+            memset(&g_slots[i], 0, sizeof(g_slots[i]));
         }
     }
     if (g_ft) {
@@ -235,50 +257,54 @@ int eushully_font_register_memory(const char* face_name, const uint8_t* data, in
     }
     FT_Select_Charmap(face, FT_ENCODING_UNICODE);
     int id = g_slot_count++;
-    g_slots[id].face = face;
-    g_slots[id].mem_copy = copy;
-    g_slots[id].active = 1;
+    init_slot_face(id, face, copy);
     SDL_Log("[font_ft] registered memory font slot %d: %s (%d bytes)", id, face_name ? face_name : "?", len);
     SDL_UnlockMutex(g_font_mtx);
     return id;
 }
 
-static FT_Face select_face_with_glyph(int preferred_slot, int unicode_scalar, FT_UInt* out_glyph_index) {
-    int order[MAX_FONT_SLOTS];
-    int count = 0;
+static int select_slot_with_glyph(int preferred_slot, int unicode_scalar, FT_UInt* out_glyph_index) {
+    int fallback_slot = -1;
 
-    if (preferred_slot >= 0 && preferred_slot < MAX_FONT_SLOTS && g_slots[preferred_slot].active)
-        order[count++] = preferred_slot;
+    // Fast path: check preferred_slot directly without constructing a fallback array.
+    if (preferred_slot >= 0 && preferred_slot < MAX_FONT_SLOTS && g_slots[preferred_slot].active) {
+        FT_UInt gi = FT_Get_Char_Index(g_slots[preferred_slot].face, (FT_ULong)unicode_scalar);
+        if (gi != 0) {
+            *out_glyph_index = gi;
+            return preferred_slot;
+        }
+        fallback_slot = preferred_slot;
+    }
+
     int base_order[4];
     if (preferred_slot == 2 || preferred_slot == 3) {
         base_order[0] = 2; base_order[1] = 3; base_order[2] = 0; base_order[3] = 1;
     } else {
         base_order[0] = 0; base_order[1] = 1; base_order[2] = 2; base_order[3] = 3;
     }
+
     for (int b = 0; b < 4; b++) {
         int s = base_order[b];
-        if (s != preferred_slot && g_slots[s].active)
-            order[count++] = s;
-    }
-    for (int i = 4; i < g_slot_count; i++) {
-        if (i != preferred_slot && g_slots[i].active)
-            order[count++] = i;
-    }
-
-    for (int i = 0; i < count; i++) {
-        FT_Face f = g_slots[order[i]].face;
-        FT_UInt gi = FT_Get_Char_Index(f, (FT_ULong)unicode_scalar);
+        if (s == preferred_slot || !g_slots[s].active) continue;
+        if (fallback_slot < 0) fallback_slot = s;
+        FT_UInt gi = FT_Get_Char_Index(g_slots[s].face, (FT_ULong)unicode_scalar);
         if (gi != 0) {
             *out_glyph_index = gi;
-            return f;
+            return s;
         }
     }
-    if (count > 0) {
-        *out_glyph_index = 0;
-        return g_slots[order[0]].face;
+    for (int i = 4; i < g_slot_count; i++) {
+        if (i == preferred_slot || !g_slots[i].active) continue;
+        if (fallback_slot < 0) fallback_slot = i;
+        FT_UInt gi = FT_Get_Char_Index(g_slots[i].face, (FT_ULong)unicode_scalar);
+        if (gi != 0) {
+            *out_glyph_index = gi;
+            return i;
+        }
     }
+
     *out_glyph_index = 0;
-    return NULL;
+    return fallback_slot;
 }
 
 int eushully_font_rasterize(
@@ -304,15 +330,50 @@ int eushully_font_rasterize(
 
     SDL_LockMutex(g_font_mtx);
     FT_UInt glyph_index = 0;
-    FT_Face face = select_face_with_glyph(font_id, unicode_scalar, &glyph_index);
-    if (!face) {
+    int slot_idx = select_slot_with_glyph(font_id, unicode_scalar, &glyph_index);
+    if (slot_idx < 0) {
         SDL_UnlockMutex(g_font_mtx);
         return 0;
     }
 
-    if (FT_Set_Pixel_Sizes(face, 0, (FT_UInt)pixel_height) != 0) {
-        SDL_UnlockMutex(g_font_mtx);
-        return 0;
+    FontSlot* fs = &g_slots[slot_idx];
+    FT_Face face = fs->face;
+
+    // Only invoke FT_Set_Pixel_Sizes and recompute vertical metrics when pixel_height changes.
+    if (fs->last_pixel_size != pixel_height) {
+        if (FT_Set_Pixel_Sizes(face, 0, (FT_UInt)pixel_height) != 0) {
+            fs->last_pixel_size = 0;
+            SDL_UnlockMutex(g_font_mtx);
+            return 0;
+        }
+
+        int asc = (int)((face->size->metrics.ascender + 32) >> 6);
+        int desc = (int)((-face->size->metrics.descender + 32) >> 6);
+        if (asc < 0) asc = 0;
+        if (desc < 0) desc = 0;
+        // Normalize inflated CJK hhea metrics (e.g. NotoSansCJK 1160/-288 = 1448/1000 em) to OS/2 typographic
+        // ascent/descent (880/-120 = 1000/1000 em, matching GDI MS Gothic 220/256) so bottom strokes are not clipped.
+        if (asc + desc > pixel_height && face->units_per_EM > 0) {
+            if (fs->has_os2) {
+                int typo_asc = (int)(((int64_t)fs->typo_ascender * pixel_height + face->units_per_EM / 2) / face->units_per_EM);
+                int typo_desc = fs->typo_descender < 0
+                    ? (int)(((int64_t)(-fs->typo_descender) * pixel_height + face->units_per_EM / 2) / face->units_per_EM)
+                    : 0;
+                if (typo_asc > 0 && typo_asc + typo_desc <= pixel_height + 1) {
+                    asc = typo_asc;
+                    desc = pixel_height - typo_asc;
+                    if (desc < 0) desc = 0;
+                }
+            }
+            if (asc + desc > pixel_height) {
+                int total = asc + desc;
+                asc = (asc * pixel_height + total / 2) / total;
+                desc = pixel_height - asc;
+            }
+        }
+        fs->last_pixel_size = pixel_height;
+        fs->cached_ascent = asc;
+        fs->cached_descent = desc;
     }
 
     FT_Int32 load_flags = antialias
@@ -333,49 +394,26 @@ int eushully_font_rasterize(
         return 0;
     }
 
-    if (bm->pixel_mode == FT_PIXEL_MODE_MONO) {
-        for (int y = 0; y < h; y++) {
-            const uint8_t* row = bm->buffer + y * bm->pitch;
-            for (int x = 0; x < w; x++) {
-                int bit = (row[x >> 3] >> (7 - (x & 7))) & 1;
-                out_cov[y * w + x] = bit ? 16 : 0;
+    if (w > 0 && h > 0) {
+        if (bm->pixel_mode == FT_PIXEL_MODE_MONO) {
+            for (int y = 0; y < h; y++) {
+                const uint8_t* row = bm->buffer + y * bm->pitch;
+                uint8_t* dst = out_cov + (size_t)y * (size_t)w;
+                for (int x = 0; x < w; x++) {
+                    int bit = (row[x >> 3] >> (7 - (x & 7))) & 1;
+                    dst[x] = bit ? 16 : 0;
+                }
             }
-        }
-    } else if (bm->pixel_mode == FT_PIXEL_MODE_GRAY) {
-        for (int y = 0; y < h; y++) {
-            const uint8_t* row = bm->buffer + y * bm->pitch;
-            for (int x = 0; x < w; x++) {
-                uint8_t v = row[x];
-                out_cov[y * w + x] = (uint8_t)((v * 16 + 127) / 255);
+        } else if (bm->pixel_mode == FT_PIXEL_MODE_GRAY) {
+            for (int y = 0; y < h; y++) {
+                const uint8_t* row = bm->buffer + y * bm->pitch;
+                uint8_t* dst = out_cov + (size_t)y * (size_t)w;
+                for (int x = 0; x < w; x++) {
+                    dst[x] = (uint8_t)(((unsigned)row[x] * 16u + 127u) / 255u);
+                }
             }
-        }
-    } else {
-        memset(out_cov, 0, (size_t)(w * h));
-    }
-
-    int asc = (int)((face->size->metrics.ascender + 32) >> 6);
-    int desc = (int)((-face->size->metrics.descender + 32) >> 6);
-    if (asc < 0) asc = 0;
-    if (desc < 0) desc = 0;
-    // Normalize inflated CJK hhea metrics (e.g. NotoSansCJK 1160/-288 = 1448/1000 em) to OS/2 typographic
-    // ascent/descent (880/-120 = 1000/1000 em, matching GDI MS Gothic 220/256) so bottom strokes are not clipped.
-    if (asc + desc > pixel_height && face->units_per_EM > 0) {
-        const TT_OS2* os2 = (const TT_OS2*)FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
-        if (os2 && os2->sTypoAscender > 0) {
-            int typo_asc = (int)(((int64_t)os2->sTypoAscender * pixel_height + face->units_per_EM / 2) / face->units_per_EM);
-            int typo_desc = os2->sTypoDescender < 0
-                ? (int)(((int64_t)(-os2->sTypoDescender) * pixel_height + face->units_per_EM / 2) / face->units_per_EM)
-                : 0;
-            if (typo_asc > 0 && typo_asc + typo_desc <= pixel_height + 1) {
-                asc = typo_asc;
-                desc = pixel_height - typo_asc;
-                if (desc < 0) desc = 0;
-            }
-        }
-        if (asc + desc > pixel_height) {
-            int total = asc + desc;
-            asc = (asc * pixel_height + total / 2) / total;
-            desc = pixel_height - asc;
+        } else {
+            memset(out_cov, 0, (size_t)w * (size_t)h);
         }
     }
 
@@ -384,8 +422,8 @@ int eushully_font_rasterize(
     *out_origin_x = slot->bitmap_left;
     *out_origin_y = slot->bitmap_top;
     *out_advance_x = (int)((slot->advance.x + 32) >> 6);
-    *out_ascent = asc;
-    *out_descent = desc;
+    *out_ascent = fs->cached_ascent;
+    *out_descent = fs->cached_descent;
 
     SDL_UnlockMutex(g_font_mtx);
     return 1;

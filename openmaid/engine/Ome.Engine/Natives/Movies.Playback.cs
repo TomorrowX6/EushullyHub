@@ -68,7 +68,8 @@ public sealed partial class Movies
     {
         _loops.Remove(playbackId);
         _rates.Remove(playbackId);
-        _requestedStops.Enqueue(playbackId);
+        if (_decoders != null)
+            _requestedStops.Enqueue(playbackId);
     }
 
     /// <summary>
@@ -80,10 +81,12 @@ public sealed partial class Movies
     /// <param name="renderFrame">The front end's frame number, for the log.</param>
     public void ServiceFrame(long renderFrame)
     {
+        if (_decoders == null) return;
         _renderFrame = renderFrame;
         while (_requestedStops.TryDequeue(out long playbackId)) Stop(playbackId);
-        AdoptOpened();
-        ApplyRequestedRates();
+        if (!_opened.IsEmpty) AdoptOpened();
+        if (!_requestedRates.IsEmpty) ApplyRequestedRates();
+        if (_playing.Count == 0) return;
         bool serviced = false;
         foreach (var (playbackId, movie) in _playing)
         {

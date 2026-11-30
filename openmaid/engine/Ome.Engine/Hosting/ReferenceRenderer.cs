@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Model;
@@ -86,9 +88,19 @@ public sealed class ReferenceRenderer
     }
 
     /// <summary>Draw <paramref name="items"/> into <paramref name="destination"/> by this renderer's rules, with nothing
-    /// cached: a render-target publication.</summary>
+    /// cached across calls: a render-target publication. Repeated colour-keyed sources within the same batch reuse one
+    /// prepared copy.</summary>
     public static void DrawItems(RgbaImage destination, IReadOnlyList<FrameItem> items)
+        => DrawItems(destination, items, resolveColorKeyed: null);
+
+    internal static void DrawItems(RgbaImage destination, IReadOnlyList<FrameItem> items,
+                                   Func<RgbaImage, int, bool, long, RgbaImage>? resolveColorKeyed)
     {
+        RgbaImage? lastSource = null;
+        long lastKey = -1;
+        RgbaImage? lastResult = null;
+        Dictionary<(RgbaImage Source, long ColorKey), RgbaImage>? batchCache = null;
+
         for (int index = 0; index < items.Count; index++)
         {
             FrameItem item = items[index];
@@ -101,9 +113,11 @@ public sealed class ReferenceRenderer
             }
             if (item.Kind == FrameItemKind.Polygon)
             {
-                RgbaImage? first = item.Pixels is { } pixels ? RgbaSurfaceOps.WithColorKey(pixels, item.ColorKey) : null;
+                RgbaImage? first = item.Pixels is { } pixels
+                    ? PrepareColorKeyed(pixels, item.AssetId, item.Dynamic, item.ColorKey)
+                    : null;
                 RgbaImage? second = item.SecondTexture is { } texture
-                    ? RgbaSurfaceOps.WithColorKey(texture.Pixels, texture.ColorKey)
+                    ? PrepareColorKeyed(texture.Pixels, texture.AssetId, texture.Dynamic, texture.ColorKey)
                     : null;
                 SoftwareAffineRasterizer.DrawPolygonRgba(
                     destination.Pixels, destination.Width, destination.Height,
@@ -113,13 +127,51 @@ public sealed class ReferenceRenderer
                 continue;
             }
             if (!item.TryClipToImage(out FrameItem clipped)) continue;
-            RgbaImage source = RgbaSurfaceOps.WithColorKey(item.Pixels!, item.ColorKey);
+            RgbaImage source = PrepareColorKeyed(item.Pixels!, item.AssetId, item.Dynamic, item.ColorKey);
             SoftwareAffineRasterizer.BlitRgba(
                 destination.Pixels, destination.Width, destination.Height,
                 source.Pixels, source.Width, source.Height,
                 clipped.SourceX, clipped.SourceY, clipped.Width, clipped.Height, clipped.Matrix,
                 item.Tint, item.TintStrength / 255f, item.Opacity, item.MultiplyTint, item.Blend);
         }
+
+        RgbaImage PrepareColorKeyed(RgbaImage source, int assetId, bool dynamic, long colorKey)
+        {
+            if (!BlendMath.HasColorKey(colorKey)) return source;
+            if (resolveColorKeyed != null && !dynamic)
+                return resolveColorKeyed(source, assetId, dynamic, colorKey);
+            if (ReferenceEquals(source, lastSource) && colorKey == lastKey)
+                return lastResult!;
+            if (batchCache != null && batchCache.TryGetValue((source, colorKey), out RgbaImage? cached))
+            {
+                lastSource = source;
+                lastKey = colorKey;
+                lastResult = cached;
+                return cached;
+            }
+            RgbaImage keyed = RgbaSurfaceOps.WithColorKey(source, colorKey);
+            if (lastSource != null)
+            {
+                batchCache ??= new Dictionary<(RgbaImage, long), RgbaImage>(SourceKeyComparer.Instance);
+                batchCache.TryAdd((lastSource, lastKey), lastResult!);
+                batchCache[(source, colorKey)] = keyed;
+            }
+            lastSource = source;
+            lastKey = colorKey;
+            lastResult = keyed;
+            return keyed;
+        }
+    }
+
+    private sealed class SourceKeyComparer : IEqualityComparer<(RgbaImage Source, long ColorKey)>
+    {
+        public static readonly SourceKeyComparer Instance = new();
+
+        public bool Equals((RgbaImage Source, long ColorKey) x, (RgbaImage Source, long ColorKey) y)
+            => x.ColorKey == y.ColorKey && ReferenceEquals(x.Source.Pixels, y.Source.Pixels);
+
+        public int GetHashCode((RgbaImage Source, long ColorKey) obj)
+            => HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Source.Pixels), obj.ColorKey);
     }
 
     // Native screen_transition_tick mode 4: the target surface, flattened over the overlay colour, blends over the
@@ -277,6 +329,19 @@ public sealed class ReferenceRenderer
     // Make colour-key-matching texels transparent (native bakes the colour key at surface load).
     private static void BakeColorKey(byte[] px, int length, long colorKey)
     {
+        if (System.BitConverter.IsLittleEndian)
+        {
+            uint keyRgb = (uint)(((colorKey >> 16) & 0xff)
+                               | (((colorKey >> 8) & 0xff) << 8)
+                               | ((colorKey & 0xff) << 16));
+            System.Span<uint> pixels = MemoryMarshal.Cast<byte, uint>(px.AsSpan(0, length & ~3));
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                if ((pixels[i] & 0x00ff_ffffu) == keyRgb)
+                    pixels[i] = keyRgb;
+            }
+            return;
+        }
         for (int i = 0; i < length; i += 4)
             if (BlendMath.ColorKeyMatches(px[i], px[i + 1], px[i + 2], colorKey))
                 px[i + 3] = 0;

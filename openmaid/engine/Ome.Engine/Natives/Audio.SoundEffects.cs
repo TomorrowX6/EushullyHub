@@ -64,7 +64,7 @@ public sealed partial class Audio
     /// last played) or a voice's (12 on, its last voice). Ops 0xb5 and 0xba trace a start of one that does not.</summary>
     public bool ChannelHoldsSound(int channel)
     {
-        if (channel == BgmChannel) return _bgmChannelClip != null;
+        if (channel == BgmChannel) return _bgmChannelTrackId != 0;
         if (IsVoiceChannel(channel)) return _voiceLoaded[channel - VoiceChannel];
         return IsSoundEffectChannel(channel) && _soundEffectNames[channel] != null;
     }

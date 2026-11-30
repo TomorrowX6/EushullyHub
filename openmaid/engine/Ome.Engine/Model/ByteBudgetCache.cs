@@ -8,15 +8,21 @@ namespace Ome.Engine.Model;
 /// </summary>
 public sealed class ByteBudgetCache<TKey, TValue> where TKey : notnull
 {
-    private sealed class Entry(TValue value, long bytes, long lastUse)
+    private sealed class Entry(TKey key, TValue value, long bytes, long lastUse)
     {
+        public readonly TKey Key = key;
         public TValue Value = value;
         public long Bytes = bytes;
         public long LastUse = lastUse;
+        public Entry? Prev;
+        public Entry? Next;
     }
 
     private readonly Dictionary<TKey, Entry> _entries = new();
     private readonly Action<TKey, TValue>? _dropped;
+    // Intrusive doubly-linked list kept in strict ascending LastUse order: _head is LRU (oldest), _tail is MRU (newest).
+    private Entry? _head;
+    private Entry? _tail;
     private long _clock;
     private long _frameStart = long.MaxValue;
 
@@ -50,6 +56,7 @@ public sealed class ByteBudgetCache<TKey, TValue> where TKey : notnull
         if (_entries.TryGetValue(key, out Entry? entry))
         {
             entry.LastUse = ++_clock;
+            MoveToTail(entry);
             value = entry.Value;
             return true;
         }
@@ -68,46 +75,122 @@ public sealed class ByteBudgetCache<TKey, TValue> where TKey : notnull
             entry.Value = value;
             entry.Bytes = bytes;
             entry.LastUse = ++_clock;
+            MoveToTail(entry);
             return;
         }
-        _entries[key] = new Entry(value, bytes, ++_clock);
+        var created = new Entry(key, value, bytes, ++_clock);
+        _entries[key] = created;
+        AppendTail(created);
         Bytes += bytes;
     }
 
     public void Remove(TKey key)
     {
-        if (_entries.Remove(key, out Entry? entry)) Drop(key, entry);
+        if (_entries.Remove(key, out Entry? entry))
+        {
+            Unlink(entry);
+            Drop(entry);
+        }
     }
 
     /// <summary>Removes every entry whose key matches.</summary>
     public void RemoveWhere(Func<TKey, bool> match)
     {
-        foreach (TKey key in _entries.Keys.Where(match).ToList()) Remove(key);
+        if (_entries.Count == 0) return;
+        Entry? dropHead = null;
+        Entry? dropTail = null;
+        for (Entry? node = _head; node != null;)
+        {
+            Entry? next = node.Next;
+            if (match(node.Key))
+            {
+                Unlink(node);
+                _entries.Remove(node.Key);
+                Bytes -= node.Bytes;
+                if (_dropped != null)
+                {
+                    if (dropTail == null) dropHead = dropTail = node;
+                    else
+                    {
+                        dropTail.Next = node;
+                        dropTail = node;
+                    }
+                    node.Next = null;
+                }
+            }
+            node = next;
+        }
+        for (Entry? node = dropHead; node != null;)
+        {
+            Entry? next = node.Next;
+            node.Next = null;
+            _dropped!(node.Key, node.Value);
+            node = next;
+        }
     }
 
     public void Clear()
     {
-        foreach (TKey key in _entries.Keys.ToList()) Remove(key);
+        if (_entries.Count == 0) return;
+        Entry? dropHead = _dropped != null ? _head : null;
+        _entries.Clear();
+        _head = null;
+        _tail = null;
+        Bytes = 0;
+        for (Entry? node = dropHead; node != null;)
+        {
+            Entry? next = node.Next;
+            node.Prev = null;
+            node.Next = null;
+            _dropped!(node.Key, node.Value);
+            node = next;
+        }
     }
 
     /// <summary>Drops the least recently used entries, outside the current frame, until the cache holds no more than
     /// its budget.</summary>
     public void Trim()
     {
-        if (Bytes <= BudgetBytes) return;
-        foreach (var (key, entry) in _entries.Where(pair => pair.Value.LastUse < _frameStart)
-                     .OrderBy(pair => pair.Value.LastUse).ToList())
+        while (Bytes > BudgetBytes && _head is { } oldest && oldest.LastUse < _frameStart)
         {
-            if (Bytes <= BudgetBytes) break;
-            _entries.Remove(key);
-            Drop(key, entry);
+            Unlink(oldest);
+            _entries.Remove(oldest.Key);
+            Drop(oldest);
             Trimmed++;
         }
     }
 
-    private void Drop(TKey key, Entry entry)
+    private void AppendTail(Entry entry)
+    {
+        entry.Prev = _tail;
+        entry.Next = null;
+        if (_tail != null) _tail.Next = entry;
+        else _head = entry;
+        _tail = entry;
+    }
+
+    private void Unlink(Entry entry)
+    {
+        Entry? prev = entry.Prev;
+        Entry? next = entry.Next;
+        if (prev != null) prev.Next = next;
+        else _head = next;
+        if (next != null) next.Prev = prev;
+        else _tail = prev;
+        entry.Prev = null;
+        entry.Next = null;
+    }
+
+    private void MoveToTail(Entry entry)
+    {
+        if (ReferenceEquals(entry, _tail)) return;
+        Unlink(entry);
+        AppendTail(entry);
+    }
+
+    private void Drop(Entry entry)
     {
         Bytes -= entry.Bytes;
-        _dropped?.Invoke(key, entry.Value);
+        _dropped?.Invoke(entry.Key, entry.Value);
     }
 }

@@ -16,6 +16,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private readonly Action<int, string> _log;
     private readonly object _gate = new();
     private readonly Dictionary<string, (int FontId, OpenTypeFace? Face)> _gameFonts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, byte[]> _faceUtf8Cache = new(StringComparer.Ordinal);
     private readonly byte[] _scratchCov = new byte[256 * 256];
     private Func<string, IReadOnlyList<string>?>? _languageFonts;
 
@@ -134,7 +135,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
                                   monochrome: !request.Antialias), otFace);
         }
 
-        byte[] faceUtf8 = Encoding.UTF8.GetBytes(request.FontFace + "\0");
+        byte[] faceUtf8 = GetFaceUtf8(request.FontFace);
         int w = 0, h = 0, ox = 0, oy = 0, advX = 0, asc = 0, desc = 0;
         int ok;
         fixed (byte* pFace = faceUtf8)
@@ -156,22 +157,35 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         }
 
         int len = w * h;
-        byte[] cov = len == 0 ? [] : _scratchCov.AsSpan(0, len).ToArray();
+        // Clamp and trim directly from _scratchCov into one final allocation.
         if (!request.Antialias)
         {
-            for (int i = 0; i < cov.Length; i++) cov[i] = cov[i] >= 8 ? (byte)16 : (byte)0;
+            for (int i = 0; i < len; i++) _scratchCov[i] = _scratchCov[i] >= 8 ? (byte)16 : (byte)0;
         }
         else
         {
-            for (int i = 0; i < cov.Length; i++) if (cov[i] > 16) cov[i] = 16;
+            for (int i = 0; i < len; i++) if (_scratchCov[i] > 16) _scratchCov[i] = 16;
         }
 
-        (cov, w, h, ox, oy) = Trim(cov, w, h, ox, oy);
+        byte[] cov;
+        (cov, w, h, ox, oy) = ExtractTrimmed(_scratchCov, w, h, ox, oy);
         int cellHeight = Math.Max(request.PixelHeight, asc + desc);
         if (asc <= 0) asc = (int)Math.Round(request.PixelHeight * 0.85);
         int cellWidth = Math.Max(w, advX);
         return (new GlyphMask(w, h, w, ox, oy, advX, 0, cellWidth, cellHeight,
                               cov, asc, monochrome: !request.Antialias), otFace);
+    }
+
+    private byte[] GetFaceUtf8(string faceName)
+    {
+        if (!_faceUtf8Cache.TryGetValue(faceName, out byte[]? utf8))
+        {
+            int byteCount = Encoding.UTF8.GetByteCount(faceName);
+            utf8 = new byte[byteCount + 1];
+            Encoding.UTF8.GetBytes(faceName, utf8);
+            _faceUtf8Cache[faceName] = utf8;
+        }
+        return utf8;
     }
 
     private int SelectFontId(string faceName, out OpenTypeFace? face)
@@ -192,26 +206,35 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         return isSerif ? 1 : 0; // 0 = JP sans/gothic, 1 = JP serif/mincho
     }
 
-    private static (byte[] Coverage, int Width, int Height, int OriginX, int OriginY) Trim(
-        byte[] coverage, int width, int height, int originX, int originY)
+    private static (byte[] Coverage, int Width, int Height, int OriginX, int OriginY) ExtractTrimmed(
+        byte[] scratch, int width, int height, int originX, int originY)
     {
+        if (width <= 0 || height <= 0) return ([], 0, 0, 0, 0);
         int left = width, right = -1, top = height, bottom = -1;
         for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++)
         {
-            if (coverage[y * width + x] == 0) continue;
-            if (x < left) left = x;
-            if (x > right) right = x;
-            if (y < top) top = y;
-            if (y > bottom) bottom = y;
+            int rowStart = y * width;
+            for (int x = 0; x < width; x++)
+            {
+                if (scratch[rowStart + x] == 0) continue;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                if (y < top) top = y;
+                if (y > bottom) bottom = y;
+            }
         }
         if (right < left) return ([], 0, 0, 0, 0);
-        if (left == 0 && top == 0 && right == width - 1 && bottom == height - 1)
-            return (coverage, width, height, originX, originY);
         int newW = right - left + 1, newH = bottom - top + 1;
         byte[] trimmed = new byte[newW * newH];
-        for (int y = 0; y < newH; y++)
-            Buffer.BlockCopy(coverage, (top + y) * width + left, trimmed, y * newW, newW);
+        if (left == 0 && newW == width)
+        {
+            Buffer.BlockCopy(scratch, top * width, trimmed, 0, newW * newH);
+        }
+        else
+        {
+            for (int y = 0; y < newH; y++)
+                Buffer.BlockCopy(scratch, (top + y) * width + left, trimmed, y * newW, newW);
+        }
         return (trimmed, newW, newH, originX + left, originY - top);
     }
 }

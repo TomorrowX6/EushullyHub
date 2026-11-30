@@ -1,3 +1,6 @@
+using System.Collections;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Ome.Engine.Modding;
 using Ome.Engine.Persistence;
@@ -42,7 +45,7 @@ public sealed partial class ScriptMemory
     // Scene-lifetime state: op 0x9's reset rebuilds it (engine layering spec §5.1, rule 5).
     private sealed class Scene
     {
-        public readonly Dictionary<int, long> Integers = new();
+        public readonly PagedIntegerBank Integers = new();
         public readonly Dictionary<int, long> Floats = new();
         public readonly Dictionary<int, string> Strings = new();
         public readonly Dictionary<int, int> Pointers = new();
@@ -100,31 +103,71 @@ public sealed partial class ScriptMemory
     /// <summary>The encoding the string ops measure in.</summary>
     public Encoding Encoding => _encoding;
 
-    public long Integer(int address) => _scene.Integers.TryGetValue(address, out long value) ? value : 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long Integer(int address) => _scene.Integers.GetOrZero(address);
 
-    public long Float(int address) => _scene.Floats.TryGetValue(address, out long value) ? value : 0;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long Float(int address)
+        => _scene.Floats.Count != 0 && _scene.Floats.TryGetValue(address, out long value) ? value : 0;
 
-    public string String(int address) => _scene.Strings.TryGetValue(address, out string? value) ? value : "";
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public string String(int address)
+        => _scene.Strings.Count != 0 && _scene.Strings.TryGetValue(address, out string? value) ? value : "";
 
     /// <summary>The integer and string setters are every write a script, a native or Lua makes to a global, so they
     /// record a write to a watched cell (Lua scripting spec §7.3). A load's banks, a scene reset's and a tool's seeding
     /// write the banks directly, which is no write. Every setter keeps the cell's value for the running deliveries'
     /// journal (data patches plan §12.6), and records its writer while the writer record is on
     /// (ScriptMemory.Writers.cs).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetInteger(int address, long value)
     {
-        value = IntegerCell(value);
+        int cell = unchecked((int)value);
+        if (_journal != null || _watched != null || RecordsWriters)
+        {
+            SetIntegerWithHooks(address, cell);
+            return;
+        }
+        _scene.Integers.Set(address, cell);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetIntegerWithHooks(int address, int cell)
+    {
         if (_journal != null)
             _journal.Keep(JournalBank.Integer, address, _scene.Integers.TryGetValue(address, out long old), old, null);
         if (_watched != null && _watched.Integer(address))
-            _watched.Record(new CellWrite(CellKind.Integer, address, Integer(address), value, null, null));
-        _scene.Integers[address] = value;
+            _watched.Record(new CellWrite(CellKind.Integer, address, _scene.Integers.GetOrZero(address), cell, null, null));
+        _scene.Integers.Set(address, cell);
         Wrote(GlobalBank.Integer, address);
     }
 
     /// <summary>A write no watch sees (Lua scripting spec §7.3): a tool's or a test's seeding, or the debugger's.
     /// </summary>
-    public void SeedInteger(int address, long value) => _scene.Integers[address] = IntegerCell(value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SeedInteger(int address, long value) => _scene.Integers.Set(address, unchecked((int)value));
+
+    /// <summary>Number of currently allocated 4096-entry integer pages (for diagnostics and tests).</summary>
+    internal int AllocatedIntegerPages => _scene.Integers.AllocatedPageCount;
+
+    /// <summary>
+    /// Fast bulk zeroing of <c>[start, start + count)</c> in the integer bank (e.g. Verita's BTL.BIN
+    /// <c>OpZeroIntRange(G[0x27b7a8], 1_000_000)</c>). Validates <c>checked(start + (count - 1))</c> first so an
+    /// address past <see cref="int.MaxValue"/> throws <see cref="OverflowException"/> identically to per-cell writes.
+    /// When no write hooks are active, skips unallocated null pages (unwritten slots already read 0) and clears
+    /// existing pages via <see cref="Array.Clear"/> while preserving existing presence bits.
+    /// </summary>
+    public void ZeroIntegerRange(int start, int count)
+    {
+        if (count <= 0) return;
+        int last = checked(start + (count - 1));
+        if (_journal != null || _watched != null || RecordsWriters)
+        {
+            for (int i = 0; i < count; i++) SetInteger(start + i, 0);
+            return;
+        }
+        _scene.Integers.ZeroRange(start, last);
+    }
 
     public void SetFloat(int address, long value)
     {
@@ -204,26 +247,32 @@ public sealed partial class ScriptMemory
 
     /// <summary>The integer address pointer cell <paramref name="index"/> names. A cell never set as a pointer reads
     /// the integer cell of that index, as native's banks overlap.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int IntegerPointer(int index)
-        => _scene.Pointers.TryGetValue(index, out int value) ? value : unchecked((int)Integer(index));
+        => _scene.Pointers.Count != 0 && _scene.Pointers.TryGetValue(index, out int value)
+            ? value
+            : unchecked((int)_scene.Integers.GetOrZero(index));
 
     /// <summary>The string address string pointer cell <paramref name="index"/> names (as
     /// <see cref="IntegerPointer"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int StringPointer(int index)
-        => _scene.StringPointers.TryGetValue(index, out int value) ? value : unchecked((int)Integer(index));
+        => _scene.StringPointers.Count != 0 && _scene.StringPointers.TryGetValue(index, out int value)
+            ? value
+            : unchecked((int)_scene.Integers.GetOrZero(index));
 
     /// <summary>A string's length in the engine's bytes, up to its first NUL.</summary>
     public int ByteLength(string value)
     {
         int nul = value.IndexOf('\0');
-        return _encoding.GetByteCount(nul < 0 ? value : value[..nul]);
+        return _encoding.GetByteCount(nul < 0 ? value.AsSpan() : value.AsSpan(0, nul));
     }
 
     /// <summary>Op 0x132: an empty queue at <paramref name="id"/>.</summary>
     public ScriptCollectionStatus ResetQueue(int id)
     {
         if ((uint)id >= (uint)_scene.Queues.Length) return ScriptCollectionStatus.OutOfRange;
-        _scene.Queues[id] = new Queue<int>(0x100);
+        _scene.Queues[id].Clear();
         return ScriptCollectionStatus.Done;
     }
 
@@ -259,7 +308,7 @@ public sealed partial class ScriptMemory
     public ScriptCollectionStatus ResetStack(int id)
     {
         if ((uint)id >= (uint)_scene.Stacks.Length) return ScriptCollectionStatus.OutOfRange;
-        _scene.Stacks[id] = new Stack<int>(0x100);
+        _scene.Stacks[id].Clear();
         return ScriptCollectionStatus.Done;
     }
 
@@ -298,11 +347,14 @@ public sealed partial class ScriptMemory
     /// (type 7), so that section is zero. The string pointers are never written. A section native steps over holds
     /// what its buffer held; the port writes zero there.
     /// </summary>
+    /// <summary>Snapshot the first <paramref name="fixedCount"/> integer global cells into a dense int32 array.</summary>
+    public int[] DenseIntegers(int fixedCount) => _scene.Integers.ToDenseArray(fixedCount);
+
     public NativeNumberedSaveState WriteSaveRecords(NativeNumberedSaveState state, NativeSaveBankDimensions dimensions,
                                                     bool keepsFloats)
         => state with
         {
-            IntegerGlobals = DenseValues(_scene.Integers, dimensions.IntegerGlobals),
+            IntegerGlobals = DenseIntegers(dimensions.IntegerGlobals),
             FloatGlobals = keepsFloats ? DenseValues(_scene.Floats, dimensions.FloatGlobals)
                                        : new int[dimensions.FloatGlobals],
             StringGlobals = DenseStrings(_scene.Strings, dimensions.StringGlobals),
@@ -322,12 +374,11 @@ public sealed partial class ScriptMemory
     /// </summary>
     public void ReadSaveRecords(NativeNumberedSaveState state, bool keepsFloats)
     {
-        ReplaceBank(_scene.Integers, state.IntegerGlobals.Select(value => (long)value).ToArray(), value => value != 0);
+        _scene.Integers.LoadDenseNonZero(state.IntegerGlobals);
         // The floats come back only when the build keeps their section; the string pointers never do. Both banks are
         // zeroed first either way.
-        ReplaceBank(_scene.Floats,
-                    keepsFloats ? state.FloatGlobals.Select(value => (long)value).ToArray() : Array.Empty<long>(),
-                    value => value != 0);
+        if (keepsFloats) ReplaceIntToLongBank(_scene.Floats, state.FloatGlobals);
+        else _scene.Floats.Clear();
         ReplaceBank(_scene.Strings, state.StringGlobals, value => value.Length != 0);
         ReplaceBank(_scene.Pointers, state.PointerGlobals, value => value != 0);
         _scene.StringPointers.Clear();
@@ -351,11 +402,44 @@ public sealed partial class ScriptMemory
         return stacks;
     }
 
+    private static void ReplaceIntToLongBank(Dictionary<int, long> bank, IReadOnlyList<int> values)
+    {
+        bank.Clear();
+        if (values is int[] arr)
+        {
+            for (int i = 0; i < arr.Length; i++)
+            {
+                int v = arr[i];
+                if (v != 0) bank[i] = v;
+            }
+            return;
+        }
+        int count = values.Count;
+        for (int i = 0; i < count; i++)
+        {
+            int v = values[i];
+            if (v != 0) bank[i] = v;
+        }
+    }
+
     private static void ReplaceBank<T>(Dictionary<int, T> bank, IReadOnlyList<T> values, Func<T, bool> retain)
     {
         bank.Clear();
-        for (int i = 0; i < values.Count; i++)
-            if (retain(values[i])) bank[i] = values[i];
+        if (values is T[] arr)
+        {
+            for (int i = 0; i < arr.Length; i++)
+            {
+                T v = arr[i];
+                if (retain(v)) bank[i] = v;
+            }
+            return;
+        }
+        int count = values.Count;
+        for (int i = 0; i < count; i++)
+        {
+            T v = values[i];
+            if (retain(v)) bank[i] = v;
+        }
     }
 
     private static int[] DenseValues(IReadOnlyDictionary<int, long> source, int fixedCount)
@@ -376,9 +460,374 @@ public sealed partial class ScriptMemory
 
     private static string[] DenseStrings(IReadOnlyDictionary<int, string> source, int fixedCount)
     {
-        var result = Enumerable.Repeat(string.Empty, fixedCount).ToArray();
+        var result = new string[fixedCount];
+        Array.Fill(result, string.Empty);
         foreach ((int index, string value) in source)
             if ((uint)index < (uint)result.Length) result[index] = value;
         return result;
+    }
+
+    /// <summary>
+    /// Fast paged integer bank covering addresses <c>[0, PageCapacity)</c> with 4096-entry (16 KB) pages and exact
+    /// per-slot presence bitmaps, plus a lazy overflow dictionary for negative or out-of-range addresses.
+    /// Unwritten slots are invariant zero, so hot-path <see cref="GetOrZero"/> reads need no presence check.
+    /// </summary>
+    internal sealed class PagedIntegerBank : IReadOnlyDictionary<int, long>
+    {
+        public const int PageShift = 12;
+        public const int PageSize = 1 << PageShift;            // 4,096 slots per page
+        public const int PageMask = PageSize - 1;              // 0xFFF
+        public const int PageCount = 1024;                     // 1,024 pages
+        public const int PageCapacity = PageCount * PageSize;  // 4,194,304 slots (covers all Eushully games incl. sankai's 3.47M)
+
+        private sealed class IntegerPage
+        {
+            public const int WordCount = PageSize >> 6;        // 64 ulongs = 512 bytes
+            public readonly int[] Values = new int[PageSize];  // 16 KB (SOH)
+            public readonly ulong[] Present = new ulong[WordCount];
+            public int Count;
+        }
+
+        private readonly IntegerPage?[] _pages = new IntegerPage?[PageCount];
+        private int _pagedCount;
+        private int _allocatedPageCount;
+        private int _minAllocatedPage = PageCount;
+        private int _maxAllocatedPage = -1;
+        private Dictionary<int, long>? _overflow;
+
+        public int Count => _pagedCount + (_overflow?.Count ?? 0);
+        public int AllocatedPageCount => _allocatedPageCount;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public long GetOrZero(int address)
+        {
+            if ((uint)address < PageCapacity)
+            {
+                IntegerPage? page = _pages[address >> PageShift];
+                return page != null ? page.Values[address & PageMask] : 0L;
+            }
+            return _overflow != null && _overflow.TryGetValue(address, out long value) ? value : 0L;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Set(int address, int value)
+        {
+            if ((uint)address < PageCapacity)
+            {
+                int pageIndex = address >> PageShift;
+                IntegerPage page = _pages[pageIndex] ?? AllocatePage(pageIndex);
+                int slot = address & PageMask;
+                page.Values[slot] = value;
+                int wordIndex = slot >> 6;
+                ulong bit = 1UL << (slot & 63);
+                ulong prev = page.Present[wordIndex];
+                if ((prev & bit) == 0)
+                {
+                    page.Present[wordIndex] = prev | bit;
+                    page.Count++;
+                    _pagedCount++;
+                }
+                return;
+            }
+            SetOverflow(address, value);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private IntegerPage AllocatePage(int pageIndex)
+        {
+            var page = new IntegerPage();
+            _pages[pageIndex] = page;
+            _allocatedPageCount++;
+            if (pageIndex < _minAllocatedPage) _minAllocatedPage = pageIndex;
+            if (pageIndex > _maxAllocatedPage) _maxAllocatedPage = pageIndex;
+            return page;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SetOverflow(int address, int value)
+            => (_overflow ??= new Dictionary<int, long>())[address] = value;
+
+        /// <summary>
+        /// Zeroes all existing values in the inclusive range <c>[start, last]</c> without allocating untouched pages
+        /// and without clearing <c>Present</c> bits on previously written slots.
+        /// </summary>
+        public void ZeroRange(int start, int last)
+        {
+            // 1. Paged region [max(start, 0), min(last, PageCapacity - 1)]
+            int pagedStart = start > 0 ? start : 0;
+            int pagedEnd = last < PageCapacity - 1 ? last : PageCapacity - 1;
+            if (pagedStart <= pagedEnd && _pagedCount > 0 && _minAllocatedPage <= _maxAllocatedPage)
+            {
+                int firstPage = pagedStart >> PageShift;
+                int lastPage = pagedEnd >> PageShift;
+                if (firstPage < _minAllocatedPage) firstPage = _minAllocatedPage;
+                if (lastPage > _maxAllocatedPage) lastPage = _maxAllocatedPage;
+                for (int p = firstPage; p <= lastPage; p++)
+                {
+                    IntegerPage? page = _pages[p];
+                    if (page == null || page.Count == 0) continue;
+                    int pageBase = p << PageShift;
+                    int slotStart = pagedStart > pageBase ? pagedStart - pageBase : 0;
+                    int slotEnd = pagedEnd < pageBase + PageMask ? pagedEnd - pageBase : PageMask;
+                    Array.Clear(page.Values, slotStart, slotEnd - slotStart + 1);
+                }
+            }
+
+            // 2. Overflow region (negative addresses or addresses >= PageCapacity)
+            if (_overflow != null && _overflow.Count > 0 && (start < 0 || last >= PageCapacity))
+            {
+                List<int>? toZero = null;
+                foreach (int key in _overflow.Keys)
+                {
+                    if (key >= start && key <= last)
+                        (toZero ??= new List<int>()).Add(key);
+                }
+                if (toZero != null)
+                {
+                    for (int i = 0; i < toZero.Count; i++)
+                        _overflow[toZero[i]] = 0;
+                }
+            }
+        }
+
+        public bool Remove(int address)
+        {
+            if ((uint)address < PageCapacity)
+            {
+                IntegerPage? page = _pages[address >> PageShift];
+                if (page == null) return false;
+                int slot = address & PageMask;
+                int wordIndex = slot >> 6;
+                ulong bit = 1UL << (slot & 63);
+                ulong prev = page.Present[wordIndex];
+                if ((prev & bit) == 0) return false;
+                page.Present[wordIndex] = prev & ~bit;
+                page.Values[slot] = 0; // preserve unwritten == 0 invariant for GetOrZero and ToDenseArray
+                page.Count--;
+                _pagedCount--;
+                return true;
+            }
+            return _overflow != null && _overflow.Remove(address);
+        }
+
+        public void Clear()
+        {
+            if (_minAllocatedPage <= _maxAllocatedPage)
+            {
+                Array.Clear(_pages, _minAllocatedPage, _maxAllocatedPage - _minAllocatedPage + 1);
+                _minAllocatedPage = PageCount;
+                _maxAllocatedPage = -1;
+            }
+            _allocatedPageCount = 0;
+            _pagedCount = 0;
+            _overflow?.Clear();
+        }
+
+        public bool ContainsKey(int key)
+        {
+            if ((uint)key < PageCapacity)
+            {
+                IntegerPage? page = _pages[key >> PageShift];
+                if (page == null) return false;
+                int slot = key & PageMask;
+                return (page.Present[slot >> 6] & (1UL << (slot & 63))) != 0;
+            }
+            return _overflow != null && _overflow.ContainsKey(key);
+        }
+
+        public bool TryGetValue(int key, out long value)
+        {
+            if ((uint)key < PageCapacity)
+            {
+                IntegerPage? page = _pages[key >> PageShift];
+                if (page != null)
+                {
+                    int slot = key & PageMask;
+                    if ((page.Present[slot >> 6] & (1UL << (slot & 63))) != 0)
+                    {
+                        value = page.Values[slot];
+                        return true;
+                    }
+                }
+                value = 0;
+                return false;
+            }
+            if (_overflow != null) return _overflow.TryGetValue(key, out value);
+            value = 0;
+            return false;
+        }
+
+        public long this[int key]
+            => TryGetValue(key, out long value)
+                ? value
+                : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public int[] ToDenseArray(int fixedCount)
+        {
+            var result = new int[fixedCount];
+            if (fixedCount <= 0 || Count == 0) return result;
+            if (_pagedCount > 0 && _minAllocatedPage <= _maxAllocatedPage)
+            {
+                int lastPage = Math.Min((fixedCount - 1) >> PageShift, _maxAllocatedPage);
+                for (int p = _minAllocatedPage; p <= lastPage; p++)
+                {
+                    IntegerPage? page = _pages[p];
+                    if (page == null || page.Count == 0) continue;
+                    int baseAddr = p << PageShift;
+                    int copyLen = Math.Min(PageSize, fixedCount - baseAddr);
+                    Array.Copy(page.Values, 0, result, baseAddr, copyLen);
+                }
+            }
+            if (_overflow != null && fixedCount > PageCapacity)
+            {
+                foreach ((int index, long value) in _overflow)
+                    if ((uint)index < (uint)fixedCount) result[index] = unchecked((int)value);
+            }
+            return result;
+        }
+
+        public void LoadDenseNonZero(IReadOnlyList<int> values)
+        {
+            Clear();
+            int total = values.Count;
+            if (total == 0) return;
+
+            if (values is int[] arr)
+            {
+                int pagedLimit = Math.Min(arr.Length, PageCapacity);
+                for (int baseAddr = 0; baseAddr < pagedLimit; baseAddr += PageSize)
+                {
+                    int chunkEnd = Math.Min(baseAddr + PageSize, pagedLimit);
+                    int firstNonZero = -1;
+                    for (int i = baseAddr; i < chunkEnd; i++)
+                    {
+                        if (arr[i] != 0) { firstNonZero = i; break; }
+                    }
+                    if (firstNonZero < 0) continue;
+
+                    IntegerPage page = AllocatePage(baseAddr >> PageShift);
+                    int[] dstValues = page.Values;
+                    ulong[] dstPresent = page.Present;
+                    int added = 0;
+                    for (int i = firstNonZero; i < chunkEnd; i++)
+                    {
+                        int v = arr[i];
+                        if (v == 0) continue;
+                        int slot = i - baseAddr;
+                        dstValues[slot] = v;
+                        dstPresent[slot >> 6] |= 1UL << (slot & 63);
+                        added++;
+                    }
+                    page.Count = added;
+                    _pagedCount += added;
+                }
+                for (int i = pagedLimit; i < arr.Length; i++)
+                {
+                    int v = arr[i];
+                    if (v != 0) SetOverflow(i, v);
+                }
+                return;
+            }
+
+            for (int i = 0; i < total; i++)
+            {
+                int v = values[i];
+                if (v != 0) Set(i, v);
+            }
+        }
+
+        public IEnumerable<int> Keys
+        {
+            get
+            {
+                if (_pagedCount > 0 && _minAllocatedPage <= _maxAllocatedPage)
+                {
+                    for (int p = _minAllocatedPage; p <= _maxAllocatedPage; p++)
+                    {
+                        IntegerPage? page = _pages[p];
+                        if (page == null || page.Count == 0) continue;
+                        int baseAddr = p << PageShift;
+                        ulong[] present = page.Present;
+                        for (int w = 0; w < IntegerPage.WordCount; w++)
+                        {
+                            ulong bits = present[w];
+                            while (bits != 0)
+                            {
+                                int bit = BitOperations.TrailingZeroCount(bits);
+                                yield return baseAddr + ((w << 6) | bit);
+                                bits &= bits - 1;
+                            }
+                        }
+                    }
+                }
+                if (_overflow != null)
+                {
+                    foreach (int key in _overflow.Keys) yield return key;
+                }
+            }
+        }
+
+        public IEnumerable<long> Values
+        {
+            get
+            {
+                if (_pagedCount > 0 && _minAllocatedPage <= _maxAllocatedPage)
+                {
+                    for (int p = _minAllocatedPage; p <= _maxAllocatedPage; p++)
+                    {
+                        IntegerPage? page = _pages[p];
+                        if (page == null || page.Count == 0) continue;
+                        ulong[] present = page.Present;
+                        int[] values = page.Values;
+                        for (int w = 0; w < IntegerPage.WordCount; w++)
+                        {
+                            ulong bits = present[w];
+                            while (bits != 0)
+                            {
+                                int bit = BitOperations.TrailingZeroCount(bits);
+                                yield return values[(w << 6) | bit];
+                                bits &= bits - 1;
+                            }
+                        }
+                    }
+                }
+                if (_overflow != null)
+                {
+                    foreach (long value in _overflow.Values) yield return value;
+                }
+            }
+        }
+
+        public IEnumerator<KeyValuePair<int, long>> GetEnumerator()
+        {
+            if (_pagedCount > 0 && _minAllocatedPage <= _maxAllocatedPage)
+            {
+                for (int p = _minAllocatedPage; p <= _maxAllocatedPage; p++)
+                {
+                    IntegerPage? page = _pages[p];
+                    if (page == null || page.Count == 0) continue;
+                    int baseAddr = p << PageShift;
+                    ulong[] present = page.Present;
+                    int[] values = page.Values;
+                    for (int w = 0; w < IntegerPage.WordCount; w++)
+                    {
+                        ulong bits = present[w];
+                        while (bits != 0)
+                        {
+                            int bit = BitOperations.TrailingZeroCount(bits);
+                            int slot = (w << 6) | bit;
+                            yield return new KeyValuePair<int, long>(baseAddr + slot, values[slot]);
+                            bits &= bits - 1;
+                        }
+                    }
+                }
+            }
+            if (_overflow != null)
+            {
+                foreach (KeyValuePair<int, long> kv in _overflow) yield return kv;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

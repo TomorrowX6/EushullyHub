@@ -15,7 +15,7 @@ public sealed partial class VirtualMachine
     // Native screen_transition_begin mode 5 + style (style 0..2).
     private StepResult OpLegacyTransitionBlackScratch(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long style = Read(a[3]);
         if (style is < 0 or > 2)
         {
@@ -43,7 +43,7 @@ public sealed partial class VirtualMachine
     // 0x2f (u004195A0): legacy blocking screen reveal (surface_slot)(interval_ms)(step)(style)
     private StepResult OpLegacyReveal2f(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         long duration = Math.Clamp(Read(a[1]) * 16, 16, 1500);
         var dir = slot < 0 ? SurfaceBlackFadeDirection.ToBlack : SurfaceBlackFadeDirection.FromBlack;
@@ -64,7 +64,7 @@ public sealed partial class VirtualMachine
     // Sibling of 0x2b/0x2f sharing composite-surface worker 0x43ea90.
     private StepResult OpLegacyReveal30(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         long duration = Math.Clamp(Read(a[1]) * 16, 16, 1500);
         var dir = slot < 0 ? SurfaceBlackFadeDirection.ToBlack : SurfaceBlackFadeDirection.FromBlack;
@@ -84,7 +84,7 @@ public sealed partial class VirtualMachine
     // 0x33 (u00419900): legacy 6-arg surface wipe/effect (surface_slot, ...)
     private StepResult OpLegacyEffect33(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long slot = Read(a[0]);
         long duration = Math.Clamp(Read(a[1]), 0, 1500);
         if (slot >= 0 && slot < GfxState.SurfaceRecordCount)
@@ -98,7 +98,7 @@ public sealed partial class VirtualMachine
     // 0x37 (u00419C90): legacy 11-arg surface copy/blend effect (src, dst, sx, sy, sw, sh, dx, dy, ...)
     private StepResult OpLegacyEffect37(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int src = unchecked((int)Read(a[0]));
         int dst = unchecked((int)Read(a[1]));
         if ((uint)src < GfxState.SurfaceRecordCount && (uint)dst < GfxState.SurfaceRecordCount)
@@ -116,7 +116,7 @@ public sealed partial class VirtualMachine
     // Arms periodic timer firing preloaded script slot (-arg2 or arg2) every intervalMs.
     private StepResult OpStartPeriodicCallback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int intervalMs = unchecked((int)Read(a[0]));
         int slot = unchecked((int)Read(a[1]));
         if (intervalMs <= 0 || slot < 0 || slot >= ScriptFrameSlots)
@@ -168,7 +168,7 @@ public sealed partial class VirtualMachine
     // 0x1c5 (u00425800): in-place CP932/word.mai string width clamp (inout_str)(max_width_or_chars)(param)(font_size)
     private StepResult OpClampStringWidth(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         string text = ReadStr(a[0]);
         int maxPixels = unchecked((int)Read(a[1]));
         int fontSize = unchecked((int)Read(a[3]));
@@ -185,7 +185,7 @@ public sealed partial class VirtualMachine
     // (inout_str)(max_width_px)(param)(font_size)(flags)(ellipsis_str)
     private StepResult OpEllipsizeStringWidth(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         string text = ReadStr(a[0]);
         int maxPixels = unchecked((int)Read(a[1]));
         int fontSize = unchecked((int)Read(a[3]));
@@ -228,7 +228,7 @@ public sealed partial class VirtualMachine
     // 0x237 (u00422350): movie surface option/flag (surface_slot)(option)
     private StepResult OpSetMovieSurfaceOption(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _movies.SetSurfaceOption(unchecked((int)Read(a[0])), Read(a[1]));
         return StepResult.Next;
@@ -237,7 +237,7 @@ public sealed partial class VirtualMachine
     // 0x245 (u00422DA0): seek movie surface via IMediaPosition::put_CurrentPosition (surface_slot)(pos_ms)
     private StepResult OpSetMoviePositionMs(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (MovieSurfaceSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         _movies.SetPositionMs(unchecked((int)Read(a[0])), Read(a[1]));
         return StepResult.Next;
@@ -246,15 +246,15 @@ public sealed partial class VirtualMachine
     // 0x353 (AGE 4.72): resize-window-dpi-scaled (width)(height) — desktop window resize, no-op on fixed canvas
     private StepResult OpResizeWindowDpiScaled(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
-        _ = Read(ins.Args[1]);
+        _ = Read(ins.ArgArray[0]);
+        _ = Read(ins.ArgArray[1]);
         return StepResult.Next;
     }
 
     // 0x354 (AGE 4.72): save-slot-exists (outInt)(slotNum)
     private StepResult OpSaveSlotExists(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[1]));
         Write(a[0], _saves.HasNumberedSave(slot) ? 1 : 0);
         return StepResult.Next;
@@ -263,7 +263,7 @@ public sealed partial class VirtualMachine
     // 0x35b (AGE 4.72): Xa2Info::RemoveEffect (category)(channel)
     private StepResult OpXa2RemoveEffect(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.RemoveXa2Effect(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
         return StepResult.Next;
     }
@@ -271,7 +271,7 @@ public sealed partial class VirtualMachine
     // 0x35c (AGE 4.72): Xa2Info::SetPlayRange (playBegin)(playLength)
     private StepResult OpXa2SetPlayRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.SetBgmPlayRange(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
         return StepResult.Next;
     }
@@ -279,7 +279,7 @@ public sealed partial class VirtualMachine
     // 0x35d (AGE 4.72): Xa2Info::SetLoopRange (loopBegin)(loopLength)(loopCount)
     private StepResult OpXa2SetLoopRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.SetBgmLoopRange(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])), unchecked((int)Read(a[2])));
         return StepResult.Next;
     }
@@ -287,7 +287,7 @@ public sealed partial class VirtualMachine
     // 0x35f (AGE 4.72): Xa2Info::AddFadeIn (category)(channel)(durationMs)
     private StepResult OpXa2AddFadeIn(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.AddXa2FadeIn(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])), Read(a[2]));
         return StepResult.Next;
     }
@@ -295,7 +295,7 @@ public sealed partial class VirtualMachine
     // 0x360 (AGE 4.72): Xa2Info::AddFadeOut (category)(channel)(durationMs)
     private StepResult OpXa2AddFadeOut(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _audio.AddXa2FadeOut(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])), Read(a[2]));
         return StepResult.Next;
     }
@@ -303,7 +303,7 @@ public sealed partial class VirtualMachine
     // 0x361 (AGE 4.72): save-shared-global-int-range (firstGlobalVar)(count)
     private StepResult OpStoreSharedProfileIntRange(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!TryResolveSharedProfileCell(a[0], isString: false, out int baseAddress))
         {
             HaltReason ??= $"shared-profile-int-range-lvalue-type:{a[0].Type}";

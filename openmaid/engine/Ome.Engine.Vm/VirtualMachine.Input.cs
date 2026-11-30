@@ -52,7 +52,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x72: wait for input, publishing the wait indicator on the layout
     private StepResult OpWaitForInput(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
         EnterTextWait();
         // Faithful headless: no player => halt here rather than plow past every prompt (see VmOptions).
@@ -74,7 +74,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x90: inclusive rect + enter/leave/activate local callbacks
     private StepResult OpRegisterHotspotCallbacks(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _cur.Hotspots.Register((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]), (int)Read(a[3]),
                                (int)Read(a[4]), (int)Read(a[5]), (int)Read(a[6]));
         return StepResult.Next;
@@ -101,7 +101,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x97: bind a configured logical action to this record
     private StepResult OpBindHotspotKey(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _cur.Hotspots.BindKey((int)Read(a[0]), (int)Read(a[1]), (int)Read(a[2]),
                               (int)Read(a[3]), (int)Read(a[4]));
         return StepResult.Next;
@@ -110,7 +110,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x86: raw indexed .CUR resource
     private StepResult OpSetCursorResource(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         _waits.SetCursorResource(Read(a[0])); return StepResult.Next;
     }
 
@@ -123,11 +123,15 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0xcc (poll interval ms, local target dword offset)
     private StepResult OpRegisterMouseCallback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        Operand[] a = ins.ArgArray;
         // op_0xcc_register_mouse_callback@0x420f70: one engine-wide registration (target +0x5f684, owner
         // +0x5f6ac, interval timer +0x5f320). A registration from any frame replaces the earlier one.
-        _scene.MouseCallbackTarget = (int)Read(a[1]);
+        int targetOffset = (int)Read(a[1]);
+        _scene.MouseCallbackTarget = targetOffset;
         _scene.MouseCallbackOwner = _cur.Script;
+        _scene.MouseCallbackTargetIndex = targetOffset >= 0 && _cur.Script.IndexByOffset.TryGetValue(targetOffset, out int idx)
+            ? idx
+            : -1;
         _mouseCallbackIntervalMs = System.Math.Max(0, Read(a[0]));
         _mouseCallbackArmedAtMs = _waits.InputClockMilliseconds;
         _scene.RawInputFrame = _cur;
@@ -147,8 +151,19 @@ public sealed partial class VirtualMachine : IInterpreterInput
         _mouseCallbackArmedAtMs = now;
         if (_scene.MouseCallbackTarget == -1) return StepResult.Next;
         _cur.CallStack.Add(pc + 1);
-        if (_scene.MouseCallbackOwner is { } owner && !IsSameScript(owner, _cur.Script))
-            return StepResult.Jump(RaiseInstructionScriptError(DepthError(owner), pc));
+        Script? owner = _scene.MouseCallbackOwner;
+        if (owner is not null)
+        {
+            if (ReferenceEquals(owner, _cur.Script))
+            {
+                int cached = _scene.MouseCallbackTargetIndex;
+                if (cached >= 0) return StepResult.Jump(cached);
+                _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
+                return StepResult.Next;
+            }
+            if (!IsSameScript(owner, _cur.Script))
+                return StepResult.Jump(RaiseInstructionScriptError(DepthError(owner), pc));
+        }
         if (_cur.Script.IndexByOffset.TryGetValue(_scene.MouseCallbackTarget, out int target)) return StepResult.Jump(target);
         _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
         return StepResult.Next;
@@ -157,7 +172,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0xfb (input index, local target dword offset)
     private StepResult OpRegisterJoyCallback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long index = Read(a[0]);
         // op_0xfb_register_joy_callback@0x421270 stores slots 0..31 and throws SetKeyJump's argument error with flags
         // 0x10005 for the rest.
@@ -170,7 +185,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0xfe: actions [0,count), no-input callback at count
     private StepResult OpSetInputActionCount(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int count = unchecked((int)Read(a[0]));
         // op_0xfe_set_input_action_count@0x421390 throws SetKeyTotal's argument error with flags 0x10005 for a count
         // of 32 or more, unsigned.
@@ -219,7 +234,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x102 (AGE's SetKeyJumpEx): (action)(step)(target) — the stepped callback table's entry
     private StepResult OpRegisterSteppedJoyCallback(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long action = Read(a[0]), step = Read(a[1]);
         // op_0x102_handler@0x420b40 throws one error with flags 0x10005 for an action outside 0..31 and for a step
         // outside 0..9.
@@ -232,7 +247,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x103: (steps) — how many steps op 0x104 cycles through; this frame starts again at step 0
     private StepResult OpSetJoyCallbackSteps(Instruction ins, int pc)
     {
-        _scene.InputCallbackSteps = unchecked((int)Read(ins.Args[0]));
+        _scene.InputCallbackSteps = unchecked((int)Read(ins.ArgArray[0]));
         _cur.InputCallbackStep = 0;
         return StepResult.Next;
     }
@@ -240,7 +255,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x105: (mask) — the actions whose callback returns to op 0x104 itself
     private StepResult OpSetJoyCallbackRepeatMask(Instruction ins, int pc)
     {
-        _scene.InputCallbackRepeatMask = unchecked((int)Read(ins.Args[0])); return StepResult.Next;
+        _scene.InputCallbackRepeatMask = unchecked((int)Read(ins.ArgArray[0])); return StepResult.Next;
     }
 
     // 0x104: dispatch the stepped callback of the highest action op 0xff polled below this frame's scan limit, or
@@ -289,7 +304,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x107: button slot N emits action N+4
     private StepResult OpMapJoystickButton(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // op_0x107_map_joystick_button@0x421550 skips a slot of 32 or more, unsigned, without a word.
         if (IndexRefused(ins, "button slot", Read(a[0]), InputBindings.MaximumActions,
                          IndexTest.Silent(InputBindings.MaximumActions)) is { } skipped)
@@ -301,14 +316,14 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x108
     private StepResult OpGetMouseButtonState(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _mouseButtonState); return StepResult.Next;
     }
 
     // 0x106: active-device capability, zero when absent (or 12 under AGE 4.82J XInput mode op 0x30c bit 0)
     private StepResult OpGetJoystickButtonCount(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int count = (_scene.GamepadXInputMode & 1) != 0 ? 12 : System.Math.Max(0, _waits.JoystickButtonCount);
         Write(a[0], count); return StepResult.Next;
     }
@@ -318,7 +333,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // joystick native writes 0 and leaves the six as the handler's stack holds them; the port writes 0.
     private StepResult OpReadJoystickAxes(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Span<float> axes = stackalloc float[InputBindings.JoystickAxisCount];
         bool present = _waits.JoystickButtonCount > 0;
         if (present) InputBindings.ReadJoystickAxes(_waits.InputClockMilliseconds, axes);
@@ -332,7 +347,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // so it writes what native writes on a machine with no touch screen: operand 1 = 0 and nothing else.
     private StepResult OpReadPrimaryTouch(Instruction ins, int pc)
     {
-        Write(ins.Args[0], 0);
+        Write(ins.ArgArray[0], 0);
         return StepResult.Next;
     }
 
@@ -341,7 +356,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // input, as op 0x2fc, operand 1 = 0 and the arrays stay.
     private StepResult OpReadTouchPoints(Instruction ins, int pc)
     {
-        Write(ins.Args[0], 0);
+        Write(ins.ArgArray[0], 0);
         return StepResult.Next;
     }
 
@@ -351,7 +366,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 308 0 after it. The port has no touch input, so there is nothing to register.
     private StepResult OpSetTouchRegistration(Instruction ins, int pc)
     {
-        _ = Read(ins.Args[0]);
+        _ = Read(ins.ArgArray[0]);
         return StepResult.Next;
     }
 
@@ -360,7 +375,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // argument error with flags 0x10005.
     private StepResult OpMapTouchGesture(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (!InputBindings.MapTouchGesture(unchecked((int)Read(a[0])), unchecked((int)Read(a[1]))))
             return YesNoScriptError(BadArgument("SetGesKey"), pc);
         return StepResult.Next;
@@ -370,7 +385,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // bit 0 set the axes make no directions; the POV still does.
     private StepResult OpSetJoystickAxesIgnored(Instruction ins, int pc)
     {
-        InputBindings.JoystickAxesFlags = unchecked((int)Read(ins.Args[0]));
+        InputBindings.JoystickAxesFlags = unchecked((int)Read(ins.ArgArray[0]));
         return StepResult.Next;
     }
 
@@ -381,27 +396,27 @@ public sealed partial class VirtualMachine : IInterpreterInput
     private StepResult OpReadJoystickButtons(Instruction ins, int pc)
     {
         uint buttons = _waits.JoystickButtonCount > 0 ? InputBindings.ReadJoystickButtons(_waits.InputClockMilliseconds) : 0;
-        Write(ins.Args[0], unchecked((int)buttons));
+        Write(ins.ArgArray[0], unchecked((int)buttons));
         return StepResult.Next;
     }
 
     // 0x10d
     private StepResult OpConsumeMouseWheelDelta(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], Take(ref _scene.MouseWheelDelta)); return StepResult.Next;
     }
 
     // 0x2e5 (AGE 4.38D): (out) — the accumulated horizontal wheel delta, read and cleared
     private StepResult OpConsumeMouseHorizontalWheelDelta(Instruction ins, int pc)
     {
-        Write(ins.Args[0], Take(ref _scene.MouseHorizontalWheelDelta)); return StepResult.Next;
+        Write(ins.ArgArray[0], Take(ref _scene.MouseHorizontalWheelDelta)); return StepResult.Next;
     }
 
     // 0x10e: (out)(DirectInput scan code) — GetAsyncKeyState of the code's virtual key
     private StepResult OpGetKeyState(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long scanCode = Read(a[1]);
         // The worker indexes its 256-entry DIK-to-VK table with the operand as it comes.
         if (IndexRefused(ins, "scan code", scanCode, InputBindings.ScanCodeCount, IndexTest.Unchecked) is { } refused)
@@ -413,7 +428,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x109
     private StepResult OpGetCursorVirtual(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int x, y;
         x = _pointerX; y = _pointerY;
         Write(a[0], x == int.MinValue ? 0 : x);
@@ -424,7 +439,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x10a: update AGE state immediately, then request the native warp
     private StepResult OpSetCursorVirtual(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int x = (int)Read(a[0]);
         int y = (int)Read(a[1]);
         UpdatePointer(x, y);
@@ -435,7 +450,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x10b: physical button -> slot, polled action is slot+4
     private StepResult OpMapMouseButton(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         // op_0x10b_map_mouse_button@0x4216f0 skips an action of 32 or more, unsigned, without a word, then stores the
         // action at any physical button: its table holds 32, of which polling reads buttons 0 and 1.
         if (IndexRefused(ins, "action", Read(a[0]), InputBindings.MaximumActions,
@@ -451,7 +466,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x10c: logical action <- DIK translated through native VK table
     private StepResult OpMapKeyboardScancode(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int action = unchecked((int)Read(a[0]));
         int dik = unchecked((int)Read(a[1]));
         // op_0x10c_map_keyboard_scancode@0x421730 throws SetKeyMulti's argument error with flags 0x10005 for an action

@@ -349,8 +349,85 @@ public sealed partial class GfxState
     {
         // Retained-object cleanup (native gfx_object_erase): removes the object from the map, so it stops
         // compositing next frame. Faithful to the engine (the render loop iterates the retained-object map).
-        if (count > 1) for (long i = handle; i < handle + count; i++) Release(i);
-        else Release(handle);
+        if (count <= 1)
+        {
+            Release(handle);
+            return;
+        }
+
+        bool includesMax = handle > long.MaxValue - count;
+        long endExclusive = includesMax ? long.MaxValue : handle + count;
+
+        bool mutated = RemoveSortedRange(_scene.Objects, _scene.OrderedObjectHandles, handle, endExclusive, includesMax);
+        mutated |= RemoveSortedRange(_scene.Polygons, _scene.OrderedPolygonHandles, handle, endExclusive, includesMax);
+        mutated |= RemoveDictionaryRange(_scene.RadialBlurTransitions, handle, endExclusive, includesMax);
+        mutated |= RemoveDictionaryRange(_scene.DirectionalBlurTransitions, handle, endExclusive, includesMax);
+        mutated |= RemoveDictionaryRange(_scene.PatternedSurfaceTransitions, handle, endExclusive, includesMax);
+        mutated |= RemoveDictionaryRange(_scene.Models, handle, endExclusive, includesMax);
+        mutated |= RemoveDictionaryRange(_scene.Live2DModels, handle, endExclusive, includesMax);
+        if (mutated) MarkRetainedMutation();
+    }
+
+    private static bool RemoveSortedRange<TValue>(
+        Dictionary<long, TValue> map, List<long> ordered, long start, long endExclusive, bool includesMax)
+    {
+        int total = ordered.Count;
+        if (total == 0) return false;
+        int startIdx = ordered.BinarySearch(start);
+        if (startIdx < 0) startIdx = ~startIdx;
+        if (startIdx >= total) return false;
+
+        int endIdx;
+        if (includesMax)
+        {
+            endIdx = total;
+        }
+        else
+        {
+            endIdx = ordered.BinarySearch(startIdx, total - startIdx, endExclusive, Comparer<long>.Default);
+            if (endIdx < 0) endIdx = ~endIdx;
+        }
+        if (endIdx <= startIdx) return false;
+
+        for (int i = startIdx; i < endIdx; i++)
+            map.Remove(ordered[i]);
+        ordered.RemoveRange(startIdx, endIdx - startIdx);
+        return true;
+    }
+
+    private static bool RemoveDictionaryRange<TValue>(
+        Dictionary<long, TValue> map, long start, long endExclusive, bool includesMax)
+    {
+        int dictCount = map.Count;
+        if (dictCount == 0) return false;
+        if (!includesMax && (ulong)(endExclusive - start) <= (ulong)dictCount)
+        {
+            bool removed = false;
+            for (long h = start; h < endExclusive; h++)
+                if (map.Remove(h)) removed = true;
+            return removed;
+        }
+
+        long[]? rented = null;
+        Span<long> matches = dictCount <= 64
+            ? stackalloc long[64]
+            : (rented = System.Buffers.ArrayPool<long>.Shared.Rent(dictCount));
+        int matchCount = 0;
+        try
+        {
+            foreach (long key in map.Keys)
+            {
+                if (key >= start && (includesMax || key < endExclusive))
+                    matches[matchCount++] = key;
+            }
+            for (int i = 0; i < matchCount; i++)
+                map.Remove(matches[i]);
+            return matchCount > 0;
+        }
+        finally
+        {
+            if (rented != null) System.Buffers.ArrayPool<long>.Shared.Return(rented);
+        }
     }
 
     /// <summary>Op 0x1f6: clear every retained gfx-object record without releasing surface resources.</summary>

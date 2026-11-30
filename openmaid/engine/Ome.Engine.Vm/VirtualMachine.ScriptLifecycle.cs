@@ -16,7 +16,7 @@ public sealed partial class VirtualMachine
     // 0x130 (out)
     private StepResult OpGetInitialRootRun(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         Write(a[0], _scene.InitialRootRun ? 1 : 0);
         return StepResult.Next;
     }
@@ -45,8 +45,8 @@ public sealed partial class VirtualMachine
 
     private StepResult OpCallScript(Instruction ins, int pc)
     {
-        var a = ins.Args;
-        long id = a.Count > 0 ? Read(a[0]) : 0;
+        var a = ins.ArgArray;
+        long id = a.Length > 0 ? Read(a[0]) : 0;
         CallScriptDispatches++;
         if (_provider == null)
         {
@@ -138,7 +138,7 @@ public sealed partial class VirtualMachine
     // outside the table, and a negative slot passes and loads below it.
     private StepResult OpPreloadScriptSlot(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         long id = Read(a[0]);
         if (IndexRefused(ins, "frame slot", Read(a[1]), ScriptFrameSlots, IndexTest.Unchecked) is { } refused)
             return refused;
@@ -163,7 +163,7 @@ public sealed partial class VirtualMachine
     // 「この階層にはファイルが読み込まれていません．Depth=n」 with flags 0x10005 for one no script was loaded into.
     private StepResult OpCallPreloadedScriptSlot(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         if (IndexRefused(ins, "frame slot", Read(a[0]), ScriptFrameSlots, IndexTest.Unchecked) is { } refused)
             return refused;
         int slot = (int)Read(a[0]);

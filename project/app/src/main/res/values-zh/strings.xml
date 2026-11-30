@@ -192,11 +192,17 @@
     <string name="import_no_space">存储空间不足</string>
     <string name="import_dialog_title">本地安装</string>
     <string name="import_option_archive">从压缩包或镜像安装</string>
-    <string name="import_option_folder">扫描游戏目录</string>
+    <string name="import_option_folder">从文件夹安装</string>
+    <string name="import_scanning_folder">正在扫描文件夹…</string>
+    <string name="import_copy_progress">已复制 %1$d / %2$d MB\n%3$s</string>
+    <string name="import_copy_progress_unknown">已复制 %1$d MB\n%2$s</string>
+    <string name="directory_no_game">未找到有效的游戏文件</string>
+    <string name="import_wrong_game">所选资源与当前游戏不匹配</string>
+    <string name="picker_unavailable">当前设备无法打开文件选择器</string>
     <string name="import_extracting">正在解压…</string>
     <string name="import_success">安装完成</string>
     <string name="import_failed">导入失败：%1$s</string>
-    <string name="import_encrypted_hint">该压缩包已加密，请先解压后将游戏目录放入 %1$s，再扫描导入。</string>
+    <string name="import_encrypted_hint">该压缩包已加密，请先在设备上解压，再选择「从文件夹安装」。</string>
 
     <string name="encoding_dialog_title">文字编码</string>
     <string name="encoding_auto">自动</string>

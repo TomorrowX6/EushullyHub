@@ -105,24 +105,22 @@ static float db_to_gain(float db) {
 }
 
 static inline int16_t float_to_s16(float v) {
-    if (!(v == v)) return 0;
-    if (v > 1.0f) v = 1.0f;
-    else if (v < -1.0f) v = -1.0f;
-    int s = (int)(v * 32767.0f);
-    if (s > 32767) s = 32767;
-    else if (s < -32768) s = -32768;
-    return (int16_t)s;
+    if (!(v >= -1.0f)) return (v < -1.0f) ? -32767 : 0;
+    if (v > 1.0f) return 32767;
+    return (int16_t)(v * 32767.0f);
 }
 
 static void push_ended_locked(int channel, int play_id) {
     if (play_id == 0) return;
-    int next = (g_ended_tail + 1) % ENDED_QUEUE_CAP;
-    if (next == g_ended_head) {
-        g_ended_head = (g_ended_head + 1) % ENDED_QUEUE_CAP;
+    int tail = __atomic_load_n(&g_ended_tail, __ATOMIC_RELAXED);
+    int head = __atomic_load_n(&g_ended_head, __ATOMIC_RELAXED);
+    int next = (tail + 1) % ENDED_QUEUE_CAP;
+    if (next == head) {
+        __atomic_store_n(&g_ended_head, (head + 1) % ENDED_QUEUE_CAP, __ATOMIC_RELEASE);
     }
-    g_ended[g_ended_tail].channel = channel;
-    g_ended[g_ended_tail].play_id = play_id;
-    g_ended_tail = next;
+    g_ended[tail].channel = channel;
+    g_ended[tail].play_id = play_id;
+    __atomic_store_n(&g_ended_tail, next, __ATOMIC_RELEASE);
 }
 
 static void destroy_audio_source(AudioSource* src) {
@@ -1062,11 +1060,34 @@ static void mix_pcm16_channel(AudioChannel* c, int ch_idx, float* mix, int frame
     const float scale = gain * (1.0f / 32768.0f);
     const int audible = (gain > 0.00001f);
 
-    for (int i = 0; i < frames; i++) {
-        if (c->pos >= (double)total) {
+    if (!audible) {
+        double end_pos = c->pos + step * (double)frames;
+        if (end_pos >= (double)total) {
             if (c->loop) {
-                c->pos = fmod(c->pos, (double)total);
+                c->pos = fmod(end_pos, (double)total);
                 if (c->pos < 0.0) c->pos = 0.0;
+            } else {
+                int finished_id = c->play_id;
+                c->playing = 0;
+                c->play_id = 0;
+                push_ended_locked(ch_idx, finished_id);
+            }
+        } else {
+            c->pos = end_pos;
+        }
+        return;
+    }
+
+    const int16_t* pcm = src->pcm;
+    const int native_rate = (src->sample_rate == AUDIO_OUT_RATE);
+    double pos = c->pos;
+    int written = 0;
+
+    while (written < frames) {
+        if (pos >= (double)total) {
+            if (c->loop) {
+                pos = fmod(pos, (double)total);
+                if (pos < 0.0) pos = 0.0;
             } else {
                 int finished_id = c->play_id;
                 c->playing = 0;
@@ -1076,27 +1097,94 @@ static void mix_pcm16_channel(AudioChannel* c, int ch_idx, float* mix, int frame
             }
         }
 
-        if (audible) {
-            int64_t idx0 = (int64_t)c->pos;
-            if (idx0 >= total) idx0 = total - 1;
-            int64_t idx1 = (idx0 + 1 < total) ? (idx0 + 1) : (c->loop ? 0 : idx0);
-            float frac = (float)(c->pos - (double)idx0);
-
-            float l0, r0, l1, r1;
+        if (native_rate && pos == (double)(int64_t)pos) {
+            int64_t idx = (int64_t)pos;
+            int run = frames - written;
+            int64_t avail = total - idx;
+            if ((int64_t)run > avail) run = (int)avail;
+            float* m = mix + written * 2;
             if (channels == 1) {
-                l0 = r0 = (float)src->pcm[idx0];
-                l1 = r1 = (float)src->pcm[idx1];
+                const int16_t* p = pcm + idx;
+                for (int i = 0; i < run; i++) {
+                    float s = (float)p[i] * scale;
+                    m[i * 2 + 0] += s;
+                    m[i * 2 + 1] += s;
+                }
             } else {
-                l0 = (float)src->pcm[idx0 * 2 + 0];
-                r0 = (float)src->pcm[idx0 * 2 + 1];
-                l1 = (float)src->pcm[idx1 * 2 + 0];
-                r1 = (float)src->pcm[idx1 * 2 + 1];
+                const int16_t* p = pcm + idx * 2;
+                for (int i = 0; i < run; i++) {
+                    m[i * 2 + 0] += (float)p[i * 2 + 0] * scale;
+                    m[i * 2 + 1] += (float)p[i * 2 + 1] * scale;
+                }
             }
-            mix[i * 2 + 0] += (l0 + (l1 - l0) * frac) * scale;
-            mix[i * 2 + 1] += (r0 + (r1 - r0) * frac) * scale;
+            pos += (double)run;
+            written += run;
+            continue;
         }
-        c->pos += step;
+
+        if (total > 1 && pos < (double)(total - 1) - 1e-6 && step > 0.0) {
+            double limit = (double)(total - 1) - 1e-6;
+            double safe_steps = floor((limit - pos) / step);
+            int run = frames - written;
+            if ((double)run > safe_steps) run = (int)safe_steps;
+            while (run > 0 && (pos + step * (double)(run - 1)) >= limit) {
+                run--;
+            }
+            if (run > 0) {
+                float* m = mix + written * 2;
+                if (channels == 1) {
+                    for (int i = 0; i < run; i++) {
+                        int64_t idx0 = (int64_t)pos;
+                        float frac = (float)(pos - (double)idx0);
+                        float l0 = (float)pcm[idx0];
+                        float l1 = (float)pcm[idx0 + 1];
+                        float s = (l0 + (l1 - l0) * frac) * scale;
+                        m[i * 2 + 0] += s;
+                        m[i * 2 + 1] += s;
+                        pos += step;
+                    }
+                } else {
+                    for (int i = 0; i < run; i++) {
+                        int64_t idx0 = (int64_t)pos;
+                        float frac = (float)(pos - (double)idx0);
+                        const int16_t* s0 = pcm + idx0 * 2;
+                        float l0 = (float)s0[0];
+                        float r0 = (float)s0[1];
+                        float l1 = (float)s0[2];
+                        float r1 = (float)s0[3];
+                        m[i * 2 + 0] += (l0 + (l1 - l0) * frac) * scale;
+                        m[i * 2 + 1] += (r0 + (r1 - r0) * frac) * scale;
+                        pos += step;
+                    }
+                }
+                written += run;
+                continue;
+            }
+        }
+
+        // Boundary sample (near total - 1 / loop wrap)
+        int64_t idx0 = (int64_t)pos;
+        if (idx0 >= total) idx0 = total - 1;
+        int64_t idx1 = (idx0 + 1 < total) ? (idx0 + 1) : (c->loop ? 0 : idx0);
+        float frac = (float)(pos - (double)idx0);
+
+        float l0, r0, l1, r1;
+        if (channels == 1) {
+            l0 = r0 = (float)pcm[idx0];
+            l1 = r1 = (float)pcm[idx1];
+        } else {
+            l0 = (float)pcm[idx0 * 2 + 0];
+            r0 = (float)pcm[idx0 * 2 + 1];
+            l1 = (float)pcm[idx1 * 2 + 0];
+            r1 = (float)pcm[idx1 * 2 + 1];
+        }
+        mix[written * 2 + 0] += (l0 + (l1 - l0) * frac) * scale;
+        mix[written * 2 + 1] += (r0 + (r1 - r0) * frac) * scale;
+        pos += step;
+        written++;
     }
+
+    c->pos = pos;
 }
 
 static void mix_stream_channel(AudioChannel* c, int ch_idx, float* mix, int frames, float gain) {
@@ -1112,11 +1200,13 @@ static void mix_stream_channel(AudioChannel* c, int ch_idx, float* mix, int fram
     if (src->needs_rewind) {
         stream_rewind(src);
     }
+    src->stream_consumed = 1;
 
     const int channels = src->channels;
     const double step = src->step;
     const float scale = gain * (1.0f / 32768.0f);
     const int audible = (gain > 0.00001f);
+    const int native_rate = (src->sample_rate == AUDIO_OUT_RATE);
 
     int written = 0;
     int loop_retries = 0;
@@ -1149,6 +1239,74 @@ static void mix_stream_channel(AudioChannel* c, int ch_idx, float* mix, int fram
         }
 
         loop_retries = 0;
+
+        if (src->buf_frames > 1 && src->buf_pos < (double)(src->buf_frames - 1) - 1e-6 && step > 0.0) {
+            double limit = (double)(src->buf_frames - 1) - 1e-6;
+            double safe_steps = floor((limit - src->buf_pos) / step);
+            int run = frames - written;
+            if ((double)run > safe_steps) run = (int)safe_steps;
+            while (run > 0 && (src->buf_pos + step * (double)(run - 1)) >= limit) {
+                run--;
+            }
+            if (run > 0) {
+                if (!audible) {
+                    src->buf_pos += step * (double)run;
+                    written += run;
+                    continue;
+                }
+                float* m = mix + written * 2;
+                const int16_t* buf = src->buf;
+                if (native_rate && src->buf_pos == (double)idx) {
+                    if (channels == 1) {
+                        const int16_t* p = buf + idx;
+                        for (int i = 0; i < run; i++) {
+                            float s = (float)p[i] * scale;
+                            m[i * 2 + 0] += s;
+                            m[i * 2 + 1] += s;
+                        }
+                    } else {
+                        const int16_t* p = buf + idx * 2;
+                        for (int i = 0; i < run; i++) {
+                            m[i * 2 + 0] += (float)p[i * 2 + 0] * scale;
+                            m[i * 2 + 1] += (float)p[i * 2 + 1] * scale;
+                        }
+                    }
+                    src->buf_pos += (double)run;
+                    written += run;
+                    continue;
+                }
+                double pos = src->buf_pos;
+                if (channels == 1) {
+                    for (int i = 0; i < run; i++) {
+                        int i0 = (int)pos;
+                        float frac = (float)(pos - (double)i0);
+                        float l0 = (float)buf[i0];
+                        float l1 = (float)buf[i0 + 1];
+                        float s = (l0 + (l1 - l0) * frac) * scale;
+                        m[i * 2 + 0] += s;
+                        m[i * 2 + 1] += s;
+                        pos += step;
+                    }
+                } else {
+                    for (int i = 0; i < run; i++) {
+                        int i0 = (int)pos;
+                        float frac = (float)(pos - (double)i0);
+                        const int16_t* s0 = buf + i0 * 2;
+                        float l0 = (float)s0[0];
+                        float r0 = (float)s0[1];
+                        float l1 = (float)s0[2];
+                        float r1 = (float)s0[3];
+                        m[i * 2 + 0] += (l0 + (l1 - l0) * frac) * scale;
+                        m[i * 2 + 1] += (r0 + (r1 - r0) * frac) * scale;
+                        pos += step;
+                    }
+                }
+                src->buf_pos = pos;
+                written += run;
+                continue;
+            }
+        }
+
         if (audible) {
             int idx1 = (idx + 1 < src->buf_frames) ? (idx + 1) : idx;
             float frac = (float)(src->buf_pos - (double)idx);
@@ -1175,22 +1333,39 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
     (void)userdata;
     int16_t* out16 = (int16_t*)stream;
     int total_frames = len / (int)(sizeof(int16_t) * 2);
-    memset(stream, 0, (size_t)len);
-
-    if (!g_mtx || total_frames <= 0) return;
+    if (!g_mtx || total_frames <= 0) {
+        memset(stream, 0, (size_t)len);
+        return;
+    }
 
     SDL_LockMutex(g_mtx);
 
+    int active_ch[AUDIO_MAX_CHANNELS];
+    int active_cnt = 0;
+    for (int ch = 0; ch < AUDIO_MAX_CHANNELS; ch++) {
+        AudioChannel* c = &g_ch[ch];
+        if (c->playing && !c->paused && c->source) {
+            active_ch[active_cnt++] = ch;
+        }
+    }
+
+    if (active_cnt == 0) {
+        SDL_UnlockMutex(g_mtx);
+        memset(stream, 0, (size_t)len);
+        return;
+    }
+
     float master_gain = g_bus_muted[0] ? 0.0f : g_bus_gain[0];
+    float mix[AUDIO_CALLBACK_FRAMES * 2];
     int offset = 0;
     while (offset < total_frames) {
         int slice = total_frames - offset;
         if (slice > AUDIO_CALLBACK_FRAMES) slice = AUDIO_CALLBACK_FRAMES;
 
-        float mix[AUDIO_CALLBACK_FRAMES * 2];
         memset(mix, 0, (size_t)slice * 2 * sizeof(float));
 
-        for (int ch = 0; ch < AUDIO_MAX_CHANNELS; ch++) {
+        for (int k = 0; k < active_cnt; k++) {
+            int ch = active_ch[k];
             AudioChannel* c = &g_ch[ch];
             if (!c->playing || c->paused || !c->source) continue;
 
@@ -1205,13 +1380,19 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         }
 
         int16_t* dst = out16 + offset * 2;
-        for (int i = 0; i < slice * 2; i++) {
+        int samples = slice * 2;
+        for (int i = 0; i < samples; i++) {
             dst[i] = float_to_s16(mix[i]);
         }
         offset += slice;
     }
 
     SDL_UnlockMutex(g_mtx);
+
+    int written_bytes = total_frames * (int)(sizeof(int16_t) * 2);
+    if (written_bytes < len) {
+        memset(stream + written_bytes, 0, (size_t)(len - written_bytes));
+    }
 }
 
 int eushully_audio_init(void) {
@@ -1222,7 +1403,8 @@ int eushully_audio_init(void) {
         g_bus_gain[i] = 1.0f;
         g_bus_muted[i] = 0;
     }
-    g_ended_head = g_ended_tail = 0;
+    __atomic_store_n(&g_ended_head, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ended_tail, 0, __ATOMIC_RELEASE);
 
     SDL_AudioSpec want;
     SDL_zero(want);
@@ -1254,6 +1436,8 @@ void eushully_audio_shutdown(void) {
             g_ch[i].source = NULL;
             g_ch[i].playing = 0;
         }
+        __atomic_store_n(&g_ended_head, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ended_tail, 0, __ATOMIC_RELEASE);
         SDL_UnlockMutex(g_mtx);
         for (int i = 0; i < AUDIO_MAX_CHANNELS; i++) {
             destroy_audio_source(to_free[i]);
@@ -1289,6 +1473,12 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
         } else {
             next_src = decode_wav_s16(data, len);
         }
+        if (next_src && next_src->kind != SRC_PCM16) {
+            // Pre-decode the initial streaming chunk outside g_mtx so the first audio_callback
+            // does not stall holding g_mtx during Vorbis/xWMA decoder warm-up.
+            stream_refill(next_src);
+            next_src->stream_consumed = 0;
+        }
         if (!next_src) {
             SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "[audio] load/decode failed ch=%d enc=%d name=%s len=%d",
                         channel, encoding, name ? name : "?", len);
@@ -1313,6 +1503,7 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
 
 void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {
     if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
     AudioChannel* c = &g_ch[channel];
     if (!c->source || (c->source->kind == SRC_PCM16 && c->source->frame_count <= 0)) {
@@ -1328,7 +1519,7 @@ void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {
         c->source->needs_rewind = 1;
     }
     c->loop = loop ? 1 : 0;
-    c->gain = db_to_gain(volume_db);
+    c->gain = gain;
     c->paused = 0;
     c->play_id = play_id;
     c->playing = 1;
@@ -1379,15 +1570,17 @@ void eushully_audio_set_paused(int channel, int paused) {
 
 void eushully_audio_set_volume(int channel, float volume_db) {
     if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
-    g_ch[channel].gain = db_to_gain(volume_db);
+    g_ch[channel].gain = gain;
     SDL_UnlockMutex(g_mtx);
 }
 
 void eushully_audio_set_bus_volume(int bus, float volume_db) {
     if (!g_mtx || bus < 0 || bus >= AUDIO_MAX_BUSES) return;
+    float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
-    g_bus_gain[bus] = db_to_gain(volume_db);
+    g_bus_gain[bus] = gain;
     SDL_UnlockMutex(g_mtx);
 }
 
@@ -1400,13 +1593,21 @@ void eushully_audio_set_bus_muted(int bus, int muted) {
 
 int eushully_audio_poll_ended(int* out_channel, int* out_play_id) {
     if (!g_mtx) return 0;
+    // Lock-free inline atomic emptiness check (~1 ns) to avoid per-VM-opcode mutex contention
+    // with the real-time audio callback thread.
+    if (__atomic_load_n(&g_ended_head, __ATOMIC_ACQUIRE) ==
+        __atomic_load_n(&g_ended_tail, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
     SDL_LockMutex(g_mtx);
-    if (g_ended_head == g_ended_tail) {
+    int head = __atomic_load_n(&g_ended_head, __ATOMIC_RELAXED);
+    int tail = __atomic_load_n(&g_ended_tail, __ATOMIC_RELAXED);
+    if (head == tail) {
         SDL_UnlockMutex(g_mtx);
         return 0;
     }
-    EndedEvent ev = g_ended[g_ended_head];
-    g_ended_head = (g_ended_head + 1) % ENDED_QUEUE_CAP;
+    EndedEvent ev = g_ended[head];
+    __atomic_store_n(&g_ended_head, (head + 1) % ENDED_QUEUE_CAP, __ATOMIC_RELEASE);
     SDL_UnlockMutex(g_mtx);
     if (out_channel) *out_channel = ev.channel;
     if (out_play_id) *out_play_id = ev.play_id;

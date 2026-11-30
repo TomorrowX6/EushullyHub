@@ -140,7 +140,7 @@ public sealed partial class SavesAndSettings
         }
         catch (Exception error) when (
             error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentOutOfRangeException or OverflowException)
+            or ArgumentException or InvalidOperationException or OverflowException)
         {
             return new(SharedProfileShutdownFlushOutcome.Failed, error.Message);
         }

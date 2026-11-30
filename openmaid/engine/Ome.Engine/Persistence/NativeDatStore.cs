@@ -281,11 +281,8 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
     {
         byte[] container = NativeSaveContainerCodec.Encode(
             payload, _identity.CreateMetadata(timestamp, accumulatedPlaySeconds));
-        byte[] encoded = new byte[checked(container.Length + historyTail.Length)];
-        container.CopyTo(encoded, 0);
-        historyTail.CopyTo(encoded.AsSpan(container.Length));
         Directory.CreateDirectory(_root);
-        WriteReplacing(Path.Combine(_root, NumberedFileName(slot)), encoded);
+        WriteReplacing(Path.Combine(_root, NumberedFileName(slot)), container, historyTail);
     }
 
     public int DeleteNumberedPair(int slot)
@@ -367,18 +364,19 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
 
     /// <summary>Write <paramref name="path"/> through a sibling temporary and replace it in one move, so a crash
     /// mid-save leaves the slot's previous file (native writes in place; the bytes written are the same).</summary>
-    private static void WriteReplacing(string path, ReadOnlySpan<byte> data)
+    private static void WriteReplacing(string path, ReadOnlySpan<byte> data, ReadOnlySpan<byte> tail = default)
     {
         string temporary = path + ".tmp";
-        WriteThrough(temporary, data);
+        WriteThrough(temporary, data, tail);
         File.Move(temporary, path, overwrite: true);
     }
 
-    private static void WriteThrough(string path, ReadOnlySpan<byte> data)
+    private static void WriteThrough(string path, ReadOnlySpan<byte> data, ReadOnlySpan<byte> tail = default)
     {
         using var stream = new FileStream(
             path, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan);
         stream.Write(data);
+        if (!tail.IsEmpty) stream.Write(tail);
         stream.Flush(flushToDisk: true);
     }
 }

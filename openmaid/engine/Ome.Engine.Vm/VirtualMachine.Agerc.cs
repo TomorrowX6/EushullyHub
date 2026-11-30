@@ -16,7 +16,7 @@ public sealed partial class VirtualMachine
     // name is read, which LoadLibraryA finds beside AGE.EXE; the catalog's bytes are not.
     private StepResult OpLoadAgercModule(Instruction ins, int pc)
     {
-        long entry = Read(ins.Args[0]);
+        long entry = Read(ins.ArgArray[0]);
         string? name = _provider?.EntryName(entry);
         if (name == null)
         {
@@ -37,7 +37,7 @@ public sealed partial class VirtualMachine
     // 0x10007, 「name のアドレス取得に失敗しました．」 and GetProcAddress's error code.
     private StepResult OpSetAgercExport(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         string name = ReadStr(a[1]);
         uint slot = unchecked((uint)Read(a[0]));
         switch (_shell.BindAgercExport(slot, name, _rules.Shell.NameLengthExport, _rules.Shell.ExtendedAgercMap))
@@ -65,7 +65,7 @@ public sealed partial class VirtualMachine
     // when the count is above 0. No export the port has reads the window, the count, ref or value.
     private StepResult OpCallAgercExport(Instruction ins, int pc)
     {
-        var a = ins.Args;
+        var a = ins.ArgArray;
         int count = unchecked((int)Read(a[3]));
         if (count > MaxScriptRunLength)
         {
