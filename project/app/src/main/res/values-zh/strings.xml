@@ -86,6 +86,7 @@
     <string name="mod_mgr_online_verifying">正在校验补丁完整性…</string>
     <string name="mod_mgr_online_applying">正在解压并安装汉化补丁…</string>
     <string name="mod_mgr_legacy_bundled_cn_hint">当前汉化为旧版直接整合安装，缺少补丁备份记录，无法单独卸载。如需恢复日文原版，请删除后重新安装游戏本体。</string>
+    <string name="mod_mgr_unmanaged_mai_cn_hint">检测到已有旧版整合或手动安装的 mai/ 汉化补丁，请先点击「卸载补丁」清理后再安装新的汉化补丁。</string>
     <string name="mod_mgr_restore_backup">卸载补丁</string>
     <string name="mod_mgr_empty">未安装补丁</string>
     <string name="mod_mgr_status_none">未安装补丁</string>

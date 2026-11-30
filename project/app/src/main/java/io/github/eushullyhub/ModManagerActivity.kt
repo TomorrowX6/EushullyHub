@@ -41,7 +41,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         private val PAYLOAD_DIR_NAMES = setOf("mai", "bgm", "voice", "se", "movie", "data", "script", "cg")
     }
 
-    private enum class ApplyResult { APPLIED, WIN_ONLY, LEGACY_BUNDLED_CN }
+    private enum class ApplyResult { APPLIED, WIN_ONLY, LEGACY_BUNDLED_CN, UNMANAGED_MAI_CN }
 
     private lateinit var gameId: String
     private lateinit var descriptor: GameDescriptor
@@ -202,10 +202,29 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         return !hasBackups && !hasAdded
     }
 
+    private fun isUnmanagedMaiCn(root: File): Boolean {
+        if (!GameList.detectMaiPatch(root)) return false
+        val bdir = File(root, BACKUP_DIR_NAME)
+        val added = readAddedManifest(bdir)
+        return added.none {
+            val low = it.lowercase(Locale.ROOT)
+            low == "word.mai" || low.endsWith("/word.mai") || low.startsWith("mai/sc/")
+        }
+    }
+
     private fun showLegacyBundledCnDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.mod_mgr_activity_title)
             .setMessage(R.string.mod_mgr_legacy_bundled_cn_hint)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+    }
+
+    private fun showUnmanagedMaiCnDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mod_mgr_activity_title)
+            .setMessage(R.string.mod_mgr_unmanaged_mai_cn_hint)
             .setPositiveButton(R.string.ok, null)
             .show()
             .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
@@ -245,6 +264,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val root = gameRoot ?: return
         if (isLegacyBundledNonMaiCn(root)) {
             showLegacyBundledCnDialog()
+            return
+        }
+        if (isUnmanagedMaiCn(root)) {
+            showUnmanagedMaiCnDialog()
             return
         }
         if (!AppSettings.isOnlineInstallEnabled(this)) {
@@ -380,6 +403,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                                     .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
                             }
                             ApplyResult.LEGACY_BUNDLED_CN -> showLegacyBundledCnDialog()
+                            ApplyResult.UNMANAGED_MAI_CN -> showUnmanagedMaiCnDialog()
                             ApplyResult.APPLIED -> {
                                 refresh()
                                 Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
@@ -445,6 +469,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                                     .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
                             }
                             ApplyResult.LEGACY_BUNDLED_CN -> showLegacyBundledCnDialog()
+                            ApplyResult.UNMANAGED_MAI_CN -> showUnmanagedMaiCnDialog()
                             ApplyResult.APPLIED -> {
                                 refresh()
                                 Toast.makeText(this, R.string.mod_mgr_applied_toast, Toast.LENGTH_SHORT).show()
@@ -487,6 +512,9 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
             return ApplyResult.LEGACY_BUNDLED_CN
         }
+        if (isUnmanagedMaiCn(root) && (hasMaiPatch || patchLooksGbk)) {
+            return ApplyResult.UNMANAGED_MAI_CN
+        }
         val bdir = File(root, BACKUP_DIR_NAME)
         if (bdir.exists() && !bdir.isDirectory) {
             throw java.io.IOException("Backup path is not a directory: ${bdir.absolutePath}")
@@ -497,20 +525,6 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
         val addedSet = readAddedManifest(bdir).toMutableSet()
-        if (hasMaiPatch) {
-            canonRoot.listFiles()
-                ?.filter { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
-                ?.forEach { existingMaiDir ->
-                    existingMaiDir.walkTopDown().filter { it.isFile }.forEach { existing ->
-                        if (existing.canonicalFile.path.startsWith(canonPrefix)) {
-                            val existingRel = ArchiveExtractor.sanitizeRelPath(existing.relativeTo(canonRoot).path)
-                            if (existingRel != null) {
-                                addedSet.add(existingRel)
-                            }
-                        }
-                    }
-                }
-        }
 
         val plannedOps = ArrayList<Triple<File, String, File>>(patchFiles.size)
         for (src in patchFiles) {
@@ -519,8 +533,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
             val dst = File(canonRoot, rel).canonicalFile
             if (!dst.path.startsWith(canonPrefix)) continue
-            val isMaiOverlay = hasMaiPatch && (rel.startsWith("mai/", ignoreCase = true) || low == "word.mai")
-            if (!dst.exists() || isMaiOverlay) {
+            if (!dst.exists() && !File(bdir, rel).exists()) {
                 addedSet.add(rel)
             }
             plannedOps.add(Triple(src, rel, dst))
@@ -528,6 +541,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (patchLooksGbk && !File(root, CN_MARKER).exists()) {
             addedSet.add(CN_MARKER)
         }
+        val addedLower = addedSet.map { it.lowercase(Locale.ROOT) }.toSet()
 
         // Write-ahead metadata: atomically persist added-files manifest (and legacy marker flag)
         // before mutating any game file so uninstall/restore can recover even after a mid-copy failure.
@@ -543,7 +557,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             val existedBefore = dst.exists()
             if (existedBefore) {
                 val bak = File(bdir, rel)
-                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
+                if (!bak.exists() && rel.lowercase(Locale.ROOT) !in addedLower && low != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
                         dst.copyTo(bak, overwrite = false)
@@ -655,17 +669,22 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     val backupsToRestore = listBackedUpFiles(bdir)
                     val addedToRemove = readAddedManifest(bdir)
                     val hasMaiNow = GameList.detectMaiPatch(root)
+                    val restoredPaths = HashSet<String>()
                     backupsToRestore.forEach { bak ->
                         val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
                         val dst = File(canonRoot, rel).canonicalFile
                         if (!dst.path.startsWith(canonPrefix)) return@forEach
                         dst.parentFile?.mkdirs()
                         bak.copyTo(dst, overwrite = true)
+                        restoredPaths.add(dst.path.lowercase(Locale.ROOT))
                     }
                     addedToRemove.forEach { rawRel ->
                         val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
                         val target = File(canonRoot, rel).canonicalFile
-                        if (target.path.startsWith(canonPrefix) && target.isFile) {
+                        if (target.path.startsWith(canonPrefix) &&
+                            target.path.lowercase(Locale.ROOT) !in restoredPaths &&
+                            target.isFile
+                        ) {
                             target.delete()
                             var p = target.parentFile
                             while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {

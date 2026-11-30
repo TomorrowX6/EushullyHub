@@ -86,6 +86,7 @@
     <string name="mod_mgr_online_verifying">Verifying patch integrity…</string>
     <string name="mod_mgr_online_applying">Extracting and applying patch…</string>
     <string name="mod_mgr_legacy_bundled_cn_hint">This translation was bundled by an older installer without patch backup records and cannot be uninstalled separately. To revert to the original Japanese version, reinstall the base game.</string>
+    <string name="mod_mgr_unmanaged_mai_cn_hint">An existing legacy or manual mai/ Chinese patch was detected. Please uninstall the existing patch first before installing a new Chinese patch.</string>
     <string name="mod_mgr_restore_backup">Uninstall Patch</string>
     <string name="mod_mgr_empty">No patches installed</string>
     <string name="mod_mgr_status_none">No Patch</string>
