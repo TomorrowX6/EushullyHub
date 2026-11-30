@@ -510,16 +510,20 @@ object GamepadBridge {
         runCatching { EushullyBridge.nativeInjectKey(vk, pressed) }
     }
 
-    fun nativeClearVirtualInputs() {
-        for (vk in heldVks.toList()) {
-            runCatching { EushullyBridge.nativeInjectKey(vk, false) }
-        }
+    fun clearLocalVirtualInputState() {
         heldVks.clear()
         slotToggleStates.clear()
         slotActiveSpec.clear()
         dpadState = BooleanArray(4)
         stickDirState = BooleanArray(4)
         physButtonsMask = 0
+    }
+
+    fun nativeClearVirtualInputs() {
+        for (vk in heldVks.toList()) {
+            runCatching { EushullyBridge.nativeInjectKey(vk, false) }
+        }
+        clearLocalVirtualInputState()
     }
 
     fun nativeSetAndroidControllerKey(@Suppress("UNUSED_PARAMETER") deviceId: Int, keycode: Int, pressed: Boolean) {
