@@ -56,7 +56,8 @@ ExternalProject_Add_StepDependencies(libvorbis configure libogg)
 
 ExternalProject_Add(
   freetype
-  URL https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+  URL https://downloads.sourceforge.net/project/freetype/freetype2/2.13.3/freetype-2.13.3.tar.xz
+      https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
   URL_HASH SHA256=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
   CMAKE_ARGS ${COMMON_CMAKE_ARGS}
              -DBUILD_SHARED_LIBS=OFF
