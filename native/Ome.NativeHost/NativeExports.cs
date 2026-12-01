@@ -482,4 +482,45 @@ public static unsafe class NativeExports
             DestroyCurrentSessionLocked();
         }
     }
+
+#if EUSHULLY_SWITCH
+    public static int SwitchSaveAction(int action, byte* root, byte* game, byte* name, byte* output, int cap)
+    {
+        lock (LifecycleGate)
+        {
+            lock (StateGate)
+            {
+                if (_session != null || _destroying)
+                {
+                    WriteUtf8Safe("Exit the game before managing saves.", output, cap);
+                    return -1;
+                }
+            }
+            try
+            {
+                var saves = new SwitchSaves(new string((sbyte*)root), new string((sbyte*)game));
+                switch (action)
+                {
+                    case 0:
+                        string files = string.Join('\n', saves.List());
+                        int size = Encoding.UTF8.GetByteCount(files);
+                        if (size < cap)
+                            WriteUtf8Safe(files, output, cap);
+                        return size;
+                    case 1: saves.Delete(new string((sbyte*)name)); break;
+                    case 2: saves.Export(); break;
+                    case 3: saves.Import(restore: false); break;
+                    case 4: saves.Import(restore: true); break;
+                    default: throw new ArgumentOutOfRangeException(nameof(action));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteUtf8Safe(ex.Message, output, cap);
+                return -1;
+            }
+        }
+    }
+#endif
 }

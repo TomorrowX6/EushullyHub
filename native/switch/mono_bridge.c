@@ -39,6 +39,7 @@
 #define DECLARE(name, method, ...) static MonoMethod *managed_##name;
 #define DECLARE_RET(type, failure, ...) DECLARE(__VA_ARGS__)
 METHODS(DECLARE_RET, DECLARE)
+static MonoMethod *managed_save_action;
 
 static MonoObject *call(MonoMethod *method, void **args)
 {
@@ -65,6 +66,12 @@ static MonoObject *call(MonoMethod *method, void **args)
     void ome_##name parameters { (void)call(managed_##name, args); }
 METHODS(WRAP_RET, WRAP_VOID)
 
+int switch_save_action(int action, const char *game, const char *name, char *out, int cap)
+{
+    MonoObject *result = call(managed_save_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(name), out, &cap));
+    return result ? *(const int *)mono_object_unbox(result) : -1;
+}
+
 int eushully_switch_bind_engine(const char *assembly_path)
 {
     MonoAssembly *assembly = mono_domain_assembly_open(mono_domain_get(), assembly_path);
@@ -81,5 +88,6 @@ int eushully_switch_bind_engine(const char *assembly_path)
     }
 #define BIND_RET(type, failure, ...) BIND(__VA_ARGS__)
     METHODS(BIND_RET, BIND)
+    BIND(save_action, SwitchSaveAction, 6)
     return ome_version() == 2;
 }

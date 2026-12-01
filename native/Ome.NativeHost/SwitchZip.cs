@@ -1,0 +1,88 @@
+using System.IO.Compression;
+
+namespace Ome.NativeHost;
+
+internal static class SwitchZip
+{
+    private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
+    {
+        uint value = (uint)i;
+        for (int bit = 0; bit < 8; bit++)
+            value = (value >> 1) ^ ((value & 1) == 0 ? 0 : 0xedb88320u);
+        return value;
+    }).ToArray();
+
+    internal static string SafeRelativePath(string value)
+    {
+        if (value.Length > 768 || value.Split('/').Any(part =>
+                part.Length == 0 || part.Length > 255 || part is "." or ".." ||
+                part.EndsWith('.') || part.EndsWith(' ') ||
+                part.Any(c => char.IsControl(c) || "\\:*?\"<>|".Contains(c))))
+            throw new InvalidDataException("Unsafe archive path.");
+        return value;
+    }
+
+    internal static void Extract(string source, string stage, long maxBytes, int maxEntries,
+        Action<long, long>? progress = null)
+    {
+        using var archive = ZipFile.OpenRead(source);
+        if (archive.Entries.Count > maxEntries)
+            throw new InvalidDataException("Too many archive entries.");
+        var paths = new Dictionary<string, (string Name, bool File)>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<(ZipArchiveEntry Entry, string Name, bool File)>();
+        long total = 0;
+        foreach (var entry in archive.Entries)
+        {
+            bool file = !entry.FullName.EndsWith('/');
+            int type = (entry.ExternalAttributes >> 16) & 0xf000;
+            if (type != 0 && type != (file ? 0x8000 : 0x4000))
+                throw new InvalidDataException("Unsupported archive entry type.");
+            var name = SafeRelativePath(file ? entry.FullName : entry.FullName[..^1]);
+            for (int index = name.IndexOf('/'); index >= 0; index = name.IndexOf('/', index + 1))
+            {
+                var parent = name[..index];
+                if (paths.TryGetValue(parent, out var existing) && (existing.File || existing.Name != parent))
+                    throw new InvalidDataException("Conflicting archive paths.");
+                paths.TryAdd(parent, (parent, false));
+            }
+            if (paths.TryGetValue(name, out var previous) && (file || previous.File || previous.Name != name))
+                throw new InvalidDataException("Conflicting archive paths.");
+            paths.TryAdd(name, (name, file));
+            if (entry.Length < 0 || entry.Length > maxBytes - total || (!file && entry.Length != 0))
+                throw new InvalidDataException("Archive exceeds the allowed size.");
+            total += entry.Length;
+            entries.Add((entry, name, file));
+        }
+
+        byte[] buffer = new byte[65536];
+        long done = 0;
+        foreach (var (entry, name, file) in entries)
+        {
+            string destination = Path.Combine(stage, name);
+            if (!file)
+            {
+                Directory.CreateDirectory(destination);
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            using var input = entry.Open();
+            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
+            long remaining = entry.Length;
+            uint crc = uint.MaxValue;
+            int size;
+            while ((size = input.Read(buffer)) > 0)
+            {
+                remaining -= size;
+                if (remaining < 0)
+                    throw new InvalidDataException("Invalid archive entry size.");
+                for (int i = 0; i < size; i++)
+                    crc = CrcTable[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
+                output.Write(buffer, 0, size);
+                done += size;
+                progress?.Invoke(done, total);
+            }
+            if (remaining != 0 || ~crc != entry.Crc32)
+                throw new InvalidDataException("Archive entry failed its integrity check.");
+        }
+    }
+}
