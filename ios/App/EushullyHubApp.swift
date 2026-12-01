@@ -263,7 +263,7 @@ struct LauncherView: View {
         do {
             let storage = storage
             games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
-            onlineInstall.reconcile(games)
+            try await onlineInstall.reconcile(games, storage: storage)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -284,6 +284,7 @@ struct LauncherView: View {
                 try storage.importGame(source, password: password)
                 return try storage.installed()
             }.value
+            try await onlineInstall.reconcile(games, storage: storage)
         } catch LibraryError.archivePassword {
             if password == nil {
                 passwordSource = source
@@ -457,30 +458,40 @@ private struct GameDetailView: View {
     private func play() {
         playing = true
         Task { @MainActor in
-            defer { playing = false }
             do {
+                let storage = storage
                 try await Task.detached(priority: .userInitiated) {
                     try storage.prepareLaunch(for: game)
                 }.value
-                try await Task.sleep(nanoseconds: 10_000_000)
-                let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
-                let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
-                var runtime: RuntimeGamepad?
-                let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
-                                               Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
-                    let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
-                    host.view.addSubview(overlay)
-                    runtime = overlay
-                }, { runtime?.tick() })
-                runtime?.finish()
-                if status != 0 {
-                    var message = [CChar](repeating: 0, count: 4096)
-                    let capacity = Int32(message.count)
-                    _ = ome_get_last_error(&message, capacity)
-                    let detail = String(cString: message)
-                    error = detail.isEmpty ? HubLanguage.text("The engine stopped. Check crash.log in the game’s save folder.") : detail
+                // SDL pumps the run loop during play; start outside the main dispatch queue.
+                Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+                    MainActor.assumeIsolated { runGame() }
                 }
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                playing = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    @MainActor private func runGame() {
+        defer { playing = false }
+        let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
+        let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
+        var runtime: RuntimeGamepad?
+        let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
+                                      Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
+            let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
+            host.view.addSubview(overlay)
+            runtime = overlay
+        }, { runtime?.tick() }, { x, y in runtime?.movePointer(x, y) })
+        runtime?.finish()
+        if status != 0 {
+            var message = [CChar](repeating: 0, count: 4096)
+            let capacity = Int32(message.count)
+            _ = ome_get_last_error(&message, capacity)
+            let detail = String(cString: message)
+            error = detail.isEmpty ? HubLanguage.text("The engine stopped. Check crash.log in the game’s save folder.") : detail
         }
     }
 }

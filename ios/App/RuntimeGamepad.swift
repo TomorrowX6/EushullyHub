@@ -119,7 +119,15 @@ final class RuntimeGamepad: UIView {
 
     private func cursorPixels() -> (Int32, Int32) {
         let size = canvasSize()
-        return (Int32(cursorPoint.x * (size.width - 1)), Int32(cursorPoint.y * (size.height - 1)))
+        return (Int32((cursorPoint.x * (size.width - 1)).rounded()),
+                Int32((cursorPoint.y * (size.height - 1)).rounded()))
+    }
+
+    func movePointer(_ x: Int32, _ y: Int32) {
+        let size = canvasSize()
+        cursorPoint = CGPoint(x: CGFloat(x) / max(1, size.width - 1),
+                              y: CGFloat(y) / max(1, size.height - 1))
+        layoutCursor()
     }
 
     private func send(_ input: Input, down: Bool) {
@@ -289,7 +297,20 @@ final class RuntimeGamepad: UIView {
         if profile.dpad == .joystick {
             let directions = [pad.dpad.up, pad.dpad.down, pad.dpad.left, pad.dpad.right]
             for (name, button) in zip(["↑", "↓", "←", "→"], directions) {
+                if controllerNeedsNeutral { return }
                 setAction("physical:" + name, profile.bindings[name] ?? PadAction(), down: button.isPressed)
+            }
+        } else if profile.dpad == .arrows {
+            let direction = point(pad.dpad)
+            let threshold = profile.deadZone
+            let directions: [(String, Int32, CGFloat)] = [
+                ("↑", 38, -direction.y), ("↓", 40, direction.y),
+                ("←", 37, -direction.x), ("→", 39, direction.x)
+            ]
+            for (name, key, value) in directions {
+                if controllerNeedsNeutral { return }
+                setAction("physical:" + name, profile.bindings[name] ?? .key(key),
+                          down: value > 0.4 && value >= threshold)
             }
         } else {
             setStick("physical:dpad", profile.dpad, point(pad.dpad), axisIndex: 0)

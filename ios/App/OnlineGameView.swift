@@ -141,10 +141,15 @@ final class OnlineInstallModel: ObservableObject {
         UserDefaults.standard.set(id, forKey: Self.pendingKey)
     }
 
-    func reconcile(_ games: [InstalledGame]) {
-        if let pendingID, !running, games.contains(where: { $0.catalog?.id == pendingID }) {
-            setPending(nil)
-        }
+    func reconcile(_ games: [InstalledGame], storage: LibraryStorage) async throws {
+        guard let pendingID, !running, !finishing,
+              let game = games.compactMap(\.catalog).first(where: { $0.id == pendingID }) else { return }
+        finishing = true
+        defer { finishing = false }
+        try await Task.detached(priority: .utility) {
+            try OnlineGameInstaller(storage: storage).discard(game)
+        }.value
+        setPending(nil)
     }
 }
 

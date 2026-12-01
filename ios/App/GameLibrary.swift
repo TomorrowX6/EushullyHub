@@ -44,6 +44,7 @@ enum LibraryError: LocalizedError {
 }
 
 struct LibraryStorage {
+    static let patchBackupName = ".eushullyhub_backup"
     let documents: URL
     private let files = FileManager.default
 
@@ -132,14 +133,9 @@ struct LibraryStorage {
             }
             name = source.deletingPathExtension().lastPathComponent
         }
-        _ = try recognize(folder: staging)
+        let game = try recognize(folder: staging)
         let displayName = name.hasPrefix(".") || name.isEmpty ? "Imported Game" : name
-        var destination = games.appendingPathComponent(displayName)
-        var duplicate = 2
-        while files.fileExists(atPath: destination.path) {
-            destination = games.appendingPathComponent("\(displayName) (\(duplicate))")
-            duplicate += 1
-        }
+        let destination = try installDestination(named: displayName, profile: game.profile)
         try files.moveItem(at: staging, to: destination)
     }
 
@@ -147,6 +143,13 @@ struct LibraryStorage {
         try prepare()
         let target = try Self.checkedDirectory(game.folder, under: games)
         guard target.pathComponents.count == games.pathComponents.count + 1 else { throw LibraryError.unsafeFolder }
+        let retained = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        if files.fileExists(atPath: retained.path) {
+            let owner = try saveOwnerFile(for: game.id)
+            try files.createDirectory(at: owner.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let identity = game.profile.IdentityMatched ? game.profile.ProfileId : ""
+            try Data(identity.utf8).write(to: owner, options: .atomic)
+        }
         try files.removeItem(at: target)
     }
 
@@ -170,7 +173,35 @@ struct LibraryStorage {
         guard game.profile.IdentityMatched, game.profile.ProfileId == gameID else {
             throw LibraryError.missingGame
         }
-        try files.moveItem(at: staging, to: destination)
+        let target = try installDestination(named: destination.lastPathComponent, profile: game.profile)
+        try files.moveItem(at: staging, to: target)
+    }
+
+    private func saveOwnerFile(for key: String) throws -> URL {
+        let owners = try Self.checkedDirectory(saves.appendingPathComponent(".owners"), under: saves)
+        return owners.appendingPathComponent(key)
+    }
+
+    private func installDestination(named name: String, profile: GameProfile) throws -> URL {
+        var index = 1
+        while true {
+            let key = index == 1 ? name : "\(name) (\(index))"
+            let destination = games.appendingPathComponent(key)
+            let retained = saves.appendingPathComponent(key)
+            if !files.fileExists(atPath: destination.path),
+               (try? Self.checkedDirectory(destination, under: games)) != nil,
+               (try? Self.checkedDirectory(retained, under: saves)) != nil {
+                if !files.fileExists(atPath: retained.path) { return destination }
+                let owner = try saveOwnerFile(for: key)
+                if profile.IdentityMatched, !profile.ProfileId.isEmpty,
+                   let info = try? owner.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                   info.isRegularFile == true, info.isSymbolicLink != true,
+                   (try? String(contentsOf: owner, encoding: .utf8)) == profile.ProfileId {
+                    return destination
+                }
+            }
+            index += 1
+        }
     }
 
     private func recognize(folder: URL) throws -> InstalledGame {
@@ -185,6 +216,9 @@ struct LibraryStorage {
             let info = try entry.resourceValues(forKeys: keys)
             if info.isSymbolicLink == true { throw LibraryError.unsafeFolder }
             if info.isRegularFile == true &&
+                !entry.pathComponents.dropFirst(folder.pathComponents.count).contains(where: {
+                    $0.lowercased() == Self.patchBackupName
+                }) &&
                 ["SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
                 roots.insert(entry.deletingLastPathComponent())
             }
