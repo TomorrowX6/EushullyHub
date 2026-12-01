@@ -1,3 +1,5 @@
+#include "artwork.h"
+#include "artwork_crop.h"
 #include "controller_profile.h"
 #include "diagnostics.h"
 #include "library.h"
@@ -30,6 +32,12 @@ typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
     int language;
+    struct {
+        SDL_Texture *texture;
+        unsigned revision;
+        bool loaded;
+        char name[NAME_MAX + 1];
+    } art[COLUMNS];
 } View;
 typedef struct {
     char path[PATH_MAX];
@@ -56,6 +64,7 @@ typedef struct {
     size_t document_count, document_selection, line_count;
     char (*lines)[161];
     Screen document_parent;
+    unsigned revision;
 } Hub;
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
@@ -148,6 +157,39 @@ static bool change_encoding(const char *game, int *current)
     return true;
 }
 
+static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, size_t slot, int x, int y)
+{
+    enum { WIDTH = 252, HEIGHT = 216 };
+    if (!v->art[slot].loaded || v->art[slot].revision != revision || strcmp(v->art[slot].name, game->name)) {
+        if (v->art[slot].texture)
+            SDL_DestroyTexture(v->art[slot].texture);
+        v->art[slot].loaded = true;
+        v->art[slot].revision = revision;
+        strcpy(v->art[slot].name, game->name);
+        char path[PATH_MAX], id[64] = {0};
+        snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+        switch_modifier_profile(path, id, sizeof(id));
+        SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", id);
+        v->art[slot].texture = NULL;
+        if (art) {
+            SwitchCrop crop = switch_artwork_crop(art->w, art->h, WIDTH, HEIGHT);
+            SDL_Rect src = {crop.x, crop.y, crop.w, crop.h};
+            SDL_Surface *scaled = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
+            if (scaled) {
+                SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, 24, 29, 43, 255));
+                if (SDL_BlitScaled(art, &src, scaled, NULL) == 0)
+                    v->art[slot].texture = SDL_CreateTextureFromSurface(v->renderer, scaled);
+                SDL_FreeSurface(scaled);
+            }
+            SDL_FreeSurface(art);
+        }
+    }
+    if (!v->art[slot].texture)
+        return false;
+    SDL_Rect dest = {x, y, WIDTH, HEIGHT};
+    return SDL_RenderCopy(v->renderer, v->art[slot].texture, NULL, &dest) == 0;
+}
+
 static void draw_library(View *v, const Hub *hub)
 {
     char subtitle[128];
@@ -174,8 +216,10 @@ static void draw_library(View *v, const Hub *hub)
         bool active = i == hub->selected;
         panel(v, x, 242, 276, 334, 22, active ? primary : outline);
         panel(v, x + 3, 245, 270, 328, 19, active ? chip : surface_color);
-        panel(v, x + 12, 254, 252, 216, 16, game->system == 4 ? 0x35456b : 0x444065);
-        label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, primary);
+        if (!draw_artwork(v, game, hub->revision, i - first, x + 12, 254)) {
+            panel(v, x + 12, 254, 252, 216, 16, game->system == 4 ? 0x35456b : 0x444065);
+            label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, primary);
+        }
         label(v, v->normal, game->name, x + 17, 484, 242, ink);
         label(v, v->small, system_name(game), x + 17, 537, 242, muted);
     }
@@ -483,6 +527,7 @@ void eushully_switch_video_present(const SDL_Surface *surface)
 
 static void refresh(Hub *hub)
 {
+    ++hub->revision;
     free(hub->games);
     hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->games, &hub->count);
     hub->count = switch_filter_library(hub->games, hub->count, query);
@@ -1076,6 +1121,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         SDL_Delay(16);
     }
 quit_ui:
+    for (size_t i = 0; i < COLUMNS; i++)
+        if (view.art[i].texture)
+            SDL_DestroyTexture(view.art[i].texture);
     if (view.renderer) SDL_DestroyRenderer(view.renderer);
     if (surface) SDL_FreeSurface(surface);
     if (view.large) TTF_CloseFont(view.large);

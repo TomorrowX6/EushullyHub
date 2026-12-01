@@ -58,7 +58,7 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c diagnostics.c locale.c
+    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c diagnostics.c locale.c artwork.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"
@@ -98,7 +98,7 @@ target_link_libraries(EushullyHub PRIVATE
     SDL2::SDL2-static SDL2_ttf::SDL2_ttf-static Freetype::Freetype
     "${VORBISFILE}" "${VORBIS}" "${OGG}"
     "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a"
-    curl m pthread "-Wl,--end-group")
+    curl SDL2_image png16 jpeg webp m pthread "-Wl,--end-group")
 
 nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "1.0.0")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")

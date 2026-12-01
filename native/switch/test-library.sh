@@ -14,6 +14,7 @@ python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
 "${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" library.c preferences.c controller_profile.c modifiers.c locale.c -x c - \
     -o "$tmp/test" <<'EOF'
 #include "library.h"
+#include "artwork_crop.h"
 #include "locale.h"
 #include "controller_profile.h"
 #include "modifiers.h"
@@ -79,6 +80,10 @@ int main(int argc, char **argv)
     assert(switch_set_language(argv[2], UI_ZH) && switch_language(argv[2]) == UI_ZH);
     assert(!strcmp(switch_tr(UI_ZH, "Settings"), "设置"));
     assert(!switch_set_language(argv[2], UI_LANGUAGES));
+    SwitchCrop wide = switch_artwork_crop(600, 200, 252, 216);
+    SwitchCrop tall = switch_artwork_crop(200, 600, 252, 216);
+    assert(wide.x == 183 && wide.y == 0 && wide.w == 233 && wide.h == 200);
+    assert(tall.x == 0 && tall.y == 214 && tall.w == 200 && tall.h == 171);
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"

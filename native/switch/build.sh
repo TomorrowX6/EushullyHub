@@ -66,6 +66,8 @@ licenses="$app/licenses"
 sdk="$inputs/mono-sdk"
 assemblies="$sdk/dotnet_runtime/artifacts/bin"
 mkdir -p "$app/"{games,saves,fonts,licenses} "$runtime/"{corelib,framework,engine,etc}
+mkdir -p "$app/artwork"
+install -m 644 project/app/src/main/res/drawable-nodpi/ic_game_*.webp "$app/artwork/"
 install -m 644 "$build/native/EushullyHub.nro" "$app/EushullyHub.nro"
 install -m 644 native/switch/config.ini "$runtime/config.ini"
 install -m 644 "$assemblies/mono/libnx.arm64.Debug/System.Private.CoreLib.dll" "$runtime/corelib/"
@@ -83,7 +85,7 @@ printf 'EushullyHub sources: https://github.com/TomorrowX6/EushullyHub/tree/%s\n
 
 test "$(dd if="$app/EushullyHub.nro" bs=1 skip=16 count=4 status=none)" = NRO0
 for file in "$runtime/engine/"{libome_engine,Ome.Engine,Ome.Engine.Devices,Ome.Engine.Vm}.dll \
-            "$runtime/framework/"{System.Runtime,System.Text.Encoding.CodePages}.dll; do
+            "$runtime/framework/"{System.Runtime,System.Text.Encoding.CodePages}.dll "$app/artwork/ic_game_bg0.webp"; do
     test -s "$file"
 done
 (cd "$stage" && zip -qr "$stage/EushullyHub-Switch.zip" switch)
