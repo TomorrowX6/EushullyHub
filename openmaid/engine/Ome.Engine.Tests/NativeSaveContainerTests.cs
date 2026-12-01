@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
+using Ome.Engine.Model;
+using Ome.Engine.Natives;
 using Ome.Engine.Persistence;
 using Ome.Engine.Sys4;
 
@@ -296,5 +298,96 @@ public class NativeSaveContainerTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void RandomEncodingOptionsProduceValidOddMultipliersAndRoundTrip()
+    {
+        var seeds = new HashSet<uint>();
+        for (int i = 0; i < 64; i++)
+        {
+            NativeSaveEncodingOptions options = NativeSaveEncodingOptions.Random();
+            Assert.NotEqual((ushort)0, options.Multiplier);
+            Assert.Equal(1, options.Multiplier & 1);
+            seeds.Add(options.XorSeed);
+        }
+        Assert.True(seeds.Count > 1, "Expected Random() to vary XorSeed across draws.");
+
+        byte[] payload = Enumerable.Range(0, 64).SelectMany(BitConverter.GetBytes).ToArray();
+        var metadata = new NativeSaveMetadata(NativeSaveMagic.S4SD, 0x4a343234, "random-test", Timestamp, 42, 3, 10);
+        byte[] encoded = NativeSaveContainerCodec.Encode(payload, metadata);
+
+        uint storedMultiplier = BinaryPrimitives.ReadUInt32LittleEndian(encoded.AsSpan(0x134));
+        Assert.InRange(storedMultiplier, 1u, ushort.MaxValue);
+        Assert.Equal(1u, storedMultiplier & 1u);
+
+        NativeSaveDocument decoded = NativeSaveContainerCodec.Decode(encoded);
+        Assert.Equal(metadata, decoded.Metadata);
+        Assert.Equal(payload, decoded.Payload);
+    }
+
+    [Fact]
+    public void NativeSaveContainerCodecDoesNotDependOnSystemSecurityCryptography()
+    {
+        // Android NativeAOT (linux-bionic-arm64) statically links System.Security.Cryptography.Native.OpenSsl
+        // whenever any reachable runtime code uses System.Security.Cryptography, which dlopens libssl.so and fails on Android.
+        string source = File.ReadAllText(Path.Combine(
+            Paths.Repo, "engine", "Ome.Engine", "Persistence", "NativeSaveContainerCodec.cs"));
+        Assert.DoesNotContain("System.Security.Cryptography", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RandomNumberGenerator", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveAndShutdownFlushCatchPlatformAndTypeInitializationFailuresWithoutCrashing()
+    {
+        Func<Exception>[] failures =
+        [
+            () => new PlatformNotSupportedException("platform unsupported"),
+            () => new NotSupportedException("not supported"),
+            () => new TypeInitializationException("FakeCodec", new InvalidOperationException("native init failed")),
+        ];
+
+        foreach (Func<Exception> createFailure in failures)
+        {
+            var store = new ThrowingDatStore(createFailure);
+            var saves = new SavesAndSettings(store: store);
+            SkipAndAuto skip = SkipAndAuto.WithSystemClock();
+            Graphics graphics = Graphics.Headless();
+            var records = new NumberedSaveRecords(
+                new ScriptMemory(),
+                Audio.Silent(skip),
+                graphics,
+                TextManager.Headless(graphics, skip),
+                () => [new NativeSavedScriptFrame(0, 1, [], 0, 0)],
+                releaseSurfacesOnLoad: false);
+
+            Assert.Equal(1, saves.SaveNumbered(0, records));
+            Assert.Equal(NumberedLoad.Failed, saves.LoadNumbered(0, restoreHistory: true, records));
+            Assert.Null(saves.RestoringFrames);
+
+            SharedProfileShutdownFlushResult flush = saves.FlushSharedProfileOnShutdown();
+            Assert.Equal(SharedProfileShutdownFlushOutcome.Failed, flush.Outcome);
+            Assert.NotNull(flush.Error);
+            Assert.NotEmpty(flush.Error);
+        }
+    }
+
+    private sealed class ThrowingDatStore(Func<Exception> createFailure) : INativeDatStore
+    {
+        public NativeSaveIdentity Identity { get; } = new(
+            NativeSaveMagic.S4SD, 0x4a343234, "throwing-test", 3, 10,
+            new NativeSaveBankDimensions(16, 1, 16, 1, 1, 1));
+
+        public NativeSaveDocument? LoadShared() => throw createFailure();
+        public void SaveShared(ReadOnlySpan<byte> payload, NativeSystemTime timestamp, uint accumulatedPlaySeconds) => throw createFailure();
+        public ReadTextDatabaseSnapshot? LoadReadText() => throw createFailure();
+        public void SaveReadText(ReadTextDatabaseSnapshot snapshot) => throw createFailure();
+        public NativeSaveMetadata? QueryNumberedMetadata(int slot) => throw createFailure();
+        public NativeSaveDocument? LoadNumbered(int slot) => throw createFailure();
+        public void SaveNumbered(int slot, ReadOnlySpan<byte> payload, NativeSystemTime timestamp, uint accumulatedPlaySeconds) => throw createFailure();
+        public int DeleteNumberedPair(int slot) => throw createFailure();
+        public int CopyNumberedPair(int sourceSlot, int destinationSlot) => throw createFailure();
+        public byte[]? LoadNumberedThumbnail(int slot) => throw createFailure();
+        public void SaveNumberedThumbnail(int slot, ReadOnlySpan<byte> data) => throw createFailure();
     }
 }

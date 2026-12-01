@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Text;
 using Ome.Engine.Sys4;
 
@@ -50,7 +49,9 @@ public sealed record NativeSaveEncodingOptions(uint XorSeed, ushort Multiplier)
     public static NativeSaveEncodingOptions Random()
     {
         Span<byte> random = stackalloc byte[6];
-        RandomNumberGenerator.Fill(random);
+        // Native AGE uses rand() for this non-cryptographic save obfuscation seed/multiplier.
+        // Random.Shared uses Bionic arc4random_buf@LIBC on Android with zero OpenSSL dependency.
+        System.Random.Shared.NextBytes(random);
         uint seed = BinaryPrimitives.ReadUInt32LittleEndian(random);
         ushort multiplier = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(random[4..]) | 1);
         return new NativeSaveEncodingOptions(seed, multiplier);

@@ -150,6 +150,7 @@ int   ome_step_frame(int timeout_ms, const uint8_t** out_pixels, int* out_w, int
 
 void  ome_input_pointer_move(int x, int y);
 void  ome_input_mouse_button(int button, int pressed, int x, int y);
+void  ome_input_touch_button(int button, int pressed, int x, int y);
 void  ome_input_mouse_wheel(int delta);
 void  ome_input_mouse_hwheel(int delta);
 void  ome_input_key(int win32_vk, int pressed);

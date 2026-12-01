@@ -122,6 +122,151 @@ public class EushullyFullCatalogTests
     }
 
     [Fact]
+    public void Sys3DrawMode0PreCreatesSystemSurfaces012AndFlipsSlot1To0PreservingSlot2()
+    {
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS3324");
+        static Operand I(long v) => new(0, v);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(64, 64);
+        var graphics = new Graphics(null, clock, canvas) { DrawMode = 0 };
+
+        // DrawMode = 0 must pre-create implicit DirectDraw system surfaces 0, 1, 2 at canvas size (opaque black).
+        for (int slot = 0; slot <= 2; slot++)
+        {
+            Assert.Equal((64, 64), graphics.SurfaceSize(slot));
+            RgbaImage? px = graphics.SurfacePixels(slot);
+            Assert.NotNull(px);
+            Assert.Equal((0, 0, 0, 255), (px!.Pixels[0], px.Pixels[1], px.Pixels[2], px.Pixels[3]));
+        }
+
+        // Emulate bg2 TITLE.BIN draw flow: load/fill into slot 43 (green) and slot 44 (red),
+        // blit 43 -> 2 (backup) and 43 -> 1 (backbuffer), blit 44 -> 1 at (8,8), then flip 0x00c (1 -> 0).
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "TITLE.BIN",
+            [
+                (0x00d, [I(43), I(64), I(64), I(0)]),
+                (0x00d, [I(44), I(32), I(32), I(0)]),
+                (0x020, [I(43), I(0), I(0), I(64), I(64), I(0x00ff00)]),
+                (0x020, [I(44), I(0), I(0), I(32), I(32), I(0xff0000)]),
+                (0x011, [I(43), I(2), I(0), I(0), I(64), I(64), I(0), I(0), I(0)]),
+                (0x011, [I(43), I(1), I(0), I(0), I(64), I(64), I(0), I(0), I(0)]),
+                (0x011, [I(44), I(1), I(0), I(0), I(32), I(32), I(8), I(8), I(0)]),
+                (0x00c, []),
+                (0x002, []),
+            ],
+            []);
+
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(), graphics: graphics,
+            build: EngineBuilds.Age332I);
+        vm.Run();
+        Assert.Equal("exit", vm.HaltReason);
+
+        var renderer = new ReferenceRenderer(canvas);
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+
+        // Slot 0 (primary) received slot 1: green at (2, 2), red at (16, 16).
+        int bgOff = (2 * 64 + 2) * 4;
+        int fgOff = (16 * 64 + 16) * 4;
+        Assert.Equal((0, 255, 0), (renderer.Pixels[bgOff], renderer.Pixels[bgOff + 1], renderer.Pixels[bgOff + 2]));
+        Assert.Equal((255, 0, 0), (renderer.Pixels[fgOff], renderer.Pixels[fgOff + 1], renderer.Pixels[fgOff + 2]));
+
+        // Slot 2 (backup) stayed untouched pure green even at (16, 16).
+        RgbaImage slot2 = graphics.SurfacePixels(2)!;
+        Assert.Equal((0, 255, 0), (slot2.Pixels[fgOff], slot2.Pixels[fgOff + 1], slot2.Pixels[fgOff + 2]));
+
+        // Guarded release under DrawMode=0 must not destroy system slots 0, 1, 2.
+        graphics.ReleaseSurface(1);
+        graphics.ReleaseSurfaceRange(0, 10);
+        for (int slot = 0; slot <= 2; slot++)
+            Assert.Equal((64, 64), graphics.SurfaceSize(slot));
+    }
+
+    [Fact]
+    public void Sys3Op014AfterFadeOutToBlackDoesNotOverwriteBlackSlot0WithStaleSlot1()
+    {
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS3324");
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(32, 32);
+        var graphics = new Graphics(null, clock, canvas) { DrawMode = 0 };
+
+        // Draw green into backbuffer slot 1 and flip 0x00c -> slot 0 is green (and slot 1 still holds stale green).
+        graphics.FillSurfaceRect(new SurfaceRectFill(1, 0, 0, 32, 32, 255, 0x00ff00));
+        graphics.DirectFlipPrimarySurface();
+        RgbaImage beforeFade = graphics.SurfacePixels(0)!;
+        Assert.Equal((0, 255, 0), (beforeFade.Pixels[0], beforeFade.Pixels[1], beforeFade.Pixels[2]));
+
+        // Start 0x022 FadeOutToBlack on slot 0 (non-forced): source snapshot must stay green during fade while slot 0
+        // syncs to black via CoW without corrupting the source snapshot.
+        graphics.StartSurfaceBlackFade(0, 16, SurfaceBlackFadeDirection.ToBlack, forceEndpoint: false);
+        var renderer = new ReferenceRenderer(canvas);
+        renderer.Draw(graphics.LowerFrame(clock.NowMs)); // progress = 0.0 -> still green!
+        Assert.Equal((0, 255, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+
+        // Finish transition -> slot 0 is black, while stale slot 1 is still green.
+        graphics.ForceScreenTransition();
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 0, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+
+        // Execute 0x014 (OpSys3FlipPrimary): must present primary slot 0 WITHOUT copying stale green slot 1 -> 0!
+        Script script = ScriptAssembler.Assemble(table, "LOGO.BIN", [(0x014, []), (0x002, [])], []);
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(), graphics: graphics,
+            build: EngineBuilds.Age332I);
+        vm.Run();
+        Assert.Equal("exit", vm.HaltReason);
+
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 0, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+    }
+
+    [Fact]
+    public void Sys3DrawMode0PatternTileAndMosaicTransitionsSnapshotSlot0AndSyncPrimary()
+    {
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(32, 32);
+        var graphics = new Graphics(null, clock, canvas) { DrawMode = 0 };
+        var renderer = new ReferenceRenderer(canvas);
+
+        // Pattern reveal: slot 0 = red, slot 1 = blue -> start reveal at period 0 must show red (source), end shows blue.
+        graphics.FillSurfaceRect(new SurfaceRectFill(0, 0, 0, 32, 32, 255, 0xff0000));
+        graphics.FillSurfaceRect(new SurfaceRectFill(1, 0, 0, 32, 32, 255, 0x0000ff));
+        graphics.StartSurfacePatternReveal(new SurfacePatternTransitionRequest(1, 16, 4, SurfacePatternTransitionMode.WipeLeftToRight),
+            forceEndpoint: false);
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((255, 0, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        graphics.ForceScreenTransition();
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 0, 255), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        // Normal frame after transition draws synced slot 0 (blue).
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 0, 255), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+
+        // Tile reveal: slot 0 = blue, slot 1 = green -> period 0 shows blue, end shows green in slot 0.
+        graphics.FillSurfaceRect(new SurfaceRectFill(1, 0, 0, 32, 32, 255, 0x00ff00));
+        graphics.StartSurfaceTileReveal(new SurfaceTileTransitionRequest(1, 16, 8, 1, 0), forceEndpoint: false);
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 0, 255), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        graphics.ForceScreenTransition();
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 255, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 255, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+
+        // Mosaic: slot 0 = green -> slot 1 = white.
+        graphics.FillSurfaceRect(new SurfaceRectFill(1, 0, 0, 32, 32, 255, 0xffffff));
+        graphics.StartSurfaceMosaic(0, 1, 16, forceEndpoint: false);
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((0, 255, 0), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        graphics.ForceScreenTransition();
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((255, 255, 255), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+        renderer.Draw(graphics.LowerFrame(clock.NowMs));
+        Assert.Equal((255, 255, 255), (renderer.Pixels[0], renderer.Pixels[1], renderer.Pixels[2]));
+    }
+
+    [Fact]
     public void Sys3DirectAdvTextRunsWithoutRetainedObjectBinding()
     {
         OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS3324");

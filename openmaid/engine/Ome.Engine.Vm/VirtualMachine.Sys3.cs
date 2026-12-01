@@ -122,10 +122,10 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x014 (u00414A20): () — DirectDraw flip/present primary surface
+    // 0x014 (u00414A20): () — DirectDraw present primary surface (no slot 1 -> slot 0 copy)
     private StepResult OpSys3FlipPrimary(Instruction ins, int pc)
     {
-        _graphics.DirectFlipPrimarySurface();
+        _graphics.RequestPresentation();
         return StepResult.Next;
     }
 

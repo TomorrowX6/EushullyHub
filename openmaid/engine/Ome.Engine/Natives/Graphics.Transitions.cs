@@ -35,6 +35,7 @@ public sealed partial class Graphics
     private sealed class Scene
     {
         public ScreenTransition? ScreenTransition;
+        public RgbaImage? DirectDrawTransitionSource;
         public GfxHandleRange BackbufferRange = GfxHandleRange.All;
         public bool BackbufferPublicationPreservesExistingPixels;
         public bool BackbufferClearPending;
@@ -224,15 +225,25 @@ public sealed partial class Graphics
     private IReadOnlyList<RenderObject>? RenderTargetSnapshot(int slot)
     {
         if (_renderTargetSnapshots.TryGetValue(slot, out var captured)) return captured;
-        if (DrawMode == 0 && slot >= 0 && TryGetSurfaceSize(slot, out var dim) && dim.W > 0 && dim.H > 0)
+        if (DrawMode == 0 && slot >= 0)
         {
-            return [BuildDirectDrawRenderObject(slot, dim.W, dim.H)];
+            if (slot == 0 && SurfacePixels(0) is { Width: > 0, Height: > 0 } primarySnapshot)
+            {
+                _scene.DirectDrawTransitionSource = primarySnapshot;
+                return [BuildDirectDrawRenderObject(DirectDrawTransitionSnapshotSlot,
+                                                    primarySnapshot.Width, primarySnapshot.Height)];
+            }
+            if (TryGetSurfaceSize(slot, out var dim) && dim.W > 0 && dim.H > 0)
+                return [BuildDirectDrawRenderObject(slot, dim.W, dim.H)];
         }
         return null;
     }
 
     // Synthetic handle encoding for DrawMode=0 whole-surface screen transitions (never collides with normal handles).
     private const long DirectDrawSyntheticHandleBase = -10_000_000L;
+    // Reserved synthetic slot resolved by ResolveSurfaceTexture to _scene.DirectDrawTransitionSource so
+    // SyncDirectDrawPrimaryAfterTransition can update slot 0 via CoW without corrupting an already-captured source.
+    private const int DirectDrawTransitionSnapshotSlot = GfxState.SurfaceRecordCount + 1;
 
     private RenderObject BuildDirectDrawRenderObject(int slot, int width, int height)
         => new(
@@ -339,9 +350,12 @@ public sealed partial class Graphics
     public ScreenTransitionStart StartSurfacePatternReveal(SurfacePatternTransitionRequest request, bool forceEndpoint)
     {
         long start = _clock.NowMs;
+        IReadOnlyList<RenderObject> source = DrawMode == 0
+            ? RenderTargetSnapshot(0) ?? State.SnapshotVisibleObjects(start)
+            : State.SnapshotVisibleObjects(start);
         IReadOnlyList<RenderObject> target = request.Surface < 0 ? System.Array.Empty<RenderObject>()
             : RenderTargetSnapshot(request.Surface) ?? State.SnapshotVisibleObjects(start);
-        IReadOnlyList<RenderObject> source = State.SnapshotVisibleObjects(start);
+        SyncDirectDrawPrimaryAfterTransition(request.Surface, 0);
         long duration = LegacyScreenTransitionTiming.PatternDurationMilliseconds(
             _screenWidth, _screenHeight, request.IntervalMilliseconds, request.Divisions, request.Mode);
         return StartScreenTransition(source, target, start, request.IntervalMilliseconds,
@@ -365,9 +379,11 @@ public sealed partial class Graphics
     public ScreenTransitionStart StartSurfaceTileReveal(SurfaceTileTransitionRequest request, bool forceEndpoint)
     {
         long start = _clock.NowMs;
+        IReadOnlyList<RenderObject> source = DrawMode == 0
+            ? RenderTargetSnapshot(0) ?? State.SnapshotVisibleObjects(start)
+            : State.SnapshotVisibleObjects(start);
         IReadOnlyList<RenderObject> target = request.Surface < 0 ? System.Array.Empty<RenderObject>()
             : RenderTargetSnapshot(request.Surface) ?? State.SnapshotVisibleObjects(start);
-        IReadOnlyList<RenderObject> source = State.SnapshotVisibleObjects(start);
         LegacyTileReveal? tiles = null;
         long period = LegacyScreenTransitionTiming.PatternPeriodMilliseconds(request.IntervalMilliseconds);
         long duration = 0;
@@ -378,6 +394,7 @@ public sealed partial class Graphics
             duration = System.Math.Clamp(tiles.FinishPeriods(0) * period, 1, 60_000);
             LeaveTileTransitionSurfaces(request.Surface);
         }
+        SyncDirectDrawPrimaryAfterTransition(request.Surface, 0);
         return StartScreenTransition(source, target, start, request.IntervalMilliseconds, forceEndpoint, new()
         {
             ["kind"] = "surface-tile-reveal",
@@ -397,11 +414,10 @@ public sealed partial class Graphics
         int sourceSurface, int targetSurface, long intervalMilliseconds, bool forceEndpoint)
     {
         long start = _clock.NowMs;
-        IReadOnlyList<RenderObject> source = _renderTargetSnapshots.TryGetValue(sourceSurface, out var capturedSource)
-            ? capturedSource : System.Array.Empty<RenderObject>();
+        IReadOnlyList<RenderObject> source = RenderTargetSnapshot(sourceSurface) ?? System.Array.Empty<RenderObject>();
         IReadOnlyList<RenderObject> target = targetSurface < 0 ? System.Array.Empty<RenderObject>()
-            : _renderTargetSnapshots.TryGetValue(targetSurface, out var capturedTarget)
-                ? capturedTarget : State.SnapshotVisibleObjects(start);
+            : RenderTargetSnapshot(targetSurface) ?? State.SnapshotVisibleObjects(start);
+        SyncDirectDrawPrimaryAfterTransition(targetSurface, 0);
         return StartScreenTransition(source, target, start, intervalMilliseconds, forceEndpoint, new()
         {
             ["kind"] = "surface-mosaic",
@@ -494,6 +510,7 @@ public sealed partial class Graphics
     {
         if (_scene.ScreenTransition == null)
         {
+            _scene.DirectDrawTransitionSource = null;
             snapshot = default;
             return false;
         }
@@ -519,6 +536,7 @@ public sealed partial class Graphics
     public void ResetScene()
     {
         _scene = new();
+        if (_drawMode == 0) EnsureDirectDrawSystemSurfaces();
         RequestPresentation();
     }
 

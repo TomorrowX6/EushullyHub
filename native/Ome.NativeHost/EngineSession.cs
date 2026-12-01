@@ -557,6 +557,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
     public void PointerMoved(int x, int y) => _waits.PointerMoved(x, y);
     public void MouseButton(int button, bool pressed, int x, int y) => _waits.MouseButton(button, pressed, x, y);
+    public void TouchButton(int button, bool pressed, int x, int y) => _waits.TouchButton(button, pressed, x, y);
     public void MouseWheel(int delta) => _waits.MouseWheel(delta);
     public void MouseHorizontalWheel(int delta) => _waits.MouseHorizontalWheel(delta);
     public void Key(int vk, bool pressed) => _waits.Key(vk, pressed);

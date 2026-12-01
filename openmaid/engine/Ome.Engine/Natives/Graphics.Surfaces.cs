@@ -192,11 +192,14 @@ public sealed partial class Graphics
         CommitLoadedSurfacePixels(resourceId, slot, colorKey, asset, image, decodeError, fromCache);
     }
 
+    private bool IsSlotReleaseProtected(int slot)
+        => IsReleaseGuarded(slot) || (DrawMode == 0 && slot is 0 or 1 or 2);
+
     /// <summary>Op 0x1fa: release one surface. The release worker leaves a guarded slot as it is, record included
     /// (<see cref="IsReleaseGuarded"/>).</summary>
     public void ReleaseSurface(int slot)
     {
-        if (IsReleaseGuarded(slot))
+        if (IsSlotReleaseProtected(slot))
         {
             OpTrace?.Invoke($"release-surface slot={slot} guarded");
             return;
@@ -216,7 +219,7 @@ public sealed partial class Graphics
     /// 1,000 slots). It passes over a guarded slot (<see cref="IsReleaseGuarded"/>).</summary>
     public void ReleaseSurfaceRange(int firstSlot, int count)
     {
-        State.ReleaseSurfaceRange(firstSlot, count, IsReleaseGuarded);
+        State.ReleaseSurfaceRange(firstSlot, count, IsSlotReleaseProtected);
         ReleaseSurfacePixelRange(firstSlot, count);
         OpTrace?.Invoke($"release-surface-range first={firstSlot} count={count}");
     }
@@ -269,7 +272,11 @@ public sealed partial class Graphics
                                         unchecked((byte)fill.Alpha), fill.Rgb))
             {
                 CommitWriteTarget(fill.SurfaceSlot, updated, inPlace);
-                RequestPresentation();
+                if (DrawMode != 0 || fill.SurfaceSlot == 0)
+                {
+                    if (DrawMode == 0 && fill.SurfaceSlot == 0) _scene.DirectDrawLastWrittenSlot = 0;
+                    RequestPresentation();
+                }
             }
         }
         _timeline?.Event("surface-fill", new()
@@ -573,10 +580,10 @@ public sealed partial class Graphics
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceRangeReleasing(firstSlot, count);
         int end = checked(firstSlot + count);
         for (int slot = firstSlot; slot < end; slot++)
-            if (!IsReleaseGuarded(slot)) _renderTargetSnapshots.Remove(slot);
+            if (!IsSlotReleaseProtected(slot)) _renderTargetSnapshots.Remove(slot);
         for (int slot = firstSlot; slot < end; slot++)
         {
-            if (IsReleaseGuarded(slot)) continue;
+            if (IsSlotReleaseProtected(slot)) continue;
             _surfaceImages.Remove(slot);
             _surfaceCoW.PrivateSlots.Remove(slot);
             _surfaceCopySources.Remove(slot);
@@ -586,7 +593,7 @@ public sealed partial class Graphics
             _opaqueRenderTargets.Remove(slot);
         }
         for (int slot = firstSlot; slot < end; slot++)
-            if (!IsReleaseGuarded(slot)) _surfaceResources.Remove(slot);
+            if (!IsSlotReleaseProtected(slot)) _surfaceResources.Remove(slot);
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceRangeReleased(firstSlot, count);
         _timeline?.Event("surface-range-release", new() { ["first"] = firstSlot, ["count"] = count });
     }
@@ -700,8 +707,11 @@ public sealed partial class Graphics
         if (wrote)
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
     }
 
@@ -723,8 +733,11 @@ public sealed partial class Graphics
         if (wrote)
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
     }
 
@@ -740,8 +753,11 @@ public sealed partial class Graphics
         if (RgbaSurfaceOps.TintRect(source, updated, x, y, w, h, alpha, rgb))
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
     }
 
@@ -761,8 +777,11 @@ public sealed partial class Graphics
         if (RgbaSurfaceOps.AlphaBlendOver(source, bg, updated, sx, sy, sw, sh, dx, dy, alpha, key))
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
     }
 
@@ -787,8 +806,11 @@ public sealed partial class Graphics
         if (RgbaSurfaceOps.MaskedBlendOver(mask, source, bg, updated, sx, sy, sw, sh, dx, dy))
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
     }
 
@@ -802,14 +824,12 @@ public sealed partial class Graphics
         RequestPresentation();
     }
 
-    /// <summary>SYS3 DirectDraw: flip/present the active backbuffer (slot 3 if updated, else slot 0) (ops 0x014/0x00c).</summary>
+    /// <summary>SYS3 DirectDraw: flip/present backbuffer slot 1 onto primary display slot 0 (op 0x00c).</summary>
     public void DirectFlipPrimarySurface()
     {
-        if (_scene.DirectDrawLastWrittenSlot == 3 && GetSurfacePixelsInternal(3) is { } back)
-        {
-            DirectBlitSurfaceRect(3, 0, 0, 0, back.Width, back.Height, 0, 0, useKey: false);
-            _scene.DirectDrawLastWrittenSlot = 0;
-        }
+        if (GetSurfacePixelsInternal(1) is { } back)
+            DirectBlitSurfaceRect(1, 0, 0, 0, back.Width, back.Height, 0, 0, useKey: false);
+        _scene.DirectDrawLastWrittenSlot = 0;
         RequestPresentation();
     }
 
@@ -869,10 +889,34 @@ public sealed partial class Graphics
         if (wroteAny)
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
-            if (destinationSlot is 0 or 3) _scene.DirectDrawLastWrittenSlot = destinationSlot;
-            if (destinationSlot == 0 || DrawMode == 0) RequestPresentation();
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
         }
         return true;
+    }
+
+    /// <summary>SYS3 DirectDraw (<c>DrawMode=0</c>): pre-register and materialize the three implicit system surfaces
+    /// (slot 0 primary, slot 1 backbuffer, slot 2 offscreen backup) as opaque black at canvas size if absent.</summary>
+    private void EnsureDirectDrawSystemSurfaces()
+    {
+        if (_screenWidth <= 0 || _screenHeight <= 0) return;
+        for (int slot = 0; slot <= 2; slot++)
+        {
+            if (!_slotDims.ContainsKey(slot))
+                _slotDims[slot] = (_screenWidth, _screenHeight);
+            if (!_surfaceImages.ContainsKey(slot) && !_surfaceResources.ContainsKey(slot))
+            {
+                var blank = new RgbaImage(_screenWidth, _screenHeight,
+                    new byte[checked(_screenWidth * _screenHeight * 4)]);
+                RgbaSurfaceOps.FillRect(blank, 0, 0, _screenWidth, _screenHeight, 255, 0);
+                _surfaceImages[slot] = blank;
+                _surfaceCoW.PrivateSlots.Add(slot);
+                _surfaceCoW.Version++;
+            }
+        }
     }
 
     private RgbaImage? EnsureDirectDrawDestination(int slot)
@@ -887,16 +931,16 @@ public sealed partial class Graphics
             _surfaceCoW.Version++;
             return blank;
         }
-        if (slot == 0 && _screenWidth > 0 && _screenHeight > 0)
+        if ((slot == 0 || (DrawMode == 0 && slot is 1 or 2)) && _screenWidth > 0 && _screenHeight > 0)
         {
-            _slotDims[0] = (_screenWidth, _screenHeight);
-            var primary = new RgbaImage(_screenWidth, _screenHeight,
+            _slotDims[slot] = (_screenWidth, _screenHeight);
+            var sys = new RgbaImage(_screenWidth, _screenHeight,
                 new byte[checked(_screenWidth * _screenHeight * 4)]);
-            RgbaSurfaceOps.FillRect(primary, 0, 0, _screenWidth, _screenHeight, 255, 0);
-            _surfaceImages[0] = primary;
-            _surfaceCoW.PrivateSlots.Add(0);
+            RgbaSurfaceOps.FillRect(sys, 0, 0, _screenWidth, _screenHeight, 255, 0);
+            _surfaceImages[slot] = sys;
+            _surfaceCoW.PrivateSlots.Add(slot);
             _surfaceCoW.Version++;
-            return primary;
+            return sys;
         }
         return null;
     }
@@ -1099,6 +1143,9 @@ public sealed partial class Graphics
     /// later write clones once instead of mutating the snapshot handed to a frame.</summary>
     public SurfaceTexture? ResolveSurfaceTexture(int surfaceSlot, long fallbackResourceId)
     {
+        if (surfaceSlot == DirectDrawTransitionSnapshotSlot && _scene.DirectDrawTransitionSource is { } snapshot)
+            return new SurfaceTexture(snapshot, "<directdraw-transition-source>",
+                                      int.MinValue + DirectDrawTransitionSnapshotSlot, true);
         if (_movies.IsMaskedSurface(surfaceSlot))
             if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
             {
