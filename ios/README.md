@@ -26,12 +26,14 @@ first run the build script for the SDK you intend to use, then open
 
 ## Use
 
-- Import a folder or ZIP containing an already installed game. You can also
+- Import a folder or ZIP, 7z, RAR, or TAR archive containing an already installed game. You can also
   copy each game into its own folder in **Files → On My iPhone/iPad →
   EushullyHub → Games**, then pull down to refresh the library.
 - Tap a title to play. The game runs in landscape with direct touch input and
   on-screen controls for Escape, hold-to-skip, and returning to the library.
-- Use **Settings** to change text encoding and speed. For saves, use the
+- Search and sort the library by catalog, title, or release year. The game
+  detail screen can uninstall the game without touching its saves.
+- Use **Settings** to change language, appearance, text encoding and speed. For saves, use the
   game's **Save files** screen or copy its folder from **EushullyHub → Saves**
   in Files. Existing saves are not overwritten by an in-app import.
 

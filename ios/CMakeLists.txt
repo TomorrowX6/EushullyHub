@@ -41,6 +41,10 @@ dependency(libogg https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.
 dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz
     SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
 ExternalProject_Add_StepDependencies(libvorbis configure libogg)
+dependency(xz https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz
+    SHA256=4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+    -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF -DXZ_TOOL_LZMAINFO=OFF
+    -DXZ_TOOL_SCRIPTS=OFF -DXZ_DOC=OFF -DXZ_NLS=OFF)
 dependency(libarchive https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
     SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
     -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
@@ -48,4 +52,5 @@ dependency(libarchive https://github.com/libarchive/libarchive/releases/download
     -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZO=OFF -DENABLE_ZSTD=OFF
     -DENABLE_BZip2=OFF -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF -DENABLE_ICONV=OFF
     -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF
-    -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=OFF)
+    -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=ON)
+ExternalProject_Add_StepDependencies(libarchive configure xz)

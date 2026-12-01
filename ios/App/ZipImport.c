@@ -20,7 +20,8 @@ static int safe_path(const char *path)
     return 1;
 }
 
-int eushully_extract_zip(const char *source, const char *destination, char *error, int error_capacity)
+static int extract(const char *source, const char *destination, const char *password,
+                   int zip_only, char *error, int error_capacity)
 {
     char resolved[PATH_MAX];
     if (!realpath(destination, resolved)) {
@@ -34,6 +35,15 @@ int eushully_extract_zip(const char *source, const char *destination, char *erro
     int result = -1;
     if (!reader || !writer) goto done;
     archive_read_support_format_zip(reader);
+    if (!zip_only) {
+        archive_read_support_format_rar(reader);
+        archive_read_support_format_rar5(reader);
+        archive_read_support_format_7zip(reader);
+        archive_read_support_format_tar(reader);
+        archive_read_support_filter_gzip(reader);
+        archive_read_support_filter_xz(reader);
+    }
+    if (password && *password) archive_read_add_passphrase(reader, password);
     archive_write_disk_set_options(writer, ARCHIVE_EXTRACT_SECURE_SYMLINKS |
         ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_NO_OVERWRITE);
     if (archive_read_open_filename(reader, source, 64 * 1024) != ARCHIVE_OK) {
@@ -53,13 +63,13 @@ int eushully_extract_zip(const char *source, const char *destination, char *erro
         int type = archive_entry_filetype(entry);
         if (!safe_path(name) || (type != AE_IFREG && type != AE_IFDIR) ||
                 archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
-            message = "ZIP contains an unsafe path or unsupported entry";
+            message = "Archive contains an unsafe path or unsupported entry";
             goto done;
         }
         char path[PATH_MAX];
         int length = snprintf(path, sizeof(path), "%s/%s", resolved, name);
         if (length < 0 || length >= (int)sizeof(path)) {
-            message = "ZIP entry path is too long";
+            message = "Archive entry path is too long";
             goto done;
         }
         archive_entry_set_pathname(entry, path);
@@ -80,6 +90,7 @@ int eushully_extract_zip(const char *source, const char *destination, char *erro
             }
             if (status != ARCHIVE_EOF) {
                 message = archive_error_string(reader);
+                if (archive_entry_is_encrypted(entry)) result = -2;
                 goto done;
             }
         }
@@ -91,8 +102,19 @@ int eushully_extract_zip(const char *source, const char *destination, char *erro
     result = 0;
 done:
     if (result != 0 && error_capacity > 0)
-        snprintf(error, (size_t)error_capacity, "%s", message ? message : "Could not extract ZIP");
+        snprintf(error, (size_t)error_capacity, "%s", message ? message : "Could not extract archive");
     if (writer) archive_write_free(writer);
     if (reader) archive_read_free(reader);
     return result;
+}
+
+int eushully_extract_zip(const char *source, const char *destination, char *error, int error_capacity)
+{
+    return extract(source, destination, NULL, 1, error, error_capacity);
+}
+
+int eushully_extract_archive(const char *source, const char *destination, const char *password,
+                            char *error, int error_capacity)
+{
+    return extract(source, destination, password, 0, error, error_capacity);
 }

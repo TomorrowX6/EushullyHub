@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 struct GameProfile: Decodable {
     let ProfileId: String
@@ -15,23 +16,28 @@ struct InstalledGame: Identifiable {
     let profile: GameProfile
 
     var id: String { folder.lastPathComponent }
+    var catalog: HubCatalogGame? { profile.IdentityMatched ? HubCatalogGame.byID[profile.ProfileId] : nil }
     var title: String {
         if !profile.IdentityMatched { return id }
         return profile.DisplayTitle.isEmpty ? id : profile.DisplayTitle
     }
+
+    func title(for locale: Locale) -> String { catalog?.title(for: locale) ?? title }
 }
 
 enum LibraryError: LocalizedError {
     case missingGame
     case ambiguousGame
     case unsafeFolder
+    case archivePassword
     case engine(String)
 
     var errorDescription: String? {
         switch self {
-        case .missingGame: return NSLocalizedString("No game containing SYS4INI.BIN or SYS3INI.BIN was found.", comment: "")
-        case .ambiguousGame: return NSLocalizedString("Import one game at a time.", comment: "")
-        case .unsafeFolder: return NSLocalizedString("Game folders cannot contain symbolic links.", comment: "")
+        case .missingGame: return HubLanguage.text("No game containing SYS4INI.BIN or SYS3INI.BIN was found.")
+        case .ambiguousGame: return HubLanguage.text("Import one game at a time.")
+        case .unsafeFolder: return HubLanguage.text("Game and save folders cannot contain symbolic links.")
+        case .archivePassword: return HubLanguage.text("A valid archive password is required.")
         case .engine(let message): return message
         }
     }
@@ -41,12 +47,34 @@ struct LibraryStorage {
     let documents: URL
     private let files = FileManager.default
 
-    var games: URL { documents.appendingPathComponent("Games", isDirectory: true) }
-    var saves: URL { documents.appendingPathComponent("Saves", isDirectory: true) }
+    static let archiveTypes: [UTType] = [
+        .zip, .archive, .gzip,
+        UTType(importedAs: "org.7-zip.7-zip-archive"),
+        UTType(importedAs: "com.rarlab.rar-archive"),
+        UTType(importedAs: "org.tukaani.xz-archive")
+    ]
+
+    var games: URL { documents.resolvingSymlinksInPath().appendingPathComponent("Games", isDirectory: true) }
+    var saves: URL { documents.resolvingSymlinksInPath().appendingPathComponent("Saves", isDirectory: true) }
+
+    static func checkedDirectory(_ directory: URL, under root: URL) throws -> URL {
+        let base = root.standardizedFileURL
+        let target = directory.standardizedFileURL
+        guard target.pathComponents.starts(with: base.pathComponents) else { throw LibraryError.unsafeFolder }
+        var result = base
+        for part in target.pathComponents.dropFirst(base.pathComponents.count) {
+            result.appendPathComponent(part, isDirectory: true)
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: result.path)) != nil {
+                throw LibraryError.unsafeFolder
+            }
+        }
+        return result
+    }
 
     func prepare() throws {
         for folder in [games, saves] {
-            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let safeFolder = try Self.checkedDirectory(folder, under: documents.resolvingSymlinksInPath())
+            try files.createDirectory(at: safeFolder, withIntermediateDirectories: true)
         }
     }
 
@@ -73,21 +101,33 @@ struct LibraryStorage {
         }
     }
 
-    func importGame(_ source: URL) throws {
+    func importGame(_ source: URL, password: String? = nil) throws {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         try prepare()
         let staging = games.appendingPathComponent(".import-\(UUID().uuidString)", isDirectory: true)
         defer { try? files.removeItem(at: staging) }
         let name: String
-        if try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+        let info = try source.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isSymbolicLink != true else { throw LibraryError.unsafeFolder }
+        if info.isDirectory == true {
             try files.copyItem(at: source, to: staging)
             name = source.lastPathComponent
         } else {
+            guard info.isRegularFile == true else { throw LibraryError.missingGame }
             try files.createDirectory(at: staging, withIntermediateDirectories: false)
             var message = [CChar](repeating: 0, count: 1024)
             let capacity = Int32(message.count)
-            guard eushully_extract_zip(source.path, staging.path, &message, capacity) == 0 else {
+            let status: Int32
+            if let password = password {
+                status = password.withCString {
+                    eushully_extract_archive(source.path, staging.path, $0, &message, capacity)
+                }
+            } else {
+                status = eushully_extract_archive(source.path, staging.path, nil, &message, capacity)
+            }
+            if status == -2 { throw LibraryError.archivePassword }
+            guard status == 0 else {
                 throw LibraryError.engine(String(cString: message))
             }
             name = source.deletingPathExtension().lastPathComponent
@@ -103,13 +143,35 @@ struct LibraryStorage {
         try files.moveItem(at: staging, to: destination)
     }
 
+    func remove(_ game: InstalledGame) throws {
+        try prepare()
+        let target = try Self.checkedDirectory(game.folder, under: games)
+        guard target.pathComponents.count == games.pathComponents.count + 1 else { throw LibraryError.unsafeFolder }
+        try files.removeItem(at: target)
+    }
+
+    func prepareSaveFolder(for game: InstalledGame) throws {
+        try prepare()
+        let target = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        _ = try Self.checkedDirectory(saveFilesFolder(for: game), under: saves)
+        try files.createDirectory(at: target, withIntermediateDirectories: true)
+    }
+
+    func prepareLaunch(for game: InstalledGame) throws {
+        try prepareSaveFolder(for: game)
+        let root = try Self.checkedDirectory(game.root, under: games)
+        guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw LibraryError.missingGame
+        }
+    }
+
     private func recognize(folder: URL) throws -> InstalledGame {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         let info = try folder.resourceValues(forKeys: keys)
         guard info.isSymbolicLink != true else { throw LibraryError.unsafeFolder }
         guard info.isDirectory == true,
               let entries = files.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
-                                             options: .skipsHiddenFiles) else { throw LibraryError.missingGame }
+                                             options: []) else { throw LibraryError.missingGame }
         var roots = Set<URL>()
         for case let entry as URL in entries {
             let info = try entry.resourceValues(forKeys: keys)

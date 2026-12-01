@@ -8,6 +8,7 @@ case "${1:-sim}" in
 esac
 
 bash "$ios/build-native.sh" "$sdk"
+python3 "$ios/generate-catalog.py" "$ios/build/Catalog"
 fonts="$ios/build/Fonts"
 mkdir -p "$fonts"
 font_url=https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004
