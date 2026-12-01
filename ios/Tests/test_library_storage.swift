@@ -171,6 +171,27 @@ struct LibraryStorageTests {
         try storage.installOnline(online, at: storage.games.appendingPathComponent("online"), gameID: "online")
         let downloaded = try storage.installed()
         precondition(downloaded.first(where: { $0.id == "online (2)" })?.profile.ProfileId == "online")
+        let reinstalledOnline = downloaded.first(where: { $0.id == "online (2)" })!
+        let detachedSave = legacy.appendingPathComponent("detached.dat")
+        try Data([12]).write(to: detachedSave)
+        try storage.prepareSaveFolder(for: reinstalledOnline)
+        let recoverySlots = try storage.detachedLegacySaveSlots(for: reinstalledOnline)
+        precondition(recoverySlots == ["online"])
+        precondition(files.fileExists(atPath: detachedSave.path))
+        let destination = storage.saveFolder(for: reinstalledOnline)
+        let newSave = destination.appendingPathComponent("new.dat")
+        try Data([13]).write(to: newSave)
+        do {
+            try storage.claimLegacySaves(for: reinstalledOnline, from: "online")
+            preconditionFailure("Detached legacy recovery cannot replace new saves")
+        } catch LibraryError.saveOwnerConflict {}
+        precondition(files.fileExists(atPath: detachedSave.path) && files.fileExists(atPath: newSave.path))
+        try files.removeItem(at: newSave)
+        try storage.claimLegacySaves(for: reinstalledOnline, from: "online")
+        try storage.prepareLaunch(for: reinstalledOnline)
+        let detachedContents = try Data(contentsOf: destination.appendingPathComponent("detached.dat"))
+        precondition(detachedContents == Data([12]))
+        precondition(!files.fileExists(atPath: legacy.path))
         print("Library storage regressions passed")
     }
 }

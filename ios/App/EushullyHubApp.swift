@@ -509,7 +509,8 @@ private struct SaveFilesView: View {
     let game: InstalledGame
     @State private var items: [SaveFileItem] = []
     @State private var canAccessSaves = false
-    @State private var canClaimSaves = false
+    @State private var claimableSlots: [String] = []
+    @State private var claimSlot: String?
     @State private var confirmingClaim = false
     @State private var importing = false
     @State private var restoring = false
@@ -523,9 +524,19 @@ private struct SaveFilesView: View {
 
     var body: some View {
         List {
-            if canClaimSaves {
+            if !claimableSlots.isEmpty {
                 Section {
-                    Button("Claim these saves for this game") { confirmingClaim = true }
+                    ForEach(claimableSlots, id: \.self) { slot in
+                        Button {
+                            claimSlot = slot
+                            confirmingClaim = true
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text("Claim these saves for this game")
+                                Text(slot).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 } footer: {
                     Text("These saves have no recorded owner. Claim them only if they belong to this game.")
                 }
@@ -587,13 +598,15 @@ private struct SaveFilesView: View {
         }
         .confirmationDialog("Claim these saves for this game", isPresented: $confirmingClaim, titleVisibility: .visible) {
             Button("Claim these saves for this game") {
+                guard let claimSlot else { return }
                 let storage = storage
                 let game = game
-                operate { try storage.claimLegacySaves(for: game); return nil }
+                operate { try storage.claimLegacySaves(for: game, from: claimSlot); return nil }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("These saves have no recorded owner. Claim them only if they belong to this game.")
+            Text(verbatim: claimSlot.map { $0 + "\n" } ?? "") +
+                Text("These saves have no recorded owner. Claim them only if they belong to this game.")
         }
         .confirmationDialog("Save file", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Export save file") { if let selected { export(selected.url) } }
@@ -658,7 +671,7 @@ private struct SaveFilesView: View {
 
     @MainActor private func refresh() async {
         do {
-            items = try await Task.detached(priority: .userInitiated) {
+            let result = try await Task.detached(priority: .userInitiated) {
                 try storage.prepareSaveFolder(for: game)
                 let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
                 let rootPath = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
@@ -674,18 +687,21 @@ private struct SaveFilesView: View {
                         found.append(SaveFileItem(url: entry, relativePath: String(fullPath.dropFirst(rootPath.count))))
                     }
                 }
-                return found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+                let detached = (try? storage.detachedLegacySaveSlots(for: game)) ?? []
+                return (found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending },
+                        detached)
             }.value
+            items = result.0
             canAccessSaves = true
-            canClaimSaves = false
+            claimableSlots = result.1
         } catch LibraryError.unclaimedSaves {
             items = []
             canAccessSaves = false
-            canClaimSaves = true
+            claimableSlots = [game.id]
         } catch {
             items = []
             canAccessSaves = false
-            canClaimSaves = false
+            claimableSlots = []
             self.error = error.localizedDescription
         }
     }

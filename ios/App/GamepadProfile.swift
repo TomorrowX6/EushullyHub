@@ -273,8 +273,17 @@ private func axisTitle(_ mode: PadAxisMode) -> LocalizedStringKey {
 private struct ActionEditor: View {
     @Binding var action: PadAction
 
+    private var actionKind: Binding<PadAction.Kind> {
+        Binding(get: { action.kind }, set: { kind in
+            var updated = action
+            updated.kind = kind
+            if kind == .joyButton, !(0...31).contains(updated.code) { updated.code = 0 }
+            action = updated
+        })
+    }
+
     var body: some View {
-        Picker("Action", selection: $action.kind) {
+        Picker("Action", selection: actionKind) {
             Text("None").tag(PadAction.Kind.none)
             Text("Key").tag(PadAction.Kind.key)
             Text("Key combination").tag(PadAction.Kind.combination)
@@ -288,11 +297,13 @@ private struct ActionEditor: View {
             Text("Screenshot").tag(PadAction.Kind.screenshot)
         }
         switch action.kind {
-        case .key, .combination, .joyButton:
+        case .key, .combination:
             Stepper(value: $action.code, in: 0...255) { Text("Code") + Text(" \(action.code)") }
             if action.kind == .combination {
                 Stepper(value: $action.modifier, in: 0...255) { Text("Modifier key code") + Text(" \(action.modifier)") }
             }
+        case .joyButton:
+            Stepper(value: $action.code, in: 0...31) { Text("Code") + Text(" \(action.code)") }
         case .mouse:
             Picker("Mouse button", selection: $action.code) {
                 Text("Left").tag(Int32(1))
