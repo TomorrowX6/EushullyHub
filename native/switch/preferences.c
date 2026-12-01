@@ -22,6 +22,15 @@ int switch_pref_choice(const char *root, const char *key, int count)
     return switch_pref_read(root, NULL, key, &value) && value >= 0 && value < count ? value : 0;
 }
 
+int switch_download_concurrency(const char *root)
+{
+    int value;
+    if (!switch_pref_read(root, NULL, "download-concurrency", &value))
+        return SWITCH_DOWNLOAD_DEFAULT;
+    return value < SWITCH_DOWNLOAD_MIN ? SWITCH_DOWNLOAD_MIN :
+        value > SWITCH_DOWNLOAD_MAX ? SWITCH_DOWNLOAD_MAX : value;
+}
+
 SwitchColors switch_colors(int theme, int palette)
 {
     static const unsigned accents[][4] = {

@@ -551,8 +551,16 @@ public static unsafe class NativeExports
         }
     }
 
-    public static int SwitchOnlineAction(int action, int consent, byte* root, byte* id, byte* output, int cap,
-        delegate* unmanaged[Cdecl]<byte*, byte*, long, long, long, long, nint, byte*, int, int> fetch,
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchDownload
+    {
+        public byte* Url, Path;
+        public long Offset, Limit;
+        public int Retry;
+    }
+
+    public static int SwitchOnlineAction(int action, int consent, int concurrency, byte* root, byte* id, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<SwitchDownload*, int, long, long, nint, byte*, int, int> fetch,
         delegate* unmanaged[Cdecl]<byte*, byte*, nint, int> hash,
         delegate* unmanaged[Cdecl]<int, int, int> progress)
     {
@@ -565,19 +573,39 @@ public static unsafe class NativeExports
                 lock (StateGate)
                     if (_session != null || _destroying)
                         throw SwitchZip.UserError(new InvalidOperationException("Exit the game before installing downloads."));
-                string result = SwitchOnline.Run(new string((sbyte*)root), new string((sbyte*)id), action,
-                    (url, path, offset, limit, done, total) =>
+                string result = SwitchOnline.Run(new string((sbyte*)root), new string((sbyte*)id), action, concurrency,
+                    (downloads, done, total) =>
                     {
+                        byte[] urls = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Url)) + '\0');
+                        byte[] paths = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Path)) + '\0');
                         var error = new byte[512];
-                        fixed (byte* err = error, remote = Encoding.UTF8.GetBytes(url + '\0'),
-                            local = Encoding.UTF8.GetBytes(path + '\0'))
+                        var batch = stackalloc SwitchDownload[downloads.Length];
+                        fixed (byte* err = error, remote = urls, local = paths)
                         {
-                            int rc = fetch(remote, local, offset, limit, done, total, (nint)progress, err, error.Length);
-                            if (rc == -2)
-                                throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
-                            if (rc < 0 && (rc != -3 || offset == 0))
-                                throw SwitchZip.UserError(new IOException(new string((sbyte*)err)));
-                            return rc;
+                            int urlOffset = 0, pathOffset = 0;
+                            for (int i = 0; i < downloads.Length; ++i)
+                            {
+                                var item = downloads[i];
+                                batch[i] = new() { Url = remote + urlOffset, Path = local + pathOffset,
+                                    Offset = item.Offset, Limit = item.Limit };
+                                urlOffset += Encoding.UTF8.GetByteCount(item.Url) + 1;
+                                pathOffset += Encoding.UTF8.GetByteCount(item.Path) + 1;
+                            }
+                            CheckDownloadResult(fetch(batch, downloads.Length, done, total, (nint)progress, err, error.Length), err);
+                            int retries = 0;
+                            for (int i = 0; i < downloads.Length; ++i)
+                            {
+                                if (batch[i].Retry == 0)
+                                {
+                                    done += batch[i].Limit;
+                                    continue;
+                                }
+                                File.Delete(downloads[i].Path);
+                                batch[i].Offset = 0;
+                                batch[retries++] = batch[i];
+                            }
+                            if (retries > 0)
+                                CheckDownloadResult(fetch(batch, retries, done, total, (nint)progress, err, error.Length), err);
                         }
                     },
                     (path, expected) =>
@@ -599,6 +627,14 @@ public static unsafe class NativeExports
                 return -1;
             }
         }
+    }
+
+    private static void CheckDownloadResult(int status, byte* error)
+    {
+        if (status == -2)
+            throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
+        if (status < 0)
+            throw SwitchZip.UserError(new IOException(new string((sbyte*)error)));
     }
 
     public static int SwitchImportAction(byte* root, byte* source, byte* output, int cap,

@@ -106,7 +106,8 @@ int switch_online_action(int action, const char *id, char *out, int cap, SwitchP
         snprintf(out, cap, "Read and accept the online terms first.");
         return -1;
     }
-    MonoObject *result = call(managed_online_action, ARGS(&action, &consent, PTR(EUSHULLY_SD_ROOT), PTR(id),
+    int concurrency = switch_download_concurrency(EUSHULLY_SD_ROOT);
+    MonoObject *result = call(managed_online_action, ARGS(&action, &consent, &concurrency, PTR(EUSHULLY_SD_ROOT), PTR(id),
         out, &cap, PTR(switch_http_fetch), PTR(switch_file_sha256), PTR(progress)));
     return result ? *(const int *)mono_object_unbox(result) : -1;
 }
@@ -139,7 +140,7 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(save_action, SwitchSaveAction, 6)
     BIND(import_action, SwitchImportAction, 5)
     BIND(patch_action, SwitchPatchAction, 5)
-    BIND(online_action, SwitchOnlineAction, 9)
+    BIND(online_action, SwitchOnlineAction, 10)
     BIND(update_check, SwitchUpdateCheck, 6)
     BIND(modifier_profile, SwitchModifierProfile, 3)
     return ome_version() == 2;

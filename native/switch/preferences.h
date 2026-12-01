@@ -3,6 +3,7 @@
 
 enum { SWITCH_THEME_SYSTEM, SWITCH_THEME_LIGHT, SWITCH_THEME_DARK, SWITCH_THEMES };
 enum { SWITCH_PALETTES = 6 };
+enum { SWITCH_DOWNLOAD_MIN = 1, SWITCH_DOWNLOAD_MAX = 16, SWITCH_DOWNLOAD_DEFAULT = 8 };
 typedef struct {
     unsigned ink, muted, accent, surface, outline, selected, background;
 } SwitchColors;
@@ -10,6 +11,7 @@ typedef struct {
 extern const char *const switch_theme_names[SWITCH_THEMES], *const switch_palette_names[SWITCH_PALETTES];
 SwitchColors switch_colors(int theme, int palette);
 int switch_pref_choice(const char *root, const char *key, int count);
+int switch_download_concurrency(const char *root);
 
 int switch_get_encoding(const char *root, const char *game);
 int switch_set_encoding(const char *root, const char *game, int codepage);

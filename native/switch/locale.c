@@ -18,6 +18,8 @@ static const char *const translations[][3] = {
     {"Violet", "バイオレット", "紫罗兰"},
     {"Could not save appearance settings", "外観設定を保存できませんでした", "无法保存外观设置"},
     {"Check for updates", "アップデートを確認", "检查更新"},
+    {"Download concurrency", "同時ダウンロード数", "下载并发数"},
+    {"Could not save download concurrency", "同時ダウンロード数を保存できませんでした", "无法保存下载并发数"},
     {"Checking for updates…", "アップデートを確認しています…", "正在检查更新…"},
     {"Update check canceled", "アップデートの確認を中止しました", "已取消检查更新"},
     {"Could not check for updates", "アップデートを確認できませんでした", "无法检查更新"},

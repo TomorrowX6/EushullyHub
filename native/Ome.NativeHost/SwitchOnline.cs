@@ -17,7 +17,8 @@ internal static class SwitchOnline
             }
         }
     }
-    internal delegate int Fetch(string url, string path, long offset, long limit, long done, long total);
+    internal record Download(string Url, string Path, long Offset, long Limit);
+    internal delegate void Fetch(Download[] downloads, long done, long total);
 
     internal static Entry[] Parse(string path)
     {
@@ -28,6 +29,7 @@ internal static class SwitchOnline
             throw SwitchZip.UserError(new InvalidDataException("Invalid manifest file count."));
         var entries = new List<Entry>();
         var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
         long total = 0;
         foreach (var item in files.EnumerateArray())
         {
@@ -37,7 +39,7 @@ internal static class SwitchOnline
             long size = item.GetProperty("size").GetInt64();
             bool extract = item.TryGetProperty("extract", out var property) && property.GetBoolean();
             if (!unique.Add(name) || size < 0 || size > MaxInstall - total || hash.Length != 64 ||
-                !hash.All(Uri.IsHexDigit))
+                !hash.All(Uri.IsHexDigit) || (!sizes.TryAdd(hash, size) && sizes[hash] != size))
                 throw SwitchZip.UserError(new InvalidDataException("Invalid manifest file metadata."));
             entries.Add(new Entry(name, key, size, hash, extract));
             total += size;
@@ -45,7 +47,7 @@ internal static class SwitchOnline
         return entries.ToArray();
     }
 
-    internal static string Run(string root, string id, int action, Fetch fetch, Func<string, byte[], int> hash,
+    internal static string Run(string root, string id, int action, int concurrency, Fetch fetch, Func<string, byte[], int> hash,
         Action<int, int> progress, Action<string> validate, Func<string, string> identify)
     {
         if (action is < 0 or > 2)
@@ -60,7 +62,7 @@ internal static class SwitchOnline
         string cdn = "https://eushully.000.moe/" + id;
         string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
         string manifest = Path.Combine(cache, "manifest.json");
-        fetch(cdn + "/manifest.json", manifest, 0, 1024 * 1024, 0, 0);
+        fetch([new(cdn + "/manifest.json", manifest, 0, 1024 * 1024)], 0, 0);
         Entry[] entries = Parse(manifest);
         Entry[] selected = entries.Where(e => action == 2 ? e.Translation : !e.Translation).ToArray();
         long total = selected.Sum(entry => entry.Size);
@@ -71,15 +73,33 @@ internal static class SwitchOnline
         if (action == 2 && selected.Length != 1)
             throw SwitchZip.UserError(new IOException("This translation is not distributed as a single patch ZIP."));
 
-        var downloads = new List<(Entry Entry, string Path)>();
+        var downloads = selected.Select(entry => (Entry: entry, Path: Path.Combine(cache, entry.Hash + ".part"))).ToArray();
         long done = 0;
-        foreach (var entry in selected)
+        foreach (var batch in downloads.GroupBy(item => item.Path, StringComparer.Ordinal)
+                     .Select(group => group.First()).Chunk(Math.Clamp(concurrency, 1, 16)))
         {
-            string url = cdn + "/files/" + string.Join('/', entry.Key.Split('/').Select(Uri.EscapeDataString));
-            string part = Path.Combine(cache, entry.Hash + ".part");
-            FetchEntry(entry, url, part, done, total, fetch, hash);
-            done += entry.Size;
-            downloads.Add((entry, part));
+            var pending = new List<Download>();
+            foreach (var (entry, part) in batch)
+            {
+                long offset = File.Exists(part) ? new FileInfo(part).Length : 0;
+                if (offset > entry.Size)
+                {
+                    File.Delete(part);
+                    offset = 0;
+                }
+                if (!File.Exists(part) || offset < entry.Size)
+                {
+                    string url = cdn + "/files/" + string.Join('/', entry.Key.Split('/').Select(Uri.EscapeDataString));
+                    pending.Add(new(url, part, offset, entry.Size));
+                }
+            }
+            if (pending.Count > 0)
+                fetch(pending.ToArray(), done, total);
+            foreach (var (entry, part) in batch)
+            {
+                VerifyEntry(entry, part, hash);
+                done += entry.Size;
+            }
         }
 
         progress(3, 0);
@@ -181,23 +201,8 @@ internal static class SwitchOnline
         return match;
     }
 
-    private static void FetchEntry(Entry entry, string url, string part, long done, long total, Fetch fetch,
-        Func<string, byte[], int> hash)
+    private static void VerifyEntry(Entry entry, string part, Func<string, byte[], int> hash)
     {
-        long offset = File.Exists(part) ? new FileInfo(part).Length : 0;
-        if (offset > entry.Size)
-        {
-            File.Delete(part);
-            offset = 0;
-        }
-        if (!File.Exists(part) || offset < entry.Size)
-        {
-            if (fetch(url, part, offset, entry.Size, done, total) == -3 && offset > 0)
-            {
-                File.Delete(part);
-                fetch(url, part, 0, entry.Size, done, total);
-            }
-        }
         if (!File.Exists(part) || new FileInfo(part).Length != entry.Size)
             throw SwitchZip.UserError(new IOException("Download is incomplete. Select the same game to resume."));
         int verified = hash(part, Convert.FromHexString(entry.Hash));

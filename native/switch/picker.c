@@ -26,7 +26,7 @@ typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TE
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
     GAME_UNINSTALL, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
-    LANGUAGE, LIBRARY_SORT, THEME, PALETTE, UPDATE_CHECK, SETTINGS_ACTIONS } SettingsAction;
+    LANGUAGE, LIBRARY_SORT, THEME, PALETTE, UPDATE_CHECK, DOWNLOAD_CONCURRENCY, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
     DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE };
 typedef struct {
@@ -62,7 +62,7 @@ typedef struct {
     bool online_focus;
     SwitchSort sort;
     int language;
-    int theme, palette;
+    int theme, palette, download_concurrency;
     size_t catalog_selected;
     const SwitchPreset *presets;
     int preset_count, modifier_speed, live_enabled, skip_enabled;
@@ -319,7 +319,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "B", "Back", 1094, 116);
         break;
     }
-    case SETTINGS:
+    case SETTINGS: {
         heading(v, "Settings", "GLOBAL  /  EUSHULLYHUB");
         row(v, RESCAN, hub->focus, "Rescan game folders", "SD card");
         row(v, DEFAULT_ENCODING, hub->focus, "Default text encoding", encoding_name(hub->default_encoding));
@@ -334,11 +334,15 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, THEME, hub->focus, "Theme", switch_theme_names[hub->theme]);
         row(v, PALETTE, hub->focus, "Color palette", switch_palette_names[hub->palette]);
         row(v, UPDATE_CHECK, hub->focus, "Check for updates", hub->online_consent ? NULL : "Disabled");
+        char concurrency[16];
+        snprintf(concurrency, sizeof(concurrency), "%d", hub->download_concurrency);
+        row(v, DOWNLOAD_CONCURRENCY, hub->focus, "Download concurrency", concurrency);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
+    }
     case CONTROLS:
         heading(v, "Controller profile", hub->controls_parent == DETAILS ? hub->games[hub->selected].name : "GLOBAL  /  EUSHULLYHUB");
         for (size_t i = 0; i < PAD_ACTIONS; ++i)
@@ -878,6 +882,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     hub.language = switch_language(EUSHULLY_SD_ROOT);
     hub.theme = switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES);
     hub.palette = switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES);
+    hub.download_concurrency = switch_download_concurrency(EUSHULLY_SD_ROOT);
     refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -1278,6 +1283,15 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         } else
                             notice = (SwitchPickerNotice){"Check for updates", "Enable online access in Settings first."};
                         break;
+                    case DOWNLOAD_CONCURRENCY: {
+                        int next = hub.download_concurrency == SWITCH_DOWNLOAD_MAX ?
+                            SWITCH_DOWNLOAD_MIN : hub.download_concurrency + 1;
+                        if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, "download-concurrency", next))
+                            hub.download_concurrency = next;
+                        else
+                            notice = (SwitchPickerNotice){"Could not save download concurrency", NULL};
+                        break;
+                    }
                     }
                     if (result)
                         break;

@@ -84,6 +84,13 @@ int main(int argc, char **argv)
     assert(switch_filter_library(localized, 1, "战女神") == 1);
     assert(switch_filter_library(localized, 1, "BG0") == 1);
     assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_SYSTEM);
+    assert(switch_download_concurrency(argv[2]) == 8);
+    assert(switch_pref_write(argv[2], NULL, "download-concurrency", 4));
+    assert(switch_download_concurrency(argv[2]) == 4);
+    assert(switch_pref_write(argv[2], NULL, "download-concurrency", 30));
+    assert(switch_download_concurrency(argv[2]) == 16);
+    assert(switch_pref_write(argv[2], NULL, "download-concurrency", 0));
+    assert(switch_download_concurrency(argv[2]) == 1);
     assert(switch_pref_write(argv[2], NULL, "theme", SWITCH_THEME_LIGHT));
     assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_LIGHT);
     assert(switch_pref_write(argv[2], NULL, "palette", SWITCH_PALETTES));

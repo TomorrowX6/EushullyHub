@@ -188,8 +188,15 @@ int Fetch(string url, string path, long offset, long limit, long done, long tota
 }
 int Hash(string path, byte[] expected) => Digest(File.ReadAllBytes(path)) ==
     Convert.ToHexString(expected).ToLowerInvariant() ? 0 : -1;
-string OnlineRun(string id, int action, Action<int, int>? progress = null) =>
-    SwitchOnline.Run(root, id, action, Fetch, Hash, progress ?? ((_, _) => { }), _ => { }, _ => "");
+int peakBatch = 0;
+void FetchBatch(SwitchOnline.Download[] batch, long done, long total)
+{
+    peakBatch = Math.Max(peakBatch, batch.Length);
+    foreach (var part in batch)
+        Fetch(part.Url, part.Path, part.Offset, part.Limit, done, total);
+}
+string OnlineRun(string id, int action, Action<int, int>? progress = null, int concurrency = 2) =>
+    SwitchOnline.Run(root, id, action, concurrency, FetchBatch, Hash, progress ?? ((_, _) => { }), _ => { }, _ => "");
 Check(OnlineRun("online-fixture", 0) == $"{onlineFiles.Values.Sum(bytes => bytes.Length)} 2", "Online manifest summary");
 try
 {
@@ -197,6 +204,7 @@ try
     throw new Exception("Cancelled download completed");
 }
 catch (OperationCanceledException) { }
+Check(peakBatch == 2, "Selected concurrency did not batch both downloads");
 Check(!Directory.Exists(Path.Combine(root, "games", "online-fixture")), "Partial download exposed in library");
 cancel = false;
 string onlinePart = Path.Combine(root, "downloads", "online-fixture", Digest(onlineFiles["SYS4INI.BIN"]) + ".part");
@@ -218,15 +226,17 @@ Check(OnlineRun("online-fixture", 1) == "online-fixture" && resumed, "Resumed do
 Check(File.ReadAllBytes(Path.Combine(root, "games", "online-fixture", "SYSTEM4.BIN")).SequenceEqual(onlineFiles["SYSTEM4.BIN"]),
     "Verified file did not install");
 corruptDownload = true;
+peakBatch = 0;
 try
 {
-    OnlineRun("corrupt-fixture", 1);
+    OnlineRun("corrupt-fixture", 1, concurrency: 1);
     throw new Exception("Corrupt download installed");
 }
 catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256"))
 {
     Check(SwitchZip.ErrorKey(ex) == "A file failed SHA-256 verification.", "Checksum error locale key");
 }
+Check(peakBatch == 1, "Concurrency of one launched a wider batch");
 Check(!Directory.EnumerateFiles(Path.Combine(root, "downloads", "corrupt-fixture"), "*.part").Any(),
     "Corrupt download was retained for resume");
 
@@ -246,7 +256,11 @@ int FetchTranslation(string url, string path, long offset, long limit, long done
         File.WriteAllBytes(path, onlinePatchBytes);
     return 0;
 }
-Check(SwitchOnline.Run(root, "catalog-fixture", 2, FetchTranslation, Hash, (_, _) => { }, _ => { },
+Check(SwitchOnline.Run(root, "catalog-fixture", 2, 8, (batch, done, total) =>
+    {
+        foreach (var part in batch)
+            FetchTranslation(part.Url, part.Path, part.Offset, part.Limit, done, total);
+    }, Hash, (_, _) => { }, _ => { },
     path => path == installed ? "catalog-fixture" : "") == "Folder" &&
     File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "online translation",
     "Catalog translation did not apply to a locally named installation");
