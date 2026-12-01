@@ -40,7 +40,7 @@ static void resume(SwitchMenu *menu)
     menu->wait_release = true;
 }
 
-static bool prompt_integer(const char *guide, int64_t initial, bool address, int64_t *result)
+static bool prompt_integer(int language, const char *guide, int64_t initial, bool address, int64_t *result)
 {
     char text[40], input[40];
     snprintf(text, sizeof(text), "%" PRId64, initial);
@@ -48,7 +48,8 @@ static bool prompt_integer(const char *guide, int64_t initial, bool address, int
     if (R_FAILED(swkbdCreate(&config, 0)))
         return false;
     swkbdConfigMakePresetDefault(&config);
-    swkbdConfigSetGuideText(&config, guide);
+    swkbdConfigSetGuideText(&config, switch_tr(language, guide));
+    swkbdConfigSetOkButtonText(&config, switch_tr(language, "Confirm"));
     swkbdConfigSetInitialText(&config, text);
     swkbdConfigSetStringLenMax(&config, sizeof(input) - 1);
     Result shown = swkbdShow(&config, input, sizeof(input));
@@ -97,13 +98,13 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
     } else {
         if (down & HidNpadButton_X) {
             int64_t address;
-            if (prompt_integer("Global integer address (decimal or 0x hex)", menu->address, true, &address)) {
+            if (prompt_integer(menu->language, "Global integer address (decimal or 0x hex)", menu->address, true, &address)) {
                 menu->address = (int)address;
                 read_variable(menu);
             }
         } else if (confirm) {
             int64_t value;
-            if (prompt_integer("New signed integer value", menu->value_known ? menu->value : 0, false, &value))
+            if (prompt_integer(menu->language, "New signed integer value", menu->value_known ? menu->value : 0, false, &value))
                 write_variable(menu, menu->address, value);
         }
     }
@@ -247,15 +248,16 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             snprintf(address, sizeof(address), "0x%X", (unsigned)(preset ? preset->address : menu->address));
             label(renderer, menu, address, 805, y + 5, accent);
         }
-        char value[96];
+        char value[160], number[40];
+        snprintf(number, sizeof(number), "%" PRId64, menu->value);
         if (menu->value_known)
-            snprintf(value, sizeof(value), "Current: %" PRId64, menu->value);
+            snprintf(value, sizeof(value), switch_tr(menu->language, "Current: %s"), number);
         else
-            snprintf(value, sizeof(value), "Current: unavailable");
+            snprintf(value, sizeof(value), "%s", switch_tr(menu->language, "Current: unavailable"));
         if (menu->focus) {
             size_t used = strlen(value);
-            snprintf(value + used, sizeof(value) - used, "    /    Quick value: %" PRId64,
-                     menu->presets[menu->focus - 1].values[menu->quick]);
+            snprintf(number, sizeof(number), "%" PRId64, menu->presets[menu->focus - 1].values[menu->quick]);
+            snprintf(value + used, sizeof(value) - used, switch_tr(menu->language, "    /    Quick value: %s"), number);
         }
         label(renderer, menu, value, 325, 457, accent);
         if (menu->status)

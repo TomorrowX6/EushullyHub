@@ -194,20 +194,21 @@ static void draw_library(View *v, const Hub *hub)
 {
     char subtitle[128];
     if (*query)
-        snprintf(subtitle, sizeof(subtitle), "SEARCH: %s  /  SORT: NAME", query);
+        snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "SEARCH: %s  /  SORT: NAME"), query);
     else
-        strcpy(subtitle, "AGE SYS3 & SYS4  /  SORT: NAME");
+        snprintf(subtitle, sizeof(subtitle), "%s", switch_tr(v->language, "AGE SYS3 & SYS4  /  SORT: NAME"));
     heading(v, "Your games", subtitle);
     if (!hub->count) {
         panel(v, 64, 242, 1152, 334, 22, surface_color);
         label(v, v->large, hub->read_error ? "Could not read the library." :
               *query ? "No matching games" : "No games to show", 322, 320, 830, ink);
-        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." :
-              "Copy an extracted game folder to " EUSHULLY_GAMES, 322, 397, 830, muted);
+        char guidance[256];
+        snprintf(guidance, sizeof(guidance), switch_tr(v->language, "Copy an extracted game folder to %s"), EUSHULLY_GAMES);
+        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." : guidance, 322, 397, 830, muted);
         return;
     }
     char position[64];
-    snprintf(position, sizeof(position), "%zu of %zu", hub->selected + 1, hub->count);
+    snprintf(position, sizeof(position), switch_tr(v->language, "%zu of %zu"), hub->selected + 1, hub->count);
     label(v, v->small, position, 1070, 196, 146, muted);
     size_t first = hub->selected / COLUMNS * COLUMNS;
     for (size_t i = first; i < hub->count && i < first + COLUMNS; ++i) {
@@ -308,8 +309,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         break;
     case SAVES: {
         const char *game = hub->games[hub->selected].name;
-        char subtitle[NAME_MAX + 48];
-        snprintf(subtitle, sizeof(subtitle), "%s  /  %zu save files", game, hub->save_count);
+        char subtitle[NAME_MAX + 96];
+        snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "%s  /  %zu save files"), game, hub->save_count);
         heading(v, "Save manager", subtitle);
         row(v, 0, hub->focus, "Export saves to ZIP", "export.zip");
         row(v, 1, hub->focus, "Import saves from ZIP", "import.zip");
@@ -540,13 +541,14 @@ static void refresh(Hub *hub)
             }
 }
 
-static void search(Hub *hub, PadState *pad)
+static void search(Hub *hub, PadState *pad, int language)
 {
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0)))
         return;
     swkbdConfigMakePresetDefault(&keyboard);
-    swkbdConfigSetHeaderText(&keyboard, "Search your games");
+    swkbdConfigSetHeaderText(&keyboard, switch_tr(language, "Search your games"));
+    swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
     swkbdConfigSetInitialText(&keyboard, query);
     swkbdConfigSetStringLenMax(&keyboard, sizeof(query) - 1);
     char value[sizeof(query)] = {0};
@@ -738,8 +740,9 @@ static int show_progress(int phase, int percent, bool online)
     static const char *const import_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
     static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files"};
     char detail[96];
-    snprintf(detail, sizeof(detail), "%s  /  %d%%", online ? online_labels[phase] : import_labels[phase], percent);
     View *view = progress_ui.view;
+    snprintf(detail, sizeof(detail), "%s  /  %d%%",
+             switch_tr(view->language, online ? online_labels[phase] : import_labels[phase]), percent);
     draw_hub(view, progress_ui.hub, (SwitchPickerNotice){0});
     panel(view, 224, 244, 832, 236, 20, chip);
     label(view, view->normal, online ? "Online install" : "Importing local game", 260, 265, 760, ink);
@@ -763,8 +766,14 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
     int status = switch_online_action(action, online_games[hub->catalog_selected].id, detail, cap, online_progress);
     if (status < 0)
         return (SwitchPickerNotice){"Online action did not finish", detail};
-    if (action == 0)
+    if (action == 0) {
+        long long bytes;
+        int files;
+        if (sscanf(detail, "%lld %d", &bytes, &files) != 2)
+            return (SwitchPickerNotice){"Online action did not finish", "The file contains invalid data."};
+        snprintf(detail, cap, switch_tr(progress_ui.view->language, "%.1f MiB  /  %d files"), bytes / 1048576.0, files);
         return (SwitchPickerNotice){"Base download size", detail};
+    }
     if (action == 1) {
         snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
         *query = 0;
@@ -879,7 +888,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.screen = SETTINGS;
                     hub.focus = 0;
                 } else if (pressed & HidNpadButton_X) {
-                    search(&hub, &pad);
+                    search(&hub, &pad, view.language);
                 } else if ((pressed & HidNpadButton_A) && hub.count) {
                     hub.screen = DETAILS;
                     hub.focus = 0;

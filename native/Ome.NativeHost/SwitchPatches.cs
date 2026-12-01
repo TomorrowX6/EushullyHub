@@ -11,7 +11,7 @@ internal sealed class SwitchPatches
     {
         SwitchZip.SafeRelativePath(game);
         if (game.Contains('/'))
-            throw new InvalidDataException("Invalid game name.");
+            throw SwitchZip.UserError(new InvalidDataException("Invalid game name."));
         _game = Path.Combine(root, "games", game);
         _work = Path.Combine(root, "patches", game);
         _originals = Path.Combine(_work, "originals");
@@ -24,9 +24,9 @@ internal sealed class SwitchPatches
     internal void Apply(string? archive = null)
     {
         if (!Directory.Exists(_game))
-            throw new DirectoryNotFoundException("The game folder is missing.");
+            throw SwitchZip.UserError(new DirectoryNotFoundException("The game folder is missing."));
         if (HasBackup)
-            throw new IOException("Restore the original files before applying another patch.");
+            throw SwitchZip.UserError(new IOException("Restore the original files before applying another patch."));
         if (Directory.Exists(_originals))
             Directory.Delete(_originals, recursive: true);
         string stage = Path.Combine(_work, ".stage-" + Guid.NewGuid().ToString("N"));
@@ -72,7 +72,7 @@ internal sealed class SwitchPatches
         bool native = sources.Any(path => Path.GetExtension(path).ToLowerInvariant() is ".bin" or ".agf" or ".alf" or ".aai" ||
             Path.GetRelativePath(stage, path).StartsWith("mai/", StringComparison.OrdinalIgnoreCase));
         if (!native)
-            throw new InvalidDataException("No AGE patch files found. Windows executable-only patches are not supported.");
+            throw SwitchZip.UserError(new InvalidDataException("No AGE patch files found. Windows executable-only patches are not supported."));
 
         var records = new List<string>();
         var outputs = new List<string>();
@@ -120,13 +120,13 @@ internal sealed class SwitchPatches
                     Path.GetFileName(p).Equals(parts[i], StringComparison.OrdinalIgnoreCase)).Take(2).ToArray()
                 : [];
             if (matches.Length > 1)
-                throw new InvalidDataException("Patch conflicts with differently cased game files.");
+                throw SwitchZip.UserError(new InvalidDataException("Patch conflicts with differently cased game files."));
             current = matches.Length == 1 ? matches[0] : Path.Combine(current, parts[i]);
             if (matches.Length == 1)
             {
                 var attrs = File.GetAttributes(current);
                 if (attrs.HasFlag(FileAttributes.ReparsePoint) || attrs.HasFlag(FileAttributes.Directory) == file)
-                    throw new InvalidDataException("Patch conflicts with the game folder layout.");
+                    throw SwitchZip.UserError(new InvalidDataException("Patch conflicts with the game folder layout."));
             }
             else if (!file)
                 missingDirectories.Add(Path.GetRelativePath(_game, current));
@@ -137,11 +137,11 @@ internal sealed class SwitchPatches
     internal void Restore()
     {
         if (!HasBackup)
-            throw new IOException("No backup was created by the patch manager.");
+            throw SwitchZip.UserError(new IOException("No backup was created by the patch manager."));
         var operations = File.ReadAllLines(Path.Combine(_originals, Journal)).Select(line =>
         {
             if (line.Length < 2 || line[0] is not ('=' or '+' or '/'))
-                throw new InvalidDataException("The patch backup is invalid.");
+                throw SwitchZip.UserError(new InvalidDataException("The patch backup is invalid."));
             return (Kind: line[0], Path: SwitchZip.SafeRelativePath(line[1..]));
         }).ToArray();
         foreach (var (kind, path) in operations)

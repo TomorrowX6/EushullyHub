@@ -22,7 +22,7 @@ internal static class SwitchImport
     internal static string Install(string root, string name, Action<string> validate, Action<int, long, long> progress)
     {
         if (!Sources(root).Contains(name, StringComparer.Ordinal))
-            throw new FileNotFoundException("The selected import no longer exists.");
+            throw SwitchZip.UserError(new FileNotFoundException("The selected import no longer exists."));
         string source = Path.Combine(Inbox(root), name);
         bool folder = Directory.Exists(source);
         string stage = Path.Combine(Inbox(root), ".stage-" + Guid.NewGuid().ToString("N"));
@@ -49,19 +49,19 @@ internal static class SwitchImport
     {
         string? game = FindGame(stage, 3);
         if (game == null || !HasPayload(game))
-            throw new InvalidDataException("No runnable AGE game was found.");
+            throw SwitchZip.UserError(new InvalidDataException("No runnable AGE game was found."));
         if (game != stage && !keepName)
             name = Path.GetFileName(game);
         SwitchZip.SafeRelativePath(name);
         if (!Visible(name) || name.Contains('/') || File.Exists(Path.Combine(game, Marker)))
-            throw new InvalidDataException("Invalid game folder name or reserved file.");
+            throw SwitchZip.UserError(new InvalidDataException("Invalid game folder name or reserved file."));
         validate(game);
         string library = Path.Combine(root, "games");
         Directory.CreateDirectory(library);
         string target = Path.Combine(library, name);
         if (Directory.EnumerateFileSystemEntries(library).Any(p =>
                 Path.GetFileName(p).Equals(name, StringComparison.OrdinalIgnoreCase)))
-            throw new IOException("A game folder with this name already exists.");
+            throw SwitchZip.UserError(new IOException("A game folder with this name already exists."));
         progress(2, 0, 0);
         try
         {
@@ -99,7 +99,7 @@ internal static class SwitchImport
             if (game == null)
                 continue;
             if (found != null)
-                throw new InvalidDataException("The import contains more than one game.");
+                throw SwitchZip.UserError(new InvalidDataException("The import contains more than one game."));
             found = game;
         }
         return found;
@@ -134,20 +134,20 @@ internal static class SwitchImport
         void Scan(string folder, int depth)
         {
             if (depth > 32)
-                throw new InvalidDataException("Import contains too many levels of folders.");
+                throw SwitchZip.UserError(new InvalidDataException("Import contains too many levels of folders."));
             foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
             {
                 if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    throw new InvalidDataException("Linked files are not supported.");
+                    throw SwitchZip.UserError(new InvalidDataException("Linked files are not supported."));
                 string name = SwitchZip.SafeRelativePath(Path.GetRelativePath(source, entry.FullName));
                 if (seen.Count >= MaxEntries || !seen.Add(name))
-                    throw new InvalidDataException("Too many files or conflicting file names.");
+                    throw SwitchZip.UserError(new InvalidDataException("Too many files or conflicting file names."));
                 if (entry is DirectoryInfo)
                     Scan(entry.FullName, depth + 1);
                 else if (entry is FileInfo file)
                 {
                     if (file.Length > MaxBytes - total)
-                        throw new InvalidDataException("Import exceeds the allowed size.");
+                        throw SwitchZip.UserError(new InvalidDataException("Import exceeds the allowed size."));
                     files.Add((name, file.Length));
                     total += file.Length;
                 }
@@ -168,13 +168,13 @@ internal static class SwitchImport
             {
                 copied += count;
                 if (copied > size)
-                    throw new IOException("A source file changed during import.");
+                    throw SwitchZip.UserError(new IOException("A source file changed during import."));
                 output.Write(buffer, 0, count);
                 done += count;
                 progress(done, total);
             }
             if (copied != size)
-                throw new IOException("A source file changed during import.");
+                throw SwitchZip.UserError(new IOException("A source file changed during import."));
         }
     }
 }

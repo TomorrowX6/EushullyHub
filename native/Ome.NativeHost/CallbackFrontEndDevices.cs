@@ -133,15 +133,28 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
             }
 
             currentText = entered;
+#if EUSHULLY_SWITCH
+            currentPrompt = $"{basePrompt} {(check.Error == FullwidthTextValidationError.TooLong ? 1 : 2)}";
+#else
             string errorMsg = BuildValidationErrorMessage(rule, check.Error);
             currentPrompt = string.IsNullOrEmpty(basePrompt)
                 ? errorMsg
                 : $"{errorMsg}\n{basePrompt}";
+#endif
         }
     }
 
     private static string BuildTextEntryPrompt(GameTextEntry rule)
     {
+#if EUSHULLY_SWITCH
+        return rule.Limit switch
+        {
+            TextEntryLimit.FullwidthBytes => $"F {rule.MaxBytes / 2} {rule.MaxBytes}",
+            TextEntryLimit.Bytes => $"B {rule.MaxBytes} {Sys4TextEncoding.ActiveCodePage}",
+            TextEntryLimit.Width => $"W {Math.Max(1, rule.MaxCharacters)} 0",
+            _ => "T 0 0",
+        };
+#else
         if (rule.Text.TryGetValue("ja", out var ja) && ja.TryGetValue("name-entry.prompt", out string? rawPrompt)
             && !string.IsNullOrWhiteSpace(rawPrompt))
         {
@@ -157,8 +170,10 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
                 $"≤ {Math.Max(1, rule.MaxCharacters)} full-width chars",
             _ => "Enter text",
         };
+#endif
     }
 
+#if !EUSHULLY_SWITCH
     private static string BuildValidationErrorMessage(GameTextEntry rule, FullwidthTextValidationError error)
     {
         if (error == FullwidthTextValidationError.TooLong)
@@ -170,4 +185,5 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
         }
         return "仅允许输入全角字符（不可包含半角英文/数字/空格）";
     }
+#endif
 }

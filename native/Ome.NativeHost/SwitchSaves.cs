@@ -14,7 +14,7 @@ internal sealed class SwitchSaves
     {
         SwitchZip.SafeRelativePath(game);
         if (game.Contains('/'))
-            throw new InvalidDataException("Invalid game name.");
+            throw SwitchZip.UserError(new InvalidDataException("Invalid game name."));
         _live = Path.Combine(root, "saves", game);
         _exchange = Path.Combine(root, "save-zips", game);
         _backup = Path.Combine(_exchange, "backup.zip");
@@ -35,7 +35,7 @@ internal sealed class SwitchSaves
     private static void Snapshot(string source, string output, string[] names)
     {
         if (names.Length > MaxEntries || names.Sum(name => new FileInfo(Path.Combine(source, name)).Length) > MaxBytes)
-            throw new InvalidDataException("Save data exceeds the backup limit.");
+            throw SwitchZip.UserError(new InvalidDataException("Save data exceeds the backup limit."));
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         string next = output + ".new";
         try
@@ -59,7 +59,7 @@ internal sealed class SwitchSaves
     {
         string[] names = List();
         if (!names.Contains(name, StringComparer.Ordinal))
-            throw new FileNotFoundException("Save file not found.");
+            throw SwitchZip.UserError(new FileNotFoundException("Save file not found."));
         Snapshot(_live, _backup, names);
         File.Delete(Path.Combine(_live, name));
     }
@@ -75,7 +75,7 @@ internal sealed class SwitchSaves
                 stage, MaxBytes, MaxEntries);
             string[] incoming = Files(stage);
             if (incoming.Length == 0 && !restore)
-                throw new InvalidDataException("No saves found in the ZIP.");
+                throw SwitchZip.UserError(new InvalidDataException("No saves found in the ZIP."));
             string[] originals = List();
             var livePaths = originals.ToDictionary(name => name, StringComparer.OrdinalIgnoreCase);
             string[] targets = incoming.Select(name => livePaths.GetValueOrDefault(name, name)).ToArray();
@@ -83,10 +83,10 @@ internal sealed class SwitchSaves
             {
                 string path = Path.Combine(_live, name);
                 if (Directory.Exists(path))
-                    throw new InvalidDataException("A save file conflicts with an existing folder.");
+                    throw SwitchZip.UserError(new InvalidDataException("A save file conflicts with an existing folder."));
                 for (string? parent = Path.GetDirectoryName(path); parent != _live; parent = Path.GetDirectoryName(parent!))
                     if (File.Exists(parent))
-                        throw new InvalidDataException("A save folder conflicts with an existing file.");
+                        throw SwitchZip.UserError(new InvalidDataException("A save folder conflicts with an existing file."));
             }
             Snapshot(_live, _backup, originals);
             try

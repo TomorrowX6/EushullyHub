@@ -4,6 +4,22 @@ namespace Ome.NativeHost;
 
 internal static class SwitchZip
 {
+    internal static T UserError<T>(T error, string? key = null) where T : Exception
+    {
+        error.Data["SwitchLocaleKey"] = key ?? error.Message;
+        return error;
+    }
+
+    internal static string ErrorKey(Exception error) =>
+        error.Data["SwitchLocaleKey"] as string ?? (error switch
+        {
+            UnauthorizedAccessException => "Access denied. Check the SD card.",
+            FileNotFoundException or DirectoryNotFoundException => "A required file or folder was not found.",
+            InvalidDataException or System.Text.Json.JsonException => "The file contains invalid data.",
+            IOException => "Could not read or write files on the SD card.",
+            _ => "An unexpected error occurred.",
+        });
+
     private static readonly uint[] CrcTable = Enumerable.Range(0, 256).Select(i =>
     {
         uint value = (uint)i;
@@ -18,7 +34,7 @@ internal static class SwitchZip
                 part.Length == 0 || part.Length > 255 || part is "." or ".." ||
                 part.EndsWith('.') || part.EndsWith(' ') ||
                 part.Any(c => char.IsControl(c) || "\\:*?\"<>|".Contains(c))))
-            throw new InvalidDataException("Unsafe archive path.");
+            throw SwitchZip.UserError(new InvalidDataException("Unsafe archive path."));
         return value;
     }
 
@@ -27,7 +43,7 @@ internal static class SwitchZip
     {
         using var archive = ZipFile.OpenRead(source);
         if (archive.Entries.Count > maxEntries)
-            throw new InvalidDataException("Too many archive entries.");
+            throw SwitchZip.UserError(new InvalidDataException("Too many archive entries."));
         var paths = new Dictionary<string, (string Name, bool File)>(StringComparer.OrdinalIgnoreCase);
         var entries = new List<(ZipArchiveEntry Entry, string Name, bool File)>();
         long total = 0;
@@ -36,20 +52,20 @@ internal static class SwitchZip
             bool file = !entry.FullName.EndsWith('/');
             int type = (entry.ExternalAttributes >> 16) & 0xf000;
             if (type != 0 && type != (file ? 0x8000 : 0x4000))
-                throw new InvalidDataException("Unsupported archive entry type.");
+                throw SwitchZip.UserError(new InvalidDataException("Unsupported archive entry type."));
             var name = SafeRelativePath(file ? entry.FullName : entry.FullName[..^1]);
             for (int index = name.IndexOf('/'); index >= 0; index = name.IndexOf('/', index + 1))
             {
                 var parent = name[..index];
                 if (paths.TryGetValue(parent, out var existing) && (existing.File || existing.Name != parent))
-                    throw new InvalidDataException("Conflicting archive paths.");
+                    throw SwitchZip.UserError(new InvalidDataException("Conflicting archive paths."));
                 paths.TryAdd(parent, (parent, false));
             }
             if (paths.TryGetValue(name, out var previous) && (file || previous.File || previous.Name != name))
-                throw new InvalidDataException("Conflicting archive paths.");
+                throw SwitchZip.UserError(new InvalidDataException("Conflicting archive paths."));
             paths.TryAdd(name, (name, file));
             if (entry.Length < 0 || entry.Length > maxBytes - total || (!file && entry.Length != 0))
-                throw new InvalidDataException("Archive exceeds the allowed size.");
+                throw SwitchZip.UserError(new InvalidDataException("Archive exceeds the allowed size."));
             total += entry.Length;
             entries.Add((entry, name, file));
         }
@@ -74,7 +90,7 @@ internal static class SwitchZip
             {
                 remaining -= size;
                 if (remaining < 0)
-                    throw new InvalidDataException("Invalid archive entry size.");
+                    throw SwitchZip.UserError(new InvalidDataException("Invalid archive entry size."));
                 for (int i = 0; i < size; i++)
                     crc = CrcTable[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
                 output.Write(buffer, 0, size);
@@ -82,7 +98,7 @@ internal static class SwitchZip
                 progress?.Invoke(done, total);
             }
             if (remaining != 0 || ~crc != entry.Crc32)
-                throw new InvalidDataException("Archive entry failed its integrity check.");
+                throw SwitchZip.UserError(new InvalidDataException("Archive entry failed its integrity check."));
         }
     }
 }

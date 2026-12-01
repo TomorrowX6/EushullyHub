@@ -152,7 +152,7 @@ int Fetch(string url, string path, long offset, long limit, long done, long tota
 int Hash(string path, byte[] expected) => Digest(File.ReadAllBytes(path)) ==
     Convert.ToHexString(expected).ToLowerInvariant() ? 0 : -1;
 string OnlineRun(string id, int action) => SwitchOnline.Run(root, id, action, Fetch, Hash, (_, _) => { }, _ => { });
-Check(OnlineRun("online-fixture", 0).EndsWith("2 files"), "Online manifest summary");
+Check(OnlineRun("online-fixture", 0) == $"{onlineFiles.Values.Sum(bytes => bytes.Length)} 2", "Online manifest summary");
 try
 {
     OnlineRun("online-fixture", 1);
@@ -170,7 +170,10 @@ try
     OnlineRun("corrupt-fixture", 1);
     throw new Exception("Corrupt download installed");
 }
-catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256")) { }
+catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256"))
+{
+    Check(SwitchZip.ErrorKey(ex) == "A file failed SHA-256 verification.", "Checksum error locale key");
+}
 Check(!Directory.EnumerateFiles(Path.Combine(root, "downloads", "corrupt-fixture"), "*.part").Any(),
     "Corrupt download was retained for resume");
 Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");

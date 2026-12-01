@@ -1,4 +1,5 @@
 #include "switch_host.h"
+#include "locale.h"
 #include "modifiers.h"
 #include "core.h"
 
@@ -29,16 +30,24 @@ static int make_dir(const char *path)
         (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
 }
 
-static void show_library_error(void)
+static void show_error(const char *title, const char *detail)
 {
+    int language = switch_language(EUSHULLY_SD_ROOT);
+    const char *message = switch_tr(language, title);
+    ErrorApplicationConfig error = {0};
     eushully_switch_video_close();
+    if (R_SUCCEEDED(errorApplicationCreate(&error, message, detail ? detail : message)) &&
+        R_SUCCEEDED(errorApplicationShow(&error)))
+        return;
+
     PrintConsole *console = consoleInit(NULL);
     if (!console->consoleInitialised)
         return;
 
-    puts("Could not open the EushullyHub game library.");
-    puts("Check " EUSHULLY_FONTS " or extract the complete Switch ZIP again.");
-    puts("Press B to exit.");
+    puts(message);
+    if (detail)
+        puts(detail);
+    puts(switch_tr(language, "Press B to exit."));
 
     PadState pad;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -95,13 +104,18 @@ int main(int argc, char **argv)
     // Mono's Unix Path APIs need leading slashes, not the devoptab device prefix.
     if (chdir("sdmc:/") != 0 || !make_dir(EUSHULLY_SD_ROOT) ||
         !make_dir(EUSHULLY_GAMES) || !make_dir(EUSHULLY_SAVES)) {
-        fatal_error("Could not open the EushullyHub folders on the SD card.");
+        show_error("Could not open the EushullyHub folders on the SD card.", NULL);
         return 1;
     }
     setenv("HOME", EUSHULLY_SD_ROOT, 1);
 
     if (access(EUSHULLY_RUNTIME "/config.ini", R_OK) != 0) {
-        fatal_error("EushullyHub runtime is missing. Extract the entire Switch ZIP to the SD card root.");
+        show_error("EushullyHub runtime is missing. Extract the entire Switch ZIP to the SD card root.", NULL);
+        return 1;
+    }
+    AppletType type = appletGetAppletType();
+    if (type != AppletType_Application && type != AppletType_SystemApplication) {
+        show_error("Hold R while launching a game to open EushullyHub in full-memory mode.", NULL);
         return 1;
     }
     if (!application_initialize(EUSHULLY_RUNTIME "/config.ini"))
@@ -111,7 +125,7 @@ int main(int argc, char **argv)
     application_configure_mono();
     MonoDomain *domain = mono_jit_init("EushullyHub");
     if (!domain || !eushully_switch_bind_engine(EUSHULLY_RUNTIME "/engine/libome_engine.dll")) {
-        fatal_error("Could not load the AGE engine. Reinstall the complete Switch package.");
+        show_error("Could not load the AGE engine. Reinstall the complete Switch package.", NULL);
         return 1;
     }
 
@@ -126,7 +140,10 @@ int main(int argc, char **argv)
         int selection = eushully_switch_pick_game(name, sizeof(name), &codepage, notice);
         if (selection <= 0) {
             if (selection < 0 && !exit_requested) {
-                show_library_error();
+                char detail[256];
+                snprintf(detail, sizeof(detail), switch_tr(switch_language(EUSHULLY_SD_ROOT),
+                    "Check %s or extract the complete Switch ZIP again."), EUSHULLY_FONTS);
+                show_error("Could not open the EushullyHub game library.", detail);
                 rc = 1;
             }
             break;

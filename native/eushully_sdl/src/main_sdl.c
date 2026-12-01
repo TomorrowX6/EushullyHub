@@ -771,11 +771,34 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
     }
 #elif defined(__SWITCH__)
     if (!g_headless && out_buf && out_buf_cap > 0) {
+        int language = switch_language(EUSHULLY_SD_ROOT);
+        char kind = 'T', guide[180];
+        int limit = 0, extra = 0, validation = 0;
+        if (prompt && sscanf(prompt, "%c %d %d %d", &kind, &limit, &extra, &validation) < 3)
+            kind = 'T';
+        switch (kind) {
+        case 'F':
+            snprintf(guide, sizeof(guide), switch_tr(language, "Full-width only: up to %d characters (%d bytes)."), limit, extra);
+            break;
+        case 'B':
+            snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d bytes (CP%d)."), limit, extra);
+            break;
+        case 'W':
+            snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d full-width characters."), limit);
+            break;
+        default:
+            snprintf(guide, sizeof(guide), "%s", switch_tr(language, "Enter text"));
+            break;
+        }
         SwkbdConfig keyboard;
         if (R_FAILED(swkbdCreate(&keyboard, 0)))
             return 0;
         swkbdConfigMakePresetDefault(&keyboard);
-        swkbdConfigSetGuideText(&keyboard, prompt ? prompt : "");
+        if (validation)
+            swkbdConfigSetHeaderText(&keyboard, switch_tr(language, validation == 1 ?
+                "Text is too long." : "Use full-width characters only."));
+        swkbdConfigSetGuideText(&keyboard, guide);
+        swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
         swkbdConfigSetInitialText(&keyboard, initial_utf8 ? initial_utf8 : "");
         if (max_chars > 0)
             swkbdConfigSetStringLenMax(&keyboard, max_chars);

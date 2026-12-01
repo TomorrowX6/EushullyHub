@@ -80,8 +80,10 @@ int switch_http_fetch(const char *url, const char *path, int64_t offset, int64_t
                 result = -3;
             else if (code == CURLE_OK && !closed && status == (offset ? 206 : 200))
                 result = 0;
-            else
-                snprintf(error, cap, "HTTPS request failed (HTTP %ld): %s", status, curl_easy_strerror(code));
+            else {
+                fprintf(stderr, "HTTPS request failed (HTTP %ld): %s\n", status, curl_easy_strerror(code));
+                snprintf(error, cap, "HTTPS request failed.");
+            }
         } else {
             snprintf(error, cap, "Could not open the download on the SD card.");
         }

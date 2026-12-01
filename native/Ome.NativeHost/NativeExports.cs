@@ -484,6 +484,12 @@ public static unsafe class NativeExports
     }
 
 #if EUSHULLY_SWITCH
+    private static void WriteSwitchError(Exception error, byte* output, int cap)
+    {
+        Trace.WriteLine(error);
+        WriteUtf8Safe(SwitchZip.ErrorKey(error), output, cap);
+    }
+
     public static int SwitchModifierProfile(byte* path, byte* output, int cap)
     {
         try { return WriteUtf8Safe(EngineSession.ModifierProfileId(new string((sbyte*)path)), output, cap); }
@@ -498,7 +504,7 @@ public static unsafe class NativeExports
             {
                 lock (StateGate)
                     if (_session != null || _destroying)
-                        throw new InvalidOperationException("Exit the game before managing patches.");
+                        throw SwitchZip.UserError(new InvalidOperationException("Exit the game before managing patches."));
                 var patches = new SwitchPatches(new string((sbyte*)root), new string((sbyte*)game));
                 switch (action)
                 {
@@ -511,7 +517,7 @@ public static unsafe class NativeExports
             }
             catch (Exception ex)
             {
-                WriteUtf8Safe(ex.Message, output, cap);
+                WriteSwitchError(ex, output, cap);
                 return -1;
             }
         }
@@ -530,7 +536,7 @@ public static unsafe class NativeExports
             {
                 lock (StateGate)
                     if (_session != null || _destroying)
-                        throw new InvalidOperationException("Exit the game before installing downloads.");
+                        throw SwitchZip.UserError(new InvalidOperationException("Exit the game before installing downloads."));
                 string result = SwitchOnline.Run(new string((sbyte*)root), new string((sbyte*)id), action,
                     (url, path, offset, limit, done, total) =>
                     {
@@ -540,9 +546,9 @@ public static unsafe class NativeExports
                         {
                             int rc = fetch(remote, local, offset, limit, done, total, (nint)progress, err, error.Length);
                             if (rc == -2)
-                                throw new OperationCanceledException("Download paused. Select the same game to resume.");
+                                throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
                             if (rc < 0 && (rc != -3 || offset == 0))
-                                throw new IOException(new string((sbyte*)err));
+                                throw SwitchZip.UserError(new IOException(new string((sbyte*)err)));
                             return rc;
                         }
                     },
@@ -554,14 +560,14 @@ public static unsafe class NativeExports
                     (phase, percent) =>
                     {
                         if (progress(phase, percent) != 0)
-                            throw new OperationCanceledException("Download paused. Select the same game to resume.");
+                            throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
                     }, path => EngineSession.ProbeGameJson(path));
                 WriteUtf8Safe(result, output, cap);
                 return 0;
             }
             catch (Exception ex)
             {
-                WriteUtf8Safe(ex.Message, output, cap);
+                WriteSwitchError(ex, output, cap);
                 return -1;
             }
         }
@@ -595,14 +601,14 @@ public static unsafe class NativeExports
                             return;
                         (lastPhase, lastPercent, lastUpdate) = (phase, percent, now);
                         if (progress != null && progress(phase, percent) != 0)
-                            throw new OperationCanceledException("Import cancelled.");
+                            throw SwitchZip.UserError(new OperationCanceledException("Import cancelled."));
                     });
                 WriteUtf8Safe(game, output, cap);
                 return 0;
             }
             catch (Exception ex)
             {
-                WriteUtf8Safe(ex.Message, output, cap);
+                WriteSwitchError(ex, output, cap);
                 return -1;
             }
         }
@@ -641,7 +647,7 @@ public static unsafe class NativeExports
             }
             catch (Exception ex)
             {
-                WriteUtf8Safe(ex.Message, output, cap);
+                WriteSwitchError(ex, output, cap);
                 return -1;
             }
         }

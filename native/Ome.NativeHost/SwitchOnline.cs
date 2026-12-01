@@ -25,7 +25,7 @@ internal static class SwitchOnline
         using var document = JsonDocument.Parse(stream);
         JsonElement files = document.RootElement.GetProperty("files");
         if (files.GetArrayLength() is < 1 or > 5000)
-            throw new InvalidDataException("Invalid manifest file count.");
+            throw SwitchZip.UserError(new InvalidDataException("Invalid manifest file count."));
         var entries = new List<Entry>();
         var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
@@ -38,7 +38,7 @@ internal static class SwitchOnline
             bool extract = item.TryGetProperty("extract", out var property) && property.GetBoolean();
             if (!unique.Add(name) || size < 0 || size > MaxInstall - total || hash.Length != 64 ||
                 !hash.All(Uri.IsHexDigit))
-                throw new InvalidDataException("Invalid manifest file metadata.");
+                throw SwitchZip.UserError(new InvalidDataException("Invalid manifest file metadata."));
             entries.Add(new Entry(name, key, size, hash, extract));
             total += size;
         }
@@ -51,12 +51,12 @@ internal static class SwitchOnline
         if (action is < 0 or > 2)
             throw new ArgumentOutOfRangeException(nameof(action));
         if (id.Length is < 1 or > 44 || !id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-'))
-            throw new InvalidDataException("Invalid catalog ID.");
+            throw SwitchZip.UserError(new InvalidDataException("Invalid catalog ID."));
         bool installed = Directory.Exists(Path.Combine(root, "games", id));
         if (action == 1 && installed)
-            throw new IOException("This game is already installed.");
+            throw SwitchZip.UserError(new IOException("This game is already installed."));
         if (action == 2 && !installed)
-            throw new IOException("Install the base game before downloading its translation.");
+            throw SwitchZip.UserError(new IOException("Install the base game before downloading its translation."));
         string cdn = "https://eushully.000.moe/" + id;
         string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
         string manifest = Path.Combine(cache, "manifest.json");
@@ -65,11 +65,11 @@ internal static class SwitchOnline
         Entry[] selected = entries.Where(e => action == 2 ? e.Translation : !e.Translation).ToArray();
         long total = selected.Sum(entry => entry.Size);
         if (action == 0)
-            return $"{total / (1024.0 * 1024):N1} MiB  /  {selected.Length} files";
+            return FormattableString.Invariant($"{total} {selected.Length}");
         if (selected.Length == 0)
-            throw new InvalidDataException("No downloadable files for this action.");
+            throw SwitchZip.UserError(new InvalidDataException("No downloadable files for this action."));
         if (action == 2 && selected.Length != 1)
-            throw new IOException("This translation is not distributed as a single patch ZIP.");
+            throw SwitchZip.UserError(new IOException("This translation is not distributed as a single patch ZIP."));
 
         var downloads = new List<(Entry Entry, string Path)>();
         long done = 0;
@@ -142,14 +142,14 @@ internal static class SwitchOnline
             }
         }
         if (!File.Exists(part) || new FileInfo(part).Length != entry.Size)
-            throw new IOException("Download is incomplete. Select the same game to resume.");
+            throw SwitchZip.UserError(new IOException("Download is incomplete. Select the same game to resume."));
         int verified = hash(part, Convert.FromHexString(entry.Hash));
         if (verified == -2)
-            throw new OperationCanceledException("Download paused. Select the same game to resume.");
+            throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
         if (verified != 0)
         {
             File.Delete(part);
-            throw new InvalidDataException("SHA-256 verification failed for " + entry.Path);
+            throw SwitchZip.UserError(new InvalidDataException("SHA-256 verification failed for " + entry.Path), "A file failed SHA-256 verification.");
         }
     }
 

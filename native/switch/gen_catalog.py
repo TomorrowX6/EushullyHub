@@ -12,6 +12,8 @@ game_pattern = re.compile(
     r'id = (?:"([^"]+)"|(ID_BG0)),\s*titleZh = ("[^"]+"),\s*titleJa = ("[^"]+"),\s*titleEn = ("[^"]+"),'
 )
 games = list(game_pattern.finditer(source))
+if len(games) != len(re.findall(r"\bGameDescriptor\(", source)) - 1:
+    raise ValueError("Every Switch catalog game must have a title in EN, JA, and ZH")
 with Path(sys.argv[2]).open("w") as output:
     print("#ifdef EUSHULLY_CATALOG_PRESETS", file=output)
     preset_pattern = re.compile(
@@ -21,7 +23,11 @@ with Path(sys.argv[2]).open("w") as output:
     for i, game in enumerate(games):
         end = games[i + 1].start() if i + 1 < len(games) else len(source)
         id = json.dumps(game[1] or "bg0")
-        for preset in preset_pattern.finditer(source[game.end():end]):
+        game_source = source[game.end():end]
+        presets = list(preset_pattern.finditer(game_source))
+        if len(presets) != len(re.findall(r"\bModifierPreset\(", game_source)):
+            raise ValueError(f"Every preset for {id} must have a label in EN, JA, and ZH")
+        for preset in presets:
             values = preset[5].replace("_", "")
             print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {{{values}}}}},", file=output)
     print("};\n#else", file=output)
@@ -34,6 +40,8 @@ with Path(sys.argv[2]).open("w") as output:
     print("};", file=output)
     for language, suffix, width in (("en", "", 91), ("ja", "-ja", 51), ("zh", "-zh", 51)):
         terms = ElementTree.parse(app / f"res/values{suffix}/strings.xml").find("string[@name='online_disclaimer_msg']").text
+        if not terms or not terms.strip():
+            raise ValueError(f"Missing Switch online terms for {language}")
         print(f"static const char *const online_terms_{language}[] = {{", file=output)
         for paragraph in terms.split(r"\n"):
             for line in textwrap.wrap(paragraph, width=width, break_long_words=suffix != "") or [""]:

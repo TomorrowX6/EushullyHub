@@ -10,6 +10,34 @@ touch "$tmp/games/Pending/"{SYS4INI.BIN,.eushully-installing}
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
 
+python3 - <<'PY'
+import json
+import re
+from pathlib import Path
+
+table = Path("locale.c").read_text().split("translations[][3] = {", 1)[1].split("\n};", 1)[0]
+keys = set()
+printf = re.compile(r"%(?:%|[.0-9]*z?[sdfu])")
+for line in table.splitlines():
+    if not line.strip():
+        continue
+    values = json.loads("[" + line.strip().removesuffix(",")[1:-1] + "]")
+    assert len(values) == 3 and all(isinstance(s, str) and s.strip() and "\ufffd" not in s for s in values), line
+    en, ja, zh = values
+    assert en not in keys, f"Duplicate Switch locale key: {en}"
+    assert printf.findall(en) == printf.findall(ja) == printf.findall(zh), line
+    keys.add(en)
+
+managed = Path("../Ome.NativeHost")
+for path in [*managed.glob("Switch*.cs"), managed / "NativeExports.cs"]:
+    for match in re.finditer(r'UserError\(new \w+\("([^"]+)"(.*?)\)\)', path.read_text()):
+        en, args = match.groups()
+        if args:
+            en = args.rsplit('"', 2)[-2]
+        assert en in keys, f"{path}: missing Switch locale key: {en}"
+print(f"Switch locale coverage: {len(keys)} keys in EN, JA, and ZH.")
+PY
+
 python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
 "${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" library.c preferences.c controller_profile.c modifiers.c locale.c -x c - \
     -o "$tmp/test" <<'EOF'
