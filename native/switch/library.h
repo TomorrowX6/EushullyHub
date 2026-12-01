@@ -7,10 +7,14 @@
 typedef struct {
     char name[NAME_MAX + 1];
     int system;
+    int catalog_order, release_year, translated;
 } SwitchGame;
+
+typedef enum { SWITCH_SORT_NAME, SWITCH_SORT_CATALOG, SWITCH_SORT_RELEASE, SWITCH_SORT_COUNT } SwitchSort;
 
 // Caller owns the returned array. Returns -1 if directory enumeration fails.
 int switch_read_library(const char *root, SwitchGame **games, size_t *count);
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query);
+void switch_sort_library(SwitchGame *games, size_t count, SwitchSort sort);
 
 #endif

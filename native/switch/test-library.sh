@@ -67,6 +67,16 @@ int main(int argc, char **argv)
     assert(!strcmp(games[1].name, "Zeta") && games[1].system == 3);
     assert(switch_filter_library(games, 2, "IXeD") == 1 && !strcmp(games[0].name, "Mixed"));
     free(games);
+    SwitchGame sortable[] = {
+        {.name = "Custom"}, {.name = "Older", .catalog_order = 1, .release_year = 2008, .translated = 1},
+        {.name = "Newer", .catalog_order = 2, .release_year = 2020},
+    };
+    switch_sort_library(sortable, 3, SWITCH_SORT_CATALOG);
+    assert(!strcmp(sortable[0].name, "Older") && !strcmp(sortable[2].name, "Custom"));
+    switch_sort_library(sortable, 3, SWITCH_SORT_RELEASE);
+    assert(!strcmp(sortable[0].name, "Newer") && !strcmp(sortable[2].name, "Custom"));
+    switch_sort_library(sortable, 3, SWITCH_SORT_NAME);
+    assert(!strcmp(sortable[0].name, "Custom"));
     assert(switch_read_library(argv[2], &games, &count) == 0 && !games && !count);
     assert(switch_read_library(argv[3], &games, &count) == -1 && !games && !count);
     assert(switch_get_encoding(argv[2], NULL) == 0);

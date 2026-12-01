@@ -91,6 +91,13 @@ int main(int argc, char **argv)
     assert(switch_folder_size("downloads", &size) && size == 13);
     assert(switch_clear_downloads(".") && access("downloads", F_OK) != 0);
     check_save("saves/slot.sav", 2);
+    assert(mkdir("uninstall", 0755) == 0 && mkdir("uninstall/fixture", 0755) == 0);
+    assert(symlink("../../saves", "uninstall/fixture/link") == 0);
+    assert(symlink("../saves", "uninstall/shortcut") == 0);
+    write_save("uninstall/fixture/game.bin", 4);
+    assert(!switch_remove_game("uninstall", "../saves") && !switch_remove_game("uninstall", "shortcut"));
+    assert(switch_remove_game("uninstall", "fixture") && access("uninstall/fixture", F_OK) != 0);
+    check_save("saves/slot.sav", 2);
     return 0;
 }
 EOF

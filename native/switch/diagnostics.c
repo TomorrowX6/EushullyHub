@@ -57,6 +57,18 @@ int switch_clear_downloads(const char *root)
     return length > 0 && (size_t)length < sizeof(path) && walk(path, &unused, 1, 0);
 }
 
+int switch_remove_game(const char *root, const char *game)
+{
+    if (!game || !*game || game[0] == '.' || strpbrk(game, "/\\:"))
+        return 0;
+    char path[PATH_MAX];
+    int length = snprintf(path, sizeof(path), "%s/%s", root, game);
+    struct stat info;
+    uint64_t unused = 0;
+    return length > 0 && (size_t)length < sizeof(path) &&
+        !lstat(path, &info) && S_ISDIR(info.st_mode) && walk(path, &unused, 1, 0);
+}
+
 static int read_line(FILE *file, char (*line)[161])
 {
     if (!fgets(*line, sizeof(*line), file))

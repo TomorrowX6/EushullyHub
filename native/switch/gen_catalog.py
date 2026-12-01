@@ -33,6 +33,13 @@ with Path(sys.argv[2]).open("w") as output:
                 raise ValueError(f"Expected one to three quick values for {id}")
             print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {len(values)}, {{{','.join(values)}}}}},", file=output)
     print("};\n#else", file=output)
+    print("static const struct { const char *id; int year, translated; } catalog_order[] = {", file=output)
+    for i, game in enumerate(games):
+        end = games[i + 1].start() if i + 1 < len(games) else len(source)
+        game_source = source[game.end():end]
+        year = re.search(r"releaseYear = (\d+)", game_source)
+        print(f"    {{{json.dumps(game[1] or 'bg0')}, {year[1] if year else 0}, {int('hasChinese = true' in game_source)}}},", file=output)
+    print("};", file=output)
     print("static const struct { const char *id, *zh, *ja, *en; } online_games[] = {", file=output)
     for i, game in enumerate(games):
         end = games[i + 1].start() if i + 1 < len(games) else len(source)

@@ -23,11 +23,12 @@
 enum { COLUMNS = 4, ROWS = 5 };
 typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
     PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT } Screen;
-typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS, GAME_ACTIONS } GameAction;
+typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
+    GAME_UNINSTALL, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
-    LANGUAGE, SETTINGS_ACTIONS } SettingsAction;
+    LANGUAGE, LIBRARY_SORT, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
-    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100 };
+    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -57,6 +58,8 @@ typedef struct {
     int pending_action, patch_status;
     int read_error, encoding, default_encoding;
     int online_consent, pending_online;
+    bool online_focus;
+    SwitchSort sort;
     size_t catalog_selected;
     const SwitchPreset *presets;
     int preset_count, modifier_speed, live_enabled, skip_enabled;
@@ -69,6 +72,7 @@ typedef struct {
 } Hub;
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
+static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
 static const unsigned ink = 0xf0f1f8, muted = 0xafb7cf, primary = 0xacc4ff;
 static const unsigned surface_color = 0x181d2b, outline = 0x373f55, chip = 0x263558;
 static Framebuffer framebuffer;
@@ -211,12 +215,18 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
 
 static void draw_library(View *v, const Hub *hub)
 {
-    char subtitle[128];
+    char subtitle[sizeof(query) + 96];
+    const char *sort = switch_tr(v->language, sort_names[hub->sort]);
     if (*query)
-        snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "SEARCH: %s  /  SORT: NAME"), query);
+        snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "SEARCH: %s  /  SORT: %s"), query, sort);
     else
-        snprintf(subtitle, sizeof(subtitle), "%s", switch_tr(v->language, "AGE SYS3 & SYS4  /  SORT: NAME"));
-    heading(v, "Your games", subtitle);
+        snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "AGE SYS3 & SYS4  /  SORT: %s"), sort);
+    panel(v, 64, 122, 1152, 58, 14, hub->online_focus ? primary : outline);
+    panel(v, 66, 124, 1148, 54, 12, hub->online_focus ? chip : surface_color);
+    label(v, v->normal, "Online catalog", 88, 132, 760, ink);
+    label(v, v->small, "Browse the catalog  ›", 952, 137, 244, primary);
+    label(v, v->large, "Your games", 64, 188, 310, ink);
+    label(v, v->small, subtitle, 382, 199, 658, primary);
     if (!hub->count) {
         panel(v, 64, 242, 1152, 334, 22, surface_color);
         label(v, v->large, hub->read_error ? "Could not read the library." :
@@ -233,7 +243,7 @@ static void draw_library(View *v, const Hub *hub)
     for (size_t i = first; i < hub->count && i < first + COLUMNS; ++i) {
         const SwitchGame *game = &hub->games[i];
         int x = 64 + (int)(i - first) * 292;
-        bool active = i == hub->selected;
+        bool active = i == hub->selected && !hub->online_focus;
         panel(v, x, 242, 276, 334, 22, active ? primary : outline);
         panel(v, x + 3, 245, 270, 328, 19, active ? chip : surface_color);
         if (!draw_artwork(v, game, hub->revision, i - first, x + 12, 254)) {
@@ -284,7 +294,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "-", "Import", 425, 132);
         hint(v, "Y", "Settings", 580, 130);
         hint(v, "X", "Search", 737, 145);
-        if (hub->count) hint(v, "A", "Details", 900, 142);
+        if (hub->online_focus || hub->count) hint(v, "A", hub->online_focus ? "Open" : "Details", 900, 142);
         hint(v, "B", *query ? "Clear" : "Exit", 1094, 116);
         break;
     case DETAILS: {
@@ -297,6 +307,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, GAME_CONTROLS, hub->focus, "Controller profile", "Per game");
         row(v, GAME_PATCHES, hub->focus, "Patches and translations", "SD card");
         row(v, GAME_MODIFIERS, hub->focus, "Modifiers", NULL);
+        row(v, GAME_UNINSTALL, hub->focus, "Delete base game", NULL);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
@@ -314,6 +325,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, ONLINE_ACCESS, hub->focus, "Online access", hub->online_consent ? "Enabled" : "Disabled");
         static const char *const languages[] = {"English", "日本語", "简体中文"};
         row(v, LANGUAGE, hub->focus, "Language", languages[v->language]);
+        row(v, LIBRARY_SORT, hub->focus, "Sort games", sort_names[hub->sort]);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
@@ -324,7 +336,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         for (size_t i = 0; i < PAD_ACTIONS; ++i)
             row(v, i, hub->focus, switch_pad_actions[i], switch_pad_buttons[i == hub->focus ?
                 switch_profile_candidate(hub->profile, i, hub->binding_delta) : hub->profile.button[i]]);
-        hint(v, "← / →", "Change", 64, 230);
+        hint(v, "↔", "Change", 64, 230);
         hint(v, "A", "Confirm", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
@@ -553,7 +565,24 @@ static void refresh(Hub *hub)
     free(hub->games);
     hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->games, &hub->count);
     hub->count = switch_filter_library(hub->games, hub->count, query);
+    if (hub->sort != SWITCH_SORT_NAME) {
+        for (size_t i = 0; i < hub->count; ++i) {
+            char path[PATH_MAX], id[64] = {0};
+            snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", hub->games[i].name);
+            switch_modifier_profile(path, id, sizeof(id));
+            for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
+                if (!strcmp(id, catalog_order[j].id)) {
+                    hub->games[i].catalog_order = (int)j + 1;
+                    hub->games[i].release_year = catalog_order[j].year;
+                    hub->games[i].translated = catalog_order[j].translated;
+                    break;
+                }
+        }
+        switch_sort_library(hub->games, hub->count, hub->sort);
+    }
     hub->selected = 0;
+    if (!hub->count)
+        hub->online_focus = true;
     if (*returned_game)
         for (size_t i = 0; i < hub->count; ++i)
             if (!strcmp(hub->games[i].name, returned_game)) {
@@ -581,6 +610,7 @@ static void search(Hub *hub, PadState *pad, int language)
         snprintf(query, sizeof(query), "%s", value);
         *returned_game = 0;
         refresh(hub);
+        hub->online_focus = !hub->count;
     }
 }
 
@@ -800,6 +830,7 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
         snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
         *query = 0;
         refresh(hub);
+        hub->online_focus = !hub->count;
         hub->screen = LIBRARY;
     }
     return (SwitchPickerNotice){action == 1 ? "Game installed" : "Translation installed", detail};
@@ -813,6 +844,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     hub.default_encoding = switch_get_encoding(EUSHULLY_SD_ROOT, NULL);
     switch_pref_read(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, &hub.online_consent);
     hub.online_consent = hub.online_consent == EUSHULLY_ONLINE_TERMS_VERSION;
+    int sort = SWITCH_SORT_NAME;
+    if (switch_pref_read(EUSHULLY_SD_ROOT, NULL, "library-sort", &sort) && (unsigned)sort < SWITCH_SORT_COUNT)
+        hub.sort = sort;
+    hub.online_focus = !*returned_game;
     refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -855,6 +890,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         bool cleared = switch_clear_downloads(EUSHULLY_SD_ROOT);
                         measure_usage(&hub);
                         notice = (SwitchPickerNotice){cleared ? "Download cache cleared" : "Could not clear download cache", NULL};
+                    } else if (hub.pending_action == CONFIRM_UNINSTALL && confirm) {
+                        bool removed = switch_remove_game(EUSHULLY_GAMES, hub.games[hub.selected].name);
+                        if (removed)
+                            *returned_game = 0;
+                        refresh(&hub);
+                        hub.screen = LIBRARY;
+                        notice = (SwitchPickerNotice){removed ? "Base game deleted" : "Could not delete the base game", NULL};
                     } else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
@@ -898,7 +940,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else
                     break;
             } else if (hub.screen == LIBRARY) {
-                if (pressed & HidNpadButton_Plus) {
+                if (pressed & HidNpadButton_Plus || (hub.online_focus && (pressed & HidNpadButton_A))) {
                     hub.screen = hub.online_consent ? CATALOG : TERMS;
                     hub.focus = 0;
                 } else if (pressed & HidNpadButton_Minus) {
@@ -917,9 +959,14 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.focus = 0;
                     snprintf(returned_game, sizeof(returned_game), "%s", hub.games[hub.selected].name);
                     hub.encoding = switch_get_encoding(EUSHULLY_SD_ROOT, returned_game);
-                } else if (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
+                } else if (hub.online_focus && (pressed & (HidNpadButton_AnyDown | HidNpadButton_R))) {
+                    hub.online_focus = !hub.count;
+                } else if (!hub.online_focus && (pressed & HidNpadButton_AnyUp) && hub.selected < COLUMNS) {
+                    hub.online_focus = true;
+                    hub.selected = 0;
+                } else if (!hub.online_focus && (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
                     move_selection(&hub.selected, hub.count, 1, pressed & HidNpadButton_AnyRight);
-                } else if (pressed & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_AnyUp | HidNpadButton_AnyDown)) {
+                } else if (!hub.online_focus && (pressed & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
                     move_selection(&hub.selected, hub.count, COLUMNS, pressed & (HidNpadButton_R | HidNpadButton_AnyDown));
                 }
             } else if (hub.screen == CONTROLS && (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
@@ -1038,6 +1085,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
                             *query = 0;
                             refresh(&hub);
+                            hub.online_focus = !hub.count;
                             hub.screen = LIBRARY;
                             notice = (SwitchPickerNotice){"Game imported", detail};
                         }
@@ -1110,6 +1158,17 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         hub.skip_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_CTRL_SKIP);
                         hub.screen = MODIFIERS;
                         hub.focus = 0;
+                    } else if (hub.focus == GAME_UNINSTALL) {
+                        int status = switch_patch_action(PATCH_STATUS, game->name, detail, sizeof(detail));
+                        if (status < 0)
+                            notice = (SwitchPickerNotice){"Could not read patch status", detail};
+                        else if (status & PATCH_HAS_BACKUP)
+                            notice = (SwitchPickerNotice){"Restore the original files before deleting this game.", NULL};
+                        else {
+                            hub.pending_action = CONFIRM_UNINSTALL;
+                            snprintf(detail, sizeof(detail), switch_tr(view.language, "Delete %s? Saves will be kept."), game->name);
+                            notice = (SwitchPickerNotice){"Delete base game", detail};
+                        }
                     }
                 } else if (hub.screen == SETTINGS) {
                     switch (hub.focus) {
@@ -1153,6 +1212,15 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             view.language = language;
                         else
                             notice = (SwitchPickerNotice){"Could not save language preference", NULL};
+                        break;
+                    }
+                    case LIBRARY_SORT: {
+                        SwitchSort next = (hub.sort + 1) % SWITCH_SORT_COUNT;
+                        if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, "library-sort", next)) {
+                            hub.sort = next;
+                            refresh(&hub);
+                        } else
+                            notice = (SwitchPickerNotice){"Could not save library sort", NULL};
                         break;
                     }
                     }

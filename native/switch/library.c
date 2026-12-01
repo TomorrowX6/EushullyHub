@@ -42,6 +42,36 @@ static int compare_games(const void *a, const void *b)
     return strcmp(left->name, right->name);
 }
 
+static int compare_catalog(const void *a, const void *b)
+{
+    const SwitchGame *left = a, *right = b;
+    if (left->catalog_order && !right->catalog_order)
+        return -1;
+    if (!left->catalog_order && right->catalog_order)
+        return 1;
+    if (left->translated != right->translated)
+        return right->translated - left->translated;
+    return left->catalog_order != right->catalog_order ? left->catalog_order - right->catalog_order : compare_games(a, b);
+}
+
+static int compare_release(const void *a, const void *b)
+{
+    const SwitchGame *left = a, *right = b;
+    if (left->release_year != right->release_year)
+        return right->release_year - left->release_year;
+    if (left->catalog_order != right->catalog_order)
+        return (right->catalog_order == 0) ? -1 : (left->catalog_order == 0) ? 1 :
+            left->catalog_order - right->catalog_order;
+    return compare_games(a, b);
+}
+
+void switch_sort_library(SwitchGame *games, size_t count, SwitchSort sort)
+{
+    if (count > 1)
+        qsort(games, count, sizeof(*games), sort == SWITCH_SORT_RELEASE ? compare_release :
+              sort == SWITCH_SORT_CATALOG ? compare_catalog : compare_games);
+}
+
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
 {
     const size_t length = strlen(query);
@@ -95,12 +125,11 @@ int switch_read_library(const char *root, SwitchGame **games, size_t *count)
             *games = expanded;
         }
         SwitchGame *game = &(*games)[(*count)++];
+        *game = (SwitchGame){.system = system};
         memcpy(game->name, entry->d_name, name_length + 1);
-        game->system = system;
     }
     closedir(dir);
-    if (*count > 1)
-        qsort(*games, *count, sizeof(**games), compare_games);
+    switch_sort_library(*games, *count, SWITCH_SORT_NAME);
     return 0;
 
 failure:
