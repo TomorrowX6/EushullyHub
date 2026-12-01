@@ -19,8 +19,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="true" />
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != 'linux-bionic-arm64'">
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="true" />
   </ItemGroup>
 
   <!-- Android arm64-v8a (linux-bionic-arm64) cross-compilation flags -->
@@ -31,6 +34,8 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'linux-bionic-arm64'">
+    <!-- Return empty managed segments back to Android after compaction so spikes do not stay resident and trigger LMKD. -->
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
     <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="805306368" />
     <LinkerArg Include="-Wl,-z,max-page-size=16384" />
     <LinkerArg Include="-Wl,-soname,libome_engine.so" />

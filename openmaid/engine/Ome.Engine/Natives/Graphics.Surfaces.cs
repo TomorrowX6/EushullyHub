@@ -218,16 +218,11 @@ public sealed partial class Graphics
         if (retryOnOom)
         {
             RecoverMemoryPressure();
-            try
-            {
-                return _res!.TryCheckAndDecodeTexture(
-                    resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
-            }
-            catch (OutOfMemoryException ex)
-            {
-                decodeError = ex;
-                image = null;
-            }
+            PictureLoadFailure? retryRefused = _res!.TryCheckAndDecodeTexture(
+                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            if (retryRefused == null && decodeError is OutOfMemoryException oom)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(oom).Throw();
+            return retryRefused;
         }
         return null;
     }
@@ -1105,6 +1100,7 @@ public sealed partial class Graphics
 
     private RgbaImage WithColorKeyWithRecovery(RgbaImage raw, long colorKey)
     {
+        MaybeCompactUnderPressure(raw.Pixels.Length);
         try
         {
             return RgbaSurfaceOps.WithColorKey(raw, colorKey);
@@ -1122,17 +1118,37 @@ public sealed partial class Graphics
         if (cache.TryGet(aciEntry.PackedId, out AciMask? cached))
             return cached;
         AciMask? mask;
+        bool oomFailed = false;
         try { mask = _res!.DecodeAlphaMask(aciEntry); }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            try { mask = _res!.DecodeAlphaMask(aciEntry); }
+            catch (OutOfMemoryException ex)
+            {
+                _print($"ACI decode OOM {aciEntry.Name}: {ex.Message}");
+                mask = null;
+                oomFailed = true;
+            }
+            catch (System.Exception ex)
+            {
+                _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
+                mask = null;
+            }
+        }
         catch (System.Exception ex)
         {
             _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
             mask = null;
         }
-        long bytes = mask?.Alpha.LongLength ?? 0;
-        if (bytes <= cache.BudgetBytes)
+        if (!oomFailed)
         {
-            cache.Set(aciEntry.PackedId, mask, bytes);
-            cache.Trim();
+            long bytes = mask?.Alpha.LongLength ?? 0;
+            if (bytes <= cache.BudgetBytes)
+            {
+                cache.Set(aciEntry.PackedId, mask, bytes);
+                cache.Trim();
+            }
         }
         return mask;
     }

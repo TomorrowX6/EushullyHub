@@ -116,7 +116,7 @@ public class SceneReloadTests
             "_pixelShaderLevel",
             // Parts set after construction, tracing, and host-lifetime memory-pressure hooks.
             "_movies", "_listeners", "TraceOps", "OpTrace",
-            "_onMemoryPressure", "_lastPressureCompactMs", "RawPixelAllocatorForTesting",
+            "_onMemoryPressure", "_lastPressureCompactMs", "_pressureCompactCooldownMs", "RawPixelAllocatorForTesting",
         ],
         [typeof(GfxState)] =
         [

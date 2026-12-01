@@ -37,21 +37,23 @@ internal sealed unsafe class EngineSession : IDisposable
     private const int EngineThreadStackBytes = 8 << 20;
     internal const int MaxErrorChars = 3072;
 #if EUSHULLY_ANDROID
-    private const long GpuDecodedImageBudgetBytes      = 80L << 20;
-    private const long SoftwareDecodedImageBudgetBytes = 80L << 20;
-    private const long GpuTextureBudgetBytes           = 128L << 20;
-    private const long ColorKeyedImageBudgetBytes      = 8L << 20;
-    private const long DecodedAlphaMaskBudgetBytes     = 4L << 20;
-    private const long ScriptCacheBudgetBytes          = 16L << 20;
-    private const int  MaxCachedScripts                = 24;
+    private const long GpuDecodedImageBudgetBytes       = 80L << 20;
+    private const long SoftwareDecodedImageBudgetBytes  = 80L << 20;
+    private const long SoftwarePreparedPixelBudgetBytes = 32L << 20;
+    private const long GpuTextureBudgetBytes            = 128L << 20;
+    private const long ColorKeyedImageBudgetBytes       = 8L << 20;
+    private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
+    private const long ScriptCacheBudgetBytes           = 16L << 20;
+    private const int  MaxCachedScripts                 = 24;
 #else
-    private const long GpuDecodedImageBudgetBytes      = 128L << 20;
-    private const long SoftwareDecodedImageBudgetBytes = 128L << 20;
-    private const long GpuTextureBudgetBytes           = 192L << 20;
-    private const long ColorKeyedImageBudgetBytes      = Graphics.ColorKeyedImageBudgetBytes;
-    private const long DecodedAlphaMaskBudgetBytes     = Graphics.DecodedAlphaMaskBudgetBytes;
-    private const long ScriptCacheBudgetBytes          = Sys4ScriptProvider.DefaultCacheBudgetBytes;
-    private const int  MaxCachedScripts                = Sys4ScriptProvider.DefaultMaxCachedScripts;
+    private const long GpuDecodedImageBudgetBytes       = 128L << 20;
+    private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
+    private const long SoftwarePreparedPixelBudgetBytes = ReferenceRenderer.PreparedPixelBudgetBytes;
+    private const long GpuTextureBudgetBytes            = 192L << 20;
+    private const long ColorKeyedImageBudgetBytes       = Graphics.ColorKeyedImageBudgetBytes;
+    private const long DecodedAlphaMaskBudgetBytes      = Graphics.DecodedAlphaMaskBudgetBytes;
+    private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
+    private const int  MaxCachedScripts                 = Sys4ScriptProvider.DefaultMaxCachedScripts;
 #endif
 
     private readonly OmeHostCallbacks _cbs;
@@ -62,6 +64,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
     private readonly Sys4LogicalCanvas _canvas;
     private readonly ReferenceRenderer? _renderer;
+    private readonly object _softwareRenderGate = new();
     private readonly object _gpuGate = new();
     private volatile GpuFrameSubmitter? _gpuSubmitter;
     private volatile bool _trimRendererCachePending;
@@ -152,7 +155,7 @@ internal sealed unsafe class EngineSession : IDisposable
             }
             else
             {
-                _renderer = new ReferenceRenderer(_canvas);
+                _renderer = new ReferenceRenderer(_canvas, SoftwarePreparedPixelBudgetBytes);
                 _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
             }
 
@@ -227,12 +230,7 @@ internal sealed unsafe class EngineSession : IDisposable
                 saves: _saves, shell: _shell, build: engineBuild, skipAndAuto: skipAndAuto,
                 audio: _audio, tick: tick, graphics: _graphics, movies: _movies, text: _text);
 
-            _graphics.SetMemoryPressureHandler(() =>
-            {
-                _text.ClearGlyphCaches();
-                _gpuSubmitter?.RequestScratchTrim();
-                if (_renderer != null) _trimRendererCachePending = true;
-            });
+            _graphics.SetMemoryPressureHandler(() => ShedHostCachesUnderMemoryPressure(scripts: null));
 
             _engineThread = StartEngineThread();
             return;
@@ -320,7 +318,7 @@ internal sealed unsafe class EngineSession : IDisposable
         }
         else
         {
-            _renderer = new ReferenceRenderer(_canvas);
+            _renderer = new ReferenceRenderer(_canvas, SoftwarePreparedPixelBudgetBytes);
             _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
         }
 
@@ -505,16 +503,33 @@ internal sealed unsafe class EngineSession : IDisposable
             skipAndAuto: skipAndAutoNative, audio: _audio, tick: engineTick,
             graphics: _graphics, movies: _movies, text: _text);
 
-        _graphics.SetMemoryPressureHandler(() =>
-        {
-            scripts.ClearCache();
-            _text.ClearGlyphCaches();
-            _gpuSubmitter?.RequestScratchTrim();
-            if (_renderer != null) _trimRendererCachePending = true;
-            Log(1, "[mem] shed engine caches and requested LOH compaction under memory pressure");
-        });
+        _graphics.SetMemoryPressureHandler(() => ShedHostCachesUnderMemoryPressure(scripts));
 
         _engineThread = StartEngineThread();
+    }
+
+    private void ShedHostCachesUnderMemoryPressure(Sys4ScriptProvider? scripts)
+    {
+        // Keep this callback allocation-free so it can never throw OutOfMemoryException before GC.Collect runs.
+        scripts?.ClearCache();
+        _text.ClearGlyphCaches();
+        _gpuSubmitter?.ReleaseIdleScratch();
+        if (_renderer != null)
+        {
+            if (Monitor.TryEnter(_softwareRenderGate))
+            {
+                try
+                {
+                    _trimRendererCachePending = false;
+                    _renderer.ForgetPreparedPixels();
+                }
+                finally { Monitor.Exit(_softwareRenderGate); }
+            }
+            else
+            {
+                _trimRendererCachePending = true;
+            }
+        }
     }
 
     private Thread StartEngineThread()
@@ -552,6 +567,17 @@ internal sealed unsafe class EngineSession : IDisposable
 
         _movies.ServiceFrame(0);
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
+        if (_trimRendererCachePending && _renderer != null)
+        {
+            lock (_softwareRenderGate)
+            {
+                if (_trimRendererCachePending)
+                {
+                    _trimRendererCachePending = false;
+                    _renderer.ForgetPreparedPixels();
+                }
+            }
+        }
         if (frame != null)
         {
             lock (_gpuGate)
@@ -565,12 +591,15 @@ internal sealed unsafe class EngineSession : IDisposable
                     return 1;
                 }
             }
-            if (_trimRendererCachePending)
+            lock (_softwareRenderGate)
             {
-                _trimRendererCachePending = false;
-                _renderer!.ForgetPreparedPixels();
+                if (_trimRendererCachePending)
+                {
+                    _trimRendererCachePending = false;
+                    _renderer!.ForgetPreparedPixels();
+                }
+                _renderer!.Draw(frame);
             }
-            _renderer!.Draw(frame);
             outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
             outW = _renderer.Width;
             outH = _renderer.Height;

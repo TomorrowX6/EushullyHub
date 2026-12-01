@@ -716,6 +716,56 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal(decoded1.Pixels, decoded2.Pixels);
     }
 
+    [Fact]
+    public void Graphics_RecoverMemoryPressure_StillRetriesWhenHostHandlerThrowsOom()
+    {
+        var graphics = new Graphics(resources: null, new FrameClock(), new Sys4LogicalCanvas(16, 16));
+        int handlerCalls = 0;
+        graphics.SetMemoryPressureHandler(() =>
+        {
+            handlerCalls++;
+            throw new OutOfMemoryException("simulated handler OOM");
+        });
+
+        int attempts = 0;
+        graphics.RawPixelAllocatorForTesting = len =>
+        {
+            attempts++;
+            if (attempts == 1) throw new OutOfMemoryException("simulated initial OOM");
+            return new byte[len];
+        };
+
+        graphics.CreateSurface(1, 8, 8);
+        Assert.Equal(1, handlerCalls);
+        Assert.Equal(2, attempts);
+        Assert.True(graphics.TryGetSurfaceSize(1, out var size));
+        Assert.Equal((8, 8), size);
+    }
+
+    [Fact]
+    public void Graphics_LoadSurface_ExhaustedOomRetryPropagatesAndPreservesExistingSlot()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF"]));
+        long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
+        var store = new ThrowingOomAssetStore();
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+
+        int pressureCalls = 0;
+        graphics.SetMemoryPressureHandler(() => pressureCalls++);
+
+        // Pre-populate slot 5 with a valid 4x4 surface.
+        graphics.CreateSurface(5, 4, 4);
+        Assert.True(graphics.TryGetSurfaceSize(5, out var before));
+        Assert.Equal((4, 4), before);
+
+        // Both attempts throw OOM -> recovers once, retries once, then propagates OOM without zeroing slot 5.
+        Assert.Throws<OutOfMemoryException>(() => graphics.LoadSurface(5, oomId, -1));
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(2, store.Attempts);
+        Assert.True(graphics.TryGetSurfaceSize(5, out var after));
+        Assert.Equal((4, 4), after);
+    }
+
     // ---- helpers ----
 
     private static RgbaImage SolidImage(int width, int height, int rgb)
@@ -753,5 +803,20 @@ public sealed class GraphicsPerformanceTests
         }
 
         public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), true);
+    }
+
+    private sealed class ThrowingOomAssetStore : IAssetStore
+    {
+        public int Attempts { get; private set; }
+
+        public Stream Open(AssetEntry entry) => throw new OutOfMemoryException("simulated stream OOM");
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            Attempts++;
+            throw new OutOfMemoryException("simulated read OOM");
+        }
+
+        public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), false);
     }
 }

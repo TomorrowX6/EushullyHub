@@ -1,4 +1,6 @@
+using System.Runtime;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Ome.Engine.Devices;
 using Ome.Engine.Model;
 
@@ -65,12 +67,16 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     public void ForgetStaticTextures()
     {
         _textures.RemoveWhere(key => key.DynamicKey == 0);
-        _colorKeyScratch = null;
+        Interlocked.Exchange(ref _colorKeyScratch, null);
     }
 
-    /// <summary>Thread-safe signal from the engine thread to drop retained color-key staging memory after the current
-    /// or next render turn without locking the render gate.</summary>
-    public void RequestScratchTrim() => _trimScratchPending = true;
+    /// <summary>Thread-safe, lock-free drop of idle retained color-key staging memory from the engine thread
+    /// before GC compaction runs; if a render-thread upload is currently active, it drops its local buffer on exit.</summary>
+    public void ReleaseIdleScratch()
+    {
+        _trimScratchPending = true;
+        Interlocked.Exchange(ref _colorKeyScratch, null);
+    }
 
     public void Submit(FrameDescription frame)
     {
@@ -187,7 +193,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
             if (_trimScratchPending)
             {
                 _trimScratchPending = false;
-                _colorKeyScratch = null;
+                Interlocked.Exchange(ref _colorKeyScratch, null);
             }
         }
     }
@@ -493,29 +499,61 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         }
 
         int byteLen = srcPixels.Length;
-        byte[] scratch;
-        if (byteLen <= MaxRetainedColorKeyScratchBytes)
+        bool retainable = byteLen <= MaxRetainedColorKeyScratchBytes;
+        byte[]? scratch = null;
+        try
         {
-            if (_colorKeyScratch == null || _colorKeyScratch.Length < byteLen)
+            if (retainable)
             {
-                _colorKeyScratch = null;
-                int allocSize = Math.Min(
-                    MaxRetainedColorKeyScratchBytes,
-                    checked(((byteLen + ColorKeyScratchGranularity - 1) / ColorKeyScratchGranularity) * ColorKeyScratchGranularity));
-                _colorKeyScratch = new byte[allocSize];
+                byte[]? rented = Interlocked.Exchange(ref _colorKeyScratch, null);
+                if (rented != null && rented.Length >= byteLen)
+                {
+                    scratch = rented;
+                }
+                else
+                {
+                    rented = null;
+                    int allocSize = Math.Min(
+                        MaxRetainedColorKeyScratchBytes,
+                        checked(((byteLen + ColorKeyScratchGranularity - 1) / ColorKeyScratchGranularity) * ColorKeyScratchGranularity));
+                    scratch = AllocateColorKeyScratch(allocSize, ref _colorKeyScratch);
+                }
             }
-            scratch = _colorKeyScratch;
+            else
+            {
+                // Oversized sheet (>6 MiB, e.g. 2000x2000 UI sheet): use an exact-sized transient buffer so GC can reclaim it immediately.
+                scratch = AllocateColorKeyScratch(byteLen, ref _colorKeyScratch);
+            }
+            Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
+            BakeColorKey(scratch, byteLen, colorKey);
+            fixed (byte* p = scratch)
+            {
+                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+            }
         }
-        else
+        finally
         {
-            // Oversized sheet (>6 MiB, e.g. 2000x2000 UI sheet): use an exact-sized transient buffer so GC can reclaim it immediately.
-            scratch = new byte[byteLen];
+            if (retainable && scratch != null && !_disposed && !_trimScratchPending)
+            {
+                Interlocked.CompareExchange(ref _colorKeyScratch, scratch, null);
+                if (_disposed || _trimScratchPending)
+                    Interlocked.Exchange(ref _colorKeyScratch, null);
+            }
         }
-        Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
-        BakeColorKey(scratch, byteLen, colorKey);
-        fixed (byte* p = scratch)
+    }
+
+    private static byte[] AllocateColorKeyScratch(int byteLen, ref byte[]? scratchSlot)
+    {
+        try
         {
-            _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+            return new byte[byteLen];
+        }
+        catch (OutOfMemoryException)
+        {
+            Interlocked.Exchange(ref scratchSlot, null);
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            return new byte[byteLen];
         }
     }
 
@@ -578,7 +616,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _colorKeyScratch = null;
+        Interlocked.Exchange(ref _colorKeyScratch, null);
         _textures.Clear();
     }
 }

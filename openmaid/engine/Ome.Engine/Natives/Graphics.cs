@@ -30,7 +30,8 @@ public sealed partial class Graphics
     private IGraphicsMovies _movies = NoGraphicsMovies.Instance;
     private ISurfaceListener[] _listeners = [];
     private Action? _onMemoryPressure;
-    private long _lastPressureCompactMs;
+    private long _lastPressureCompactMs = long.MinValue / 2;
+    private long _pressureCompactCooldownMs = 3000;
     internal Func<int, byte[]>? RawPixelAllocatorForTesting { get; set; }
 
     /// <summary>Registers a host callback invoked when the graphics native sheds caches under memory pressure
@@ -41,15 +42,24 @@ public sealed partial class Graphics
     /// and runs a compacting full GC (including LOH compaction) to recover from fragmentation or spikes.</summary>
     public void RecoverMemoryPressure()
     {
-        _images.Clear();
-        _surfaceCoW.ColorKeyedImages.Clear();
-        _surfaceCoW.AciMasks.Clear();
-        _live2DModels.Clear();
-        _live2DMotions.Clear();
-        AgfDecoder.ReleaseScratchBuffers();
-        _onMemoryPressure?.Invoke();
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        _lastPressureCompactMs = Environment.TickCount64;
+        _pressureCompactCooldownMs = 3000;
+        try
+        {
+            _images.Clear();
+            _surfaceCoW.ColorKeyedImages.Clear();
+            _surfaceCoW.AciMasks.Clear();
+            _live2DModels.Clear();
+            _live2DMotions.Clear();
+            AgfDecoder.ReleaseScratchBuffers();
+            try { _onMemoryPressure?.Invoke(); }
+            catch (OutOfMemoryException) { }
+        }
+        finally
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        }
     }
 
     private void MaybeCompactUnderPressure(int requestedBytes)
@@ -64,7 +74,7 @@ public sealed partial class Graphics
     private void MaybeCompactIfFragmented(double commitRatioForFrag, long fragThresholdBytes, double highCommitRatio)
     {
         long now = Environment.TickCount64;
-        if (now - _lastPressureCompactMs < 3000) return;
+        if (now - _lastPressureCompactMs < _pressureCompactCooldownMs) return;
 
         GCMemoryInfo info = GC.GetGCMemoryInfo();
         long available = info.TotalAvailableMemoryBytes;
@@ -77,14 +87,40 @@ public sealed partial class Graphics
         if (!highCommit && lohFrag < fragThresholdBytes) return;
 
         _lastPressureCompactMs = now;
-        _images.Trim();
-        _surfaceCoW.ColorKeyedImages.Clear();
-        _surfaceCoW.AciMasks.Clear();
-        AgfDecoder.ReleaseScratchBuffers();
-        if (highCommit)
-            _onMemoryPressure?.Invoke();
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: true, compacting: true);
+        try
+        {
+            _images.Trim();
+            _surfaceCoW.ColorKeyedImages.Clear();
+            _surfaceCoW.AciMasks.Clear();
+            AgfDecoder.ReleaseScratchBuffers();
+            if (highCommit)
+            {
+                try { _onMemoryPressure?.Invoke(); }
+                catch (OutOfMemoryException) { }
+            }
+        }
+        finally
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(
+                GC.MaxGeneration,
+                highCommit ? GCCollectionMode.Aggressive : GCCollectionMode.Forced,
+                blocking: true,
+                compacting: true);
+        }
+
+        // Back off if committed heap stays above the high-commit watermark after compaction so we never enter
+        // a 3-second cache-thrashing loop when retained live surfaces legitimately occupy a large share of the heap.
+        GCMemoryInfo after = GC.GetGCMemoryInfo();
+        if (after.TotalAvailableMemoryBytes > 0
+            && after.TotalCommittedBytes >= (long)(after.TotalAvailableMemoryBytes * highCommitRatio))
+        {
+            _pressureCompactCooldownMs = Math.Min(_pressureCompactCooldownMs * 2, 30_000);
+        }
+        else
+        {
+            _pressureCompactCooldownMs = 3000;
+        }
     }
 
     internal byte[] AllocatePixelBytes(int byteLength)
