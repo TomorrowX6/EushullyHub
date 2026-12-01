@@ -348,6 +348,14 @@ public sealed partial class TextManager : ISurfaceListener
     public (int Count, int Capacity, long Hits, long Misses) SurfaceTextMaskCacheStats
         => _surfaceTextMaskCache is { } cache ? (cache.Count, cache.Capacity, cache.Hits, cache.Misses) : (0, 0, 0, 0);
 
+    /// <summary>Drops cached rasterized glyph masks under memory pressure; subsequent draws re-rasterize on demand.</summary>
+    public void ClearGlyphCaches()
+    {
+        _sourceText?.Cache.Clear();
+        if (_presentedText is { IsValueCreated: true })
+            _presentedText.Value.Cache.Clear();
+    }
+
     /// <summary>Whether a language other than the source is active, with a catalog or the pseudo-language: every run
     /// then draws with the Unicode rasterizer. False keeps the gameplay rasterizer (gate 1).</summary>
     public bool PresentsText

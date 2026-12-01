@@ -46,6 +46,33 @@ public class ByteBudgetCacheTests
     }
 
     [Fact]
+    public void EndFrameAllowsInterFrameTrimToEvictEntriesAddedAfterFrameEnded()
+    {
+        var dropped = new List<string>();
+        var cache = new ByteBudgetCache<string, int>(50, (key, _) => dropped.Add(key));
+        cache.BeginFrame();
+        cache.Set("f1a", 1, 40);
+        cache.Set("f1b", 2, 40);
+        cache.Trim();
+        Assert.Empty(dropped);
+        Assert.Equal(80, cache.Bytes);   // protected while frame is active
+
+        cache.EndFrame();
+
+        // Inter-frame loads after EndFrame must evict strictly to the budget.
+        cache.Set("inter1", 3, 40);
+        cache.Trim();
+        Assert.Equal(["f1a", "f1b"], dropped);
+        Assert.Equal(40, cache.Bytes);
+
+        cache.Set("inter2", 4, 40);
+        cache.Trim();
+        Assert.Equal(["f1a", "f1b", "inter1"], dropped);
+        Assert.Equal(40, cache.Bytes);
+        Assert.True(cache.TryGet("inter2", out int v) && v == 4);
+    }
+
+    [Fact]
     public void WithoutAFrameEveryEntryMayGo()
     {
         var cache = new ByteBudgetCache<int, int>(10);

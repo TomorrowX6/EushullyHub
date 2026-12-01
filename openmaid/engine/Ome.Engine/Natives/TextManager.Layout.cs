@@ -185,14 +185,14 @@ public sealed partial class TextManager
                     $"ADV layout {run.Layout.Slot} surface {binding.SourceSurfaceSlot} is " +
                     $"{existing.Width}x{existing.Height}; expected " +
                     $"{run.Layout.Width}x{run.Layout.Height}.");
-            updated = new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+            updated = new RgbaImage(existing.Width, existing.Height, _graphics.ClonePixelBytes(existing.Pixels));
         }
         else
         {
             updated = new RgbaImage(
                 run.Layout.Width,
                 run.Layout.Height,
-                new byte[checked(run.Layout.Width * run.Layout.Height * 4)]);
+                _graphics.AllocatePixelBytes(checked(run.Layout.Width * run.Layout.Height * 4)));
         }
         // A presented run always draws with the Unicode rasterizer, even if the language changed meanwhile. It is laid out
         // as its source text would be (localization spec §7): the same style, aspect mode and rules.
@@ -587,7 +587,7 @@ public sealed partial class TextManager
         {
             _graphics.PublishSurfacePixels(
                 binding.SourceSurfaceSlot,
-                new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]),
+                new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))),
                 updateSize: false);
         }
         _graphics.RequestPresentation();
@@ -747,7 +747,7 @@ public sealed partial class TextManager
             : (batch.Layout.Width, batch.Layout.Height);
         if (width <= 0 || height <= 0) return;
 
-        var updated = new RgbaImage(width, height, new byte[checked(width * height * 4)]);
+        var updated = new RgbaImage(width, height, _graphics.AllocatePixelBytes(checked(width * height * 4)));
         TextPipeline text = batch.Presented != null ? _presentedText!.Value : ActiveText;
         List<int>? penRights = batch.Presented == null ? new List<int>(batch.Records.Count) : null;
         IReadOnlyList<(AdvRetainedGlyphRecord Cell, bool IsRuby)> cells = batch.Presented is { } presented
@@ -927,7 +927,7 @@ public sealed partial class TextManager
 
         var liveIndexes = new List<int>();
         IReadOnlyList<AdvTextRedrawRecord> records = LiveRedrawRecords(live, liveIndexes);
-        var updated = new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
+        var updated = new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4)));
         _scene.RetainedTextLayouts.TryGetValue(slot, out RetainedAdvTextLayoutPresentation? presentation);
         // gfx_object_query_bound_source_slot: native binds nothing unless the first object shows the layout's surface.
         int published = presentation != null && binding.FirstObjectHandle >= 0 && binding.ObjectCapacity > 0
@@ -1132,7 +1132,7 @@ public sealed partial class TextManager
             return;
         _graphics.PublishSurfacePixels(
             surfaceSlot,
-            new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]),
+            new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))),
             updateSize: false);
     }
 }

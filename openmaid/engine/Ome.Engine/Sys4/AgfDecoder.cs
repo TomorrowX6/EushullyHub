@@ -14,6 +14,23 @@ namespace Ome.Engine.Sys4;
 public static class AgfDecoder
 {
     private const int OuterHeaderSize = 0x18;
+    // Small sections use ArrayPool<byte>.Shared; large sections (>256 KiB) must NOT rent power-of-two LOH buckets
+    // from ArrayPool.Shared (which can pin 60+ MiB across 2/4/8/16/32 MiB buckets on Android). Instead keep a single
+    // reusable bounded scratch slot per section role (<=6 MiB pixel, <=2 MiB alpha) and let oversized one-offs be GC'd.
+    private const int SmallArrayPoolMaxBytes = 256 * 1024;
+    private const int MaxRetainedPixelScratchBytes = 6 * 1024 * 1024;
+    private const int MaxRetainedAlphaScratchBytes = 2 * 1024 * 1024;
+    private const int ScratchRoundGranularity = 512 * 1024;
+
+    private static byte[]? s_pixelScratch;
+    private static byte[]? s_alphaScratch;
+
+    /// <summary>Releases retained large AGF decompression scratch buffers under memory pressure.</summary>
+    public static void ReleaseScratchBuffers()
+    {
+        Interlocked.Exchange(ref s_pixelScratch, null);
+        Interlocked.Exchange(ref s_alphaScratch, null);
+    }
 
     public static RgbaImage Decode(IAssetStore store, AssetEntry entry, bool allowBmpAsAgf = false)
         => Decode(store.ReadAll(entry), entry.Name, allowBmpAsAgf);
@@ -40,12 +57,16 @@ public static class AgfDecoder
         ReadOnlySpan<byte> infoSlice = Slice(file, OuterHeaderSize, infoPacked, name, "information section");
         ValidateExpandedSize(infoSlice.Length, infoSize, infoPacked, name, "information");
 
-        byte[]? infoPool = null;
-        byte[]? pixelsPool = null;
-        byte[]? alphaPool = null;
+        byte[]? infoBuf = null;
+        bool infoFromPool = false;
+        byte[]? pixelsBuf = null;
+        bool pixelsFromPool = false;
+        byte[]? alphaBuf = null;
+        bool alphaFromPool = false;
         try
         {
-            ReadOnlySpan<byte> info = OpenSection(infoSlice, infoSize, infoPacked, name, "information", out infoPool);
+            ReadOnlySpan<byte> info = OpenSection(infoSlice, infoSize, infoPacked, name, "information",
+                                                  ref s_pixelScratch, maxRetained: 0, out infoBuf, out infoFromPool);
             if (info.Length < 0x20) throw new InvalidDataException($"{name}: information header is truncated");
 
             int width = PositiveSize(info, 0x14, name, "width");
@@ -82,7 +103,9 @@ public static class AgfDecoder
             int dataPos = checked(dataOffset + 12);
             ReadOnlySpan<byte> dataSlice = Slice(file, dataPos, dataPacked, name, "pixel section");
             ValidateExpandedSize(dataSlice.Length, dataSize, dataPacked, name, "pixels");
-            ReadOnlySpan<byte> pixels = OpenSection(dataSlice, dataSize, dataPacked, name, "pixels", out pixelsPool);
+            ReadOnlySpan<byte> pixels = OpenSection(dataSlice, dataSize, dataPacked, name, "pixels",
+                                                    ref s_pixelScratch, MaxRetainedPixelScratchBytes,
+                                                    out pixelsBuf, out pixelsFromPool);
 
             ReadOnlySpan<byte> alpha = default;
             bool hasAlpha = false;
@@ -98,7 +121,9 @@ public static class AgfDecoder
                         throw new InvalidDataException($"{name}: alpha dimensions do not match image");
                     ReadOnlySpan<byte> alphaSlice = Slice(file, alphaOffset + 0x24, alphaPacked, name, "alpha section");
                     ValidateExpandedSize(alphaSlice.Length, alphaSize, alphaPacked, name, "alpha");
-                    alpha = OpenSection(alphaSlice, alphaSize, alphaPacked, name, "alpha", out alphaPool);
+                    alpha = OpenSection(alphaSlice, alphaSize, alphaPacked, name, "alpha",
+                                        ref s_alphaScratch, MaxRetainedAlphaScratchBytes,
+                                        out alphaBuf, out alphaFromPool);
                     hasAlpha = true;
                 }
             }
@@ -132,9 +157,9 @@ public static class AgfDecoder
         }
         finally
         {
-            if (alphaPool != null) ArrayPool<byte>.Shared.Return(alphaPool);
-            if (pixelsPool != null) ArrayPool<byte>.Shared.Return(pixelsPool);
-            if (infoPool != null) ArrayPool<byte>.Shared.Return(infoPool);
+            ReturnSectionBuffer(alphaBuf, alphaFromPool, ref s_alphaScratch, MaxRetainedAlphaScratchBytes);
+            ReturnSectionBuffer(pixelsBuf, pixelsFromPool, ref s_pixelScratch, MaxRetainedPixelScratchBytes);
+            ReturnSectionBuffer(infoBuf, infoFromPool, ref s_pixelScratch, maxRetained: 0);
         }
     }
 
@@ -274,17 +299,57 @@ public static class AgfDecoder
     }
 
     private static ReadOnlySpan<byte> OpenSection(
-        ReadOnlySpan<byte> source, int expanded, int packed, string name, string section, out byte[]? rented)
+        ReadOnlySpan<byte> source, int expanded, int packed, string name, string section,
+        ref byte[]? scratchSlot, int maxRetained, out byte[]? buffer, out bool fromArrayPool)
     {
         if (expanded == packed)
         {
-            rented = null;
+            buffer = null;
+            fromArrayPool = false;
             return source;
         }
-        rented = ArrayPool<byte>.Shared.Rent(expanded);
-        Span<byte> target = rented.AsSpan(0, expanded);
+        buffer = RentSectionBuffer(expanded, ref scratchSlot, maxRetained, out fromArrayPool);
+        Span<byte> target = buffer.AsSpan(0, expanded);
         LzssDecoder.DecodeInto(source, target, $"{name}: {section}");
         return target;
+    }
+
+    private static byte[] RentSectionBuffer(int expanded, ref byte[]? scratchSlot, int maxRetained, out bool fromArrayPool)
+    {
+        if (expanded <= SmallArrayPoolMaxBytes)
+        {
+            fromArrayPool = true;
+            return ArrayPool<byte>.Shared.Rent(expanded);
+        }
+        fromArrayPool = false;
+        if (maxRetained > 0 && expanded <= maxRetained)
+        {
+            byte[]? cached = Interlocked.Exchange(ref scratchSlot, null);
+            if (cached != null && cached.Length >= expanded)
+                return cached;
+            int allocSize = Math.Min(
+                maxRetained,
+                checked(((expanded + ScratchRoundGranularity - 1) / ScratchRoundGranularity) * ScratchRoundGranularity));
+            return new byte[allocSize];
+        }
+        // Oversized (> maxRetained) one-off image: allocate exact size without pinning in ArrayPool.Shared.
+        return new byte[expanded];
+    }
+
+    private static void ReturnSectionBuffer(byte[]? buffer, bool fromArrayPool, ref byte[]? scratchSlot, int maxRetained)
+    {
+        if (buffer == null) return;
+        if (fromArrayPool)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            return;
+        }
+        if (maxRetained > 0 && buffer.Length <= maxRetained)
+        {
+            byte[]? previous = Interlocked.Exchange(ref scratchSlot, buffer);
+            if (previous != null && previous.Length > buffer.Length && previous.Length <= maxRetained)
+                Interlocked.CompareExchange(ref scratchSlot, previous, buffer);
+        }
     }
 
     private static int I32(ReadOnlySpan<byte> data, int offset, string name)

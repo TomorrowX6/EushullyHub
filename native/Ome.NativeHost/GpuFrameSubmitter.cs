@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Model;
@@ -16,6 +15,10 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
 {
     // Matches GPU_MAX_QUADS_PER_DRAW in gpu_gl.c (4096 quads * 4 verts = 16384 <= uint16 max).
     private const uint MaxQuadsPerCmd = 4096;
+    // Cap retained single-buffer color-key staging memory (covers 1600x900 RGBA = 5.49 MiB without pinning 16-32 MiB
+    // power-of-two buckets in ArrayPool<byte>.Shared on the render thread).
+    private const int MaxRetainedColorKeyScratchBytes = 6 * 1024 * 1024;
+    private const int ColorKeyScratchGranularity = 256 * 1024;
 
     private sealed class CachedGpuTex
     {
@@ -32,6 +35,8 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     private readonly ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex> _textures;
     private ulong _nextTexId = 1;
     private bool _disposed;
+    private byte[]? _colorKeyScratch;
+    private volatile bool _trimScratchPending;
 
     private OmeGpuQuadVertex[] _quadVerts = new OmeGpuQuadVertex[1024];
     private int _quadVertCount;
@@ -57,7 +62,15 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
             });
     }
 
-    public void ForgetStaticTextures() => _textures.RemoveWhere(key => key.DynamicKey == 0);
+    public void ForgetStaticTextures()
+    {
+        _textures.RemoveWhere(key => key.DynamicKey == 0);
+        _colorKeyScratch = null;
+    }
+
+    /// <summary>Thread-safe signal from the engine thread to drop retained color-key staging memory after the current
+    /// or next render turn without locking the render gate.</summary>
+    public void RequestScratchTrim() => _trimScratchPending = true;
 
     public void Submit(FrameDescription frame)
     {
@@ -66,6 +79,8 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         if (!frame.AppendLayers)
             _textures.BeginFrame();
 
+        try
+        {
         _quadVertCount = 0;
         _polyVertCount = 0;
         _cmdCount = 0;
@@ -165,8 +180,16 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
 
             _cbs.GpuSubmitFrame(&gpuFrame);
         }
-
-        _textures.Trim();
+        }
+        finally
+        {
+            _textures.Trim();
+            if (_trimScratchPending)
+            {
+                _trimScratchPending = false;
+                _colorKeyScratch = null;
+            }
+        }
     }
 
     private void EmitItems(List<FrameItem> items, int coalesceFloor)
@@ -470,19 +493,29 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         }
 
         int byteLen = srcPixels.Length;
-        byte[] scratch = ArrayPool<byte>.Shared.Rent(byteLen);
-        try
+        byte[] scratch;
+        if (byteLen <= MaxRetainedColorKeyScratchBytes)
         {
-            Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
-            BakeColorKey(scratch, byteLen, colorKey);
-            fixed (byte* p = scratch)
+            if (_colorKeyScratch == null || _colorKeyScratch.Length < byteLen)
             {
-                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+                _colorKeyScratch = null;
+                int allocSize = Math.Min(
+                    MaxRetainedColorKeyScratchBytes,
+                    checked(((byteLen + ColorKeyScratchGranularity - 1) / ColorKeyScratchGranularity) * ColorKeyScratchGranularity));
+                _colorKeyScratch = new byte[allocSize];
             }
+            scratch = _colorKeyScratch;
         }
-        finally
+        else
         {
-            ArrayPool<byte>.Shared.Return(scratch);
+            // Oversized sheet (>6 MiB, e.g. 2000x2000 UI sheet): use an exact-sized transient buffer so GC can reclaim it immediately.
+            scratch = new byte[byteLen];
+        }
+        Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
+        BakeColorKey(scratch, byteLen, colorKey);
+        fixed (byte* p = scratch)
+        {
+            _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
         }
     }
 
@@ -545,6 +578,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _colorKeyScratch = null;
         _textures.Clear();
     }
 }

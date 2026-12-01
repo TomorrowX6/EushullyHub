@@ -1,3 +1,4 @@
+using System.Runtime;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
@@ -28,6 +29,85 @@ public sealed partial class Graphics
     private readonly int _screenHeight;
     private IGraphicsMovies _movies = NoGraphicsMovies.Instance;
     private ISurfaceListener[] _listeners = [];
+    private Action? _onMemoryPressure;
+    private long _lastPressureCompactMs;
+    internal Func<int, byte[]>? RawPixelAllocatorForTesting { get; set; }
+
+    /// <summary>Registers a host callback invoked when the graphics native sheds caches under memory pressure
+    /// (e.g. to clear script AST caches, glyph caches, and GPU upload scratch buffers before LOH compaction).</summary>
+    public void SetMemoryPressureHandler(Action? handler) => _onMemoryPressure = handler;
+
+    /// <summary>Drops all evictable decoded/auxiliary graphics caches, notifies the host memory-pressure callback,
+    /// and runs a compacting full GC (including LOH compaction) to recover from fragmentation or spikes.</summary>
+    public void RecoverMemoryPressure()
+    {
+        _images.Clear();
+        _surfaceCoW.ColorKeyedImages.Clear();
+        _surfaceCoW.AciMasks.Clear();
+        _live2DModels.Clear();
+        _live2DMotions.Clear();
+        AgfDecoder.ReleaseScratchBuffers();
+        _onMemoryPressure?.Invoke();
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+    }
+
+    private void MaybeCompactUnderPressure(int requestedBytes)
+    {
+        if (requestedBytes < (1 << 20)) return;
+        MaybeCompactIfFragmented(commitRatioForFrag: 0.55, fragThresholdBytes: 48L << 20, highCommitRatio: 0.72);
+    }
+
+    private void MaybeCompactOnSceneUnload()
+        => MaybeCompactIfFragmented(commitRatioForFrag: 0.45, fragThresholdBytes: 40L << 20, highCommitRatio: 0.70);
+
+    private void MaybeCompactIfFragmented(double commitRatioForFrag, long fragThresholdBytes, double highCommitRatio)
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastPressureCompactMs < 3000) return;
+
+        GCMemoryInfo info = GC.GetGCMemoryInfo();
+        long available = info.TotalAvailableMemoryBytes;
+        if (available <= 0) return;
+        long committed = info.TotalCommittedBytes;
+        if (committed < (long)(available * commitRatioForFrag)) return;
+
+        long lohFrag = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].FragmentationAfterBytes : 0;
+        bool highCommit = committed >= (long)(available * highCommitRatio);
+        if (!highCommit && lohFrag < fragThresholdBytes) return;
+
+        _lastPressureCompactMs = now;
+        _images.Trim();
+        _surfaceCoW.ColorKeyedImages.Clear();
+        _surfaceCoW.AciMasks.Clear();
+        AgfDecoder.ReleaseScratchBuffers();
+        if (highCommit)
+            _onMemoryPressure?.Invoke();
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: true, compacting: true);
+    }
+
+    internal byte[] AllocatePixelBytes(int byteLength)
+    {
+        MaybeCompactUnderPressure(byteLength);
+        Func<int, byte[]>? allocator = RawPixelAllocatorForTesting;
+        try
+        {
+            return allocator != null ? allocator(byteLength) : new byte[byteLength];
+        }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            return allocator != null ? allocator(byteLength) : new byte[byteLength];
+        }
+    }
+
+    internal byte[] ClonePixelBytes(byte[] source)
+    {
+        byte[] copy = AllocatePixelBytes(source.Length);
+        Buffer.BlockCopy(source, 0, copy, 0, source.Length);
+        return copy;
+    }
 
     /// <param name="resources">The catalog the surfaces load from; null for a run with no assets.</param>
     /// <param name="clock">The engine's frame clock.</param>

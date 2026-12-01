@@ -154,7 +154,7 @@ public sealed partial class Graphics
         var dimensions = _slotDims.GetValueOrDefault(targetSlot, (W: _screenWidth, H: _screenHeight));
         int width = System.Math.Max(0, dimensions.W);
         int height = System.Math.Max(0, dimensions.H);
-        var captured = new RgbaImage(width, height, new byte[checked(width * height * 4)]);
+        var captured = new RgbaImage(width, height, AllocatePixelBytes(checked(width * height * 4)));
         DrawObjectRange(captured, State.SnapshotVisibleObjects(_clock.NowMs), firstHandle, System.Math.Max(0, count));
         return captured;
     }
@@ -187,14 +187,14 @@ public sealed partial class Graphics
                 }
                 else
                 {
-                    destination = new RgbaImage(current.Width, current.Height, (byte[])current.Pixels.Clone());
+                    destination = new RgbaImage(current.Width, current.Height, ClonePixelBytes(current.Pixels));
                     inPlace = false;
                 }
             }
             else
             {
                 destination = new RgbaImage(dimensions.W, dimensions.H,
-                    new byte[checked(dimensions.W * dimensions.H * 4)]);
+                    AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4)));
                 inPlace = false;
             }
             ReferenceRenderer.DrawItems(destination, items, ResolveColorKeyedImage);
