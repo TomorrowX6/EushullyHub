@@ -246,7 +246,11 @@ Check(OnlineRun("online-fixture", 1) == renamed && Directory.Exists(renamedGame)
     File.ReadAllText(Path.Combine(root, "saves", renamed, "SAVE.DAT")) == "saved progress",
     "Online reinstall must use the saved folder name without moving the save");
 Directory.Delete(renamedGame, recursive: true);
+File.Delete(Path.Combine(canonicalExchange, "export.zip"));
 Zip(Path.Combine(canonicalExchange, "export.zip"), ("SAVE.DAT", "different saved progress"));
+SwitchOnline.RememberSaveFolder(root, "online-fixture", "online-fixture");
+Check(!Directory.Exists(Path.Combine(root, "preferences", "games", "online-fixture")),
+    "Uninstalling a canonical install must not need to allocate a save marker");
 try
 {
     OnlineRun("online-fixture", 1);

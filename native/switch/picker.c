@@ -28,7 +28,8 @@ typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATC
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
     LANGUAGE, LIBRARY_SORT, THEME, PALETTE, UPDATE_CHECK, DOWNLOAD_CONCURRENCY, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
-    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE };
+    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE,
+    CONFIRM_UNINSTALL_WITHOUT_LINK };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -941,6 +942,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             if (notice.title) {
                 if (pressed & (HidNpadButton_A | HidNpadButton_B)) {
                     notice = (SwitchPickerNotice){0};
+                    int next_action = 0;
                     int confirm = (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B);
                     if (hub.pending_online && confirm)
                         notice = run_online(&hub, hub.pending_online, detail, sizeof(detail));
@@ -948,12 +950,16 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         bool cleared = switch_clear_downloads(EUSHULLY_SD_ROOT);
                         measure_usage(&hub);
                         notice = (SwitchPickerNotice){cleared ? "Download cache cleared" : "Could not clear download cache", NULL};
-                    } else if (hub.pending_action == CONFIRM_UNINSTALL && confirm) {
+                    } else if ((hub.pending_action == CONFIRM_UNINSTALL ||
+                                hub.pending_action == CONFIRM_UNINSTALL_WITHOUT_LINK) && confirm) {
                         const SwitchGame *game = &hub.games[hub.selected];
                         *detail = 0;
-                        if (game->catalog_id && switch_remember_save_folder(game->name, game->catalog_id, detail, sizeof(detail)) < 0)
-                            notice = (SwitchPickerNotice){"Could not delete the base game", detail};
-                        else {
+                        if (hub.pending_action == CONFIRM_UNINSTALL && game->catalog_id &&
+                            switch_remember_save_folder(game->name, game->catalog_id, detail, sizeof(detail)) < 0) {
+                            next_action = CONFIRM_UNINSTALL_WITHOUT_LINK;
+                            notice = (SwitchPickerNotice){"Delete without linking saves?",
+                                "Saves will stay on the SD card. You may need to move them after reinstalling."};
+                        } else {
                             bool removed = switch_remove_game(EUSHULLY_GAMES, game->name);
                             if (removed)
                                 *returned_game = 0;
@@ -966,7 +972,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     } else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
-                    hub.pending_action = 0;
+                    hub.pending_action = next_action;
                     hub.pending_online = 0;
                 }
             } else if (pressed & HidNpadButton_B) {
