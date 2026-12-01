@@ -215,6 +215,9 @@ public sealed partial class VirtualMachine
     }
 
     private Scene _scene = new() { InitialRootRun = true };
+    // Tracks whether a physical primary finger press was claimed by 0x0cc touch-menu synthesis.
+    // Kept outside Scene so an unmatched physical touch-up after scene reset / callback exit is still consumed.
+    private bool _touchMenuPhysicalButtonDown;
 
     public VirtualMachine(Script s, OpcodeTable t, IInputAndWaits waits, VmOptions? o = null,
                           IScriptProvider? provider = null, ITraceSink? sink = null,

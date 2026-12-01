@@ -58,6 +58,11 @@ public interface IInterpreterInput
     /// <summary>Cancel any in-flight phased touch-menu tap (releasing synthetic LMB if pressed), e.g. when a desktop
     /// mouse button or two-finger right-click arrives.</summary>
     void CancelTouchMenuTap() { }
+
+    /// <summary>Consume an unmatched physical touchscreen release whose press was claimed by phased touch-menu
+    /// synthesis before the sequence was canceled (e.g. callback unregistered, frame exited, scene reset, or a
+    /// transition started), preventing <c>CLICKONUP=1</c> from treating the lift as a new click.</summary>
+    bool TryConsumeTouchMenuRelease(int physicalButton) => false;
 }
 
 /// <summary>Where <see cref="IInterpreterInput.ApplyMouseWheel"/> sent one wheel delta.</summary>

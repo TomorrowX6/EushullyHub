@@ -226,6 +226,10 @@ public sealed partial class InputAndWaits
         if (_scene.ModalMovieWaiting || _scene.TransitionWaiting || _text.IsRevealing)
         {
             _interpreter.CancelTouchMenuTap();
+            if (pressed)
+                _interpreter.TryConsumeTouchMenuRelease(physicalButton);
+            else if (_interpreter.TryConsumeTouchMenuRelease(physicalButton))
+                return true;
             return RouteMouseButton(physicalButton, pressed, x, y);
         }
         if (_interpreter.TryRouteTouchButton(physicalButton, pressed, x, y))

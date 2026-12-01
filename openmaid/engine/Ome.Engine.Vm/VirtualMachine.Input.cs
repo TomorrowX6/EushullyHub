@@ -199,6 +199,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         {
             if (!rawMouseMenuActive)
             {
+                _touchMenuPhysicalButtonDown = false;
                 CancelTouchMenuTap();
                 return false;
             }
@@ -208,21 +209,32 @@ public sealed partial class VirtualMachine : IInterpreterInput
             _scene.TouchMenuY = y;
             _scene.TouchMenuReleasePending = false;
             _scene.TouchMenuPhase = TouchMenuPhase.HoverBeforePress;
+            _touchMenuPhysicalButtonDown = true;
             _waits.WakeInputCallbackService();
             return true;
         }
+        bool wasClaimed = _touchMenuPhysicalButtonDown;
+        _touchMenuPhysicalButtonDown = false;
         if (_scene.TouchMenuPhase == TouchMenuPhase.Idle)
-            return false;
+            return wasClaimed;
         if (!rawMouseMenuActive)
         {
             CancelTouchMenuTap();
-            return false;
+            return true;
         }
         UpdatePointer(x, y);
         _scene.TouchMenuX = x;
         _scene.TouchMenuY = y;
         _scene.TouchMenuReleasePending = true;
         _waits.WakeInputCallbackService();
+        return true;
+    }
+
+    /// <summary>Consume an unmatched physical touch-up after a synthesized touch-menu sequence was canceled.</summary>
+    public bool TryConsumeTouchMenuRelease(int physicalButton)
+    {
+        if (physicalButton != 0 || !_touchMenuPhysicalButtonDown) return false;
+        _touchMenuPhysicalButtonDown = false;
         return true;
     }
 

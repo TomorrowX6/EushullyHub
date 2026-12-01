@@ -253,4 +253,103 @@ public class TouchMenuSynthesisTests
         Assert.Equal(1, vm.Globals.GetValueOrDefault(300));
         Assert.Equal(0, vm.Globals.GetValueOrDefault(301));         // Synthetic LMB cleanly released!
     }
+
+    private sealed class MapScriptProvider(Dictionary<long, Script> scripts) : IScriptProvider
+    {
+        public Script? GetById(long id) => scripts.GetValueOrDefault(id);
+    }
+
+    [Fact]
+    public void TouchUpAfterCanceledSynthesizedPressIsConsumedUnderClickOnUp()
+    {
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ROOT", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+        var waits = new InputAndWaits(natives.Skip, natives.Audio, natives.Tick, natives.Graphics,
+                                      natives.Movies, natives.Shell, natives.Text, clock, locator)
+        {
+            ClickOnUp = true,
+        };
+
+        // Child menu script registers 0x0cc and returns immediately on synthetic LMB press (before finger lifts).
+        // Parent ROOT script then immediately enters an ADV 0x72 wait under CLICKONUP=1.
+        // Lifting the original finger MUST be consumed and MUST NOT advance the 0x72 wait;
+        // only a fresh tap (down + up) should advance it.
+        Script menuScript = AssembleWithLabels("MENU.BIN", lbl =>
+        [
+            (null,     0x55, [G(400), I(0)]),                       // saw LMB=1 in menu
+            (null,     0xcc, [I(10), I(lbl("cb"))]),
+            ("loop",   0xcd, []),
+            (null,     0xa0, [G(400), I(lbl("done")), I(NoJump)]),
+            (null,     0xc8, [I(10)]),
+            (null,     0x8c, [I(lbl("loop"))]),
+            ("done",   0x02, []),                                   // exit MENU frame back to ROOT
+
+            ("cb",     0x108, [L(3)]),
+            (null,     0x56, [L(4), L(3), I(1)]),
+            (null,     0xa0, [L(4), I(lbl("pressed")), I(lbl("cb_ret"))]),
+            ("pressed",0x55, [G(400), I(1)]),
+            (null,     0xcc, [I(0), I(-1)]),                        // unregister 0x0cc while finger still down
+            ("cb_ret", 0x05, []),
+        ]);
+        Script rootScript = ScriptAssembler.Assemble(
+            Table,
+            "ROOT.BIN",
+            [
+                (0x55, [G(401), I(0)]),                             // entered ADV wait
+                (0x55, [G(402), I(0)]),                             // exited ADV wait
+                (0x03, [I(100)]),                                   // call MENU.BIN
+                (0x55, [G(401), I(1)]),
+                (0x72, [I(0)]),                                     // ADV wait in newly entered scene
+                (0x55, [G(402), I(1)]),
+                (0x02, []),
+            ],
+            []);
+        var provider = new MapScriptProvider(new Dictionary<long, Script> { [100] = menuScript });
+        var vm = new VirtualMachine(rootScript, Table, waits, provider: provider, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        bool pressed = false;
+        int advWaitTicks = 0;
+        bool liftedOriginalFinger = false;
+        bool advancedPrematurely = false;
+        bool sentFreshTap = false;
+
+        RunOnEngineThread(waits, clock, vm, t =>
+        {
+            if (!pressed && t == 2)
+            {
+                pressed = true;
+                waits.TouchButton(0, pressed: true, 400, 360);
+            }
+            else if (vm.Globals.GetValueOrDefault(401) == 1 && waits.IsWaiting)
+            {
+                advWaitTicks++;
+                if (!liftedOriginalFinger && advWaitTicks == 1)
+                {
+                    liftedOriginalFinger = true;
+                    // Original finger lifts after menu already unregistered 0x0cc and entered ADV wait.
+                    waits.TouchButton(0, pressed: false, 400, 360);
+                }
+                else if (liftedOriginalFinger && advWaitTicks == 4 && !sentFreshTap)
+                {
+                    // Must still be waiting (G[402] == 0) after original finger lift!
+                    if (vm.Globals.GetValueOrDefault(402) != 0)
+                        advancedPrematurely = true;
+                    sentFreshTap = true;
+                    // Now a brand new tap (down + up) should advance the CLICKONUP=1 wait cleanly.
+                    waits.TouchButton(0, pressed: true, 400, 360);
+                    waits.TouchButton(0, pressed: false, 400, 360);
+                }
+            }
+        });
+
+        Assert.True(liftedOriginalFinger);
+        Assert.False(advancedPrematurely);
+        Assert.True(sentFreshTap);
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(402));
+    }
 }
