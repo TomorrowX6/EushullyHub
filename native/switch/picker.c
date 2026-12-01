@@ -13,8 +13,8 @@
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS } Screen;
-typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_ACTIONS } GameAction;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES } Screen;
+typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, SETTINGS_ACTIONS } SettingsAction;
 typedef struct {
     SDL_Renderer *renderer;
@@ -29,7 +29,7 @@ typedef struct {
     size_t save_count;
     char *import_files;
     size_t import_count;
-    int save_pending;
+    int pending_action, patch_status;
     int read_error, encoding, default_encoding;
 } Hub;
 
@@ -195,6 +195,9 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, GAME_FOLDER, hub->focus, "Game folder", "SD card");
         row(v, GAME_SAVES, hub->focus, "Save manager", "SD card");
         row(v, GAME_CONTROLS, hub->focus, "Controller profile", "Per game");
+        row(v, GAME_PATCHES, hub->focus, "Patches and translations", "SD card");
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
         hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
@@ -262,6 +265,14 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "B", "Back", 1094, 116);
         break;
     }
+    case PATCHES:
+        heading(v, "Patches and translations", hub->games[hub->selected].name);
+        row(v, 0, hub->focus, "Apply patch.zip", hub->patch_status & PATCH_HAS_BACKUP ? "Restore first" :
+            hub->patch_status & PATCH_HAS_ZIP ? "Ready" : "No ZIP found");
+        row(v, 1, hub->focus, "Restore original files", hub->patch_status & PATCH_HAS_BACKUP ? "Backup available" : "No backup");
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
     }
     if (notice.title) {
         SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_BLEND);
@@ -275,8 +286,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         if (notice.detail)
             label(v, v->small, notice.detail, 260, 328, 760, muted);
         panel(v, 260, 401, 164, 45, 16, primary);
-        label(v, v->small, hub->save_pending ? "A   Confirm" : "A   Dismiss", 278, 407, 145, surface_color);
-        if (hub->save_pending)
+        label(v, v->small, hub->pending_action ? "A   Confirm" : "A   Dismiss", 278, 407, 145, surface_color);
+        if (hub->pending_action)
             label(v, v->small, "B   Cancel", 455, 407, 145, ink);
     }
     SDL_RenderPresent(v->renderer);
@@ -419,6 +430,21 @@ static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, in
                                 "The previous state is kept in backup.zip."};
 }
 
+static SwitchPickerNotice run_patch_action(Hub *hub, int action, char *detail, int cap)
+{
+    const char *game = hub->games[hub->selected].name;
+    *detail = 0;
+    int result = switch_patch_action(action, game, detail, cap);
+    int status = switch_patch_action(PATCH_STATUS, game, NULL, 0);
+    if (status >= 0)
+        hub->patch_status = status;
+    if (result < 0)
+        return (SwitchPickerNotice){"Patch operation failed", detail};
+    return action == PATCH_APPLY
+        ? (SwitchPickerNotice){"Patch applied", "Original files were backed up before applying the patch."}
+        : (SwitchPickerNotice){"Original files restored", "Files added by the patch were removed."};
+}
+
 static struct {
     View *view;
     SDL_Surface *surface;
@@ -489,9 +515,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             if (notice.title) {
                 if (pressed & (HidNpadButton_A | HidNpadButton_B)) {
                     notice = (SwitchPickerNotice){0};
-                    if (hub.save_pending && (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B))
-                        notice = run_save_action(&hub, hub.save_pending, detail, sizeof(detail));
-                    hub.save_pending = 0;
+                    if (hub.pending_action && (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B))
+                        notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
+                            run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
+                    hub.pending_action = 0;
                 }
             } else if (pressed & HidNpadButton_B) {
                 if (hub.screen == CONTROLS) {
@@ -500,6 +527,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (hub.screen == SAVES) {
                     hub.screen = DETAILS;
                     hub.focus = GAME_SAVES;
+                } else if (hub.screen == PATCHES) {
+                    hub.screen = DETAILS;
+                    hub.focus = GAME_PATCHES;
                 } else if (hub.screen != LIBRARY)
                     hub.screen = LIBRARY;
                 else if (*query) {
@@ -531,7 +561,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 }
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
-                    hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count : SETTINGS_ACTIONS;
+                    hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
+                    hub.screen == PATCHES ? 2 : SETTINGS_ACTIONS;
                 size_t step = pressed & (HidNpadButton_L | HidNpadButton_R) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
             } else if (pressed & HidNpadButton_A) {
@@ -562,18 +593,32 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             notice = (SwitchPickerNotice){"Game imported", detail};
                         }
                     }
+                } else if (hub.screen == PATCHES) {
+                    if (hub.focus == 0 && (hub.patch_status & PATCH_HAS_BACKUP)) {
+                        notice = (SwitchPickerNotice){"Restore the original files first", NULL};
+                    } else if (hub.focus == 0 && !(hub.patch_status & PATCH_HAS_ZIP)) {
+                        snprintf(detail, sizeof(detail), "sdmc:" EUSHULLY_SD_ROOT "/patches/%s/patch.zip", hub.games[hub.selected].name);
+                        notice = (SwitchPickerNotice){"Copy a patch ZIP to this location", detail};
+                    } else if (hub.focus == 0) {
+                        hub.pending_action = PATCH_APPLY;
+                        notice = (SwitchPickerNotice){"Apply this patch?", "Overwritten files will be backed up first."};
+                    } else if (hub.patch_status & PATCH_HAS_BACKUP) {
+                        hub.pending_action = PATCH_RESTORE;
+                        notice = (SwitchPickerNotice){"Restore the original files?", "Files added by the patch will be removed."};
+                    } else
+                        notice = (SwitchPickerNotice){"No original backup is available", NULL};
                 } else if (hub.screen == SAVES) {
                     if (hub.focus == 0)
                         notice = run_save_action(&hub, SAVE_EXPORT, detail, sizeof(detail));
                     else if (hub.focus == 1) {
-                        hub.save_pending = SAVE_IMPORT;
+                        hub.pending_action = SAVE_IMPORT;
                         snprintf(detail, sizeof(detail), "sdmc:" EUSHULLY_SAVE_ZIPS "/%s/import.zip", hub.games[hub.selected].name);
                         notice = (SwitchPickerNotice){"Import and overwrite matching saves?", detail};
                     } else if (hub.focus == 2) {
-                        hub.save_pending = SAVE_RESTORE;
+                        hub.pending_action = SAVE_RESTORE;
                         notice = (SwitchPickerNotice){"Replace current saves with the last backup?", "The current saves will become the new backup."};
                     } else {
-                        hub.save_pending = SAVE_DELETE;
+                        hub.pending_action = SAVE_DELETE;
                         notice = (SwitchPickerNotice){"Delete this save?", list_entry(hub.save_files, hub.focus - 3)};
                     }
                 } else if (hub.screen == DETAILS) {
@@ -597,6 +642,16 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             notice = (SwitchPickerNotice){"Could not list saves", detail};
                     } else if (hub.focus == GAME_CONTROLS)
                         open_controls(&hub);
+                    else if (hub.focus == GAME_PATCHES) {
+                        int status = switch_patch_action(PATCH_STATUS, game->name, detail, sizeof(detail));
+                        if (status < 0)
+                            notice = (SwitchPickerNotice){"Could not read patch status", detail};
+                        else {
+                            hub.patch_status = status;
+                            hub.focus = 0;
+                            hub.screen = PATCHES;
+                        }
+                    }
                 } else {
                     switch (hub.focus) {
                     case RESCAN:

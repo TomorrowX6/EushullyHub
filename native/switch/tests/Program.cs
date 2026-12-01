@@ -96,3 +96,26 @@ catch (InvalidDataException) { }
 Check(!Directory.EnumerateDirectories(inbox).Any(path => Path.GetFileName(path).StartsWith('.')), "Leaked staging");
 Check(Directory.EnumerateDirectories(Path.Combine(root, "games")).Count() == 2, "Invalid import was installed");
 Console.WriteLine("Switch local import storage checks passed.");
+
+var patches = new SwitchPatches(root, "Folder");
+string installed = Path.Combine(root, "games", "Folder");
+Directory.CreateDirectory(Path.GetDirectoryName(patches.Archive)!);
+Zip(patches.Archive, ("Wrapper/system4.bin", "translated"), ("Wrapper/mai/img/TEST.AGF", "art"),
+    ("Wrapper/legacy.dll", "ignored"));
+patches.Apply();
+Check(patches.HasBackup && File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "translated", "Patch replacement");
+Check(File.Exists(Path.Combine(installed, "mai", "img", "TEST.AGF")) && !File.Exists(Path.Combine(installed, "legacy.dll")),
+    "Native patch only");
+patches.Restore();
+Check(!patches.HasBackup && File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "game" &&
+    !Directory.Exists(Path.Combine(installed, "mai")), "Patch restore did not restore original state");
+File.Delete(patches.Archive);
+Zip(patches.Archive, ("hook.dll", "invalid"));
+try
+{
+    patches.Apply();
+    throw new Exception("Windows-only patch accepted");
+}
+catch (InvalidDataException) { }
+Check(!patches.HasBackup, "Rejected patch left backup state");
+Console.WriteLine("Switch patch and reversible restore checks passed.");

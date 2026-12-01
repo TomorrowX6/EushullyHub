@@ -56,6 +56,8 @@
 
 也可将游戏文件夹或 ZIP 放入 `/switch/eushullyhub/imports/`，在库中按 **−** 打开导入列表。应用会暂存文件、验证 AGE 游戏，并显示进度；不会覆盖同名游戏。
 
+要应用 AGE 补丁或翻译，将 `patch.zip` 放入 `/switch/eushullyhub/patches/<游戏目录名>/`，并在游戏详情打开补丁管理。应用前会备份被覆盖的文件；恢复会还原原始文件、删除补丁新增的文件。需要 Windows DLL 或 EXE 的补丁无法在 Switch 上运行。
+
 Switch 版使用软件渲染，不包含 Android 的下载或修改器界面。在设置中可调整默认编码（自动 / 日文 CP932 / 简中 CP936），或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
 
 <details>

@@ -484,6 +484,33 @@ public static unsafe class NativeExports
     }
 
 #if EUSHULLY_SWITCH
+    public static int SwitchPatchAction(int action, byte* root, byte* game, byte* output, int cap)
+    {
+        lock (LifecycleGate)
+        {
+            try
+            {
+                lock (StateGate)
+                    if (_session != null || _destroying)
+                        throw new InvalidOperationException("Exit the game before managing patches.");
+                var patches = new SwitchPatches(new string((sbyte*)root), new string((sbyte*)game));
+                switch (action)
+                {
+                    case 0: return (patches.HasArchive ? 1 : 0) | (patches.HasBackup ? 2 : 0);
+                    case 1: patches.Apply(); break;
+                    case 2: patches.Restore(); break;
+                    default: throw new ArgumentOutOfRangeException(nameof(action));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteUtf8Safe(ex.Message, output, cap);
+                return -1;
+            }
+        }
+    }
+
     public static int SwitchImportAction(byte* root, byte* source, byte* output, int cap,
         delegate* unmanaged[Cdecl]<int, int, int> progress)
     {

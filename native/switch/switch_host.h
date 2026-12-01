@@ -20,6 +20,9 @@ enum { SAVE_LIST, SAVE_DELETE, SAVE_EXPORT, SAVE_IMPORT, SAVE_RESTORE };
 int switch_save_action(int action, const char *game, const char *name, char *out, int cap);
 typedef int (*SwitchProgress)(int phase, int percent);
 int switch_import_action(const char *source, char *out, int cap, SwitchProgress progress);
+enum { PATCH_STATUS, PATCH_APPLY, PATCH_RESTORE };
+enum { PATCH_HAS_ZIP = 1, PATCH_HAS_BACKUP = 2 };
+int switch_patch_action(int action, const char *game, char *out, int cap);
 typedef struct {
     const char *title;
     const char *detail;
