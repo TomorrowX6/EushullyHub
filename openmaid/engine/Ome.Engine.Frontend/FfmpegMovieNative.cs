@@ -206,6 +206,13 @@ internal static class FfmpegMovieNative
                                          DllImportSearchPath? searchPath)
     {
         if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal)) return IntPtr.Zero;
+        if (OperatingSystem.IsIOS())
+        {
+            const string framework = "OmeMovieFFmpeg.framework/OmeMovieFFmpeg";
+            string bundled = Path.Combine(AppContext.BaseDirectory, "Frameworks", framework);
+            if (NativeLibrary.TryLoad(bundled, out nint handle)) return handle;
+            return NativeLibrary.Load("@rpath/" + framework);
+        }
         string fileName = OperatingSystem.IsWindows()
             ? "ome_movie_ffmpeg.dll"
             : OperatingSystem.IsMacOS() ? "libome_movie_ffmpeg.dylib" : "libome_movie_ffmpeg.so";

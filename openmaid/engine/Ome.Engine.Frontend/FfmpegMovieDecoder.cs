@@ -493,8 +493,10 @@ internal sealed class FfmpegMovieDecoder : IMovieDecoder
     }
 }
 
-internal sealed class FfmpegMovieDecoderFactory : IMovieDecoderFactory
+public sealed class FfmpegMovieDecoderFactory : IMovieDecoderFactory
 {
+    public static uint NativeAbiVersion => FfmpegMovieNative.AbiVersion();
+
     public IMovieDecoder Open(
         string name, byte[] bytes, long initialPositionMs = 0, long? presentationDurationMs = null)
         => new FfmpegMovieDecoder(new MoviePayload(name, bytes), initialPositionMs, presentationDurationMs);

@@ -45,6 +45,9 @@ first run the build script for the SDK you intend to use, then open
 Game assets are not included. Use the catalog or Settings to enable online
 installation after reading the terms. Downloads support pause, resume and
 discard, and the app verifies their checksums before installation.
-This port does not yet include FFmpeg-backed media support.
+Device and simulator builds bundle the LGPL FFmpeg movie decoder and xWMA
+audio codecs in `OmeMovieFFmpeg.framework`. The framework includes the
+license and upstream source pin. The simulator smoke test also checks that
+the NativeAOT engine can load the packaged movie decoder.
 Bundled Noto Sans CJK is distributed under the SIL Open Font License, included
 in the app's `Fonts` folder.

@@ -107,6 +107,12 @@ int eushully_ios_play(const char *root, const char *saves, const char *profile,
 
 int eushully_ios_selftest(const char *shot)
 {
+    if (ome_movie_backend_version() != 3) {
+        char error[1024] = {0};
+        ome_get_last_error(error, sizeof(error));
+        NSLog(@"OpenMaid FFmpeg backend is unavailable: %s", error);
+        return 1;
+    }
     const char *args[] = {"EushullyHub", "--selftest", "--headless", "--shot", shot,
                           "--codepage", "936", "--max-frames", "30", NULL};
     SDL_SetMainReady();

@@ -1426,7 +1426,13 @@ int main(int argc, char** argv) {
     }
 
     char err_buf[4096] = { 0 };
-    if (ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf)) != 0) {
+#ifdef EUSHULLY_IOS
+    int create_status = ome_create_with_movies(&cfg, &cbs, g_headless ? NULL : &eushully_movie_audio,
+                                              err_buf, (int)sizeof(err_buf));
+#else
+    int create_status = ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf));
+#endif
+    if (create_status != 0) {
         char last_err[4096] = { 0 };
         ome_get_last_error(last_err, (int)sizeof(last_err));
         const char* detail = last_err[0] ? last_err : err_buf;

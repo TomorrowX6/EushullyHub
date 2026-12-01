@@ -24,6 +24,9 @@ targets:
       - framework: build/${EUSHULLY_SDK}/stage/Frameworks/OpenMaidEngine.framework
         embed: true
         codeSign: true
+      - framework: build/${EUSHULLY_SDK}/stage/Frameworks/OmeMovieFFmpeg.framework
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.eushullyhub
@@ -31,7 +34,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/RuntimeBridge.h
         CLANG_ENABLE_OBJC_ARC: YES
         GCC_C_LANGUAGE_STANDARD: c11
-        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) EUSHULLY_IOS=1 SDL_MAIN_HANDLED=1
+        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) EUSHULLY_IOS=1 EUSHULLY_HAVE_FFMPEG=1 SDL_MAIN_HANDLED=1
         HEADER_SEARCH_PATHS:
           - $(inherited)
           - $(SRCROOT)/App

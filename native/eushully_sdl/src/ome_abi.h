@@ -132,6 +132,17 @@ typedef struct {
 } OmeHostCallbacks;
 
 typedef struct {
+    void* (*open)(int sample_rate, int bus, int muted);
+    void (*close)(void* stream);
+    void (*resume)(void* stream, int resumed);
+    int (*free_frames)(void* stream);
+    int (*push)(void* stream, const float* stereo, int frames);
+    double (*heard)(void* stream);
+    int (*underruns)(void* stream);
+    void (*rate)(void* stream, double rate);
+} OmeMovieAudioCallbacks;
+
+typedef struct {
     const char* game_root;
     const char* save_dir;
     const char* game_id;
@@ -142,8 +153,11 @@ typedef struct {
 } OmeCreateConfig;
 
 int   ome_version(void);
+uint32_t ome_movie_backend_version(void);
 int   ome_probe_game(const char* game_root, char* out_json, int out_cap);
 int   ome_create(const OmeCreateConfig* cfg, const OmeHostCallbacks* cbs, char* out_err, int out_err_cap);
+int   ome_create_with_movies(const OmeCreateConfig* cfg, const OmeHostCallbacks* cbs,
+                             const OmeMovieAudioCallbacks* audio, char* out_err, int out_err_cap);
 void  ome_get_canvas_size(int* out_w, int* out_h);
 int   ome_get_game_title(char* out_buf, int out_cap);
 int   ome_step_frame(int timeout_ms, const uint8_t** out_pixels, int* out_w, int* out_h);

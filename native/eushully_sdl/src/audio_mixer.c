@@ -94,6 +94,147 @@ static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
 
+#define MOVIE_FRAMES 16384
+typedef struct MovieStream {
+    struct MovieStream* next;
+    float samples[MOVIE_FRAMES * 2];
+    int head, count, sample_rate, bus, muted, resumed, underruns, starving;
+    double position, elapsed, rate;
+    Uint64 last_tick;
+} MovieStream;
+
+static MovieStream* g_movies;
+
+static void* movie_open(int sample_rate, int bus, int muted) {
+    if (!g_mtx || sample_rate <= 0) return NULL;
+    MovieStream* s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->sample_rate = sample_rate;
+    s->bus = bus >= 0 && bus < AUDIO_MAX_BUSES ? bus : 0;
+    s->muted = muted;
+    s->rate = 1;
+    SDL_LockMutex(g_mtx);
+    s->next = g_movies;
+    g_movies = s;
+    SDL_UnlockMutex(g_mtx);
+    return s;
+}
+
+static void movie_close(void* stream) {
+    if (!stream || !g_mtx) return;
+    SDL_LockMutex(g_mtx);
+    MovieStream** link = &g_movies;
+    while (*link && *link != stream) link = &(*link)->next;
+    if (*link) *link = (*link)->next;
+    SDL_UnlockMutex(g_mtx);
+    free(stream);
+}
+
+static void movie_resume(void* stream, int resumed) {
+    MovieStream* s = stream;
+    if (!s) return;
+    SDL_LockMutex(g_mtx);
+    s->resumed = resumed;
+    s->last_tick = SDL_GetPerformanceCounter();
+    SDL_UnlockMutex(g_mtx);
+}
+
+static int movie_free_frames(void* stream) {
+    MovieStream* s = stream;
+    if (!s) return 0;
+    SDL_LockMutex(g_mtx);
+    int free_frames = MOVIE_FRAMES - s->count;
+    SDL_UnlockMutex(g_mtx);
+    return free_frames;
+}
+
+static int movie_push(void* stream, const float* stereo, int frames) {
+    MovieStream* s = stream;
+    if (!s || frames < 0 || frames > MOVIE_FRAMES) return 0;
+    SDL_LockMutex(g_mtx);
+    if (frames > MOVIE_FRAMES - s->count) {
+        SDL_UnlockMutex(g_mtx);
+        return 0;
+    }
+    int tail = (s->head + s->count) % MOVIE_FRAMES;
+    for (int i = 0; i < frames; i++, tail = (tail + 1) % MOVIE_FRAMES) {
+        s->samples[tail * 2] = stereo ? stereo[i * 2] : 0;
+        s->samples[tail * 2 + 1] = stereo ? stereo[i * 2 + 1] : 0;
+    }
+    s->count += frames;
+    SDL_UnlockMutex(g_mtx);
+    return 1;
+}
+
+static void movie_consume(MovieStream* s, double frames) {
+    s->elapsed += frames;
+    s->position += frames;
+    int advance = (int)fmin(s->count, s->position);
+    s->head = (s->head + advance) % MOVIE_FRAMES;
+    s->count -= advance;
+    s->position = s->count ? s->position - advance : 0;
+}
+
+static double movie_heard(void* stream) {
+    MovieStream* s = stream;
+    if (!s) return 0;
+    SDL_LockMutex(g_mtx);
+    if (!g_dev && s->resumed) {
+        Uint64 now = SDL_GetPerformanceCounter();
+        movie_consume(s, (double)(now - s->last_tick) / SDL_GetPerformanceFrequency() * s->sample_rate * s->rate);
+        s->last_tick = now;
+    }
+    double heard = s->elapsed / s->sample_rate;
+    if (g_dev) heard = fmax(0, heard - (double)AUDIO_CALLBACK_FRAMES / AUDIO_OUT_RATE * s->rate);
+    SDL_UnlockMutex(g_mtx);
+    return heard;
+}
+
+static int movie_underruns(void* stream) {
+    MovieStream* s = stream;
+    if (!s) return 0;
+    SDL_LockMutex(g_mtx);
+    int count = s->underruns;
+    SDL_UnlockMutex(g_mtx);
+    return count;
+}
+
+static void movie_rate(void* stream, double rate) {
+    MovieStream* s = stream;
+    if (!s || !isfinite(rate) || rate <= 0) return;
+    SDL_LockMutex(g_mtx);
+    s->rate = rate;
+    SDL_UnlockMutex(g_mtx);
+}
+
+const OmeMovieAudioCallbacks eushully_movie_audio = {
+    movie_open, movie_close, movie_resume, movie_free_frames, movie_push, movie_heard, movie_underruns, movie_rate
+};
+
+static void mix_movies(float* mix, int frames, float master_gain) {
+    for (MovieStream* s = g_movies; s; s = s->next) {
+        if (!s->resumed) continue;
+        double step = (double)s->sample_rate * s->rate / AUDIO_OUT_RATE;
+        float gain = s->muted || g_bus_muted[s->bus] ? 0 : master_gain * g_bus_gain[s->bus];
+        int i = 0;
+        for (; i < frames && s->count; i++) {
+            int next = s->count > 1 ? (s->head + 1) % MOVIE_FRAMES : s->head;
+            for (int ch = 0; ch < 2; ch++) {
+                float a = s->samples[s->head * 2 + ch];
+                float b = s->samples[next * 2 + ch];
+                mix[i * 2 + ch] += (a + (b - a) * (float)s->position) * gain;
+            }
+            movie_consume(s, step);
+        }
+        if (i) s->starving = 0;
+        if (i < frames) {
+            if (!s->starving) s->underruns++;
+            s->starving = 1;
+            movie_consume(s, (frames - i) * step);
+        }
+    }
+}
+
 static EndedEvent g_ended[ENDED_QUEUE_CAP];
 static int g_ended_head = 0;
 static int g_ended_tail = 0;
@@ -1382,7 +1523,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         }
     }
 
-    if (active_cnt == 0) {
+    if (active_cnt == 0 && !g_movies) {
         SDL_UnlockMutex(g_mtx);
         memset(stream, 0, (size_t)len);
         return;
@@ -1396,6 +1537,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         if (slice > AUDIO_CALLBACK_FRAMES) slice = AUDIO_CALLBACK_FRAMES;
 
         memset(mix, 0, (size_t)slice * 2 * sizeof(float));
+        mix_movies(mix, slice, master_gain);
 
         for (int k = 0; k < active_cnt; k++) {
             int ch = active_ch[k];
@@ -1464,6 +1606,11 @@ void eushully_audio_shutdown(void) {
     if (g_mtx) {
         AudioSource* to_free[AUDIO_MAX_CHANNELS];
         SDL_LockMutex(g_mtx);
+        while (g_movies) {
+            MovieStream* next = g_movies->next;
+            free(g_movies);
+            g_movies = next;
+        }
         for (int i = 0; i < AUDIO_MAX_CHANNELS; i++) {
             to_free[i] = g_ch[i].source;
             g_ch[i].source = NULL;

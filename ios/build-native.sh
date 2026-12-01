@@ -37,3 +37,27 @@ cmake -S "$ios" -B "$build/dependencies" -G Ninja \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$min_os" \
     -DCMAKE_BUILD_TYPE=Release -DEUSHULLY_STAGE="$build/stage"
 cmake --build "$build/dependencies"
+
+movie_source="$root/openmaid/native/ome_movie_ffmpeg"
+movie_framework="$build/stage/Frameworks/OmeMovieFFmpeg.framework"
+stage="$build/stage"
+target="arm64-apple-ios$min_os"
+if [[ "$sdk" == iphonesimulator ]]; then target="$target-simulator"; fi
+mkdir -p "$movie_framework"
+xcrun --sdk "$sdk" clang -target "$target" -isysroot "$(xcrun --sdk "$sdk" --show-sdk-path)" \
+    -dynamiclib -O2 -I"$stage/include" "$movie_source/ome_movie.c" \
+    -Wl,-install_name,@rpath/OmeMovieFFmpeg.framework/OmeMovieFFmpeg \
+    -Wl,-all_load "$stage/lib/libavformat.a" "$stage/lib/libavcodec.a" "$stage/lib/libswscale.a" \
+    "$stage/lib/libswresample.a" "$stage/lib/libavutil.a" -lz \
+    -o "$movie_framework/OmeMovieFFmpeg"
+plutil -create xml1 "$movie_framework/Info.plist"
+plutil -insert CFBundleIdentifier -string io.github.eushullyhub.ffmpeg "$movie_framework/Info.plist"
+plutil -insert CFBundleExecutable -string OmeMovieFFmpeg "$movie_framework/Info.plist"
+plutil -insert CFBundleName -string OmeMovieFFmpeg "$movie_framework/Info.plist"
+plutil -insert CFBundlePackageType -string FMWK "$movie_framework/Info.plist"
+plutil -insert CFBundleShortVersionString -string 1.0 "$movie_framework/Info.plist"
+plutil -insert CFBundleVersion -string 1 "$movie_framework/Info.plist"
+plutil -insert MinimumOSVersion -string "$min_os" "$movie_framework/Info.plist"
+plutil -insert CFBundleSupportedPlatforms -json "[\"$platforms\"]" "$movie_framework/Info.plist"
+cp "$build/dependencies/ffmpeg-prefix/src/ffmpeg/COPYING.LGPLv2.1" "$movie_framework/FFmpeg-LICENSE.txt"
+cp "$movie_source/ffmpeg-source.json" "$movie_framework/FFmpeg-SOURCE.json"

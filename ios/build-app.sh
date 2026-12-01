@@ -48,6 +48,11 @@ if ! grep -F '@rpath/OpenMaidEngine.framework/OpenMaidEngine' <<< "$linked_libra
     printf 'Missing OpenMaid engine link in %s:\n%s\n' "$link_image" "$linked_libraries" >&2
     exit 1
 fi
+test -x "$app/Frameworks/OmeMovieFFmpeg.framework/OmeMovieFFmpeg"
+if ! grep -F '@rpath/OmeMovieFFmpeg.framework/OmeMovieFFmpeg' <<< "$linked_libraries"; then
+    printf 'Missing FFmpeg link in %s:\n%s\n' "$link_image" "$linked_libraries" >&2
+    exit 1
+fi
 if [[ "$sdk" == iphoneos ]]; then
     package="$(mktemp -d "$ios/build/package.XXXXXX")"
     trap 'rm -rf "$package"' EXIT

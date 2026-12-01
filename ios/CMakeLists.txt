@@ -54,3 +54,27 @@ dependency(libarchive https://github.com/libarchive/libarchive/releases/download
     -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF
     -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=ON)
 ExternalProject_Add_StepDependencies(libarchive configure xz)
+
+set(movie_source "${CMAKE_CURRENT_LIST_DIR}/../openmaid/native/ome_movie_ffmpeg")
+file(READ "${movie_source}/ffmpeg-source.json" ffmpeg_pin)
+string(JSON ffmpeg_url GET "${ffmpeg_pin}" url)
+string(JSON ffmpeg_sha GET "${ffmpeg_pin}" sha256)
+find_program(FFMPEG_MAKE make REQUIRED)
+execute_process(COMMAND xcrun --sdk "${CMAKE_OSX_SYSROOT}" --show-sdk-path
+    OUTPUT_VARIABLE ffmpeg_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+set(ffmpeg_target arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET})
+if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+    string(APPEND ffmpeg_target "-simulator")
+endif()
+ExternalProject_Add(ffmpeg
+    URL "${ffmpeg_url}" URL_HASH "SHA256=${ffmpeg_sha}"
+    CONFIGURE_COMMAND <SOURCE_DIR>/configure
+        "--prefix=${EUSHULLY_STAGE}" --target-os=darwin --arch=aarch64 --enable-cross-compile
+        "--cc=${CMAKE_C_COMPILER}" "--sysroot=${ffmpeg_sysroot}"
+        "--extra-cflags=-target ${ffmpeg_target}" "--extra-ldflags=-target ${ffmpeg_target}"
+        --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network
+        --disable-avdevice --disable-avfilter --disable-debug --enable-static --disable-shared --enable-pic
+        --enable-demuxer=mpegps,mpegvideo --enable-parser=mpegvideo,mpegaudio
+        --enable-decoder=mpeg1video,mp1,mp1float,mp2,mp2float,wmav1,wmav2,wmapro
+    BUILD_COMMAND "${FFMPEG_MAKE}" -j4
+    INSTALL_COMMAND "${FFMPEG_MAKE}" install)
