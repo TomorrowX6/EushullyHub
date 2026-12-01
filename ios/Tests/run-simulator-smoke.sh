@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ios="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+app="$ios/build/app-iphonesimulator/Build/Products/Debug-iphonesimulator/EushullyHub.app"
+bundle=io.github.eushullyhub
+device="${1:-$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+for runtime, entries in reversed(list(devices.items())):
+    if ".iOS-" in runtime:
+        iphone = next((device["udid"] for device in entries if device["name"].startswith("iPhone")), None)
+        if iphone:
+            print(iphone)
+            break
+else:
+    sys.exit("No available iPhone simulator")
+')}"
+test -d "$app"
+xcrun simctl bootstatus "$device" -b
+xcrun simctl install "$device" "$app"
+container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
+shot="$container/Documents/openmaid-selftest.bmp"
+rm -f "$shot"
+xcrun simctl launch --terminate-running-process "$device" "$bundle" --openmaid-selftest
+for ((attempt=0; attempt<30; attempt++)); do
+    if [[ -s "$shot" ]]; then
+        file "$shot" | grep -F 'PC bitmap'
+        exit 0
+    fi
+    sleep 1
+done
+xcrun simctl spawn "$device" log show --last 1m --predicate 'process == "EushullyHub"' || true
+echo "OpenMaid self-test did not produce a bitmap" >&2
+exit 1

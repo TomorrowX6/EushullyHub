@@ -32,6 +32,14 @@ static EGLint try_egl_get_error(void) {
     }
     return g_eglGetError ? g_eglGetError() : EGL_SUCCESS;
 }
+#elif defined(EUSHULLY_IOS)
+#include <OpenGLES/ES3/gl.h>
+#include <SDL_syswm.h>
+#define GPU_LOGI(...) do { fprintf(stdout, "[GPU] " __VA_ARGS__); fputc('\n', stdout); fflush(stdout); } while (0)
+#define GPU_LOGE(...) do { fprintf(stderr, "[GPU/E] " __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } while (0)
+#define GL(fn) gl##fn
+#define SHADER_VS_HDR "#version 300 es\nprecision highp float;\n"
+#define SHADER_FS_HDR "#version 300 es\nprecision highp float;\n"
 #else
 #include <SDL_opengl.h>
 #include <SDL_opengl_glext.h>
@@ -51,7 +59,7 @@ _Static_assert(sizeof(OmeGpuRect) == 16, "OmeGpuRect must be 16 bytes");
 _Static_assert(sizeof(OmeGpuFrame) == 96, "OmeGpuFrame must be 96 bytes on LP64");
 #endif
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS)
 // Desktop OpenGL 3.3 Core function pointers loaded dynamically via SDL_GL_GetProcAddress (no GLAD/GLEW).
 typedef void (APIENTRYP PFN_glViewport)(GLint, GLint, GLsizei, GLsizei);
 typedef void (APIENTRYP PFN_glScissor)(GLint, GLint, GLsizei, GLsizei);
@@ -592,7 +600,7 @@ static void upload_stream_vbo(GLuint vbo, GLsizeiptr* cap, const void* data, GLs
         GL(BufferSubData)(GL_ARRAY_BUFFER, 0, bytes, data);
         return;
     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(EUSHULLY_IOS)
     void* dst = glMapBufferRange(GL_ARRAY_BUFFER, 0, bytes,
                                  GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
     if (dst) {
@@ -659,7 +667,7 @@ static int ensure_fbo(GLuint* fbo, GLuint* tex, int* cur_w, int* cur_h, int w, i
 int gpu_gl_init(void) {
     if (g_initialized) return 0;
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS)
     if (load_gl_procs() != 0) {
         return -1;
     }
@@ -1303,7 +1311,16 @@ int gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h)
     if (!g_initialized || win_w <= 0 || win_h <= 0) return !g_initialized ? -1 : 0;
     if (gpu_gl_check_context_lost()) return -1;
 
+#ifdef EUSHULLY_IOS
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!SDL_GetWindowWMInfo(SDL_GL_GetCurrentWindow(), &info) ||
+            info.subsystem != SDL_SYSWM_UIKIT || !info.info.uikit.framebuffer) return -1;
+    GL(BindFramebuffer)(GL_FRAMEBUFFER, info.info.uikit.framebuffer);
+    GL(BindRenderbuffer)(GL_RENDERBUFFER, info.info.uikit.colorbuffer);
+#else
     GL(BindFramebuffer)(GL_FRAMEBUFFER, 0);
+#endif
     GL(Disable)(GL_SCISSOR_TEST);
     GL(Disable)(GL_BLEND);
 
