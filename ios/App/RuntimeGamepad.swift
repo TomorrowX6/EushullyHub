@@ -54,7 +54,7 @@ final class RuntimeGamepad: UIView {
         menu.addTarget(self, action: #selector(openMenu), for: .touchUpInside)
         addSubview(menu)
         rebuild()
-        NotificationCenter.default.addObserver(self, selector: #selector(release),
+        NotificationCenter.default.addObserver(self, selector: #selector(releaseAllInputs),
                                                name: UIApplication.willResignActiveNotification, object: nil)
     }
 
@@ -82,7 +82,7 @@ final class RuntimeGamepad: UIView {
     }
 
     private func rebuild() {
-        release()
+        releaseAllInputs()
         profile = GamepadProfiles.load(game.id)
         controls.forEach { $0.removeFromSuperview() }
         controls = profile.touchEnabled ? profile.controls.filter(\.visible).map { spec in
@@ -212,7 +212,7 @@ final class RuntimeGamepad: UIView {
         let playingMovie = ome_is_modal_movie_playing() != 0
         if inMovie != playingMovie {
             inMovie = playingMovie
-            release()
+            releaseAllInputs()
             controls.forEach { $0.isHidden = playingMovie }
             menu.isHidden = playingMovie
             if playingMovie { host?.dismiss(animated: false) }
@@ -309,7 +309,7 @@ final class RuntimeGamepad: UIView {
         sticks = sticks.filter { !$0.key.hasPrefix(prefix) }
     }
 
-    @objc private func release() {
+    @objc private func releaseAllInputs() {
         controllerNeedsNeutral = true
         stopRumble()
         release(prefix: "")
@@ -321,14 +321,14 @@ final class RuntimeGamepad: UIView {
 
     func finish() {
         running = false
-        release()
+        releaseAllInputs()
         host?.dismiss(animated: false)
         removeFromSuperview()
     }
 
     @objc private func openMenu() {
         guard !inMovie, let host, host.presentedViewController == nil else { return }
-        release()
+        releaseAllInputs()
         ome_input_cancel_touch()
         let view = RuntimeGameMenu(game: game, runtime: self, skipEnabled: skipEnabled, touchEnabled: profile.touchEnabled)
             .environment(\.locale, language.locale)

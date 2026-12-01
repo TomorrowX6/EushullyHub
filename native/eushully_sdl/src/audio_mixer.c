@@ -110,6 +110,7 @@ static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
 
+#ifdef EUSHULLY_IOS
 #define MOVIE_FRAMES 16384
 typedef struct MovieStream {
     struct MovieStream* next;
@@ -250,6 +251,8 @@ static void mix_movies(float* mix, int frames, float master_gain) {
         }
     }
 }
+
+#endif
 
 static EndedEvent g_ended[ENDED_QUEUE_CAP];
 static int g_ended_head = 0;
@@ -1539,7 +1542,11 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         }
     }
 
+#ifdef EUSHULLY_IOS
     if (active_cnt == 0 && !g_movies) {
+#else
+    if (active_cnt == 0) {
+#endif
         SDL_UnlockMutex(g_mtx);
         memset(stream, 0, (size_t)len);
         return;
@@ -1553,7 +1560,9 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         if (slice > AUDIO_CALLBACK_FRAMES) slice = AUDIO_CALLBACK_FRAMES;
 
         memset(mix, 0, (size_t)slice * 2 * sizeof(float));
+#ifdef EUSHULLY_IOS
         mix_movies(mix, slice, master_gain);
+#endif
 
         for (int k = 0; k < active_cnt; k++) {
             int ch = active_ch[k];
@@ -1698,11 +1707,13 @@ void eushully_audio_shutdown(void) {
     if (g_mtx) {
         AudioSource* to_free[AUDIO_MAX_CHANNELS];
         SDL_LockMutex(g_mtx);
+#ifdef EUSHULLY_IOS
         while (g_movies) {
             MovieStream* next = g_movies->next;
             free(g_movies);
             g_movies = next;
         }
+#endif
         for (int i = 0; i < AUDIO_MAX_CHANNELS; i++) {
             to_free[i] = g_ch[i].source;
             g_ch[i].source = NULL;
