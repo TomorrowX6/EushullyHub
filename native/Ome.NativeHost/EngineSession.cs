@@ -27,7 +27,8 @@ internal sealed record ProbeResultDto(
     string CatalogTitle,
     int CanvasWidth,
     int CanvasHeight,
-    bool IdentityMatched);
+    bool IdentityMatched,
+    string SaveSubdirectory);
 
 /// <summary>
 /// Full headless/SDL-backed AGE engine session wrapping OpenMaidEngine's VM, natives, and ReferenceRenderer.
@@ -108,8 +109,26 @@ internal sealed unsafe class EngineSession : IDisposable
             detected.Title,
             catalog.LogicalCanvas.Width,
             catalog.LogicalCanvas.Height,
-            selected.IdentityMatched);
+            selected.IdentityMatched,
+            ResolveSaveSubdirectory(catalog.StartupSettings));
         return JsonSerializer.Serialize(dto, NativeHostJsonContext.Default.ProbeResultDto);
+    }
+
+    private static string ResolveSaveSubdirectory(Sys4StartupSettings startupSettings)
+    {
+        try
+        {
+            string fullRoot = Path.GetFullPath("profile");
+            Sys4PersistencePaths paths = Sys4PersistencePaths.ResolveProfileOverride(startupSettings, fullRoot);
+            string relative = Path.GetRelativePath(fullRoot, paths.SaveDirectory);
+            if (string.IsNullOrEmpty(relative) || relative == ".")
+                return "";
+            return relative.Replace(Path.DirectorySeparatorChar, '/');
+        }
+        catch (InvalidDataException)
+        {
+            return "";
+        }
     }
 
     public EngineSession(OmeCreateConfig cfg, OmeHostCallbacks cbs)
