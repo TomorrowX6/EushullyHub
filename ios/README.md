@@ -38,11 +38,13 @@ first run the build script for the SDK you intend to use, then open
   files, or find the folder in Files. Single-file imports do not overwrite saves.
 - Use **Mods and patches** to apply a local patch or an available online
   Chinese patch, and restore the original files to uninstall it.
+- Configure global or per-game touch and controller mappings under **Gamepad
+  and touch controls**. In a running game, use the top-center game menu to
+  edit the profile, change speed, or read and write engine variables.
 
 Game assets are not included. Use the catalog or Settings to enable online
 installation after reading the terms. Downloads support pause, resume and
 discard, and the app verifies their checksums before installation.
-This port does not yet include the modifier, a customizable gamepad, or
-FFmpeg-backed media support.
+This port does not yet include FFmpeg-backed media support.
 Bundled Noto Sans CJK is distributed under the SIL Open Font License, included
 in the app's `Fonts` folder.

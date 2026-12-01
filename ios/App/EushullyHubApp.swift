@@ -355,6 +355,7 @@ struct HubSettingsView: View {
                     }
                 }
                 Section("Game") {
+                    NavigationLink("Gamepad and touch controls") { GamepadSettingsView(gameID: nil) }
                     Picker("Text encoding", selection: $codepage) {
                         Text("Automatic").tag(0)
                         Text("Japanese (CP932)").tag(932)
@@ -387,8 +388,7 @@ private struct GameDetailView: View {
     let onRemove: () -> Void
     private var saves: URL { storage.saveFolder(for: game) }
     private var saveFiles: URL { storage.saveFilesFolder(for: game) }
-    @AppStorage("codepage") private var codepage = 0
-    @AppStorage("speed") private var speed = 1.0
+    @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @State private var playing = false
     @State private var error: String?
     @State private var confirmingRemove = false
@@ -412,6 +412,14 @@ private struct GameDetailView: View {
                     }
                     NavigationLink(destination: ModManagerView(storage: storage, game: game)) {
                         Label("Mods and patches", systemImage: "wrench.and.screwdriver")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    NavigationLink(destination: GameModifierView(game: game)) {
+                        Label("Modifier", systemImage: "slider.horizontal.3")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    NavigationLink(destination: GamepadSettingsView(gameID: game.id)) {
+                        Label("Gamepad and touch controls", systemImage: "gamecontroller")
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Button(role: .destructive) { confirmingRemove = true } label: {
@@ -457,7 +465,14 @@ private struct GameDetailView: View {
                 try await Task.sleep(nanoseconds: 10_000_000)
                 let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
                 let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
-                let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path, Int32(codepage), speed)
+                var runtime: RuntimeGamepad?
+                let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
+                                               Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
+                    let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
+                    host.view.addSubview(overlay)
+                    runtime = overlay
+                }, { runtime?.tick() })
+                runtime?.finish()
                 if status != 0 {
                     var message = [CChar](repeating: 0, count: 4096)
                     let capacity = Int32(message.count)

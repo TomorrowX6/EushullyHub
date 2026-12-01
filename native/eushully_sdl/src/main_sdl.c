@@ -1168,6 +1168,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             }
             return 0;
         }
+#ifndef EUSHULLY_IOS
         case SDL_CONTROLLERBUTTONDOWN:
         case SDL_CONTROLLERBUTTONUP:
             ome_input_joy_button(ev->cbutton.button, ev->type == SDL_CONTROLLERBUTTONDOWN ? 1 : 0);
@@ -1175,6 +1176,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_CONTROLLERAXISMOTION:
             ome_input_joy_axis(ev->caxis.axis, (float)ev->caxis.value / 32767.0f);
             return 1;
+#endif
         default:
             return 0;
     }
@@ -1264,6 +1266,11 @@ void eushully_sdl_request_quit(void) {
 }
 
 #ifdef EUSHULLY_IOS
+void eushully_ios_canvas_size(int *width, int *height) {
+    *width = g_canvas_w;
+    *height = g_canvas_h;
+}
+
 int eushully_sdl_main(int argc, char** argv) {
     ATOMIC_STORE_REL(g_quit_requested, 0);
     ATOMIC_STORE_REL(g_app_paused, 0);
@@ -1524,6 +1531,9 @@ int main(int argc, char** argv) {
         drain_pending_touch_cancel(&touch);
         if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
 
+#ifdef EUSHULLY_IOS
+        if (!g_headless) eushully_ios_tick();
+#endif
         if (click_at_frame > 0 && frame_count == click_at_frame) {
             ome_input_pointer_move(click_x, click_y);
             ome_input_mouse_button(0, 1, click_x, click_y);

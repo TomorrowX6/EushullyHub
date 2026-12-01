@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 
 
 STRING = r'"(?:[^"\\]|\\.)*"'
+PRESET = re.compile(
+    rf"ModifierPreset\(({STRING}), ({STRING}), ({STRING}), (0x[0-9a-fA-F]+), (\d+), longArrayOf\(([^)]*)\)\)")
 
 
 def catalog(source):
@@ -22,6 +24,13 @@ def catalog(source):
         entry["artwork"] = fields["iconRes"].removeprefix("R.drawable.") + ".webp"
         for key in ("supportsOnlineBaseInstall", "hasOnlineChinesePack", "hasChinese"):
             entry[key] = json.loads(fields.get(key, "false"))
+        entry["modifierPresets"] = [
+            {"labelZh": json.loads(zh), "labelJa": json.loads(ja), "labelEn": json.loads(en),
+             "address": int(address, 16), "scale": int(scale), "quickValues": [int(value) for value in values.split(",")]}
+            for zh, ja, en, address, scale, values in PRESET.findall(block)
+        ]
+        if len(entry["modifierPresets"]) != block.count("ModifierPreset("):
+            raise ValueError(f"Unrecognized modifier preset in {entry['id']}")
         entries.append(entry)
     if not entries or len({entry["id"] for entry in entries}) != len(entries):
         raise ValueError("Missing or duplicate Android catalog entries")

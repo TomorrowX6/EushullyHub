@@ -119,6 +119,10 @@ class BundledCatalogTests(unittest.TestCase):
             self.assertTrue(catalog[0]["supportsOnlineBaseInstall"])
             self.assertTrue(all((output / entry["artwork"]).is_file() for entry in catalog))
             self.assertTrue(all(entry["titleZh"] and entry["titleJa"] and entry["titleEn"] for entry in catalog))
+            gold = catalog[0]["modifierPresets"][0]
+            self.assertEqual(gold["labelEn"], "Gold")
+            self.assertEqual(gold["address"], 0x8B159)
+            self.assertEqual(gold["quickValues"], [100000, 1000000, 9999999])
             terms = json.loads((output / "online-terms.json").read_text(encoding="utf-8"))
             self.assertEqual(set(terms), {"en", "ja", "zh-Hans"})
             for translation in terms.values():
