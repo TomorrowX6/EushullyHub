@@ -103,5 +103,15 @@ int main(int argc, char **argv)
 EOF
 "$tmp/test" "$tmp"
 test "$(find "$tmp" -name '.eushully-rename.*' -print -quit)" = ""
-(cd ../../openmaid && python3 -X utf8 tools/opcodes_build.py --build)
+(
+    cd ../../openmaid
+    metadata=build/opcodes.json
+    for input in vm-map/opcodes.toml tools/{opcodes_build,opcodes_model,paths,sys4load}.py \
+        engine/Ome.Engine/Profiles engine/Ome.Engine/Profiles/*.json; do
+        if [[ ! -s "$metadata" || "$input" -nt "$metadata" ]]; then
+            python3 -X utf8 tools/opcodes_build.py --build
+            break
+        fi
+    done
+)
 dotnet run --project tests/StorageTests.csproj --artifacts-path "$tmp/artifacts" -p:EushullySwitch=true -- "$tmp"

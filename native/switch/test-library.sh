@@ -54,6 +54,14 @@ python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
 #include <stdlib.h>
 #include <string.h>
 
+static int translation_checks, translated = 1;
+
+static int detect_translation(const char *name)
+{
+    ++translation_checks;
+    return translated && !strcmp(name, "Folder Z");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4);
@@ -102,6 +110,21 @@ int main(int argc, char **argv)
     switch_mark_duplicate_titles(copies, 3);
     assert(copies[0].duplicate_title && copies[1].duplicate_title && !copies[2].duplicate_title);
     assert(switch_filter_library(copies, 3, "Folder B") == 1 && copies[0].duplicate_title);
+    SwitchGame library[] = {{.name = "Folder A", .catalog_order = 1}, {.name = "Folder Z", .catalog_order = 1},
+        {.name = "Other", .catalog_order = 2}};
+    SwitchGame results[3];
+    assert(switch_search_library(results, library, 3, "", SWITCH_SORT_NAME, detect_translation) == 3);
+    assert(translation_checks == 0);
+    assert(switch_search_library(results, library, 3, "Folder Z", SWITCH_SORT_CATALOG, detect_translation) == 1);
+    assert(translation_checks == 1 && results[0].translated && results[0].source_index == 1);
+    assert(switch_search_library(results, library, 3, "folder", SWITCH_SORT_CATALOG, detect_translation) == 2);
+    assert(translation_checks == 2 && !strcmp(results[0].name, "Folder Z"));
+    assert(switch_search_library(results, library, 3, "Folder A", SWITCH_SORT_CATALOG, detect_translation) == 1);
+    assert(translation_checks == 2 && !results[0].translated && !library[2].translation_cached);
+    library[1].translation_cached = 0;
+    translated = 0;
+    assert(switch_search_library(results, library, 3, "folder", SWITCH_SORT_CATALOG, detect_translation) == 2);
+    assert(translation_checks == 3 && !strcmp(results[0].name, "Folder A"));
     assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_SYSTEM);
     assert(switch_download_concurrency(argv[2]) == 8);
     assert(switch_pref_write(argv[2], NULL, "download-concurrency", 4));

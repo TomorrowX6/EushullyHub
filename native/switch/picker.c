@@ -48,8 +48,8 @@ typedef struct {
     const char *subtitle;
 } Document;
 typedef struct {
-    SwitchGame *games;
-    size_t count, selected, focus;
+    SwitchGame *games, *library;
+    size_t count, library_count, selected, focus;
     Screen screen, controls_parent;
     SwitchProfile profile;
     int binding_delta;
@@ -591,34 +591,41 @@ void eushully_switch_video_present(const SDL_Surface *surface)
     framebufferEnd(&framebuffer);
 }
 
+static int detect_translation(const char *name)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", name);
+    int encoding = switch_get_encoding(EUSHULLY_SD_ROOT, name);
+    return switch_has_translation(path, encoding) ||
+        (encoding == 0 && switch_detect_codepage(path) == 936);
+}
+
+static void identify_game(SwitchGame *game)
+{
+    char path[PATH_MAX], id[64] = {0};
+    snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+    switch_modifier_profile(path, id, sizeof(id));
+    game->catalog_order = game->release_year = 0;
+    game->catalog_id = NULL;
+    memset(game->titles, 0, sizeof(game->titles));
+    game->translation_cached = 0;
+    for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
+        if (!strcmp(id, catalog_order[j].id)) {
+            game->catalog_order = (int)j + 1;
+            game->release_year = catalog_order[j].year;
+            game->catalog_id = catalog_order[j].id;
+            memcpy(game->titles, catalog_order[j].titles, sizeof(game->titles));
+            break;
+        }
+}
+
 static void refresh(Hub *hub)
 {
     ++hub->revision;
-    free(hub->games);
-    hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->games, &hub->count);
-    for (size_t i = 0; i < hub->count; ++i) {
-        SwitchGame *game = &hub->games[i];
-        char path[PATH_MAX], id[64] = {0};
-        snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
-        if (hub->sort == SWITCH_SORT_CATALOG) {
-            int encoding = switch_get_encoding(EUSHULLY_SD_ROOT, game->name);
-            game->translated = switch_has_translation(path, encoding) ||
-                (encoding == 0 && switch_detect_codepage(path) == 936);
-        }
-        switch_modifier_profile(path, id, sizeof(id));
-        for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
-            if (!strcmp(id, catalog_order[j].id)) {
-                game->catalog_order = (int)j + 1;
-                game->release_year = catalog_order[j].year;
-                game->catalog_id = catalog_order[j].id;
-                memcpy(game->titles, catalog_order[j].titles, sizeof(game->titles));
-                game->display_title = game->titles[hub->language];
-                break;
-            }
-    }
-    switch_mark_duplicate_titles(hub->games, hub->count);
-    hub->count = switch_filter_library(hub->games, hub->count, query);
-    switch_sort_library(hub->games, hub->count, hub->sort);
+    for (size_t i = 0; i < hub->library_count; ++i)
+        hub->library[i].display_title = hub->library[i].titles[hub->language];
+    switch_mark_duplicate_titles(hub->library, hub->library_count);
+    hub->count = switch_search_library(hub->games, hub->library, hub->library_count, query, hub->sort, detect_translation);
     hub->selected = 0;
     if (!hub->count)
         hub->online_focus = true;
@@ -628,6 +635,26 @@ static void refresh(Hub *hub)
                 hub->selected = i;
                 break;
             }
+}
+
+static void rescan(Hub *hub)
+{
+    free(hub->library);
+    free(hub->games);
+    hub->games = NULL;
+    hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->library, &hub->library_count);
+    if (hub->library_count) {
+        hub->games = malloc(hub->library_count * sizeof(*hub->games));
+        if (!hub->games) {
+            free(hub->library);
+            hub->library = NULL;
+            hub->library_count = 0;
+            hub->read_error = -1;
+        }
+    }
+    for (size_t i = 0; i < hub->library_count; ++i)
+        identify_game(&hub->library[i]);
+    refresh(hub);
 }
 
 static void refresh_selection(Hub *hub)
@@ -814,6 +841,7 @@ static SwitchPickerNotice run_patch_action(Hub *hub, int action, char *detail, i
     const char *game = hub->games[hub->selected].name;
     *detail = 0;
     int result = switch_patch_action(action, game, detail, cap);
+    identify_game(&hub->library[hub->games[hub->selected].source_index]);
     int status = switch_patch_action(PATCH_STATUS, game, NULL, 0);
     if (status >= 0)
         hub->patch_status = status;
@@ -889,8 +917,11 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
     progress_ui.phase = -1;
     *detail = 0;
     int status = switch_online_action(action, online_games[hub->catalog_selected].id, detail, cap, online_progress);
-    if (status < 0)
+    if (status < 0) {
+        if (action == 2 && progress_ui.phase == 4)
+            rescan(hub);
         return (SwitchPickerNotice){"Online action did not finish", detail};
+    }
     if (action == 0) {
         long long bytes;
         int files;
@@ -902,11 +933,17 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
     if (action == 1) {
         snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
         *query = 0;
-        refresh(hub);
+        rescan(hub);
         hub->online_focus = !hub->count;
         hub->screen = LIBRARY;
-    } else
+    } else {
+        for (size_t i = 0; i < hub->library_count; ++i)
+            if (!strcmp(hub->library[i].name, detail)) {
+                identify_game(&hub->library[i]);
+                break;
+            }
         refresh_selection(hub);
+    }
     return (SwitchPickerNotice){action == 1 ? "Game installed" : "Translation installed", detail};
 }
 
@@ -926,7 +963,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     hub.theme = switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES);
     hub.palette = switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES);
     hub.download_concurrency = switch_download_concurrency(EUSHULLY_SD_ROOT);
-    refresh(&hub);
+    rescan(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
         goto done;
@@ -983,7 +1020,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             bool removed = switch_remove_game(EUSHULLY_GAMES, game->name);
                             if (removed)
                                 *returned_game = 0;
-                            refresh(&hub);
+                            rescan(&hub);
                             hub.screen = LIBRARY;
                             notice = (SwitchPickerNotice){removed ? "Base game deleted" : "Could not delete the base game", NULL};
                         }
@@ -1178,7 +1215,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         else {
                             snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
                             *query = 0;
-                            refresh(&hub);
+                            rescan(&hub);
                             hub.online_focus = !hub.count;
                             hub.screen = LIBRARY;
                             notice = (SwitchPickerNotice){"Game imported", detail};
@@ -1222,6 +1259,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     } else if (hub.focus == ENCODING) {
                         if (!change_encoding(game->name, &hub.encoding))
                             notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
+                        else
+                            hub.library[game->source_index].translation_cached = 0;
                     } else if (hub.focus == GAME_FOLDER) {
                         snprintf(detail, sizeof(detail), "sdmc:" EUSHULLY_GAMES "/%s", game->name);
                         notice = (SwitchPickerNotice){"Game folder", detail};
@@ -1267,12 +1306,15 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (hub.screen == SETTINGS) {
                     switch (hub.focus) {
                     case RESCAN:
-                        refresh(&hub);
+                        rescan(&hub);
                         notice = (SwitchPickerNotice){hub.read_error ? "Could not scan the library" : "Game library refreshed", NULL};
                         break;
                     case DEFAULT_ENCODING:
                         if (!change_encoding(NULL, &hub.default_encoding))
                             notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
+                        else
+                            for (size_t i = 0; i < hub.library_count; ++i)
+                                hub.library[i].translation_cached = 0;
                         break;
                     case STORAGE:
                         measure_usage(&hub);
@@ -1378,6 +1420,7 @@ done:
     free(hub.documents);
     free(hub.import_files);
     free(hub.save_files);
+    free(hub.library);
     free(hub.games);
     return result;
 }

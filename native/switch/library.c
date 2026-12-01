@@ -174,6 +174,27 @@ size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
     return matches;
 }
 
+size_t switch_search_library(SwitchGame *results, SwitchGame *library, size_t count, const char *query,
+                             SwitchSort sort, int (*detect_translation)(const char *))
+{
+    for (size_t i = 0; i < count; ++i) {
+        results[i] = library[i];
+        results[i].source_index = i;
+    }
+    size_t matches = switch_filter_library(results, count, query);
+    if (sort == SWITCH_SORT_CATALOG)
+        for (size_t i = 0; i < matches; ++i) {
+            SwitchGame *game = &library[results[i].source_index];
+            if (!game->translation_cached) {
+                game->translated = detect_translation(game->name);
+                game->translation_cached = 1;
+            }
+            results[i].translated = game->translated;
+        }
+    switch_sort_library(results, matches, sort);
+    return matches;
+}
+
 int switch_read_library(const char *root, SwitchGame **games, size_t *count)
 {
     *games = NULL;
