@@ -42,11 +42,9 @@ internal sealed class SwitchSaves
             return false;
         try
         {
-            using var zip = ZipFile.OpenRead(path);
-            return zip.Entries.Any(entry => entry.Name.Length != 0 &&
-                !entry.Name.EndsWith(".log", StringComparison.OrdinalIgnoreCase));
+            return SwitchZip.ContainsSaves(path, MaxBytes, MaxEntries);
         }
-        catch (InvalidDataException)
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException)
         {
             return false;
         }

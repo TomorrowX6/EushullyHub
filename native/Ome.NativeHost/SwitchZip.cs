@@ -54,7 +54,13 @@ internal static class SwitchZip
     }
 
     internal static void Extract(string source, string stage, long maxBytes, int maxEntries,
-        Action<long, long>? progress = null)
+        Action<long, long>? progress = null) => ReadPayload(source, stage, maxBytes, maxEntries, progress);
+
+    internal static bool ContainsSaves(string source, long maxBytes, int maxEntries) =>
+        ReadPayload(source, null, maxBytes, maxEntries, null);
+
+    private static bool ReadPayload(string source, string? stage, long maxBytes, int maxEntries,
+        Action<long, long>? progress)
     {
         using var archive = ZipFile.Open(source, ZipArchiveMode.Read, EntryNames);
         if (archive.Entries.Count > maxEntries)
@@ -87,17 +93,20 @@ internal static class SwitchZip
 
         byte[] buffer = new byte[65536];
         long done = 0;
+        bool hasSaves = false;
         foreach (var (entry, name, file) in entries)
         {
-            string destination = Path.Combine(stage, name);
+            string? destination = stage is null ? null : Path.Combine(stage, name);
             if (!file)
             {
-                Directory.CreateDirectory(destination);
+                if (destination is not null)
+                    Directory.CreateDirectory(destination);
                 continue;
             }
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (destination is not null)
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             using var input = entry.Open();
-            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
+            using var output = destination is null ? null : new FileStream(destination, FileMode.CreateNew, FileAccess.Write);
             long remaining = entry.Length;
             uint crc = uint.MaxValue;
             int size;
@@ -108,12 +117,14 @@ internal static class SwitchZip
                     throw SwitchZip.UserError(new InvalidDataException("Invalid archive entry size."));
                 for (int i = 0; i < size; i++)
                     crc = CrcTable[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
-                output.Write(buffer, 0, size);
+                output?.Write(buffer, 0, size);
                 done += size;
                 progress?.Invoke(done, total);
             }
             if (remaining != 0 || ~crc != entry.Crc32)
                 throw SwitchZip.UserError(new InvalidDataException("Archive entry failed its integrity check."));
+            hasSaves |= !name.EndsWith(".log", StringComparison.OrdinalIgnoreCase);
         }
+        return hasSaves;
     }
 }

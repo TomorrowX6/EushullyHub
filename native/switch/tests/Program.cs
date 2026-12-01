@@ -242,6 +242,8 @@ string canonicalSave = Directory.CreateDirectory(Path.Combine(root, "saves", "on
 File.WriteAllText(Path.Combine(canonicalSave, "run.log"), "no saved progress");
 string canonicalExchange = Directory.CreateDirectory(Path.Combine(root, "save-zips", "online-fixture")).FullName;
 Zip(Path.Combine(canonicalExchange, "export.zip"), ("run.log", "no saved progress"));
+File.Copy(import, Path.Combine(canonicalExchange, "import.zip"));
+Zip(Path.Combine(canonicalExchange, "backup.zip"), ("../SAVE.DAT", "invalid path"));
 Check(OnlineRun("online-fixture", 1) == renamed && Directory.Exists(renamedGame) &&
     File.ReadAllText(Path.Combine(root, "saves", renamed, "SAVE.DAT")) == "saved progress",
     "Online reinstall must use the saved folder name without moving the save");
