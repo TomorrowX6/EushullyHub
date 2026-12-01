@@ -177,7 +177,7 @@ int Fetch(string url, string path, long offset, long limit, long done, long tota
         if (cancel)
         {
             file.Write(bytes, 0, 2);
-            throw new OperationCanceledException();
+            return -2;
         }
         resumed |= offset == 2;
         if (corruptDownload)
@@ -192,8 +192,11 @@ int peakBatch = 0;
 void FetchBatch(SwitchOnline.Download[] batch, long done, long total)
 {
     peakBatch = Math.Max(peakBatch, batch.Length);
+    bool paused = false;
     foreach (var part in batch)
-        Fetch(part.Url, part.Path, part.Offset, part.Limit, done, total);
+        paused |= Fetch(part.Url, part.Path, part.Offset, part.Limit, done, total) == -2;
+    if (paused)
+        throw new OperationCanceledException();
 }
 string OnlineRun(string id, int action, Action<int, int>? progress = null, int concurrency = 2) =>
     SwitchOnline.Run(root, id, action, concurrency, FetchBatch, Hash, progress ?? ((_, _) => { }), _ => { }, _ => "");
@@ -206,6 +209,9 @@ try
 catch (OperationCanceledException) { }
 Check(peakBatch == 2, "Selected concurrency did not batch both downloads");
 Check(!Directory.Exists(Path.Combine(root, "games", "online-fixture")), "Partial download exposed in library");
+Check(Directory.GetFiles(Path.Combine(root, "downloads", "online-fixture"), "*.part")
+    .Select(path => new FileInfo(path).Length).SequenceEqual(new long[] { 2, 2 }),
+    "Pausing must leave both partial files available for resume");
 cancel = false;
 string onlinePart = Path.Combine(root, "downloads", "online-fixture", Digest(onlineFiles["SYS4INI.BIN"]) + ".part");
 bool cancelledAfterMove = false;
