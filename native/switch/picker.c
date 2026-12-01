@@ -584,7 +584,11 @@ static void refresh(Hub *hub)
         SwitchGame *game = &hub->games[i];
         char path[PATH_MAX], id[64] = {0};
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
-        game->translated = switch_has_translation(path, switch_get_encoding(EUSHULLY_SD_ROOT, game->name));
+        if (hub->sort == SWITCH_SORT_CATALOG) {
+            int encoding = switch_get_encoding(EUSHULLY_SD_ROOT, game->name);
+            game->translated = switch_has_translation(path, encoding) ||
+                (encoding == 0 && switch_detect_codepage(path) == 936);
+        }
         switch_modifier_profile(path, id, sizeof(id));
         for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
             if (!strcmp(id, catalog_order[j].id)) {

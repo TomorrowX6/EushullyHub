@@ -504,6 +504,12 @@ public static unsafe class NativeExports
         }
     }
 
+    public static int SwitchDetectCodePage(byte* path)
+    {
+        try { return EngineSession.DetectSwitchCodePage(new string((sbyte*)path)); }
+        catch { return 0; }
+    }
+
     public static int SwitchModifierProfile(byte* path, byte* output, int cap)
     {
         try { return WriteUtf8Safe(EngineSession.SwitchInstalledProfileId(new string((sbyte*)path)), output, cap); }

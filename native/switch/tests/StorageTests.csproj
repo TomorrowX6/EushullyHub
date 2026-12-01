@@ -6,11 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Ome.NativeHost/SwitchZip.cs" />
-    <Compile Include="../../Ome.NativeHost/SwitchSaves.cs" />
-    <Compile Include="../../Ome.NativeHost/SwitchImport.cs" />
-    <Compile Include="../../Ome.NativeHost/SwitchPatches.cs" />
-    <Compile Include="../../Ome.NativeHost/SwitchOnline.cs" />
-    <Compile Include="../../Ome.NativeHost/SwitchUpdates.cs" />
+    <ProjectReference Include="../../Ome.NativeHost/Ome.NativeHost.csproj" />
   </ItemGroup>
 </Project>

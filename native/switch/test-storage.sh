@@ -103,4 +103,4 @@ int main(int argc, char **argv)
 EOF
 "$tmp/test" "$tmp"
 test "$(find "$tmp" -name '.eushully-rename.*' -print -quit)" = ""
-dotnet run --project tests/StorageTests.csproj --artifacts-path "$tmp/artifacts" -- "$tmp"
+dotnet run --project tests/StorageTests.csproj --artifacts-path "$tmp/artifacts" -p:EushullySwitch=true -- "$tmp"

@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using Ome.Engine.Sys4;
 using Ome.NativeHost;
 
 static void Check(bool ok, string message)
@@ -157,9 +159,52 @@ catch (InvalidDataException) { }
 Check(!patches.HasBackup, "Rejected patch left backup state");
 Console.WriteLine("Switch patch and reversible restore checks passed.");
 
-var onlineFiles = new Dictionary<string, byte[]> { ["SYS4INI.BIN"] = [1, 2, 3], ["SYSTEM4.BIN"] = [4, 5, 6, 7] };
+static byte[] BootScript(int codepage, string text)
+{
+    int argc = OpcodeTableJson.LoadEmbedded("SYS4415").Argc(0x6e);
+    int codeLength = 2 + 2 * argc;
+    byte[] encoded = CodePagesEncodingProvider.Instance.GetEncoding(codepage)!.GetBytes(text);
+    byte[] script = new byte[0x3c + codeLength * 4 + ((encoded.Length + 4) & ~3)];
+    "SYS4415 "u8.CopyTo(script);
+    foreach (int field in new[] { 8, 10, 12 })
+        BinaryPrimitives.WriteInt32LittleEndian(script.AsSpan(8 + field * 4), codeLength);
+    BinaryPrimitives.WriteInt32LittleEndian(script.AsSpan(0x3c), 0x6e);
+    BinaryPrimitives.WriteInt32LittleEndian(script.AsSpan(0x40), 2);
+    BinaryPrimitives.WriteInt32LittleEndian(script.AsSpan(0x44), codeLength);
+    BinaryPrimitives.WriteInt32LittleEndian(script.AsSpan(0x3c + (codeLength - 1) * 4), 2);
+    var pool = script.AsSpan(0x3c + codeLength * 4);
+    encoded.CopyTo(pool);
+    for (int i = 0; i < pool.Length; i++)
+        pool[i] ^= 0xff;
+    return script;
+}
+
+static byte[] BootCatalog(int scriptLength)
+{
+    byte[] data = new byte[352];
+    BinaryPrimitives.WriteInt32LittleEndian(data, 1);
+    "DATA.ALF"u8.CopyTo(data.AsSpan(4));
+    BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(260), 1);
+    "SYSTEM4.BIN"u8.CopyTo(data.AsSpan(264));
+    BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(340), scriptLength);
+    byte[] ini = new byte[0x138 + data.Length / 8 * 9];
+    "S4IC415 "u8.CopyTo(ini);
+    CodePagesEncodingProvider.Instance.GetEncoding(932)!.GetBytes("戦女神ZERO").CopyTo(ini, 8);
+    BinaryPrimitives.WriteInt32LittleEndian(ini.AsSpan(0x12c), data.Length);
+    BinaryPrimitives.WriteInt32LittleEndian(ini.AsSpan(0x134), ini.Length - 0x138);
+    for (int i = 0; i < data.Length / 8; i++)
+    {
+        ini[0x138 + 9 * i] = 0xff;
+        data.AsSpan(i * 8, 8).CopyTo(ini.AsSpan(0x139 + 9 * i));
+    }
+    return ini;
+}
+
+byte[] japaneseBoot = BootScript(932, "「これは日本語のスクリプトです。アイテムと周回。」");
+byte[] chineseBoot = BootScript(936, "「这是简体中文汉化补丁脚本。道具装备、读取存档、开始游戏！」");
+var onlineFiles = new Dictionary<string, byte[]> { ["SYS4INI.BIN"] = BootCatalog(japaneseBoot.Length), ["SYSTEM4.BIN"] = japaneseBoot };
 string Digest(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
-string manifest = System.Text.Json.JsonSerializer.Serialize(new
+string Manifest() => System.Text.Json.JsonSerializer.Serialize(new
 {
     files = onlineFiles.Select(file => new { path = file.Key, key = "space dir/" + file.Key,
         size = file.Value.Length, sha256 = Digest(file.Value) })
@@ -168,10 +213,11 @@ bool cancel = true, resumed = false, corruptDownload = false;
 int Fetch(string url, string path, long offset, long limit, long done, long total)
 {
     if (url.EndsWith("/manifest.json"))
-        File.WriteAllText(path, manifest);
+        File.WriteAllText(path, Manifest());
     else
     {
-        Check(url.Contains("/files/space%20dir/") && total == 7, "Online file request and progress totals");
+        Check(url.Contains("/files/space%20dir/") && total == onlineFiles.Values.Sum(bytes => bytes.Length),
+            "Online file request and progress totals");
         byte[] bytes = onlineFiles[url.Split('/')[^1]];
         using var file = new FileStream(path, offset > 0 ? FileMode.Append : FileMode.Create);
         if (cancel)
@@ -199,7 +245,8 @@ void FetchBatch(SwitchOnline.Download[] batch, long done, long total)
         throw new OperationCanceledException();
 }
 string OnlineRun(string id, int action, Action<int, int>? progress = null, int concurrency = 2) =>
-    SwitchOnline.Run(root, id, action, concurrency, FetchBatch, Hash, progress ?? ((_, _) => { }), _ => { }, _ => "");
+    SwitchOnline.Run(root, id, action, concurrency, FetchBatch, Hash, progress ?? ((_, _) => { }),
+        EngineSession.ValidateSwitchInstall, _ => "");
 Check(OnlineRun("online-fixture", 0) == $"{onlineFiles.Values.Sum(bytes => bytes.Length)} 2", "Online manifest summary");
 try
 {
@@ -231,6 +278,11 @@ Check(cancelledAfterMove && File.ReadAllBytes(onlinePart).SequenceEqual(onlineFi
 Check(OnlineRun("online-fixture", 1) == "online-fixture" && resumed, "Resumed download did not install");
 Check(File.ReadAllBytes(Path.Combine(root, "games", "online-fixture", "SYSTEM4.BIN")).SequenceEqual(onlineFiles["SYSTEM4.BIN"]),
     "Verified file did not install");
+string encodingFixture = Path.Combine(root, "games", "online-fixture");
+Check(EngineSession.DetectSwitchCodePage(encodingFixture) == 932, "Japanese game detected as GBK");
+File.WriteAllBytes(Path.Combine(encodingFixture, "SYSTEM4.BIN"), chineseBoot);
+Check(EngineSession.DetectSwitchCodePage(encodingFixture) == 936, "Unmarked GBK patch was not detected");
+File.WriteAllBytes(Path.Combine(encodingFixture, "SYSTEM4.BIN"), japaneseBoot);
 const string renamed = "Renamed local game";
 string renamedGame = Path.Combine(root, "games", renamed);
 Directory.Move(Path.Combine(root, "games", "online-fixture"), renamedGame);
@@ -273,6 +325,16 @@ catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256"))
 Check(peakBatch == 1, "Concurrency of one launched a wider batch");
 Check(!Directory.EnumerateFiles(Path.Combine(root, "downloads", "corrupt-fixture"), "*.part").Any(),
     "Corrupt download was retained for resume");
+corruptDownload = false;
+onlineFiles["SYSTEM4.BIN"] = japaneseBoot[..4];
+onlineFiles["SYS4INI.BIN"] = BootCatalog(4);
+try
+{
+    OnlineRun("truncated-boot", 1);
+    throw new Exception("Checksum-valid truncated boot script installed");
+}
+catch (InvalidDataException ex) when (SwitchZip.ErrorKey(ex) == "No runnable AGE game was found.") { }
+Check(!Directory.Exists(Path.Combine(root, "games", "truncated-boot")), "Malformed boot was exposed in library");
 
 string onlinePatch = Path.Combine(root, "online-patch.zip");
 Zip(onlinePatch, ("SYSTEM4.BIN", "online translation"));

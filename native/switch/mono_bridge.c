@@ -48,6 +48,7 @@ static MonoMethod *managed_patch_action;
 static MonoMethod *managed_online_action;
 static MonoMethod *managed_update_check;
 static MonoMethod *managed_modifier_profile;
+static MonoMethod *managed_detect_codepage;
 static MonoMethod *managed_remember_save_folder;
 
 static MonoObject *call(MonoMethod *method, void **args)
@@ -144,8 +145,15 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(online_action, SwitchOnlineAction, 10)
     BIND(update_check, SwitchUpdateCheck, 6)
     BIND(modifier_profile, SwitchModifierProfile, 3)
+    BIND(detect_codepage, SwitchDetectCodePage, 1)
     BIND(remember_save_folder, SwitchRememberSaveFolder, 5)
     return ome_version() == 2;
+}
+
+int switch_detect_codepage(const char *path)
+{
+    MonoObject *result = call(managed_detect_codepage, ARGS(PTR(path)));
+    return result ? *(const int *)mono_object_unbox(result) : 0;
 }
 
 int switch_modifier_profile(const char *path, char *out, int cap)
