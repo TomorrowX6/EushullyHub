@@ -1,0 +1,27 @@
+import json
+import re
+import sys
+import textwrap
+from pathlib import Path
+from xml.etree import ElementTree
+
+root = Path(sys.argv[1])
+app = root / "project/app/src/main"
+source = (app / "java/io/github/eushullyhub/GameCatalog.kt").read_text()
+game_pattern = re.compile(
+    r'id = (?:"([^"]+)"|(ID_BG0)),\s*titleZh = ("[^"]+"),\s*titleJa = ("[^"]+"),\s*titleEn = ("[^"]+"),'
+)
+games = list(game_pattern.finditer(source))
+terms = ElementTree.parse(app / "res/values/strings.xml").find("string[@name='online_disclaimer_msg']").text
+with Path(sys.argv[2]).open("w") as output:
+    print("static const struct { const char *id, *zh, *ja, *en; } online_games[] = {", file=output)
+    for i, game in enumerate(games):
+        end = games[i + 1].start() if i + 1 < len(games) else len(source)
+        if "supportsOnlineBaseInstall = true" in source[game.end():end]:
+            id = json.dumps(game[1] or "bg0")
+            print(f"    {{{id}, {game[3]}, {game[4]}, {game[5]}}},", file=output)
+    print("};\nstatic const char *const online_terms[] = {", file=output)
+    for paragraph in terms.split(r"\n"):
+        for line in textwrap.wrap(paragraph, width=91, break_long_words=False) or [""]:
+            print("    " + json.dumps(line, ensure_ascii=False) + ",", file=output)
+    print("};", file=output)

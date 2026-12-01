@@ -1,12 +1,16 @@
 #ifndef EUSHULLY_SWITCH_HOST_H
 #define EUSHULLY_SWITCH_HOST_H
 
+#include <stdint.h>
+
 #define EUSHULLY_SD_ROOT "/switch/eushullyhub"
 #define EUSHULLY_GAMES EUSHULLY_SD_ROOT "/games"
 #define EUSHULLY_SAVES EUSHULLY_SD_ROOT "/saves"
 #define EUSHULLY_SAVE_ZIPS EUSHULLY_SD_ROOT "/save-zips"
 #define EUSHULLY_FONTS EUSHULLY_SD_ROOT "/fonts"
 #define EUSHULLY_RUNTIME EUSHULLY_SD_ROOT "/runtime"
+#define EUSHULLY_ONLINE_TERMS "online-terms"
+#define EUSHULLY_ONLINE_TERMS_VERSION 1
 
 enum { SWITCH_VIDEO_WIDTH = 1280, SWITCH_VIDEO_HEIGHT = 720 };
 struct SDL_Surface;
@@ -23,6 +27,10 @@ int switch_import_action(const char *source, char *out, int cap, SwitchProgress 
 enum { PATCH_STATUS, PATCH_APPLY, PATCH_RESTORE };
 enum { PATCH_HAS_ZIP = 1, PATCH_HAS_BACKUP = 2 };
 int switch_patch_action(int action, const char *game, char *out, int cap);
+int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress);
+int switch_http_fetch(const char *url, const char *path, int64_t offset, int64_t limit, int64_t base,
+                      int64_t total, SwitchProgress update, char *error, int cap);
+int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress update);
 typedef struct {
     const char *title;
     const char *detail;

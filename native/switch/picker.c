@@ -1,5 +1,6 @@
 #include "controller_profile.h"
 #include "library.h"
+#include "online_catalog.h"
 #include "preferences.h"
 #include "switch_host.h"
 
@@ -13,9 +14,11 @@
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES } Screen;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME } Screen;
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_ACTIONS } GameAction;
-typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, SETTINGS_ACTIONS } SettingsAction;
+typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS, SETTINGS_ACTIONS } SettingsAction;
+enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_LINES = sizeof(online_terms) / sizeof(*online_terms),
+    TERMS_PAGE = 12, TERMS_PAGES = (TERMS_LINES + TERMS_PAGE - 1) / TERMS_PAGE };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -31,6 +34,8 @@ typedef struct {
     size_t import_count;
     int pending_action, patch_status;
     int read_error, encoding, default_encoding;
+    int online_consent, pending_online;
+    size_t catalog_selected;
 } Hub;
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
@@ -177,10 +182,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
     switch (hub->screen) {
     case LIBRARY:
         draw_library(v, hub);
-        if (hub->count > COLUMNS) {
-            hint(v, "L", "Previous page", 64, 173);
-            hint(v, "R", "Next page", 259, 150);
-        }
+        hint(v, "+", "Online catalog", 64, 205);
         hint(v, "-", "Import", 425, 132);
         hint(v, "Y", "Settings", 580, 130);
         hint(v, "X", "Search", 737, 145);
@@ -210,6 +212,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, SELF_TEST, hub->focus, "Engine self-test", "Diagnostics");
         row(v, ABOUT, hub->focus, "About EushullyHub", NULL);
         row(v, GLOBAL_CONTROLS, hub->focus, "Controller profiles", "Global");
+        row(v, ONLINE_ACCESS, hub->focus, "Online access", hub->online_consent ? "Enabled" : "Disabled");
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
@@ -273,6 +276,36 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "A", "Select", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
+    case TERMS: {
+        char page[48];
+        snprintf(page, sizeof(page), "ONLINE INSTALL  /  %zu OF %d", hub->focus + 1, TERMS_PAGES);
+        heading(v, "Disclaimer and terms of use", page);
+        size_t first = hub->focus * TERMS_PAGE;
+        for (size_t i = first; i < first + TERMS_PAGE && i < TERMS_LINES; ++i)
+            label(v, v->small, online_terms[i], 88, 233 + (i - first) * 31, 1100, ink);
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
+        if (hub->focus + 1 == TERMS_PAGES) hint(v, "A", "Read & agree", 850, 205);
+        hint(v, "B", "Decline", 1094, 116);
+        break;
+    }
+    case CATALOG:
+        heading(v, "Online catalog", "EUSHULLYHUB  /  MANUAL DOWNLOADS");
+        for (size_t i = 0; i < ONLINE_GAMES; ++i)
+            row(v, i, hub->focus, online_games[i].en, online_games[i].id);
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
+        hint(v, "A", "Details", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case ONLINE_GAME:
+        heading(v, online_games[hub->catalog_selected].en, online_games[hub->catalog_selected].ja);
+        row(v, 0, hub->focus, "Check base download size", NULL);
+        row(v, 1, hub->focus, "Download or resume base game", NULL);
+        row(v, 2, hub->focus, "Download Chinese translation", "Requires base game");
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
     }
     if (notice.title) {
         SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_BLEND);
@@ -286,8 +319,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         if (notice.detail)
             label(v, v->small, notice.detail, 260, 328, 760, muted);
         panel(v, 260, 401, 164, 45, 16, primary);
-        label(v, v->small, hub->pending_action ? "A   Confirm" : "A   Dismiss", 278, 407, 145, surface_color);
-        if (hub->pending_action)
+        label(v, v->small, (hub->pending_action || hub->pending_online) ? "A   Confirm" : "A   Dismiss", 278, 407, 145, surface_color);
+        if (hub->pending_action || hub->pending_online)
             label(v, v->small, "B   Cancel", 455, 407, 145, ink);
     }
     SDL_RenderPresent(v->renderer);
@@ -453,7 +486,7 @@ static struct {
     int phase, percent;
 } progress_ui;
 
-static int import_progress(int phase, int percent)
+static int show_progress(int phase, int percent, bool online)
 {
     padUpdate(progress_ui.pad);
     if (!eushully_switch_main_loop() || (padGetButtonsDown(progress_ui.pad) & HidNpadButton_B))
@@ -462,21 +495,43 @@ static int import_progress(int phase, int percent)
         return 0;
     progress_ui.phase = phase;
     progress_ui.percent = percent;
-    static const char *const phase_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
+    static const char *const import_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
+    static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files"};
     char detail[96];
-    snprintf(detail, sizeof(detail), "%s  /  %d%%", phase_labels[phase], percent);
+    snprintf(detail, sizeof(detail), "%s  /  %d%%", online ? online_labels[phase] : import_labels[phase], percent);
     View *view = progress_ui.view;
     draw_hub(view, progress_ui.hub, (SwitchPickerNotice){0});
     panel(view, 224, 244, 832, 236, 20, chip);
-    label(view, view->normal, "Importing local game", 260, 265, 760, ink);
+    label(view, view->normal, online ? "Online install" : "Importing local game", 260, 265, 760, ink);
     label(view, view->small, detail, 260, 325, 760, muted);
     panel(view, 260, 370, 758, 8, 4, surface_color);
     if (percent)
         panel(view, 260, 370, 758 * percent / 100, 8, 4, primary);
-    label(view, view->small, "B   Cancel", 260, 405, 160, ink);
+    label(view, view->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, ink);
     SDL_RenderPresent(view->renderer);
     eushully_switch_video_present(progress_ui.surface);
     return 0;
+}
+
+static int import_progress(int phase, int percent) { return show_progress(phase, percent, false); }
+static int online_progress(int phase, int percent) { return show_progress(phase, percent, true); }
+
+static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap)
+{
+    progress_ui.phase = -1;
+    *detail = 0;
+    int status = switch_online_action(action, online_games[hub->catalog_selected].id, detail, cap, online_progress);
+    if (status < 0)
+        return (SwitchPickerNotice){"Online action did not finish", detail};
+    if (action == 0)
+        return (SwitchPickerNotice){"Base download size", detail};
+    if (action == 1) {
+        snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
+        *query = 0;
+        refresh(hub);
+        hub->screen = LIBRARY;
+    }
+    return (SwitchPickerNotice){action == 1 ? "Game installed" : "Translation installed", detail};
 }
 
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
@@ -485,6 +540,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     int result = -1;
     char detail[PATH_MAX];
     hub.default_encoding = switch_get_encoding(EUSHULLY_SD_ROOT, NULL);
+    switch_pref_read(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, &hub.online_consent);
+    hub.online_consent = hub.online_consent == EUSHULLY_ONLINE_TERMS_VERSION;
     refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -506,6 +563,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padUpdate(&pad); // Ignore the buttons held while returning from the game.
+    progress_ui.view = &view;
+    progress_ui.surface = surface;
+    progress_ui.hub = &hub;
+    progress_ui.pad = &pad;
     int redraw = 1;
     while (eushully_switch_main_loop()) {
         padUpdate(&pad);
@@ -515,13 +576,20 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             if (notice.title) {
                 if (pressed & (HidNpadButton_A | HidNpadButton_B)) {
                     notice = (SwitchPickerNotice){0};
-                    if (hub.pending_action && (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B))
+                    int confirm = (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B);
+                    if (hub.pending_online && confirm)
+                        notice = run_online(&hub, hub.pending_online, detail, sizeof(detail));
+                    else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
                     hub.pending_action = 0;
+                    hub.pending_online = 0;
                 }
             } else if (pressed & HidNpadButton_B) {
-                if (hub.screen == CONTROLS) {
+                if (hub.screen == ONLINE_GAME) {
+                    hub.screen = CATALOG;
+                    hub.focus = hub.catalog_selected;
+                } else if (hub.screen == CONTROLS) {
                     hub.screen = hub.controls_parent;
                     hub.focus = hub.screen == DETAILS ? GAME_CONTROLS : GLOBAL_CONTROLS;
                 } else if (hub.screen == SAVES) {
@@ -538,7 +606,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else
                     break;
             } else if (hub.screen == LIBRARY) {
-                if (pressed & HidNpadButton_Minus) {
+                if (pressed & HidNpadButton_Plus) {
+                    hub.screen = hub.online_consent ? CATALOG : TERMS;
+                    hub.focus = 0;
+                } else if (pressed & HidNpadButton_Minus) {
                     if (load_list(&hub.import_files, &hub.import_count, NULL, detail, sizeof(detail))) {
                         hub.screen = IMPORTS;
                         hub.focus = 0;
@@ -562,11 +633,33 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
                     hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
-                    hub.screen == PATCHES ? 2 : SETTINGS_ACTIONS;
-                size_t step = pressed & (HidNpadButton_L | HidNpadButton_R) ? ROWS : 1;
+                    hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
+                    hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? TERMS_PAGES : SETTINGS_ACTIONS;
+                size_t step = hub.screen != TERMS && (pressed & (HidNpadButton_L | HidNpadButton_R)) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
             } else if (pressed & HidNpadButton_A) {
-                if (hub.screen == CONTROLS) {
+                if (hub.screen == TERMS) {
+                    if (hub.focus + 1 == TERMS_PAGES) {
+                        if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, EUSHULLY_ONLINE_TERMS_VERSION)) {
+                            hub.online_consent = 1;
+                            hub.screen = CATALOG;
+                            hub.focus = 0;
+                        } else
+                            notice = (SwitchPickerNotice){"Could not save online consent", "Check that the SD card is writable."};
+                    }
+                } else if (hub.screen == CATALOG) {
+                    hub.catalog_selected = hub.focus;
+                    hub.screen = ONLINE_GAME;
+                    hub.focus = 0;
+                } else if (hub.screen == ONLINE_GAME) {
+                    if (hub.focus == 0)
+                        notice = run_online(&hub, 0, detail, sizeof(detail));
+                    else {
+                        hub.pending_online = hub.focus;
+                        notice = (SwitchPickerNotice){hub.focus == 1 ? "Download the base game?" : "Download and apply this translation?",
+                            "Partial downloads are kept on the SD card for resume."};
+                    }
+                } else if (hub.screen == CONTROLS) {
                     const char *game = hub.controls_parent == DETAILS ? hub.games[hub.selected].name : NULL;
                     SwitchProfile next = hub.profile;
                     switch_profile_bind(&next, hub.focus, (next.button[hub.focus] + 1) % PAD_BUTTONS);
@@ -576,10 +669,6 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         notice = (SwitchPickerNotice){"Could not save controller profile", "Check that the SD card is writable."};
                 } else if (hub.screen == IMPORTS) {
                     if (hub.import_count) {
-                        progress_ui.view = &view;
-                        progress_ui.surface = surface;
-                        progress_ui.hub = &hub;
-                        progress_ui.pad = &pad;
                         progress_ui.phase = -1;
                         const char *source = list_entry(hub.import_files, hub.focus);
                         *detail = 0;
@@ -673,6 +762,16 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         break;
                     case GLOBAL_CONTROLS:
                         open_controls(&hub);
+                        break;
+                    case ONLINE_ACCESS:
+                        if (!hub.online_consent) {
+                            hub.screen = TERMS;
+                            hub.focus = 0;
+                        } else if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, 0)) {
+                            hub.online_consent = 0;
+                            notice = (SwitchPickerNotice){"Online access disabled", "The catalog will not make network requests."};
+                        } else
+                            notice = (SwitchPickerNotice){"Could not disable online access", "Check that the SD card is writable."};
                         break;
                     }
                     if (result)

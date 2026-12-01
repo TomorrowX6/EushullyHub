@@ -45,12 +45,12 @@ internal static class SwitchImport
     }
 
     internal static string InstallStaged(string root, string stage, string name, Action<string> validate,
-        Action<int, long, long> progress)
+        Action<int, long, long> progress, bool keepName = false)
     {
         string? game = FindGame(stage, 3);
         if (game == null || !HasPayload(game))
             throw new InvalidDataException("No runnable AGE game was found.");
-        if (game != stage)
+        if (game != stage && !keepName)
             name = Path.GetFileName(game);
         SwitchZip.SafeRelativePath(name);
         if (!Visible(name) || name.Contains('/') || File.Exists(Path.Combine(game, Marker)))

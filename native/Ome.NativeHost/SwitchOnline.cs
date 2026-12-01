@@ -1,0 +1,169 @@
+using System.Text.Json;
+
+namespace Ome.NativeHost;
+
+internal static class SwitchOnline
+{
+    internal const int TermsVersion = 1;
+    private const long MaxInstall = 64L * 1024 * 1024 * 1024;
+    internal record Entry(string Path, string Key, long Size, string Hash, bool Extract)
+    {
+        internal bool Translation
+        {
+            get
+            {
+                string name = System.IO.Path.GetFileName(Path).ToLowerInvariant();
+                return Extract && (name is "mai_cn_patch.zip" or "patch_cn.zip" || name.Contains("cn_patch"));
+            }
+        }
+    }
+    internal delegate int Fetch(string url, string path, long offset, long limit, long done, long total);
+
+    internal static Entry[] Parse(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var document = JsonDocument.Parse(stream);
+        JsonElement files = document.RootElement.GetProperty("files");
+        if (files.GetArrayLength() is < 1 or > 5000)
+            throw new InvalidDataException("Invalid manifest file count.");
+        var entries = new List<Entry>();
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        foreach (var item in files.EnumerateArray())
+        {
+            string name = SwitchZip.SafeRelativePath(item.GetProperty("path").GetString() ?? "");
+            string key = SwitchZip.SafeRelativePath(item.GetProperty("key").GetString() ?? "");
+            string hash = (item.GetProperty("sha256").GetString() ?? "").ToLowerInvariant();
+            long size = item.GetProperty("size").GetInt64();
+            bool extract = item.TryGetProperty("extract", out var property) && property.GetBoolean();
+            if (!unique.Add(name) || size < 0 || size > MaxInstall - total || hash.Length != 64 ||
+                !hash.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Invalid manifest file metadata.");
+            entries.Add(new Entry(name, key, size, hash, extract));
+            total += size;
+        }
+        return entries.ToArray();
+    }
+
+    internal static string Run(string root, string id, int action, Fetch fetch, Func<string, byte[], int> hash,
+        Action<int, int> progress, Action<string> validate)
+    {
+        if (action is < 0 or > 2)
+            throw new ArgumentOutOfRangeException(nameof(action));
+        if (id.Length is < 1 or > 44 || !id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-'))
+            throw new InvalidDataException("Invalid catalog ID.");
+        bool installed = Directory.Exists(Path.Combine(root, "games", id));
+        if (action == 1 && installed)
+            throw new IOException("This game is already installed.");
+        if (action == 2 && !installed)
+            throw new IOException("Install the base game before downloading its translation.");
+        string cdn = "https://eushully.000.moe/" + id;
+        string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
+        string manifest = Path.Combine(cache, "manifest.json");
+        fetch(cdn + "/manifest.json", manifest, 0, 1024 * 1024, 0, 0);
+        Entry[] entries = Parse(manifest);
+        Entry[] selected = entries.Where(e => action == 2 ? e.Translation : !e.Translation).ToArray();
+        long total = selected.Sum(entry => entry.Size);
+        if (action == 0)
+            return $"{total / (1024.0 * 1024):N1} MiB  /  {selected.Length} files";
+        if (selected.Length == 0)
+            throw new InvalidDataException("No downloadable files for this action.");
+        if (action == 2 && selected.Length != 1)
+            throw new IOException("This translation is not distributed as a single patch ZIP.");
+
+        var downloads = new List<(Entry Entry, string Path)>();
+        long done = 0;
+        foreach (var entry in selected)
+        {
+            string url = cdn + "/files/" + string.Join('/', entry.Key.Split('/').Select(Uri.EscapeDataString));
+            string part = Path.Combine(cache, entry.Hash + ".part");
+            FetchEntry(entry, url, part, done, total, fetch, hash);
+            done += entry.Size;
+            downloads.Add((entry, part));
+        }
+
+        progress(3, 0);
+        if (action == 2)
+        {
+            new SwitchPatches(root, id).Apply(downloads[0].Path);
+            File.Delete(downloads[0].Path);
+            return id;
+        }
+        string stage = Path.Combine(cache, ".stage-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        try
+        {
+            foreach (var (entry, part) in downloads.Where(item => !item.Entry.Extract))
+                Copy(part, Path.Combine(stage, entry.Path), () => progress(3, 0));
+            foreach (var (entry, part) in downloads.Where(item => item.Entry.Extract))
+            {
+                string extract = Path.Combine(cache, ".extract-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(extract);
+                try
+                {
+                    SwitchZip.Extract(part, extract, MaxInstall, 100000, (bytes, size) =>
+                        progress(3, size > 0 ? (int)(100 * bytes / size) : 0));
+                    foreach (string file in Directory.EnumerateFiles(extract, "*", SearchOption.AllDirectories))
+                        Copy(file, Path.Combine(stage, Path.GetRelativePath(extract, file)), () => progress(3, 0));
+                }
+                finally
+                {
+                    Directory.Delete(extract, recursive: true);
+                }
+            }
+            string game = SwitchImport.InstallStaged(root, stage, id, validate,
+                (_, bytes, size) => progress(3, size > 0 ? (int)(100 * bytes / size) : 0), keepName: true);
+            foreach (string part in downloads.Select(item => item.Path).Distinct(StringComparer.Ordinal))
+                File.Delete(part);
+            return game;
+        }
+        finally
+        {
+            if (Directory.Exists(stage))
+                Directory.Delete(stage, recursive: true);
+        }
+    }
+
+    private static void FetchEntry(Entry entry, string url, string part, long done, long total, Fetch fetch,
+        Func<string, byte[], int> hash)
+    {
+        long offset = File.Exists(part) ? new FileInfo(part).Length : 0;
+        if (offset > entry.Size)
+        {
+            File.Delete(part);
+            offset = 0;
+        }
+        if (!File.Exists(part) || offset < entry.Size)
+        {
+            if (fetch(url, part, offset, entry.Size, done, total) == -3 && offset > 0)
+            {
+                File.Delete(part);
+                fetch(url, part, 0, entry.Size, done, total);
+            }
+        }
+        if (!File.Exists(part) || new FileInfo(part).Length != entry.Size)
+            throw new IOException("Download is incomplete. Select the same game to resume.");
+        int verified = hash(part, Convert.FromHexString(entry.Hash));
+        if (verified == -2)
+            throw new OperationCanceledException("Download paused. Select the same game to resume.");
+        if (verified != 0)
+        {
+            File.Delete(part);
+            throw new InvalidDataException("SHA-256 verification failed for " + entry.Path);
+        }
+    }
+
+    private static void Copy(string source, string target, Action progress)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        var buffer = new byte[65536];
+        using var input = File.OpenRead(source);
+        using var output = new FileStream(target, FileMode.Create, FileAccess.Write);
+        int bytes;
+        while ((bytes = input.Read(buffer)) != 0)
+        {
+            output.Write(buffer, 0, bytes);
+            progress();
+        }
+    }
+}

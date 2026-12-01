@@ -119,3 +119,58 @@ try
 catch (InvalidDataException) { }
 Check(!patches.HasBackup, "Rejected patch left backup state");
 Console.WriteLine("Switch patch and reversible restore checks passed.");
+
+var onlineFiles = new Dictionary<string, byte[]> { ["SYS4INI.BIN"] = [1, 2, 3], ["SYSTEM4.BIN"] = [4, 5, 6, 7] };
+string Digest(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+string manifest = System.Text.Json.JsonSerializer.Serialize(new
+{
+    files = onlineFiles.Select(file => new { path = file.Key, key = "space dir/" + file.Key,
+        size = file.Value.Length, sha256 = Digest(file.Value) })
+});
+bool cancel = true, resumed = false, corruptDownload = false;
+int Fetch(string url, string path, long offset, long limit, long done, long total)
+{
+    if (url.EndsWith("/manifest.json"))
+        File.WriteAllText(path, manifest);
+    else
+    {
+        Check(url.Contains("/files/space%20dir/") && total == 7, "Online file request and progress totals");
+        byte[] bytes = onlineFiles[url.Split('/')[^1]];
+        using var file = new FileStream(path, offset > 0 ? FileMode.Append : FileMode.Create);
+        if (cancel)
+        {
+            file.Write(bytes, 0, 2);
+            throw new OperationCanceledException();
+        }
+        resumed |= offset == 2;
+        if (corruptDownload)
+            bytes = new byte[bytes.Length];
+        file.Write(bytes, (int)offset, bytes.Length - (int)offset);
+    }
+    return 0;
+}
+int Hash(string path, byte[] expected) => Digest(File.ReadAllBytes(path)) ==
+    Convert.ToHexString(expected).ToLowerInvariant() ? 0 : -1;
+string OnlineRun(string id, int action) => SwitchOnline.Run(root, id, action, Fetch, Hash, (_, _) => { }, _ => { });
+Check(OnlineRun("online-fixture", 0).EndsWith("2 files"), "Online manifest summary");
+try
+{
+    OnlineRun("online-fixture", 1);
+    throw new Exception("Cancelled download completed");
+}
+catch (OperationCanceledException) { }
+Check(!Directory.Exists(Path.Combine(root, "games", "online-fixture")), "Partial download exposed in library");
+cancel = false;
+Check(OnlineRun("online-fixture", 1) == "online-fixture" && resumed, "Resumed download did not install");
+Check(File.ReadAllBytes(Path.Combine(root, "games", "online-fixture", "SYSTEM4.BIN")).SequenceEqual(onlineFiles["SYSTEM4.BIN"]),
+    "Verified file did not install");
+corruptDownload = true;
+try
+{
+    OnlineRun("corrupt-fixture", 1);
+    throw new Exception("Corrupt download installed");
+}
+catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256")) { }
+Check(!Directory.EnumerateFiles(Path.Combine(root, "downloads", "corrupt-fixture"), "*.part").Any(),
+    "Corrupt download was retained for resume");
+Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");

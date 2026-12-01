@@ -58,15 +58,24 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c
+    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"
     "${mono_shared}/io_util.c" "${mono_shared}/dl_shim.c"
     "${mono_shared}/dl_shim_dotnet.c" "${mono_shared}/dl_shim_libnx.c"
     "${mono_shared}/third_party/ini/ini.c")
+get_filename_component(repo_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+find_program(PYTHON_EXECUTABLE python3 REQUIRED)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h"
+    COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_catalog.py" "${repo_root}" "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h"
+    DEPENDS gen_catalog.py
+        "${repo_root}/project/app/src/main/java/io/github/eushullyhub/GameCatalog.kt"
+        "${repo_root}/project/app/src/main/res/values/strings.xml"
+    VERBATIM)
+target_sources(EushullyHub PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h")
 target_include_directories(EushullyHub PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}" "${sdl_src}" "${mono_shared}"
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${sdl_src}" "${mono_shared}"
     "${runtime}/bin/mono/libnx.arm64.Debug/include/mono-2.0" "${icu}/include"
     "${ffmpeg}/include" "${VORBIS_INCLUDE_DIR}")
 target_compile_definitions(EushullyHub PRIVATE SDL_MAIN_HANDLED EUSHULLY_HAVE_FFMPEG=1 U_DISABLE_RENAMING=1)
@@ -87,7 +96,7 @@ target_link_libraries(EushullyHub PRIVATE
     SDL2::SDL2-static SDL2_ttf::SDL2_ttf-static Freetype::Freetype
     "${VORBISFILE}" "${VORBIS}" "${OGG}"
     "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a"
-    m pthread "-Wl,--end-group")
+    curl m pthread "-Wl,--end-group")
 
 nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "1.0.0")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")

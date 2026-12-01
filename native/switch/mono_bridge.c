@@ -1,6 +1,9 @@
 #include "ome_abi.h"
+#include "preferences.h"
 #include "switch_host.h"
 #include "core.h"
+
+#include <stdio.h>
 
 // The managed methods have the same signatures as the NativeAOT exports. Mono
 // takes pointer arguments directly and takes scalar arguments by address.
@@ -42,6 +45,7 @@ METHODS(DECLARE_RET, DECLARE)
 static MonoMethod *managed_save_action;
 static MonoMethod *managed_import_action;
 static MonoMethod *managed_patch_action;
+static MonoMethod *managed_online_action;
 
 static MonoObject *call(MonoMethod *method, void **args)
 {
@@ -85,6 +89,19 @@ int switch_patch_action(int action, const char *game, char *out, int cap)
     MonoObject *result = call(managed_patch_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), out, &cap));
     return result ? *(const int *)mono_object_unbox(result) : -1;
 }
+
+int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress)
+{
+    int consent = 0;
+    if (!switch_pref_read(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, &consent) ||
+        consent != EUSHULLY_ONLINE_TERMS_VERSION) {
+        snprintf(out, cap, "Read and accept the online terms first.");
+        return -1;
+    }
+    MonoObject *result = call(managed_online_action, ARGS(&action, &consent, PTR(EUSHULLY_SD_ROOT), PTR(id),
+        out, &cap, PTR(switch_http_fetch), PTR(switch_file_sha256), PTR(progress)));
+    return result ? *(const int *)mono_object_unbox(result) : -1;
+}
 int eushully_switch_bind_engine(const char *assembly_path)
 {
     MonoAssembly *assembly = mono_domain_assembly_open(mono_domain_get(), assembly_path);
@@ -104,5 +121,6 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(save_action, SwitchSaveAction, 6)
     BIND(import_action, SwitchImportAction, 5)
     BIND(patch_action, SwitchPatchAction, 5)
+    BIND(online_action, SwitchOnlineAction, 9)
     return ome_version() == 2;
 }

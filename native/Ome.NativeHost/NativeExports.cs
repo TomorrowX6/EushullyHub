@@ -511,6 +511,56 @@ public static unsafe class NativeExports
         }
     }
 
+    public static int SwitchOnlineAction(int action, int consent, byte* root, byte* id, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<byte*, byte*, long, long, long, long, nint, byte*, int, int> fetch,
+        delegate* unmanaged[Cdecl]<byte*, byte*, nint, int> hash,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        if (consent != SwitchOnline.TermsVersion)
+            return -1;
+        lock (LifecycleGate)
+        {
+            try
+            {
+                lock (StateGate)
+                    if (_session != null || _destroying)
+                        throw new InvalidOperationException("Exit the game before installing downloads.");
+                string result = SwitchOnline.Run(new string((sbyte*)root), new string((sbyte*)id), action,
+                    (url, path, offset, limit, done, total) =>
+                    {
+                        var error = new byte[512];
+                        fixed (byte* err = error, remote = Encoding.UTF8.GetBytes(url + '\0'),
+                            local = Encoding.UTF8.GetBytes(path + '\0'))
+                        {
+                            int rc = fetch(remote, local, offset, limit, done, total, (nint)progress, err, error.Length);
+                            if (rc == -2)
+                                throw new OperationCanceledException("Download paused. Select the same game to resume.");
+                            if (rc < 0 && (rc != -3 || offset == 0))
+                                throw new IOException(new string((sbyte*)err));
+                            return rc;
+                        }
+                    },
+                    (path, expected) =>
+                    {
+                        fixed (byte* local = Encoding.UTF8.GetBytes(path + '\0'), digest = expected)
+                            return hash(local, digest, (nint)progress);
+                    },
+                    (phase, percent) =>
+                    {
+                        if (progress(phase, percent) != 0)
+                            throw new OperationCanceledException("Download paused. Select the same game to resume.");
+                    }, path => EngineSession.ProbeGameJson(path));
+                WriteUtf8Safe(result, output, cap);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteUtf8Safe(ex.Message, output, cap);
+                return -1;
+            }
+        }
+    }
+
     public static int SwitchImportAction(byte* root, byte* source, byte* output, int cap,
         delegate* unmanaged[Cdecl]<int, int, int> progress)
     {
