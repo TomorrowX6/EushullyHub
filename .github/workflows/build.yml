@@ -79,6 +79,31 @@ jobs:
           ./build/linux-x64/eushully_sdl/eushully-sdl --selftest --codepage 936 --headless --shot /tmp/selftest.bmp --max-frames 30
           test -s /tmp/selftest.bmp
 
+  switch-nro:
+    name: Switch Homebrew package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.404'
+      - name: Install packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk imagemagick
+      - name: Build and verify Switch package
+        run: |
+          bash native/switch/test-library.sh
+          bash native/switch/test-storage.sh
+          bash native/switch/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EushullyHub-Switch
+          path: |
+            build/switch/EushullyHub-Switch.zip
+            build/switch/downloads/ffmpeg-7.1.5.tar.xz
+          if-no-files-found: error
+
   android-apk:
     name: Android arm64-v8a APK
     runs-on: ubuntu-24.04

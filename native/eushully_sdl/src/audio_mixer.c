@@ -3,6 +3,10 @@
 #include <SDL.h>
 #include <vorbis/vorbisfile.h>
 
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
 #ifdef EUSHULLY_HAVE_FFMPEG
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
@@ -88,7 +92,19 @@ typedef struct {
     int play_id;
 } EndedEvent;
 
+#ifdef __SWITCH__
+enum {
+    SWITCH_AUDIO_BUFFERS = 3,
+    SWITCH_AUDIO_BYTES = AUDIO_CALLBACK_FRAMES * 2 * sizeof(int16_t),
+    SWITCH_AUDIO_PAGE_BYTES = (SWITCH_AUDIO_BYTES + 0xfff) & ~0xfff,
+};
+static _Alignas(0x1000) Uint8 g_audio_samples[SWITCH_AUDIO_BUFFERS][SWITCH_AUDIO_PAGE_BYTES];
+static AudioOutBuffer g_audio_buffers[SWITCH_AUDIO_BUFFERS];
+static SDL_Thread *g_audio_thread;
+static SDL_atomic_t g_audio_running;
+#else
 static SDL_AudioDeviceID g_dev = 0;
+#endif
 static SDL_mutex* g_mtx = NULL;
 static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
@@ -1570,9 +1586,70 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
     }
 }
 
+#ifdef __SWITCH__
+static Result switch_submit_audio(AudioOutBuffer *buffer) {
+    armDCacheFlush(buffer->buffer, buffer->data_size);
+    return audoutAppendAudioOutBuffer(buffer);
+}
+
+static int switch_audio_worker(void *userdata) {
+    (void)userdata;
+    while (SDL_AtomicGet(&g_audio_running)) {
+        AudioOutBuffer *released = NULL;
+        u32 count = 0;
+        Result rc = audoutGetReleasedAudioOutBuffer(&released, &count);
+        if (R_FAILED(rc)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "audoutGetReleasedAudioOutBuffer failed: 0x%x", rc);
+            break;
+        }
+        if (!count || !released) {
+            SDL_Delay(4);
+            continue;
+        }
+        audio_callback(NULL, released->buffer, SWITCH_AUDIO_BYTES);
+        rc = switch_submit_audio(released);
+        if (R_FAILED(rc)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "audoutAppendAudioOutBuffer failed: 0x%x", rc);
+            break;
+        }
+    }
+    SDL_AtomicSet(&g_audio_running, 0);
+    return 0;
+}
+
+static void switch_open_audio(void) {
+    if (R_FAILED(audoutInitialize()))
+        return;
+
+    for (int i = 0; i < SWITCH_AUDIO_BUFFERS; i++) {
+        memset(g_audio_samples[i], 0, SWITCH_AUDIO_PAGE_BYTES);
+        g_audio_buffers[i] = (AudioOutBuffer){
+            .buffer = g_audio_samples[i],
+            .buffer_size = SWITCH_AUDIO_PAGE_BYTES,
+            .data_size = SWITCH_AUDIO_BYTES,
+        };
+        if (R_FAILED(switch_submit_audio(&g_audio_buffers[i])))
+            goto fail;
+    }
+    if (R_FAILED(audoutStartAudioOut()))
+        goto fail;
+
+    SDL_AtomicSet(&g_audio_running, 1);
+    g_audio_thread = SDL_CreateThread(switch_audio_worker, "eushully-audio", NULL);
+    if (g_audio_thread)
+        return;
+    SDL_AtomicSet(&g_audio_running, 0);
+    audoutStopAudioOut();
+fail:
+    audoutExit();
+    SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Could not start Switch audio (running silent)");
+}
+#endif
+
 int eushully_audio_init(void) {
     if (g_mtx) return 0;
     g_mtx = SDL_CreateMutex();
+    if (!g_mtx) return -1;
     memset(g_ch, 0, sizeof(g_ch));
     for (int i = 0; i < AUDIO_MAX_BUSES; i++) {
         g_bus_gain[i] = 1.0f;
@@ -1581,6 +1658,10 @@ int eushully_audio_init(void) {
     __atomic_store_n(&g_ended_head, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ended_tail, 0, __ATOMIC_RELEASE);
 
+#ifdef __SWITCH__
+    // Poll released buffers so shutdown never waits on SDL's Switch renderer.
+    switch_open_audio();
+#else
     SDL_AudioSpec want;
     SDL_zero(want);
     want.freq = AUDIO_OUT_RATE;
@@ -1595,14 +1676,25 @@ int eushully_audio_init(void) {
         return 0;
     }
     SDL_PauseAudioDevice(g_dev, 0);
+#endif
     return 0;
 }
 
 void eushully_audio_shutdown(void) {
+#ifdef __SWITCH__
+    if (g_audio_thread) {
+        SDL_AtomicSet(&g_audio_running, 0);
+        SDL_WaitThread(g_audio_thread, NULL);
+        g_audio_thread = NULL;
+        audoutStopAudioOut();
+        audoutExit();
+    }
+#else
     if (g_dev != 0) {
         SDL_CloseAudioDevice(g_dev);
         g_dev = 0;
     }
+#endif
     if (g_mtx) {
         AudioSource* to_free[AUDIO_MAX_CHANNELS];
         SDL_LockMutex(g_mtx);
@@ -1704,7 +1796,12 @@ void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {
     c->play_id = play_id;
     c->playing = 1;
 
-    if (g_dev == 0 && !c->loop) {
+#ifdef __SWITCH__
+    int output_available = SDL_AtomicGet(&g_audio_running);
+#else
+    int output_available = g_dev != 0;
+#endif
+    if (!output_available && !c->loop) {
         c->playing = 0;
         c->play_id = 0;
         push_ended_locked(channel, play_id);

@@ -1,0 +1,85 @@
+#include "ome_abi.h"
+#include "switch_host.h"
+#include "core.h"
+
+// The managed methods have the same signatures as the NativeAOT exports. Mono
+// takes pointer arguments directly and takes scalar arguments by address.
+#define PTR(value) ((void *)(value))
+#define ARGS(...) (((void *[]){NULL, __VA_ARGS__}) + 1)
+#define METHODS(R, V) \
+    R(int, -1, version, Version, 0, (void), ARGS()) \
+    R(int, -1, probe_game, ProbeGame, 3, (const char *path, char *out, int cap), ARGS(PTR(path), out, &cap)) \
+    R(int, -1, create, Create, 4, (const OmeCreateConfig *cfg, const OmeHostCallbacks *cbs, char *out, int cap), ARGS(PTR(cfg), PTR(cbs), out, &cap)) \
+    V(get_canvas_size, GetCanvasSize, 2, (int *w, int *h), ARGS(w, h)) \
+    R(int, 0, get_game_title, GetGameTitle, 2, (char *out, int cap), ARGS(out, &cap)) \
+    R(int, -2, step_frame, StepFrame, 4, (int timeout, const uint8_t **pixels, int *w, int *h), ARGS(&timeout, pixels, w, h)) \
+    V(input_pointer_move, InputPointerMove, 2, (int x, int y), ARGS(&x, &y)) \
+    V(input_mouse_button, InputMouseButton, 4, (int b, int pressed, int x, int y), ARGS(&b, &pressed, &x, &y)) \
+    V(input_touch_button, InputTouchButton, 4, (int b, int pressed, int x, int y), ARGS(&b, &pressed, &x, &y)) \
+    V(input_cancel_touch, InputCancelTouch, 0, (void), ARGS()) \
+    V(input_mouse_wheel, InputMouseWheel, 1, (int delta), ARGS(&delta)) \
+    V(input_mouse_hwheel, InputMouseHWheel, 1, (int delta), ARGS(&delta)) \
+    V(input_key, InputKey, 2, (int key, int pressed), ARGS(&key, &pressed)) \
+    V(input_joy_button, InputJoyButton, 2, (int b, int pressed), ARGS(&b, &pressed)) \
+    V(input_joy_pov, InputJoyPov, 1, (int pov), ARGS(&pov)) \
+    V(input_joy_axis, InputJoyAxis, 2, (int axis, float value), ARGS(&axis, &value)) \
+    V(set_speed, SetSpeed, 1, (float speed), ARGS(&speed)) \
+    R(float, 1.0f, get_speed, GetSpeed, 0, (void), ARGS()) \
+    V(set_ctrl_skip, SetCtrlSkip, 1, (int held), ARGS(&held)) \
+    V(request_return_to_title, RequestReturnToTitle, 0, (void), ARGS()) \
+    V(request_redraw, RequestRedraw, 0, (void), ARGS()) \
+    V(gpu_reset_textures, GpuResetTextures, 0, (void), ARGS()) \
+    R(int, 0, is_waiting, IsWaiting, 0, (void), ARGS()) \
+    R(int, -1, get_step_count, GetStepCount, 1, (int64_t *out), ARGS(out)) \
+    R(int, 0, get_last_error, GetLastError, 2, (char *out, int cap), ARGS(out, &cap)) \
+    R(int, -1, read_global_int, ReadGlobalInt, 2, (int addr, int64_t *out), ARGS(&addr, out)) \
+    R(int, -1, write_global_int, WriteGlobalInt, 2, (int addr, int64_t value), ARGS(&addr, &value)) \
+    V(destroy, Destroy, 0, (void), ARGS())
+
+#define DECLARE(name, method, ...) static MonoMethod *managed_##name;
+#define DECLARE_RET(type, failure, ...) DECLARE(__VA_ARGS__)
+METHODS(DECLARE_RET, DECLARE)
+
+static MonoObject *call(MonoMethod *method, void **args)
+{
+    MonoObject *exception = NULL;
+    MonoObject *result = mono_runtime_invoke(method, NULL, args, &exception);
+    if (!exception)
+        return result;
+
+    MonoString *text = mono_object_to_string(exception, NULL);
+    if (text) {
+        char *message = mono_string_to_utf8(text);
+        io_debugf("Engine call %s: %s", mono_method_get_name(method), message);
+        mono_free(message);
+    }
+    return NULL;
+}
+
+#define WRAP_RET(type, failure, name, method, count, parameters, args) \
+    type ome_##name parameters { \
+        MonoObject *result = call(managed_##name, args); \
+        return result ? *(const type *)mono_object_unbox(result) : (failure); \
+    }
+#define WRAP_VOID(name, method, count, parameters, args) \
+    void ome_##name parameters { (void)call(managed_##name, args); }
+METHODS(WRAP_RET, WRAP_VOID)
+
+int eushully_switch_bind_engine(const char *assembly_path)
+{
+    MonoAssembly *assembly = mono_domain_assembly_open(mono_domain_get(), assembly_path);
+    if (!assembly)
+        return 0;
+    MonoClass *klass = mono_class_from_name(mono_assembly_get_image(assembly), "Ome.NativeHost", "NativeExports");
+    if (!klass)
+        return 0;
+#define BIND(name, method, count, ...) \
+    managed_##name = mono_class_get_method_from_name(klass, #method, count); \
+    if (!managed_##name) { \
+        io_debugf("Missing managed method %s", #method); \
+        return 0; \
+    }
+#define BIND_RET(type, failure, ...) BIND(__VA_ARGS__)
+    METHODS(BIND_RET, BIND)
+    return ome_version() == 2;
+}

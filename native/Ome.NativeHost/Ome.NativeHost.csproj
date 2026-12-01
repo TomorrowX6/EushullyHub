@@ -1,13 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EushullySwitch)' != 'true'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(EushullySwitch)' == 'true'">net9.0</TargetFramework>
+    <LangVersion Condition="'$(EushullySwitch)' == 'true'">14.0</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>libome_engine</AssemblyName>
-    <PublishAot>true</PublishAot>
-    <NativeLib>Shared</NativeLib>
+    <PublishAot Condition="'$(EushullySwitch)' != 'true'">true</PublishAot>
+    <NativeLib Condition="'$(EushullySwitch)' != 'true'">Shared</NativeLib>
     <InvariantGlobalization>true</InvariantGlobalization>
     <OptimizationPreference>Speed</OptimizationPreference>
     <StripSymbols>true</StripSymbols>
@@ -18,8 +20,11 @@
     <GarbageCollectionAdaptationMode>1</GarbageCollectionAdaptationMode>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(EushullySwitch)' == 'true'">
+    <DefineConstants>$(DefineConstants);EUSHULLY_SWITCH</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
-    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Frontend\Ome.Engine.Frontend.csproj" />
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
 
@@ -50,6 +55,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Frontend\Ome.Engine.Frontend.csproj"
+                      Condition="'$(EushullySwitch)' != 'true'" />
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine\Ome.Engine.csproj" />
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Vm\Ome.Engine.Vm.csproj" />
   </ItemGroup>

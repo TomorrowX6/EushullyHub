@@ -1,6 +1,10 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text;
+#if EUSHULLY_SWITCH
+using UnmanagedCallersOnly = Ome.NativeHost.SwitchManagedExportAttribute;
+#else
+using System.Runtime.InteropServices;
+#endif
 
 namespace Ome.NativeHost;
 
@@ -102,6 +106,7 @@ public static unsafe class NativeExports
     [UnmanagedCallersOnly(EntryPoint = "ome_version")]
     public static int Version() => 2;
 
+#if !EUSHULLY_SWITCH
     [UnmanagedCallersOnly(EntryPoint = "ome_movie_backend_version")]
     public static uint MovieBackendVersion()
     {
@@ -112,6 +117,7 @@ public static unsafe class NativeExports
             return 0;
         }
     }
+#endif
 
     [UnmanagedCallersOnly(EntryPoint = "ome_probe_game")]
     public static int ProbeGame(byte* gameRoot, byte* outJson, int outCap)
@@ -140,10 +146,12 @@ public static unsafe class NativeExports
     public static int Create(OmeCreateConfig* cfg, OmeHostCallbacks* cbs, byte* outErr, int outErrCap)
         => CreateSession(cfg, cbs, null, outErr, outErrCap);
 
+#if !EUSHULLY_SWITCH
     [UnmanagedCallersOnly(EntryPoint = "ome_create_with_movies")]
     public static int CreateWithMovies(OmeCreateConfig* cfg, OmeHostCallbacks* cbs,
                                        OmeMovieAudioCallbacks* audio, byte* outErr, int outErrCap)
         => CreateSession(cfg, cbs, audio, outErr, outErrCap);
+#endif
 
     private static int CreateSession(OmeCreateConfig* cfg, OmeHostCallbacks* cbs,
                                      OmeMovieAudioCallbacks* audio, byte* outErr, int outErrCap)
