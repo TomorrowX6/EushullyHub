@@ -91,6 +91,35 @@ struct LibraryStorageTests {
         try storage.prepareSaveFolder(for: restored!)
         precondition(files.fileExists(atPath: saved.path))
 
+        for reopenAfterRestore in [false, true] {
+            let name = "Patched-\(reopenAfterRestore)"
+            let directory = storage.games.appendingPathComponent(name)
+            try files.createDirectory(at: directory, withIntermediateDirectories: false)
+            let ini = directory.appendingPathComponent("SYS4INI.BIN")
+            try Data("unidentified".utf8).write(to: ini)
+            let patched = try storage.installed().first(where: { $0.id == name })!
+            try storage.prepareSaveFolder(for: patched)
+            let retained = storage.saveFolder(for: patched).appendingPathComponent("keep.dat")
+            try Data([9]).write(to: retained)
+            try Data(name.utf8).write(to: ini)
+            let recognized = try storage.installed().first(where: { $0.id == name })!
+            if reopenAfterRestore { try storage.prepareSaveFolder(for: recognized) }
+            try storage.remove(recognized)
+            let reinstall = try source(name)
+            try storage.installOnline(reinstall, at: directory, gameID: name)
+            let sameGame = try storage.installed().first(where: { $0.id == name })!
+            try storage.prepareSaveFolder(for: sameGame)
+            precondition(files.fileExists(atPath: retained.path))
+        }
+
+        try storage.remove(restored!)
+        try files.removeItem(at: storage.saveFolder(for: restored!))
+        try storage.importGame(second)
+        let reclaimed = try storage.installed().first(where: { $0.id == "Game" })!
+        precondition(reclaimed.profile.ProfileId == "second")
+        try storage.prepareLaunch(for: reclaimed)
+        precondition(!files.fileExists(atPath: saved.path))
+
         let online = try source("online")
         let legacy = storage.saves.appendingPathComponent("online")
         try files.createDirectory(at: legacy, withIntermediateDirectories: false)
