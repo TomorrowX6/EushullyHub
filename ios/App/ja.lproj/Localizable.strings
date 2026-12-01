@@ -60,6 +60,7 @@
 "Follow system" = "システム設定に従う";
 "Game" = "ゲーム";
 "Game and save folders cannot contain symbolic links." = "ゲームやセーブのフォルダーにはシンボリックリンクを含められません。";
+"This save folder belongs to another game. Rename the game folder or import the game through the library." = "このセーブフォルダーは別のゲームのものです。ゲームフォルダーの名前を変更するか、ライブラリからゲームをインポートしてください。";
 "Game archive" = "ゲームのアーカイブ";
 "Game folder" = "ゲームフォルダー";
 "Game library" = "ゲームライブラリ";

@@ -508,6 +508,7 @@ private struct SaveFilesView: View {
     let storage: LibraryStorage
     let game: InstalledGame
     @State private var items: [SaveFileItem] = []
+    @State private var canAccessSaves = false
     @State private var importing = false
     @State private var restoring = false
     @State private var clearing = false
@@ -530,6 +531,7 @@ private struct SaveFilesView: View {
                     Label("Restore ZIP backup", systemImage: "square.and.arrow.down")
                 }
                 Button { showPath = true } label: { Label("Save folder", systemImage: "folder") }
+                    .disabled(!canAccessSaves)
                 Button(role: .destructive) { clearing = true } label: {
                     Label("Clear saves", systemImage: "trash")
                 }.disabled(items.isEmpty)
@@ -655,7 +657,12 @@ private struct SaveFilesView: View {
                 }
                 return found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
             }.value
-        } catch { self.error = error.localizedDescription }
+            canAccessSaves = true
+        } catch {
+            items = []
+            canAccessSaves = false
+            self.error = error.localizedDescription
+        }
     }
 
     private func export(_ item: URL, cleanup: Bool = false) {

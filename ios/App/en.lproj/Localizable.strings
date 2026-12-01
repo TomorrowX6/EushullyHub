@@ -60,6 +60,7 @@
 "Follow system" = "Follow system";
 "Game" = "Game";
 "Game and save folders cannot contain symbolic links." = "Game and save folders cannot contain symbolic links.";
+"This save folder belongs to another game. Rename the game folder or import the game through the library." = "This save folder belongs to another game. Rename the game folder or import the game through the library.";
 "Game archive" = "Game archive";
 "Game folder" = "Game folder";
 "Game library" = "Game library";

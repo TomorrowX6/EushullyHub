@@ -17,7 +17,8 @@ func ome_probe_game(_ root: String, _ output: UnsafeMutablePointer<CChar>, _ cap
     let ini = URL(fileURLWithPath: root).appendingPathComponent("SYS4INI.BIN")
     guard let id = try? String(contentsOf: ini, encoding: .utf8),
           let data = try? JSONSerialization.data(withJSONObject: [
-              "ProfileId": id, "DisplayTitle": id, "EngineBuild": "", "CatalogTitle": id, "IdentityMatched": true
+              "ProfileId": id, "DisplayTitle": id, "EngineBuild": "", "CatalogTitle": id,
+              "IdentityMatched": id != "unidentified"
           ]),
           let json = String(data: data, encoding: .utf8), json.utf8CString.count <= Int(capacity)
     else { return -1 }
@@ -59,15 +60,35 @@ struct LibraryStorageTests {
         try storage.prepareSaveFolder(for: game)
         let saved = storage.saveFolder(for: game).appendingPathComponent("saved.dat")
         try Data([7]).write(to: saved)
+        let ini = game.root.appendingPathComponent("SYS4INI.BIN")
+        try Data("unidentified".utf8).write(to: ini)
+        let patchedProfile = try storage.installed()[0]
+        precondition(!patchedProfile.profile.IdentityMatched)
+        try storage.prepareSaveFolder(for: patchedProfile)
+        try Data("first".utf8).write(to: ini)
         try storage.remove(game)
         let second = try source("second")
+        let marker = storage.saves.appendingPathComponent(".owners").appendingPathComponent("Game")
+        let originalOwner = try Data(contentsOf: marker)
+        try files.copyItem(at: second, to: game.folder)
+        let copied = try storage.installed()[0]
+        precondition(copied.profile.ProfileId == "second")
+        do {
+            try storage.prepareLaunch(for: copied)
+            preconditionFailure("A Files copy cannot open another game's retained saves")
+        } catch LibraryError.saveOwnerConflict {}
+        try storage.remove(copied)
+        let retainedOwner = try Data(contentsOf: marker)
+        precondition(retainedOwner == originalOwner)
         try storage.importGame(second)
         let unrelated = try storage.installed()
         precondition(unrelated.map(\.id) == ["Game (2)"])
         precondition(files.fileExists(atPath: saved.path))
         try storage.importGame(first)
         let reinstalled = try storage.installed()
-        precondition(reinstalled.first(where: { $0.id == "Game" })?.profile.ProfileId == "first")
+        let restored = reinstalled.first(where: { $0.id == "Game" })
+        precondition(restored?.profile.ProfileId == "first")
+        try storage.prepareSaveFolder(for: restored!)
         precondition(files.fileExists(atPath: saved.path))
 
         let online = try source("online")

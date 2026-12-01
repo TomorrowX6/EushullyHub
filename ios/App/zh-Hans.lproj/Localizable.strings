@@ -60,6 +60,7 @@
 "Follow system" = "跟随系统";
 "Game" = "游戏";
 "Game and save folders cannot contain symbolic links." = "游戏和存档文件夹不能包含符号链接。";
+"This save folder belongs to another game. Rename the game folder or import the game through the library." = "此存档文件夹属于其他游戏。请重命名游戏文件夹，或通过游戏库导入游戏。";
 "Game archive" = "游戏压缩包";
 "Game folder" = "游戏文件夹";
 "Game library" = "游戏库";
