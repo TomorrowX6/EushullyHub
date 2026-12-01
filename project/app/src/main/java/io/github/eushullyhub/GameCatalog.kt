@@ -461,8 +461,8 @@ object GameCatalog {
             monogram = "永焰",
             releaseYear = 2010,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
-            hasChinese = false
+            hasOnlineChinesePack = true,
+            hasChinese = true
         ),
         GameDescriptor(
             id = "soukai2",

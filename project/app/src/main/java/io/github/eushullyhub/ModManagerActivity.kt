@@ -702,7 +702,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 val exactBak = File(bdir, variantRel)
                 if (variant.isFile &&
                     !exactBak.exists() &&
-                    variantRel.lowercase(Locale.ROOT) !in addedLowerSet &&
+                    variantRel !in addedSet &&
                     variantLow != CN_MARKER &&
                     countedBackupPaths.add(variant.path)
                 ) {
@@ -731,7 +731,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 val variantRel = variant.relativeTo(canonRoot).path.replace('\\', '/')
                 val variantLow = variant.name.lowercase(Locale.ROOT)
                 val bak = File(bdir, variantRel)
-                if (!bak.exists() && variantRel.lowercase(Locale.ROOT) !in addedLowerSet && variantLow != CN_MARKER) {
+                if (!bak.exists() && variantRel !in addedSet && variantLow != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
                         variant.copyTo(bak, overwrite = false)
