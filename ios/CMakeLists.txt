@@ -1,0 +1,51 @@
+cmake_minimum_required(VERSION 3.24)
+project(eushully-ios-dependencies LANGUAGES C CXX)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" OR NOT EUSHULLY_STAGE)
+    message(FATAL_ERROR "Select the iOS SDK and stage with build-native.sh")
+endif()
+
+include(ExternalProject)
+set(common
+    -DCMAKE_SYSTEM_NAME=iOS
+    -DCMAKE_SYSTEM_PROCESSOR=arm64
+    -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
+    -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+    -DCMAKE_INSTALL_PREFIX=${EUSHULLY_STAGE}
+    -DCMAKE_STAGING_PREFIX=${EUSHULLY_STAGE}
+    -DCMAKE_PREFIX_PATH=${EUSHULLY_STAGE}
+    -DCMAKE_FIND_ROOT_PATH=${EUSHULLY_STAGE}
+    -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY
+    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY
+    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DBUILD_SHARED_LIBS=OFF
+    -DBUILD_TESTING=OFF)
+
+function(dependency name url hash)
+    ExternalProject_Add(${name} URL ${url} URL_HASH ${hash}
+        CMAKE_ARGS ${common} ${ARGN})
+endfunction()
+
+dependency(SDL2 https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+    SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
+    -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
+ExternalProject_Add(freetype
+    GIT_REPOSITORY https://github.com/freetype/freetype.git
+    GIT_TAG VER-2-15-0 GIT_SHALLOW TRUE
+    CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
+        -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
+dependency(libogg https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.xz
+    SHA1=5a368421a636f7faa4c2f662857cb507dffd7c99)
+dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz
+    SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
+ExternalProject_Add_StepDependencies(libvorbis configure libogg)
+dependency(libarchive https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+    SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
+    -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
+    -DENABLE_TEST=OFF -DENABLE_OPENSSL=OFF -DENABLE_NETTLE=OFF -DENABLE_MBEDTLS=OFF
+    -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZO=OFF -DENABLE_ZSTD=OFF
+    -DENABLE_BZip2=OFF -DENABLE_LIBXML2=OFF -DENABLE_EXPAT=OFF -DENABLE_ICONV=OFF
+    -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF
+    -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=OFF)

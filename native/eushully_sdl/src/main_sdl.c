@@ -15,6 +15,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef EUSHULLY_IOS
+#include "RuntimeBridge.h"
+#endif
+
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
@@ -706,7 +710,7 @@ static void cb_cursor_clear(void) {}
 static void cb_cursor_warp(int x, int y) { (void)x; (void)y; }
 
 static void cb_window_set_mode(int windowed) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(EUSHULLY_IOS)
     (void)windowed;
     // Android always runs fullscreen; avoid calling SDL window APIs from the engine background thread.
 #else
@@ -721,7 +725,7 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
     } else {
         LOGI("[dialog] %s: %s", title ? title : "", body ? body : "");
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS)
     // On Android this callback can be invoked from the C# ome-engine background thread where
     // SDL_ShowSimpleMessageBox would crash JNI/Looper; log only on Android.
     if (!g_headless && g_window) {
@@ -850,7 +854,7 @@ static void ensure_dir_exists(const char* dir) {
 }
 
 static void set_gl_attributes(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(EUSHULLY_IOS)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -1181,7 +1185,7 @@ static int init_video_window(int force_software) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 
     Uint32 base_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(EUSHULLY_IOS)
     base_flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
@@ -1259,7 +1263,16 @@ void eushully_sdl_request_quit(void) {
     ATOMIC_STORE_REL(g_running, 0);
 }
 
+#ifdef EUSHULLY_IOS
+int eushully_sdl_main(int argc, char** argv) {
+    ATOMIC_STORE_REL(g_quit_requested, 0);
+    ATOMIC_STORE_REL(g_app_paused, 0);
+    g_headless = 0;
+    g_canvas_w = 800;
+    g_canvas_h = 600;
+#else
 int main(int argc, char** argv) {
+#endif
     OmeCreateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.code_page = 0;
@@ -1368,6 +1381,9 @@ int main(int argc, char** argv) {
 #endif
             return 3;
         }
+#ifdef EUSHULLY_IOS
+        eushully_ios_show_window(g_window);
+#endif
     }
 
     eushully_font_init(cfg.font_dirs);
@@ -1453,7 +1469,7 @@ int main(int argc, char** argv) {
 
     if (!g_headless && g_window) {
         SDL_SetWindowTitle(g_window, title_buf);
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS)
         SDL_SetWindowSize(g_window, g_canvas_w, g_canvas_h);
         SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
@@ -1763,5 +1779,9 @@ int main(int argc, char** argv) {
 #ifndef __ANDROID__
     SDL_Quit();
 #endif
+#ifdef EUSHULLY_IOS
+    return vm_fatal_error ? 2 : 0;
+#else
     return 0;
+#endif
 }

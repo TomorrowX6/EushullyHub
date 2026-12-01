@@ -1,22 +1,40 @@
-# EushullyHub iOS Port (Scaffold)
+# EushullyHub for iOS
 
-Aligned with `TomorrowX6/AliceHub`'s `ios/` architecture (SwiftUI launcher + SDL2 + `.NET 10 NativeAOT` `ios-arm64` engine library).
+The iPhone/iPad app uses a SwiftUI launcher, SDL2 for the game window and input,
+and the same .NET 10 NativeAOT OpenMaid engine as Android and Linux. The
+launcher-to-engine handoff and unsigned IPA build follow AliceHub's iOS port.
 
-## Build Outline (macOS + Xcode 16+ + .NET 10 SDK)
+## Build
 
-1. Generate OpenMaid opcode metadata:
-   ```bash
-   (cd ../openmaid && python3 -X utf8 tools/opcodes_build.py --build)
-   ```
-2. Publish `Ome.NativeHost` for physical iOS (`ios-arm64`) or Apple Silicon simulator (`iossimulator-arm64`):
-   ```bash
-   dotnet publish ../native/Ome.NativeHost/Ome.NativeHost.csproj \
-     -c Release -r ios-arm64 -p:NativeLib=Shared -o build/ios-arm64/ome_native
-   ```
-3. Build `SDL2`, `FreeType2`, `libogg`, `libvorbis`, `libarchive`, and `native/eushully_sdl` as iOS static/dynamic libraries against `ios-arm64`.
-4. Generate Xcode project via `xcodegen` and sign/sideload `EushullyHub.ipa`.
+Use an Apple Silicon Mac with Xcode 26, the iOS SDK, Python 3.11+, and the .NET
+10 SDK. Install the iOS Simulator runtime in Xcode to run the simulator build.
 
-## Planned iOS Parity with AliceHub
-- SwiftUI library & GameDetailView mirroring Android `LauncherActivity` & `GameHubActivity`
-- Files.app / iCloud `EushullyHub/Games` & `EushullyHub/Saves` directory sync
-- Virtual touch gamepad & floating speed/modifier sheet
+```bash
+brew install cmake ninja xcodegen
+bash ios/build-app.sh ipa
+bash ios/build-app.sh sim
+bash ios/Tests/run-simulator-smoke.sh
+```
+
+The device package is `ios/build/EushullyHub.ipa`. It is **unsigned** and
+must be signed before it can be installed on a device. CI publishes the
+package as `EushullyHub-<sha>-ios-unsigned.ipa` inside the
+`EushullyHub-ios-unsigned` artifact. To open the generated project in Xcode,
+first run the build script for the SDK you intend to use, then open
+`ios/EushullyHub.xcodeproj`.
+
+## Use
+
+- Import a folder or ZIP containing an already installed game. You can also
+  copy each game into its own folder in **Files → On My iPhone/iPad →
+  EushullyHub → Games**, then pull down to refresh the library.
+- Tap a title to play. The game runs in landscape with direct touch input and
+  on-screen controls for Escape, hold-to-skip, and returning to the library.
+- Use **Settings** to change text encoding and speed. For saves, use the
+  game's **Save files** screen or copy its folder from **EushullyHub → Saves**
+  in Files. Existing saves are not overwritten by an in-app import.
+
+Game assets are not included. This port does not include the Android online
+catalog, the modifier, a customizable gamepad, or FFmpeg-backed media support.
+Bundled Noto Sans CJK is distributed under the SIL Open Font License, included
+in the app's `Fonts` folder.
