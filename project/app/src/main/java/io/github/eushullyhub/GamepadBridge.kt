@@ -416,6 +416,7 @@ object GamepadBridge {
     private var physRtAnalog = false
     private var physRtEffective = false
     private var physAxes = FloatArray(8)
+    private val activePhysicalDeviceIds = HashSet<Int>()
     private var ctrlLatched = false
     private var cursorX = 400f
     private var cursorY = 300f
@@ -988,6 +989,8 @@ object GamepadBridge {
         physRtDigital = false
         physRtAnalog = false
         physRtEffective = false
+        physAxes = FloatArray(8)
+        activePhysicalDeviceIds.clear()
     }
 
     fun nativeClearVirtualInputs() {
@@ -1033,8 +1036,9 @@ object GamepadBridge {
         nativeSetVirtualButton(100 + slot, action.type, action.code, action.code2, action.toggleMode, next)
     }
 
-    fun nativeSetAndroidControllerKey(@Suppress("UNUSED_PARAMETER") deviceId: Int, keycode: Int, pressed: Boolean) {
+    fun nativeSetAndroidControllerKey(deviceId: Int, keycode: Int, pressed: Boolean) {
         val rawSlot = androidKeyCodeToPadSlot(keycode) ?: return
+        if (pressed && deviceId > 0) activePhysicalDeviceIds.add(deviceId)
         val phys = activeProfile.physical
         val slot = if (phys.swapAbXy) {
             when (rawSlot) {
@@ -1076,10 +1080,11 @@ object GamepadBridge {
     }
 
     fun nativeSetAndroidControllerMotion(
-        @Suppress("UNUSED_PARAMETER") deviceId: Int,
+        deviceId: Int,
         lx: Float, ly: Float, rx: Float, ry: Float,
         lt: Float, rt: Float, hatX: Float, hatY: Float
     ) {
+        if (deviceId > 0) activePhysicalDeviceIds.add(deviceId)
         physAxes = floatArrayOf(lx, ly, rx, ry, lt, rt, hatX, hatY)
         val phys = activeProfile.physical
         if (!phys.enabled) return
@@ -1104,6 +1109,32 @@ object GamepadBridge {
             physDpadHat[3] = hatD
             syncPhysicalDpad(phys.dpadMode)
         }
+    }
+
+    fun onAndroidControllerRemoved(deviceId: Int) {
+        val wasTracked = activePhysicalDeviceIds.remove(deviceId)
+        if (!wasTracked && activePhysicalDeviceIds.isNotEmpty()) return
+        val phys = activeProfile.physical
+        physAxes = FloatArray(8)
+        applyStickVector(2, stickActiveModes[2], 0f, 0f)
+        applyStickVector(3, stickActiveModes[3], 0f, 0f)
+        physDpadDigital.fill(false)
+        physDpadHat.fill(false)
+        syncPhysicalDpad(physDpadMode)
+        physLtDigital = false
+        physLtAnalog = false
+        syncPhysicalTrigger(isRight = false, phys = phys)
+        physRtDigital = false
+        physRtAnalog = false
+        syncPhysicalTrigger(isRight = true, phys = phys)
+        val physSlots = slotActiveSpec.keys.filter { it >= 100 }.toList()
+        for (slotId in physSlots) {
+            val spec = slotActiveSpec.remove(slotId) ?: continue
+            slotToggleStates.remove(slotId)
+            dispatchActionSpec("btn:$slotId", spec, false)
+        }
+        physButtonsMask = 0
+        maybeStopStickTicker()
     }
 
     fun nativeGetControllerStatusJson(): String {

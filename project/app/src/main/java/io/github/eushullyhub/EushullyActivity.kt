@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
+import android.hardware.input.InputManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -87,6 +88,7 @@ class EushullyActivity : SDLActivity() {
     private var pendingRightClickRelease: Runnable? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
     private var backInvokedCallback: Any? = null
+    private var inputDeviceListener: InputManager.InputDeviceListener? = null
     private var backHandledInCurrentGesture = false
     private var lastBackDispatchMs = 0L
     @Volatile private var exitRequested = false
@@ -154,6 +156,28 @@ class EushullyActivity : SDLActivity() {
 
         attachOverlays()
         registerModernBackCallback()
+        registerControllerDisconnectListener()
+    }
+
+    private fun registerControllerDisconnectListener() {
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
+        if (inputDeviceListener != null) return
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) = Unit
+            override fun onInputDeviceChanged(deviceId: Int) = Unit
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                GamepadBridge.onAndroidControllerRemoved(deviceId)
+            }
+        }
+        inputDeviceListener = listener
+        runCatching { im.registerInputDeviceListener(listener, mainHandler) }
+    }
+
+    private fun unregisterControllerDisconnectListener() {
+        val listener = inputDeviceListener ?: return
+        inputDeviceListener = null
+        val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
+        runCatching { im.unregisterInputDeviceListener(listener) }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -198,6 +222,7 @@ class EushullyActivity : SDLActivity() {
         pendingRightClickRelease = null
         runCatching { window?.decorView?.removeCallbacks(fallbackFinishRunnable) }
         unregisterModernBackCallback()
+        unregisterControllerDisconnectListener()
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
         GamepadBridge.onCursorUpdated = null

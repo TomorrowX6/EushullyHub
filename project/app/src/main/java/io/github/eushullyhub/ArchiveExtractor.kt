@@ -91,7 +91,15 @@ object ArchiveExtractor {
                     dir.listFiles()?.forEach { child ->
                         val low = child.name.lowercase(Locale.ROOT)
                         val prev = map[low]
-                        if (prev == null || (!prev.isDirectory && child.isDirectory)) {
+                        val preferChild = when {
+                            prev == null -> true
+                            !prev.isDirectory && child.isDirectory -> true
+                            prev.isDirectory && !child.isDirectory -> false
+                            child.name == low && prev.name != low -> true
+                            prev.name == low && child.name != low -> false
+                            else -> child.name < prev.name
+                        }
+                        if (preferChild) {
                             map[low] = child
                         }
                     }

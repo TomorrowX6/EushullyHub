@@ -881,11 +881,13 @@ public sealed class EngineDeepFixesTests
             Assert.Contains("チュートリアルを開始します。", jpScript.Strings.Values.Single());
             Assert.Contains("威斯海德的魔导巧壳部队准备出击，騎士団前进！", cnScript.Strings.Values.Single());
 
-            // 3) GBK-majority script with `僅僅` (83 48 83 48 -> collides with Shift-JIS `ォォ`) AND an untranslated
-            //    Shift-JIS UI label `セーブ` (83 5A 81 5B 83 75):
-            //    `僅僅` MUST stay `僅僅` while `セーブ` rescues cleanly to `セーブ` (never `僙乕僽`)!
+            // 3) GBK-majority script with `僅僅` (83 48 83 48), Traditional Chinese `偵測設備` (82 C9 9C 79 D4 4F 82 E4),
+            //    AND an untranslated Shift-JIS UI label `セーブ` (83 5A 81 5B 83 75):
+            //    `僅僅` and `偵測設備` MUST stay CP936 while `セーブ` rescues cleanly to `セーブ` (never `僙乕僽`)!
             byte[] gbkExtBytes = cp936.GetBytes("僅僅");
             Assert.Equal([0x83, 0x48, 0x83, 0x48], gbkExtBytes);
+            byte[] tradCnBytes = cp936.GetBytes("偵測設備");
+            Assert.Equal([0x82, 0xC9, 0x9C, 0x79, 0xD4, 0x4F, 0x82, 0xE4], tradCnBytes);
             byte[] saveLabelSjis = cp932.GetBytes("セーブ");
             Assert.Equal([0x83, 0x5A, 0x81, 0x5B, 0x83, 0x75], saveLabelSjis);
             byte[] cnWithExtAndSave = BuildRawScript(
@@ -893,10 +895,12 @@ public sealed class EngineDeepFixesTests
                 cp936.GetBytes("中文对话内容测试"),
                 cp936.GetBytes("更多的汉化文本行"),
                 gbkExtBytes,
+                tradCnBytes,
                 saveLabelSjis);
             Script cnExtScript = Sys4Loader.Parse(cnWithExtAndSave, table, "SC0001.BIN");
             Assert.Contains("僅僅", cnExtScript.Strings.Values);
             Assert.DoesNotContain("ォォ", cnExtScript.Strings.Values);
+            Assert.Contains("偵測設備", cnExtScript.Strings.Values);
             Assert.Contains("セーブ", cnExtScript.Strings.Values);
             Assert.DoesNotContain("僙乕僽", cnExtScript.Strings.Values);
 

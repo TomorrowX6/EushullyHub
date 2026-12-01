@@ -667,17 +667,18 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) continue
             val rawRel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
             val variants = rootResolver.findCaseVariants(rawRel)
-            val resolvedDst = if (variants.isNotEmpty()) {
-                variants[0]
-            } else {
-                rootResolver.resolveFile(rawRelPath = rawRel, createParentDirs = false) ?: continue
-            }
+            // Select destination using CaseInsensitivePathResolver (matching native EngineSession's lowercase
+            // directory precedence such as `mai/img` over `mai/IMG`), while keeping `variants` strictly for
+            // backing up and cleaning up all case-colliding copies across sibling directories.
+            val resolvedDst = rootResolver.resolveFile(rawRelPath = rawRel, createParentDirs = false) ?: continue
             val dst = resolvedDst.canonicalFile
             if (!dst.path.startsWith(canonPrefix)) continue
             val actualRel = dst.relativeTo(canonRoot).path.replace('\\', '/')
             val actualRelLow = actualRel.lowercase(Locale.ROOT)
-            val existingBak = backupResolver.findExistingFile(actualRel)
-            if (variants.isEmpty() && !dst.exists() && existingBak == null && actualRelLow !in addedLowerSet) {
+            val exactBak = File(bdir, actualRel)
+            if (!dst.exists() && !exactBak.exists() && actualRel !in addedSet &&
+                (variants.isNotEmpty() || (backupResolver.findExistingFile(actualRel) == null && actualRelLow !in addedLowerSet))
+            ) {
                 addedSet.add(actualRel)
                 addedLowerSet.add(actualRelLow)
             }
@@ -876,9 +877,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                             val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
                             val exact = File(canonRoot, rel).canonicalFile
                             val target = if (exact.isFile) exact else (rootResolver.findExistingFile(rel)?.canonicalFile ?: exact)
+                            val protectedByRestore = target.path in restoredPaths ||
+                                (!exact.isFile && target.path.lowercase(Locale.ROOT) in restoredPathsLower)
                             if (target.path.startsWith(canonPrefix) &&
-                                target.path !in restoredPaths &&
-                                target.path.lowercase(Locale.ROOT) !in restoredPathsLower &&
+                                !protectedByRestore &&
                                 target.isFile
                             ) {
                                 target.delete()
