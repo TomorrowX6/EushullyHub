@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -56,6 +57,27 @@ int switch_clear_downloads(const char *root)
     return length > 0 && (size_t)length < sizeof(path) && walk(path, &unused, 1, 0);
 }
 
+static int read_line(FILE *file, char (*line)[161])
+{
+    if (!fgets(*line, sizeof(*line), file))
+        return 0;
+    size_t length = strcspn(*line, "\r\n");
+    if (length == sizeof(*line) - 1) {
+        size_t lead = length - 1;
+        while (lead && ((unsigned char)(*line)[lead] & 0xc0) == 0x80)
+            --lead;
+        unsigned char c = (*line)[lead];
+        size_t width = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+        if (lead + width > length) {
+            if (fseek(file, (long)lead - (long)length, SEEK_CUR))
+                return -1;
+            length = lead;
+        }
+    }
+    (*line)[length] = '\0';
+    return 1;
+}
+
 size_t switch_read_document(const char *path, char (*lines)[161], size_t capacity, int tail)
 {
     FILE *file = fopen(path, "r");
@@ -71,21 +93,53 @@ size_t switch_read_document(const char *path, char (*lines)[161], size_t capacit
         rewind(file);
     }
     size_t count = 0;
-    while (count < capacity && fgets(lines[count], sizeof(*lines), file)) {
-        size_t length = strcspn(lines[count], "\r\n");
-        if (length == sizeof(*lines) - 1) {
-            size_t lead = length - 1;
-            while (lead && ((unsigned char)lines[count][lead] & 0xc0) == 0x80)
-                --lead;
-            unsigned char c = lines[count][lead];
-            size_t width = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
-            if (lead + width > length) {
-                fseek(file, (long)lead - (long)length, SEEK_CUR);
-                length = lead;
-            }
-        }
-        lines[count++][length] = '\0';
-    }
+    while (count < capacity && read_line(file, &lines[count]) > 0)
+        ++count;
     fclose(file);
     return count;
+}
+
+int switch_read_license(const char *path, char (**lines)[161], size_t *count,
+                        size_t (*fit)(const char *text, void *context), void *context)
+{
+    *lines = NULL;
+    *count = 0;
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return 0;
+    char (*rows)[161] = NULL;
+    size_t capacity = 0, used = 0;
+    char line[161];
+    int result;
+    while ((result = read_line(file, &line)) > 0) {
+        const char *text = line;
+        do {
+            if (used == capacity) {
+                size_t next = capacity ? capacity * 2 : 128;
+                if (next < capacity || next > SIZE_MAX / sizeof(*rows))
+                    goto failed;
+                void *grown = realloc(rows, next * sizeof(*rows));
+                if (!grown)
+                    goto failed;
+                rows = grown;
+                capacity = next;
+            }
+            size_t length = fit && *text ? fit(text, context) : strlen(text);
+            if (!length && *text)
+                goto failed;
+            memcpy(rows[used], text, length);
+            rows[used++][length] = '\0';
+            text += length;
+        } while (*text);
+    }
+    if (result < 0 || ferror(file))
+        goto failed;
+    fclose(file);
+    *lines = rows;
+    *count = used;
+    return 1;
+failed:
+    fclose(file);
+    free(rows);
+    return 0;
 }

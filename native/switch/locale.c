@@ -39,6 +39,7 @@ static const char *const translations[][3] = {
     {"Open-source licenses", "オープンソースライセンス", "开源许可证"},
     {"No license files available", "ライセンスファイルがありません", "没有可用的许可证文件"},
     {"No readable text", "表示できるテキストがありません", "没有可读文本"},
+    {"Could not open the document", "文書を開けませんでした", "无法打开文档"},
     {"Unavailable", "取得できません", "不可用"},
     {"Start game", "ゲームを開始", "启动游戏"},
     {"Game folder", "ゲームフォルダー", "游戏文件夹"},

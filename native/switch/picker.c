@@ -26,8 +26,8 @@ typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TE
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
     LANGUAGE, SETTINGS_ACTIONS } SettingsAction;
-enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, DOCUMENT_LINES = 1024,
-    DOCUMENT_PAGE = 12, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100 };
+enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
+    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100 };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -123,6 +123,20 @@ static void panel(View *v, int x, int y, int w, int h, int radius, unsigned colo
 static void label(View *v, TTF_Font *font, const char *value, int x, int y, int width, unsigned color)
 {
     text(v->renderer, font, switch_tr(v->language, value), x, y, width, color);
+}
+
+static size_t fit_document_text(const char *text, void *font)
+{
+    int width, chars;
+    if (TTF_MeasureUTF8(font, text, DOCUMENT_WIDTH, &width, &chars) < 0)
+        return 0;
+    const char *end = text;
+    while (*end && chars-- > 0) {
+        do {
+            ++end;
+        } while (((unsigned char)*end & 0xc0) == 0x80);
+    }
+    return end - text;
 }
 
 static void hint(View *v, const char *button, const char *action, int x, int width)
@@ -467,7 +481,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         size_t start = hub->focus * DOCUMENT_PAGE;
         for (size_t i = start; i < start + DOCUMENT_PAGE && i < hub->line_count; i++)
             if (hub->lines[i][0])
-                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, 1138, ink);
+                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, ink);
         if (!hub->line_count)
             label(v, v->small, "No readable text", 88, 240, 1100, muted);
         hint(v, "L", "Previous page", 64, 173);
@@ -948,16 +962,26 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         list_documents(&hub, false);
                 } else if (hub.screen == LOGS || hub.screen == LICENSES) {
                     if (hub.focus < hub.document_count) {
-                        if (!hub.lines)
-                            hub.lines = calloc(DOCUMENT_LINES, sizeof(*hub.lines));
-                        if (hub.lines) {
+                        bool logs = hub.screen == LOGS;
+                        const char *path = hub.documents[hub.focus].path;
+                        free(hub.lines);
+                        hub.lines = NULL;
+                        bool opened;
+                        if (logs) {
+                            hub.lines = calloc(LOG_LINES, sizeof(*hub.lines));
+                            opened = hub.lines != NULL;
+                            if (opened)
+                                hub.line_count = switch_read_document(path, hub.lines, LOG_LINES, 1);
+                        } else {
+                            opened = switch_read_license(path, &hub.lines, &hub.line_count, fit_document_text, view.small);
+                        }
+                        if (opened) {
                             hub.document_selection = hub.focus;
                             hub.document_parent = hub.screen;
-                            hub.line_count = switch_read_document(hub.documents[hub.focus].path, hub.lines, DOCUMENT_LINES,
-                                hub.screen == LOGS);
-                            hub.focus = hub.screen == LOGS && hub.line_count ? (hub.line_count - 1) / DOCUMENT_PAGE : 0;
+                            hub.focus = logs && hub.line_count ? (hub.line_count - 1) / DOCUMENT_PAGE : 0;
                             hub.screen = DOCUMENT;
-                        }
+                        } else
+                            notice = (SwitchPickerNotice){"Could not open the document", NULL};
                     }
                 } else if (hub.screen == TERMS) {
                     if (hub.focus + 1 == terms_pages(view.language)) {

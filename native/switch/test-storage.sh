@@ -9,6 +9,7 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. rename_replace.c diag
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -41,6 +42,12 @@ static void check_save(const char *path, int value)
     assert(file && fgetc(file) == value && fclose(file) == 0);
 }
 
+static size_t fit_four(const char *text, void *context)
+{
+    (void)context;
+    return strnlen(text, 4);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2 && chdir(argv[1]) == 0 && mkdir("saves", 0755) == 0);
@@ -63,6 +70,19 @@ int main(int argc, char **argv)
     char lines[2][161];
     assert(switch_read_document("downloads/sample.txt", lines, 2, 0) == 2);
     assert(!strcmp(lines[0], "first") && !strcmp(lines[1], "second"));
+    FILE *license = fopen("license.txt", "w");
+    assert(license);
+    for (int i = 1; i <= 1396; ++i)
+        assert(fprintf(license, "Line %d\n", i) > 0);
+    assert(fclose(license) == 0);
+    char (*license_lines)[161];
+    size_t license_count;
+    assert(switch_read_license("license.txt", &license_lines, &license_count, NULL, NULL));
+    assert(license_count == 1396 && !strcmp(license_lines[1395], "Line 1396"));
+    free(license_lines);
+    assert(switch_read_license("downloads/sample.txt", &license_lines, &license_count, fit_four, NULL));
+    assert(license_count == 4 && !strcmp(license_lines[0], "firs") && !strcmp(license_lines[3], "nd"));
+    free(license_lines);
     assert(symlink("../saves", "downloads/link") == 0);
     uint64_t size;
     assert(switch_folder_size("downloads", &size) && size == 13);
