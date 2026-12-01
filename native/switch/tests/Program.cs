@@ -252,3 +252,20 @@ Check(SwitchOnline.Run(root, "catalog-fixture", 2, FetchTranslation, Hash, (_, _
     "Catalog translation did not apply to a locally named installation");
 patches.Restore();
 Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");
+
+const string buildCommit = "0123456789012345678901234567890123456789";
+int requests = 0;
+(int Code, byte[] Body) Release(string url)
+{
+    requests++;
+    if (url.EndsWith("/releases/latest", StringComparison.Ordinal))
+        return (200, """{"tag_name":"v1.2.3"}"""u8.ToArray());
+    Check(url.EndsWith("/compare/v1.2.3..." + buildCommit + "?per_page=1", StringComparison.Ordinal), "Update comparison direction");
+    return (200, """{"status":"behind"}"""u8.ToArray());
+}
+Check(SwitchUpdates.Check(buildCommit, Release) == (1, "v1.2.3") && requests == 2, "Update available");
+Check(SwitchUpdates.Check("local", Release).Status == -1 && requests == 2, "Invalid build issued a request");
+Check(SwitchUpdates.Check(buildCommit, _ => (404, [])).Status == 0, "Missing releases");
+Check(SwitchUpdates.Check(buildCommit, _ => (-2, [])).Status == -2, "Canceled update check");
+Check(SwitchUpdates.Check(buildCommit, _ => (200, """{"tag_name":"../escape"}"""u8.ToArray())).Status == -1, "Invalid update tag");
+Console.WriteLine("Switch release update checks passed.");

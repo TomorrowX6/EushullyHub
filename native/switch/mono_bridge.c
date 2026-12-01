@@ -46,6 +46,7 @@ static MonoMethod *managed_save_action;
 static MonoMethod *managed_import_action;
 static MonoMethod *managed_patch_action;
 static MonoMethod *managed_online_action;
+static MonoMethod *managed_update_check;
 static MonoMethod *managed_modifier_profile;
 
 static MonoObject *call(MonoMethod *method, void **args)
@@ -91,16 +92,32 @@ int switch_patch_action(int action, const char *game, char *out, int cap)
     return result ? *(const int *)mono_object_unbox(result) : -1;
 }
 
-int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress)
+static int online_consent(void)
 {
     int consent = 0;
-    if (!switch_pref_read(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, &consent) ||
-        consent != EUSHULLY_ONLINE_TERMS_VERSION) {
+    return switch_pref_read(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, &consent) &&
+        consent == EUSHULLY_ONLINE_TERMS_VERSION ? consent : 0;
+}
+
+int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress)
+{
+    int consent = online_consent();
+    if (!consent) {
         snprintf(out, cap, "Read and accept the online terms first.");
         return -1;
     }
     MonoObject *result = call(managed_online_action, ARGS(&action, &consent, PTR(EUSHULLY_SD_ROOT), PTR(id),
         out, &cap, PTR(switch_http_fetch), PTR(switch_file_sha256), PTR(progress)));
+    return result ? *(const int *)mono_object_unbox(result) : -1;
+}
+
+int switch_update_check(char *out, int cap, SwitchProgress progress)
+{
+    int consent = online_consent();
+    if (!consent)
+        return -1;
+    MonoObject *result = call(managed_update_check, ARGS(&consent, PTR(EUSHULLY_BUILD_COMMIT), out, &cap,
+        PTR(switch_fetch_release), PTR(progress)));
     return result ? *(const int *)mono_object_unbox(result) : -1;
 }
 int eushully_switch_bind_engine(const char *assembly_path)
@@ -123,6 +140,7 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(import_action, SwitchImportAction, 5)
     BIND(patch_action, SwitchPatchAction, 5)
     BIND(online_action, SwitchOnlineAction, 9)
+    BIND(update_check, SwitchUpdateCheck, 6)
     BIND(modifier_profile, SwitchModifierProfile, 3)
     return ome_version() == 2;
 }

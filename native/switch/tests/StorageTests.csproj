@@ -11,5 +11,6 @@
     <Compile Include="../../Ome.NativeHost/SwitchImport.cs" />
     <Compile Include="../../Ome.NativeHost/SwitchPatches.cs" />
     <Compile Include="../../Ome.NativeHost/SwitchOnline.cs" />
+    <Compile Include="../../Ome.NativeHost/SwitchUpdates.cs" />
   </ItemGroup>
 </Project>

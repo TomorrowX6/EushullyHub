@@ -81,6 +81,7 @@ target_include_directories(EushullyHub PRIVATE
     "${runtime}/bin/mono/libnx.arm64.Debug/include/mono-2.0" "${icu}/include"
     "${ffmpeg}/include" "${VORBIS_INCLUDE_DIR}")
 target_compile_definitions(EushullyHub PRIVATE SDL_MAIN_HANDLED EUSHULLY_HAVE_FFMPEG=1 U_DISABLE_RENAMING=1)
+set_source_files_properties(mono_bridge.c PROPERTIES COMPILE_DEFINITIONS "EUSHULLY_BUILD_COMMIT=\"${EUSHULLY_BUILD_COMMIT}\"")
 target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename")
 add_dependencies(EushullyHub ffmpeg_wma)
 target_link_libraries(EushullyHub PRIVATE

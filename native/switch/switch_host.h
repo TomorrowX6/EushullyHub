@@ -28,6 +28,8 @@ enum { PATCH_STATUS, PATCH_APPLY, PATCH_RESTORE };
 enum { PATCH_HAS_ZIP = 1, PATCH_HAS_BACKUP = 2 };
 int switch_patch_action(int action, const char *game, char *out, int cap);
 int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress);
+int switch_update_check(char *out, int cap, SwitchProgress progress);
+int switch_fetch_release(const char *url, char *data, int cap, int *length, SwitchProgress progress);
 int switch_http_fetch(const char *url, const char *path, int64_t offset, int64_t limit, int64_t base,
                       int64_t total, SwitchProgress update, char *error, int cap);
 int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress update);

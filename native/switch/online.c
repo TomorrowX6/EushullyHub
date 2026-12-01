@@ -118,3 +118,68 @@ int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress
     sha256ContextGetHash(&ctx, hash);
     return ok && !memcmp(expected, hash, sizeof(hash)) ? 0 : -1;
 }
+
+typedef struct {
+    char *data;
+    size_t length, capacity;
+    SwitchProgress update;
+} ReleaseResponse;
+
+static size_t receive_release(char *data, size_t size, size_t count, void *context)
+{
+    ReleaseResponse *response = context;
+    size_t bytes = size * count;
+    if (bytes > response->capacity - response->length)
+        return 0;
+    memcpy(response->data + response->length, data, bytes);
+    response->length += bytes;
+    return bytes;
+}
+
+static int release_progress(void *context, curl_off_t total, curl_off_t done, curl_off_t sent_total, curl_off_t sent)
+{
+    (void)total; (void)done; (void)sent_total; (void)sent;
+    ReleaseResponse *response = context;
+    return response->update(0, 0);
+}
+
+int switch_fetch_release(const char *url, char *data, int cap, int *length, SwitchProgress update)
+{
+    static const char prefix[] = "https://api.github.com/repos/TomorrowX6/EushullyHub/";
+    *length = 0;
+    if (strncmp(url, prefix, sizeof(prefix) - 1) || cap <= 0 || !update)
+        return -1;
+    if (update(0, 0))
+        return -2;
+    if (R_FAILED(socketInitializeDefault()))
+        return -1;
+    long status = -1;
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
+        CURL *curl = curl_easy_init();
+        if (curl) {
+            ReleaseResponse response = {data, 0, (size_t)cap, update};
+            curl_easy_setopt(curl, CURLOPT_URL, url);
+            curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, "EushullyHub-Switch");
+            curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, release_progress);
+            curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &response);
+            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_release);
+            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+            CURLcode code = curl_easy_perform(curl);
+            if (code == CURLE_OK) {
+                curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+                *length = (int)response.length;
+            } else if (code == CURLE_ABORTED_BY_CALLBACK)
+                status = -2;
+            curl_easy_cleanup(curl);
+        }
+        curl_global_cleanup();
+    }
+    socketExit();
+    return (int)status;
+}

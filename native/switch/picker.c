@@ -26,9 +26,9 @@ typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TE
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
     GAME_UNINSTALL, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
-    LANGUAGE, LIBRARY_SORT, THEME, PALETTE, SETTINGS_ACTIONS } SettingsAction;
+    LANGUAGE, LIBRARY_SORT, THEME, PALETTE, UPDATE_CHECK, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
-    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL };
+    DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -333,6 +333,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, LIBRARY_SORT, hub->focus, "Sort games", sort_names[hub->sort]);
         row(v, THEME, hub->focus, "Theme", switch_theme_names[hub->theme]);
         row(v, PALETTE, hub->focus, "Color palette", switch_palette_names[hub->palette]);
+        row(v, UPDATE_CHECK, hub->focus, "Check for updates", hub->online_consent ? NULL : "Disabled");
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
@@ -789,7 +790,7 @@ static struct {
     int phase, percent;
 } progress_ui;
 
-static int show_progress(int phase, int percent, bool online)
+static int show_progress(int phase, int percent, bool online, bool update)
 {
     padUpdate(progress_ui.pad);
     if (!eushully_switch_main_loop() || (padGetButtonsDown(progress_ui.pad) & HidNpadButton_B))
@@ -802,23 +803,40 @@ static int show_progress(int phase, int percent, bool online)
     static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files"};
     char detail[96];
     View *v = progress_ui.view;
-    snprintf(detail, sizeof(detail), "%s  /  %d%%",
-             switch_tr(v->language, online ? online_labels[phase] : import_labels[phase]), percent);
+    if (!update)
+        snprintf(detail, sizeof(detail), "%s  /  %d%%",
+                 switch_tr(v->language, online ? online_labels[phase] : import_labels[phase]), percent);
     draw_hub(v, progress_ui.hub, (SwitchPickerNotice){0});
     panel(v, 224, 244, 832, 236, 20, v->colors.selected);
-    label(v, v->normal, online ? "Online install" : "Importing local game", 260, 265, 760, v->colors.ink);
-    label(v, v->small, detail, 260, 325, 760, v->colors.muted);
-    panel(v, 260, 370, 758, 8, 4, v->colors.surface);
-    if (percent)
-        panel(v, 260, 370, 758 * percent / 100, 8, 4, v->colors.accent);
+    label(v, v->normal, update ? "Checking for updates…" : online ? "Online install" : "Importing local game", 260, 265, 760, v->colors.ink);
+    if (!update) {
+        label(v, v->small, detail, 260, 325, 760, v->colors.muted);
+        panel(v, 260, 370, 758, 8, 4, v->colors.surface);
+        if (percent)
+            panel(v, 260, 370, 758 * percent / 100, 8, 4, v->colors.accent);
+    }
     label(v, v->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, v->colors.ink);
     SDL_RenderPresent(v->renderer);
     eushully_switch_video_present(progress_ui.surface);
     return 0;
 }
 
-static int import_progress(int phase, int percent) { return show_progress(phase, percent, false); }
-static int online_progress(int phase, int percent) { return show_progress(phase, percent, true); }
+static int import_progress(int phase, int percent) { return show_progress(phase, percent, false, false); }
+static int online_progress(int phase, int percent) { return show_progress(phase, percent, true, false); }
+static int update_progress(int phase, int percent) { return show_progress(phase, percent, false, true); }
+
+static SwitchPickerNotice run_update(char *detail, int cap)
+{
+    progress_ui.phase = -1;
+    char tag[65] = {0};
+    int status = switch_update_check(tag, sizeof(tag), update_progress);
+    if (status < 0)
+        return (SwitchPickerNotice){status == -2 ? "Update check canceled" : "Could not check for updates", NULL};
+    if (status == 0)
+        return (SwitchPickerNotice){*tag ? "No update available" : "No releases found", NULL};
+    snprintf(detail, cap, "github.com/TomorrowX6/EushullyHub/releases/tag/%s", tag);
+    return (SwitchPickerNotice){status == 1 ? "Switch update available" : "Latest release differs from this build", detail};
+}
 
 static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap)
 {
@@ -910,6 +928,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         refresh(&hub);
                         hub.screen = LIBRARY;
                         notice = (SwitchPickerNotice){removed ? "Base game deleted" : "Could not delete the base game", NULL};
+                    } else if (hub.pending_action == CONFIRM_UPDATE && confirm) {
+                        notice = run_update(detail, sizeof(detail));
                     } else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
@@ -1251,6 +1271,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             notice = (SwitchPickerNotice){"Could not save appearance settings", NULL};
                         break;
                     }
+                    case UPDATE_CHECK:
+                        if (hub.online_consent) {
+                            hub.pending_action = CONFIRM_UPDATE;
+                            notice = (SwitchPickerNotice){"Check for updates", "This sends a request to GitHub."};
+                        } else
+                            notice = (SwitchPickerNotice){"Check for updates", "Enable online access in Settings first."};
+                        break;
                     }
                     if (result)
                         break;

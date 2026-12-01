@@ -523,6 +523,34 @@ public static unsafe class NativeExports
         }
     }
 
+    public static int SwitchUpdateCheck(int consent, byte* commit, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<byte*, byte*, int, int*, nint, int> fetch,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        if (consent != SwitchOnline.TermsVersion)
+            return -1;
+        try
+        {
+            var (status, tag) = SwitchUpdates.Check(new string((sbyte*)commit), url =>
+            {
+                var buffer = new byte[2 * 1024 * 1024];
+                int length = 0;
+                fixed (byte* remote = Encoding.UTF8.GetBytes(url + '\0'), data = buffer)
+                {
+                    int code = fetch(remote, data, buffer.Length, &length, (nint)progress);
+                    return (code, buffer[..length]);
+                }
+            });
+            WriteUtf8Safe(tag, output, cap);
+            return status;
+        }
+        catch (Exception ex)
+        {
+            WriteSwitchError(ex, output, cap);
+            return -1;
+        }
+    }
+
     public static int SwitchOnlineAction(int action, int consent, byte* root, byte* id, byte* output, int cap,
         delegate* unmanaged[Cdecl]<byte*, byte*, long, long, long, long, nint, byte*, int, int> fetch,
         delegate* unmanaged[Cdecl]<byte*, byte*, nint, int> hash,
