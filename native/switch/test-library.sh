@@ -11,9 +11,10 @@ touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/S
 touch "$tmp/games/Not-A-Game"
 
 python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" library.c preferences.c controller_profile.c modifiers.c -x c - \
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" library.c preferences.c controller_profile.c modifiers.c locale.c -x c - \
     -o "$tmp/test" <<'EOF'
 #include "library.h"
+#include "locale.h"
 #include "controller_profile.h"
 #include "modifiers.h"
 #include "preferences.h"
@@ -72,6 +73,12 @@ int main(int argc, char **argv)
     assert(switch_modifier_enabled(argv[2], SWITCH_CTRL_SKIP));
     assert(switch_pref_write(argv[2], NULL, SWITCH_CTRL_SKIP, 0));
     assert(!switch_modifier_enabled(argv[2], SWITCH_CTRL_SKIP));
+    assert(switch_language(argv[2]) == UI_EN);
+    assert(switch_set_language(argv[2], UI_JA) && switch_language(argv[2]) == UI_JA);
+    assert(!strcmp(switch_tr(UI_JA, "Settings"), "設定"));
+    assert(switch_set_language(argv[2], UI_ZH) && switch_language(argv[2]) == UI_ZH);
+    assert(!strcmp(switch_tr(UI_ZH, "Settings"), "设置"));
+    assert(!switch_set_language(argv[2], UI_LANGUAGES));
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"

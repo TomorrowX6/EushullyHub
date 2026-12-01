@@ -1,4 +1,5 @@
 #include "runtime_menu.h"
+#include "locale.h"
 #include "preferences.h"
 #include "switch_host.h"
 #include "ome_abi.h"
@@ -196,11 +197,11 @@ static void rectangle(SDL_Renderer *renderer, SDL_Rect area, Uint8 r, Uint8 g, U
     SDL_RenderFillRect(renderer, &area);
 }
 
-static void label(SDL_Renderer *renderer, TTF_Font *font, const char *value, int x, int y, SDL_Color color)
+static void label(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, SDL_Color color)
 {
-    if (!font)
+    if (!menu->font)
         return;
-    SDL_Surface *text = TTF_RenderUTF8_Blended(font, value, color);
+    SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, switch_tr(menu->language, value), color);
     if (!text)
         return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, text);
@@ -232,7 +233,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
     const char *heading = menu->page == REMAP_MENU ? "Controller profile" :
         menu->page == MODIFIER_MENU ? "Live modifiers" :
         menu->page == EXIT_PROMPT ? "Return to the library?" : "In-game menu";
-    label(renderer, menu->font, heading, 325, 130, accent);
+    label(renderer, menu, heading, 325, 130, accent);
     if (menu->page == MODIFIER_MENU) {
         int first = menu->focus / 5 * 5;
         for (int i = first; i < first + 5 && i <= menu->preset_count; ++i) {
@@ -240,10 +241,11 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             if (i == menu->focus)
                 rectangle(renderer, (SDL_Rect){315, y, 650, 45}, 38, 53, 88, 255);
             const SwitchPreset *preset = i ? &menu->presets[i - 1] : NULL;
-            label(renderer, menu->font, preset ? preset->en : "Custom global integer", 335, y + 5, ink);
+            label(renderer, menu, !preset ? "Custom global integer" :
+                menu->language == UI_JA ? preset->ja : menu->language == UI_ZH ? preset->zh : preset->en, 335, y + 5, ink);
             char address[24];
             snprintf(address, sizeof(address), "0x%X", (unsigned)(preset ? preset->address : menu->address));
-            label(renderer, menu->font, address, 805, y + 5, accent);
+            label(renderer, menu, address, 805, y + 5, accent);
         }
         char value[96];
         if (menu->value_known)
@@ -255,16 +257,16 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             snprintf(value + used, sizeof(value) - used, "    /    Quick value: %" PRId64,
                      menu->presets[menu->focus - 1].values[menu->quick]);
         }
-        label(renderer, menu->font, value, 325, 457, accent);
+        label(renderer, menu, value, 325, 457, accent);
         if (menu->status)
-            label(renderer, menu->font, menu->status, 325, 500, ink);
+            label(renderer, menu, menu->status, 325, 500, ink);
     } else if (menu->page != EXIT_PROMPT) {
         const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
         for (int i = 0; i < count; ++i) {
             int y = 180 + i * (menu->page == GAME_MENU ? 50 : 57);
             if (i == menu->focus)
                 rectangle(renderer, (SDL_Rect){315, y, 650, 44}, 38, 53, 88, 255);
-            label(renderer, menu->font, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 8, ink);
+            label(renderer, menu, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 8, ink);
             const char *value = NULL;
             char speed[16];
             if (menu->page == REMAP_MENU)
@@ -277,7 +279,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             else if (i == LIVE && !menu->live_enabled)
                 value = "Disabled";
             if (value)
-                label(renderer, menu->font, value, 696, y + 8, accent);
+                label(renderer, menu, value, 696, y + 8, accent);
         }
     }
     const char *footer = menu->page == EXIT_PROMPT ? "A  Confirm     B  Cancel" :
@@ -286,7 +288,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
         menu->page == REMAP_MENU ? (menu->write_failed ? "Could not save profile. Check the SD card." :
                                   "Left / Right  Change     B  Back") :
         menu->write_failed ? "Could not save default speed." : "A  Select     Left / Right  Adjust     B  Resume";
-    label(renderer, menu->font, footer, 325, 553, accent);
+    label(renderer, menu, footer, 325, 553, accent);
 }
 
 void switch_menu_close(SwitchMenu *menu)

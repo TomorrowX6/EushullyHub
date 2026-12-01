@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname -- "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror rename_replace.c -x c -o "$tmp/test" - <<'EOF'
+${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. rename_replace.c diagnostics.c -x c -o "$tmp/test" - <<'EOF'
+#include "diagnostics.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
@@ -56,6 +57,17 @@ int main(int argc, char **argv)
     check_save("new.sav", 3);
     assert(__wrap_SystemNative_Rename("new.sav", "saves") == -1 && errno == EEXIST);
     assert(__wrap_SystemNative_Rename("saves/slot.sav", "saves/slot.sav") == 0);
+    assert(mkdir("downloads", 0755) == 0);
+    FILE *log = fopen("downloads/sample.txt", "w");
+    assert(log && fputs("first\nsecond\n", log) >= 0 && !fclose(log));
+    char lines[2][161];
+    assert(switch_read_document("downloads/sample.txt", lines, 2, 0) == 2);
+    assert(!strcmp(lines[0], "first") && !strcmp(lines[1], "second"));
+    assert(symlink("../saves", "downloads/link") == 0);
+    uint64_t size;
+    assert(switch_folder_size("downloads", &size) && size == 13);
+    assert(switch_clear_downloads(".") && access("downloads", F_OK) != 0);
+    check_save("saves/slot.sav", 2);
     return 0;
 }
 EOF

@@ -15,6 +15,7 @@ typedef struct {
     const char *game;
     TTF_Font *font;
     int focus, speed;
+    int language;
     bool latched_skip, wait_release, write_failed;
     const SwitchPreset *presets;
     int preset_count, quick, address;

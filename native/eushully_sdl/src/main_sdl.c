@@ -18,6 +18,7 @@
 #ifdef __SWITCH__
 #include <switch.h>
 #include "runtime_menu.h"
+#include "locale.h"
 #include "switch_host.h"
 #endif
 
@@ -1697,6 +1698,7 @@ int main(int argc, char** argv) {
     SwitchMenu switch_menu = {
         .profile = switch_profile_load(EUSHULLY_SD_ROOT, profile_game),
         .game = profile_game, .speed = (int)(ome_get_speed() * 100 + 0.5f),
+        .language = switch_language(EUSHULLY_SD_ROOT),
         .live_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_LIVE_MODIFIER),
         .skip_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_CTRL_SKIP),
     };

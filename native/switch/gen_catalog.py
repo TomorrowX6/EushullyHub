@@ -12,7 +12,6 @@ game_pattern = re.compile(
     r'id = (?:"([^"]+)"|(ID_BG0)),\s*titleZh = ("[^"]+"),\s*titleJa = ("[^"]+"),\s*titleEn = ("[^"]+"),'
 )
 games = list(game_pattern.finditer(source))
-terms = ElementTree.parse(app / "res/values/strings.xml").find("string[@name='online_disclaimer_msg']").text
 with Path(sys.argv[2]).open("w") as output:
     print("#ifdef EUSHULLY_CATALOG_PRESETS", file=output)
     preset_pattern = re.compile(
@@ -32,9 +31,12 @@ with Path(sys.argv[2]).open("w") as output:
         if "supportsOnlineBaseInstall = true" in source[game.end():end]:
             id = json.dumps(game[1] or "bg0")
             print(f"    {{{id}, {game[3]}, {game[4]}, {game[5]}}},", file=output)
-    print("};\nstatic const char *const online_terms[] = {", file=output)
-    for paragraph in terms.split(r"\n"):
-        for line in textwrap.wrap(paragraph, width=91, break_long_words=False) or [""]:
-            print("    " + json.dumps(line, ensure_ascii=False) + ",", file=output)
     print("};", file=output)
+    for language, suffix, width in (("en", "", 91), ("ja", "-ja", 51), ("zh", "-zh", 51)):
+        terms = ElementTree.parse(app / f"res/values{suffix}/strings.xml").find("string[@name='online_disclaimer_msg']").text
+        print(f"static const char *const online_terms_{language}[] = {{", file=output)
+        for paragraph in terms.split(r"\n"):
+            for line in textwrap.wrap(paragraph, width=width, break_long_words=suffix != "") or [""]:
+                print("    " + json.dumps(line, ensure_ascii=False) + ",", file=output)
+        print("    NULL,\n};", file=output)
     print("#endif", file=output)

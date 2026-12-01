@@ -1,5 +1,7 @@
 #include "controller_profile.h"
+#include "diagnostics.h"
 #include "library.h"
+#include "locale.h"
 #include "modifiers.h"
 #include "online_catalog.h"
 #include "preferences.h"
@@ -7,23 +9,33 @@
 
 #include <SDL.h>
 #include <SDL_ttf.h>
+#include <dirent.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS, PRESETS } Screen;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
+    PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT } Screen;
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS, GAME_ACTIONS } GameAction;
-typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS, SETTINGS_ACTIONS } SettingsAction;
-enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_LINES = sizeof(online_terms) / sizeof(*online_terms),
-    TERMS_PAGE = 12, TERMS_PAGES = (TERMS_LINES + TERMS_PAGE - 1) / TERMS_PAGE };
+typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
+    LANGUAGE, SETTINGS_ACTIONS } SettingsAction;
+enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, DOCUMENT_LINES = 1024,
+    DOCUMENT_PAGE = 12, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100 };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
+    int language;
 } View;
+typedef struct {
+    char path[PATH_MAX];
+    char label[NAME_MAX + 30];
+    const char *subtitle;
+} Document;
 typedef struct {
     SwitchGame *games;
     size_t count, selected, focus;
@@ -39,6 +51,11 @@ typedef struct {
     size_t catalog_selected;
     const SwitchPreset *presets;
     int preset_count, modifier_speed, live_enabled, skip_enabled;
+    char usage[4][48];
+    Document *documents;
+    size_t document_count, document_selection, line_count;
+    char (*lines)[161];
+    Screen document_parent;
 } Hub;
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
@@ -46,6 +63,20 @@ static const unsigned ink = 0xf0f1f8, muted = 0xafb7cf, primary = 0xacc4ff;
 static const unsigned surface_color = 0x181d2b, outline = 0x373f55, chip = 0x263558;
 static Framebuffer framebuffer;
 static char query[65], returned_game[NAME_MAX + 1];
+
+static const char *const *terms_lines(int language)
+{
+    return language == UI_JA ? online_terms_ja : language == UI_ZH ? online_terms_zh : online_terms_en;
+}
+
+static size_t terms_pages(int language)
+{
+    const char *const *lines = terms_lines(language);
+    size_t count = 0;
+    while (lines[count])
+        ++count;
+    return (count + TERMS_PAGE - 1) / TERMS_PAGE;
+}
 
 static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
                  int x, int y, int max_width, unsigned color)
@@ -82,7 +113,7 @@ static void panel(View *v, int x, int y, int w, int h, int radius, unsigned colo
 
 static void label(View *v, TTF_Font *font, const char *value, int x, int y, int width, unsigned color)
 {
-    text(v->renderer, font, value, x, y, width, color);
+    text(v->renderer, font, switch_tr(v->language, value), x, y, width, color);
 }
 
 static void hint(View *v, const char *button, const char *action, int x, int width)
@@ -213,10 +244,12 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, RESCAN, hub->focus, "Rescan game folders", "SD card");
         row(v, DEFAULT_ENCODING, hub->focus, "Default text encoding", encoding_name(hub->default_encoding));
         row(v, STORAGE, hub->focus, "Storage", "SD card");
-        row(v, SELF_TEST, hub->focus, "Engine self-test", "Diagnostics");
+        row(v, DIAGNOSTIC_SETTINGS, hub->focus, "Logs and diagnostics", NULL);
         row(v, ABOUT, hub->focus, "About EushullyHub", NULL);
         row(v, GLOBAL_CONTROLS, hub->focus, "Controller profiles", "Global");
         row(v, ONLINE_ACCESS, hub->focus, "Online access", hub->online_consent ? "Enabled" : "Disabled");
+        static const char *const languages[] = {"English", "日本語", "简体中文"};
+        row(v, LANGUAGE, hub->focus, "Language", languages[v->language]);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
@@ -282,28 +315,33 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         break;
     case TERMS: {
         char page[48];
-        snprintf(page, sizeof(page), "ONLINE INSTALL  /  %zu OF %d", hub->focus + 1, TERMS_PAGES);
+        size_t pages = terms_pages(v->language);
+        snprintf(page, sizeof(page), "%zu / %zu", hub->focus + 1, pages);
         heading(v, "Disclaimer and terms of use", page);
+        const char *const *lines = terms_lines(v->language);
         size_t first = hub->focus * TERMS_PAGE;
-        for (size_t i = first; i < first + TERMS_PAGE && i < TERMS_LINES; ++i)
-            label(v, v->small, online_terms[i], 88, 233 + (i - first) * 31, 1100, ink);
+        for (size_t i = first; i < first + TERMS_PAGE && lines[i]; ++i)
+            label(v, v->small, lines[i], 88, 233 + (i - first) * 31, 1100, ink);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
-        if (hub->focus + 1 == TERMS_PAGES) hint(v, "A", "Read & agree", 850, 205);
+        if (hub->focus + 1 == pages) hint(v, "A", "Read & agree", 850, 205);
         hint(v, "B", "Decline", 1094, 116);
         break;
     }
     case CATALOG:
         heading(v, "Online catalog", "EUSHULLYHUB  /  MANUAL DOWNLOADS");
         for (size_t i = 0; i < ONLINE_GAMES; ++i)
-            row(v, i, hub->focus, online_games[i].en, online_games[i].id);
+            row(v, i, hub->focus, v->language == UI_JA ? online_games[i].ja :
+                v->language == UI_ZH ? online_games[i].zh : online_games[i].en, online_games[i].id);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Details", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     case ONLINE_GAME:
-        heading(v, online_games[hub->catalog_selected].en, online_games[hub->catalog_selected].ja);
+        heading(v, v->language == UI_JA ? online_games[hub->catalog_selected].ja :
+            v->language == UI_ZH ? online_games[hub->catalog_selected].zh : online_games[hub->catalog_selected].en,
+            online_games[hub->catalog_selected].id);
         row(v, 0, hub->focus, "Check base download size", NULL);
         row(v, 1, hub->focus, "Download or resume base game", NULL);
         row(v, 2, hub->focus, "Download Chinese translation", "Requires base game");
@@ -329,7 +367,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         for (int i = 0; i < hub->preset_count; i++) {
             char address[24];
             snprintf(address, sizeof(address), "0x%X", (unsigned)hub->presets[i].address);
-            row(v, i, hub->focus, hub->presets[i].en, address);
+            row(v, i, hub->focus, v->language == UI_JA ? hub->presets[i].ja :
+                v->language == UI_ZH ? hub->presets[i].zh : hub->presets[i].en, address);
         }
         if (!hub->preset_count)
             row(v, 0, 0, "No presets match this game", "Custom edits available in-game");
@@ -337,6 +376,60 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "R", "Next page", 296, 150);
         hint(v, "B", "Back", 1094, 116);
         break;
+    case USAGE:
+        heading(v, "Storage and cache", EUSHULLY_SD_ROOT);
+        row(v, 0, hub->focus, "Installed games", hub->usage[0]);
+        row(v, 1, hub->focus, "Game saves", hub->usage[1]);
+        row(v, 2, hub->focus, "Online download cache", hub->usage[2]);
+        row(v, 3, hub->focus, "SD card free space", hub->usage[3]);
+        row(v, 4, hub->focus, "Clear download cache", NULL);
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case DIAGNOSTICS:
+        heading(v, "Logs and diagnostics", EUSHULLY_SD_ROOT);
+        row(v, 0, hub->focus, "Engine self-test", "Diagnostics");
+        row(v, 1, hub->focus, "Open logs", "SD card");
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case ABOUT_PAGE:
+        heading(v, "About EushullyHub", "AGE SYS3 & SYS4  /  Nintendo Switch");
+        row(v, 0, hub->focus, "Project and source", NULL);
+        row(v, 1, hub->focus, "Open-source licenses", NULL);
+        hint(v, "A", "Open", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case LOGS:
+    case LICENSES:
+        heading(v, hub->screen == LOGS ? "Logs and diagnostics" : "Open-source licenses", EUSHULLY_SD_ROOT);
+        for (size_t i = 0; i < hub->document_count; ++i)
+            row(v, i, hub->focus, hub->documents[i].label, hub->documents[i].subtitle);
+        if (!hub->document_count)
+            row(v, 0, 0, hub->screen == LOGS ? "No logs available" : "No license files available", NULL);
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
+        if (hub->document_count)
+            hint(v, "A", "Open", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case DOCUMENT: {
+        const Document *document = &hub->documents[hub->document_selection];
+        char page[48];
+        snprintf(page, sizeof(page), "%zu / %zu", hub->focus + 1,
+            hub->line_count ? (hub->line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : 1);
+        heading(v, document->label, page);
+        size_t start = hub->focus * DOCUMENT_PAGE;
+        for (size_t i = start; i < start + DOCUMENT_PAGE && i < hub->line_count; i++)
+            if (hub->lines[i][0])
+                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, 1138, ink);
+        if (!hub->line_count)
+            label(v, v->small, "No readable text", 88, 240, 1100, muted);
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
     }
     if (notice.title) {
         SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_BLEND);
@@ -426,6 +519,77 @@ static void move_selection(size_t *focus, size_t count, size_t step, bool forwar
 {
     if (count)
         *focus = forward ? SDL_min(*focus + step, count - 1) : (*focus < step ? 0 : *focus - step);
+}
+
+static void measure_usage(Hub *hub)
+{
+    static const char *const paths[] = {EUSHULLY_GAMES, EUSHULLY_SAVES, EUSHULLY_SD_ROOT "/downloads"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i) {
+        uint64_t bytes;
+        if (switch_folder_size(paths[i], &bytes))
+            snprintf(hub->usage[i], sizeof(hub->usage[i]), "%.2f MiB", bytes / 1048576.0);
+        else
+            strcpy(hub->usage[i], "Unavailable");
+    }
+    struct statvfs info;
+    if (!statvfs(EUSHULLY_SD_ROOT, &info))
+        snprintf(hub->usage[3], sizeof(hub->usage[3]), "%.2f GiB", (double)info.f_bavail * info.f_frsize / 1073741824.0);
+    else
+        strcpy(hub->usage[3], "Unavailable");
+}
+
+static void add_document(Hub *hub, const char *dir, const char *name, const char *label, const char *subtitle)
+{
+    if (!hub->documents || hub->document_count == MAX_DOCUMENTS)
+        return;
+    Document *document = &hub->documents[hub->document_count];
+    int length = snprintf(document->path, sizeof(document->path), "%s/%s", dir, name);
+    struct stat info;
+    if (length < 0 || (size_t)length >= sizeof(document->path) ||
+        lstat(document->path, &info) || !S_ISREG(info.st_mode))
+        return;
+    snprintf(document->label, sizeof(document->label), "%s", label);
+    document->subtitle = subtitle;
+    ++hub->document_count;
+}
+
+static int compare_documents(const void *a, const void *b)
+{
+    return strcmp(((const Document *)a)->label, ((const Document *)b)->label);
+}
+
+static void list_documents(Hub *hub, bool logs)
+{
+    if (!hub->documents)
+        hub->documents = calloc(MAX_DOCUMENTS, sizeof(*hub->documents));
+    hub->document_count = 0;
+    const char *folder = logs ? EUSHULLY_SAVES : EUSHULLY_SD_ROOT "/licenses";
+    if (logs)
+        add_document(hub, EUSHULLY_SD_ROOT, "selftest.log", "Self-test log", NULL);
+    DIR *dir = opendir(folder);
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] == '.')
+                continue;
+            if (!logs)
+                add_document(hub, folder, entry->d_name, entry->d_name, NULL);
+            else {
+                char game[PATH_MAX];
+                int length = snprintf(game, sizeof(game), "%s/%s", folder, entry->d_name);
+                struct stat info;
+                if (length > 0 && (size_t)length < sizeof(game) && !lstat(game, &info) && S_ISDIR(info.st_mode)) {
+                    add_document(hub, game, "crash.log", entry->d_name, "Latest crash report");
+                    add_document(hub, game, "crash_history.log", entry->d_name, "Crash history");
+                }
+            }
+        }
+        closedir(dir);
+    }
+    if (hub->document_count > 1)
+        qsort(hub->documents, hub->document_count, sizeof(*hub->documents), compare_documents);
+    hub->screen = logs ? LOGS : LICENSES;
+    hub->focus = 0;
 }
 
 static void open_controls(Hub *hub)
@@ -585,6 +749,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         .large = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 40),
         .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26),
         .small = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 20),
+        .language = switch_language(EUSHULLY_SD_ROOT),
     };
     if (!view.renderer || !view.large || !view.normal || !view.small)
         goto quit_ui;
@@ -610,14 +775,27 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     int confirm = (pressed & HidNpadButton_A) && !(pressed & HidNpadButton_B);
                     if (hub.pending_online && confirm)
                         notice = run_online(&hub, hub.pending_online, detail, sizeof(detail));
-                    else if (hub.pending_action && confirm)
+                    else if (hub.pending_action == CONFIRM_CACHE && confirm) {
+                        bool cleared = switch_clear_downloads(EUSHULLY_SD_ROOT);
+                        measure_usage(&hub);
+                        notice = (SwitchPickerNotice){cleared ? "Download cache cleared" : "Could not clear download cache", NULL};
+                    } else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
                     hub.pending_action = 0;
                     hub.pending_online = 0;
                 }
             } else if (pressed & HidNpadButton_B) {
-                if (hub.screen == PRESETS) {
+                if (hub.screen == DOCUMENT) {
+                    hub.screen = hub.document_parent;
+                    hub.focus = hub.document_selection;
+                } else if (hub.screen == LICENSES || hub.screen == LOGS) {
+                    hub.screen = hub.screen == LICENSES ? ABOUT_PAGE : DIAGNOSTICS;
+                    hub.focus = 1;
+                } else if (hub.screen == USAGE || hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) {
+                    hub.focus = hub.screen == USAGE ? STORAGE : hub.screen == DIAGNOSTICS ? DIAGNOSTIC_SETTINGS : ABOUT;
+                    hub.screen = SETTINGS;
+                } else if (hub.screen == PRESETS) {
                     hub.screen = MODIFIERS;
                     hub.focus = 3;
                 } else if (hub.screen == MODIFIERS) {
@@ -671,9 +849,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
                     hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
                     hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
-                    hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? TERMS_PAGES :
-                    hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? hub.preset_count : SETTINGS_ACTIONS;
-                size_t step = hub.screen != TERMS && (pressed & (HidNpadButton_L | HidNpadButton_R)) ? ROWS : 1;
+                    hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? terms_pages(view.language) :
+                    hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? hub.preset_count :
+                    hub.screen == USAGE ? 5 : hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE ? 2 :
+                    hub.screen == LOGS || hub.screen == LICENSES ? hub.document_count :
+                    hub.screen == DOCUMENT ? (hub.line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : SETTINGS_ACTIONS;
+                size_t step = hub.screen != TERMS && hub.screen != DOCUMENT &&
+                    (pressed & (HidNpadButton_L | HidNpadButton_R)) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
             } else if (hub.screen == MODIFIERS) {
                 if (hub.focus == 0 && (pressed & (HidNpadButton_A | HidNpadButton_X | HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
@@ -694,8 +876,37 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.focus = 0;
                 }
             } else if (hub.screen != PRESETS && (pressed & HidNpadButton_A)) {
-                if (hub.screen == TERMS) {
-                    if (hub.focus + 1 == TERMS_PAGES) {
+                if (hub.screen == USAGE) {
+                    if (hub.focus == 4) {
+                        hub.pending_action = CONFIRM_CACHE;
+                        notice = (SwitchPickerNotice){"Clear download cache?", "Incomplete downloads will not resume."};
+                    }
+                } else if (hub.screen == DIAGNOSTICS) {
+                    if (hub.focus == 0) {
+                        result = 2;
+                        break;
+                    }
+                    list_documents(&hub, true);
+                } else if (hub.screen == ABOUT_PAGE) {
+                    if (hub.focus == 0)
+                        notice = (SwitchPickerNotice){"Project and source", "github.com/TomorrowX6/EushullyHub"};
+                    else
+                        list_documents(&hub, false);
+                } else if (hub.screen == LOGS || hub.screen == LICENSES) {
+                    if (hub.focus < hub.document_count) {
+                        if (!hub.lines)
+                            hub.lines = calloc(DOCUMENT_LINES, sizeof(*hub.lines));
+                        if (hub.lines) {
+                            hub.document_selection = hub.focus;
+                            hub.document_parent = hub.screen;
+                            hub.line_count = switch_read_document(hub.documents[hub.focus].path, hub.lines, DOCUMENT_LINES,
+                                hub.screen == LOGS);
+                            hub.focus = hub.screen == LOGS && hub.line_count ? (hub.line_count - 1) / DOCUMENT_PAGE : 0;
+                            hub.screen = DOCUMENT;
+                        }
+                    }
+                } else if (hub.screen == TERMS) {
+                    if (hub.focus + 1 == terms_pages(view.language)) {
                         if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, EUSHULLY_ONLINE_TERMS_VERSION)) {
                             hub.online_consent = 1;
                             hub.screen = CATALOG;
@@ -807,7 +1018,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         hub.screen = MODIFIERS;
                         hub.focus = 0;
                     }
-                } else {
+                } else if (hub.screen == SETTINGS) {
                     switch (hub.focus) {
                     case RESCAN:
                         refresh(&hub);
@@ -818,13 +1029,17 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
                         break;
                     case STORAGE:
-                        notice = (SwitchPickerNotice){"SD card storage", "sdmc:" EUSHULLY_SD_ROOT};
+                        measure_usage(&hub);
+                        hub.screen = USAGE;
+                        hub.focus = 0;
                         break;
-                    case SELF_TEST:
-                        result = 2;
+                    case DIAGNOSTIC_SETTINGS:
+                        hub.screen = DIAGNOSTICS;
+                        hub.focus = 0;
                         break;
                     case ABOUT:
-                        notice = (SwitchPickerNotice){"EushullyHub for Nintendo Switch", "AGE SYS3 & SYS4  /  github.com/TomorrowX6/EushullyHub"};
+                        hub.screen = ABOUT_PAGE;
+                        hub.focus = 0;
                         break;
                     case GLOBAL_CONTROLS:
                         open_controls(&hub);
@@ -839,6 +1054,14 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         } else
                             notice = (SwitchPickerNotice){"Could not disable online access", "Check that the SD card is writable."};
                         break;
+                    case LANGUAGE: {
+                        int language = (view.language + 1) % UI_LANGUAGES;
+                        if (switch_set_language(EUSHULLY_SD_ROOT, language))
+                            view.language = language;
+                        else
+                            notice = (SwitchPickerNotice){"Could not save language preference", NULL};
+                        break;
+                    }
                     }
                     if (result)
                         break;
@@ -862,6 +1085,8 @@ quit_ui:
 quit_sdl:
     SDL_Quit();
 done:
+    free(hub.lines);
+    free(hub.documents);
     free(hub.import_files);
     free(hub.save_files);
     free(hub.games);

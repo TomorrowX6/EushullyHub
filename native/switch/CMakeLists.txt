@@ -58,7 +58,7 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c
+    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c diagnostics.c locale.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"
@@ -72,6 +72,8 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h"
     DEPENDS gen_catalog.py
         "${repo_root}/project/app/src/main/java/io/github/eushullyhub/GameCatalog.kt"
         "${repo_root}/project/app/src/main/res/values/strings.xml"
+        "${repo_root}/project/app/src/main/res/values-ja/strings.xml"
+        "${repo_root}/project/app/src/main/res/values-zh/strings.xml"
     VERBATIM)
 target_sources(EushullyHub PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h")
 target_include_directories(EushullyHub PRIVATE
