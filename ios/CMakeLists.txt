@@ -23,30 +23,37 @@ set(common
     -DBUILD_SHARED_LIBS=OFF
     -DBUILD_TESTING=OFF)
 
-function(dependency name url hash)
-    ExternalProject_Add(${name} URL ${url} URL_HASH ${hash}
-        CMAKE_ARGS ${common} ${ARGN})
+function(dependency name)
+    cmake_parse_arguments(PARSE_ARGV 1 dep "" "URL_HASH" "URL;CMAKE_ARGS")
+    ExternalProject_Add(${name} URL ${dep_URL} URL_HASH ${dep_URL_HASH}
+        CMAKE_ARGS ${common} ${dep_CMAKE_ARGS})
 endfunction()
 
-dependency(SDL2 https://www.libsdl.org/release/SDL2-2.30.9.tar.gz
-    SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
+dependency(SDL2 URL https://www.libsdl.org/release/SDL2-2.30.9.tar.gz
+    URL_HASH SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
+    CMAKE_ARGS
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
 ExternalProject_Add(freetype
     GIT_REPOSITORY https://github.com/freetype/freetype.git
     GIT_TAG VER-2-15-0 GIT_SHALLOW TRUE
     CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
         -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
-dependency(libogg https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.xz
-    SHA1=5a368421a636f7faa4c2f662857cb507dffd7c99)
-dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz
-    SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
+dependency(libogg URL https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.xz
+    URL_HASH SHA1=5a368421a636f7faa4c2f662857cb507dffd7c99)
+dependency(libvorbis URL https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz
+    https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz
+    URL_HASH SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
 ExternalProject_Add_StepDependencies(libvorbis configure libogg)
-dependency(xz https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz
-    SHA256=4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+dependency(xz URL https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz
+    https://downloads.sourceforge.net/project/lzmautils/xz-5.8.4.tar.xz
+    URL_HASH SHA256=4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+    CMAKE_ARGS
     -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF -DXZ_TOOL_LZMAINFO=OFF
     -DXZ_TOOL_SCRIPTS=OFF -DXZ_DOC=OFF -DXZ_NLS=OFF)
-dependency(libarchive https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
-    SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
+dependency(libarchive URL https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+    https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz
+    URL_HASH SHA256=a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
+    CMAKE_ARGS
     -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
     -DENABLE_TEST=OFF -DENABLE_OPENSSL=OFF -DENABLE_NETTLE=OFF -DENABLE_MBEDTLS=OFF
     -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZO=OFF -DENABLE_ZSTD=OFF
