@@ -25,6 +25,9 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame);
 // vp_x/vp_y/vp_w/vp_h are in SDL top-down drawable coordinates; win_w/win_h are drawable dimensions.
 // Returns 0 on success, -1 if GL/EGL context was lost.
 int  gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h);
+#ifdef __SWITCH__
+void gpu_gl_draw_pointer(int x, int y);
+#endif
 
 // Read back the persistent canvas FBO into a top-down RGBA8 buffer (w * h * 4 bytes) for --shot.
 // Returns 0 on success, non-zero if canvas FBO does not match (w, h) or has no frame yet.

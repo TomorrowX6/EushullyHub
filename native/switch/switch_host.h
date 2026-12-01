@@ -1,0 +1,15 @@
+#ifndef EUSHULLY_SWITCH_HOST_H
+#define EUSHULLY_SWITCH_HOST_H
+
+#define EUSHULLY_SD_ROOT "/switch/eushullyhub"
+#define EUSHULLY_GAMES EUSHULLY_SD_ROOT "/games"
+#define EUSHULLY_SAVES EUSHULLY_SD_ROOT "/saves"
+#define EUSHULLY_FONTS EUSHULLY_SD_ROOT "/fonts"
+#define EUSHULLY_RUNTIME EUSHULLY_SD_ROOT "/runtime"
+
+int eushully_switch_engine_main(int argc, char **argv);
+int eushully_switch_bind_engine(const char *assembly_path);
+int eushully_switch_pick_game(char *name, int name_cap, int *codepage);
+void eushully_switch_error(const char *title, const char *message);
+
+#endif

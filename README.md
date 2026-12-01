@@ -4,18 +4,19 @@
   <p><strong>Eushully &amp; Anastasia AGE（SYS3 / SYS4）多平台原生启动器</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
-    <a href="THIRD_PARTY_NOTICES.md"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv2-blue.svg" alt="License: GPLv2" /></a>
     <img src="https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-383917628-12B7F5.svg" alt="QQ 交流群: 383917628" />
     <br />
     <a href="https://github.com/TomorrowX6/EushullyHub/releases"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
     <img src="https://img.shields.io/badge/Platform-Linux%20SDL2-FCC624.svg" alt="Linux SDL2" />
+    <img src="https://img.shields.io/badge/Platform-Nintendo%20Switch%20Homebrew-E60012.svg" alt="Nintendo Switch Homebrew" />
     <img src="https://img.shields.io/badge/Platform-iOS%2015%2B%20%28Scaffold%29-007AFF.svg" alt="iOS 15+ (Scaffold)" />
   </p>
 </div>
 
 ---
 
-**EushullyHub** 是在 **Android（`arm64-v8a`）与 Linux（桌面原型）** 上原生运行 Eushully 及 Anastasia **全部 23 款 AGE（SYS3 + SYS4）** 游戏的开源启动器与管理工具（iOS 为脚手架）。引擎基于 [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine) 编译为 NativeAOT 原生库，界面沿用 [AliceHub](https://github.com/TomorrowX6/AliceHub)，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
+**EushullyHub** 是面向 **Android（`arm64-v8a`）、Linux（桌面原型）和 Nintendo Switch Homebrew（实验版）** 的 Eushully / Anastasia AGE（SYS3 + SYS4）开源启动器（iOS 为脚手架）。引擎基于 [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine)：Android 与 Linux 使用 NativeAOT，Switch 使用 [mono-nx](https://github.com/exelix11/mono-nx) 解释执行，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
 
 ## 下载
 
@@ -25,6 +26,7 @@
 | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | `*.apk` 直接安装 |
 | **Linux** | 桌面原型 · `arm64` / `x86_64` | 从源码构建 |
+| **Switch** | Homebrew Menu · 完整应用模式 | Actions 中的 `EushullyHub-Switch.zip` |
 | **iOS** | iOS 15+ | 脚手架，暂无安装包 |
 
 ## 核心特性
@@ -41,6 +43,16 @@
 - **Linux**：按下方说明构建后执行 `eushully-sdl --game-root /path/to/GameFolder --save-dir /path/to/saves --codepage 936`。
 
 > **在线下载**功能默认关闭，可在引导页或设置中阅读说明后开启。
+
+### Nintendo Switch Homebrew
+
+1. 从 [Actions](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml) 的成功构建下载 `EushullyHub-Switch` 产物，将其中的 **`EushullyHub-Switch.zip`** 整包解压到 SD 卡根目录（不要只复制 NRO）。产物中的 FFmpeg 源码无需复制。
+2. 将已解包的游戏目录复制到 `/switch/eushullyhub/games/`，让每款游戏的目录顶层直接包含 `SYS3INI.BIN` 或 `SYS4INI.BIN`。存档按游戏保存在 `/switch/eushullyhub/saves/`。
+3. 从 HOME 菜单按住 **R** 启动任意已安装的游戏进入完整应用模式的 Homebrew Menu（不能从相册启动），选择 **EushullyHub**。
+
+列表用方向键或左摇杆选择，**A** 启动，**X** 切换编码（自动 / 日文 CP932 / 简中 CP936），**B** 退出。局内用触屏或左摇杆 / 方向键移动指针，**A/B** 为左 / 右键，**L/R** 滚轮，**ZR** 快进，**+** 返回列表。
+
+Switch 版不包含 Android 的下载、压缩包导入或修改器界面。列表按 **Y** 可运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
 
 <details>
 <summary><strong>支持游戏（23 款：17 款 SYS4 + 6 款 SYS3）</strong></summary>
@@ -76,7 +88,17 @@
 </details>
 
 <details>
-<summary><strong>从源码构建（Linux / Android / iOS）</strong></summary>
+<summary><strong>从源码构建（Linux / Android / Switch / iOS）</strong></summary>
+
+### Nintendo Switch
+
+在 Linux x64 上准备 Docker、.NET SDK 10.0.404、ImageMagick、`fonts-noto-cjk`、curl、zip / unzip，然后运行：
+
+```bash
+bash native/switch/build.sh
+```
+
+生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。
 
 ### Linux（ARM64 / x64）
 

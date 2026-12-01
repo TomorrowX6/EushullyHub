@@ -1,6 +1,10 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text;
+#if EUSHULLY_SWITCH
+using UnmanagedCallersOnly = Ome.NativeHost.SwitchManagedExportAttribute;
+#else
+using System.Runtime.InteropServices;
+#endif
 
 namespace Ome.NativeHost;
 

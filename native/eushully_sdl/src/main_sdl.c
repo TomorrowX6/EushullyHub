@@ -15,10 +15,17 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __SWITCH__
+#include <switch.h>
+#include "switch_host.h"
+#endif
+
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#ifndef __SWITCH__
 #include <poll.h>
+#endif
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -102,15 +109,17 @@ static char g_log_ring[CRASH_LOG_RING_SLOTS][CRASH_LOG_RING_LINE];
 static atomic_int g_quit_requested = 0;
 static atomic_uint g_log_ring_next = 0;
 static atomic_uint g_log_ring_gen[CRASH_LOG_RING_SLOTS];
-_Alignas(16) static unsigned char g_crash_alt_stack[65536];
 static atomic_int g_in_crash_handler = 0;
-static atomic_int g_suppress_crash_reports = 0;
 static atomic_uintptr_t g_crash_owner_thread = 0;
+#ifndef __SWITCH__
+_Alignas(16) static unsigned char g_crash_alt_stack[65536];
+static atomic_int g_suppress_crash_reports = 0;
 static const int g_crash_signals[] = { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL };
 #define NR_CRASH_SIGNALS (sizeof(g_crash_signals) / sizeof(g_crash_signals[0]))
 static struct sigaction g_old_sigactions[NR_CRASH_SIGNALS];
 static struct sigaction g_crash_sigaction;
 static int g_crash_handlers_installed = 0;
+#endif
 #else
 static volatile int g_quit_requested = 0;
 static volatile unsigned int g_log_ring_next = 0;
@@ -510,6 +519,7 @@ static void crash_write_all_targets(int is_signal, int sig, uintptr_t fault_addr
     }
 }
 
+#ifndef __SWITCH__
 static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext);
 
 static int sigaction_has_chained_handler(const struct sigaction* prev) {
@@ -672,6 +682,10 @@ static void restore_crash_signal_handlers(void) {
     g_crash_handlers_installed = 0;
 }
 #else
+static void install_crash_signal_handlers(void) {}
+static void restore_crash_signal_handlers(void) {}
+#endif
+#else
 static void restore_crash_signal_handlers(void) {}
 #endif /* !defined(_WIN32) */
 
@@ -706,7 +720,7 @@ static void cb_cursor_clear(void) {}
 static void cb_cursor_warp(int x, int y) { (void)x; (void)y; }
 
 static void cb_window_set_mode(int windowed) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     (void)windowed;
     // Android always runs fullscreen; avoid calling SDL window APIs from the engine background thread.
 #else
@@ -721,7 +735,7 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
     } else {
         LOGI("[dialog] %s: %s", title ? title : "", body ? body : "");
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     // On Android this callback can be invoked from the C# ome-engine background thread where
     // SDL_ShowSimpleMessageBox would crash JNI/Looper; log only on Android.
     if (!g_headless && g_window) {
@@ -745,6 +759,20 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
             max_chars,
             out_buf,
             out_buf_cap);
+    }
+#elif defined(__SWITCH__)
+    if (!g_headless && out_buf && out_buf_cap > 0) {
+        SwkbdConfig keyboard;
+        if (R_FAILED(swkbdCreate(&keyboard, 0)))
+            return 0;
+        swkbdConfigMakePresetDefault(&keyboard);
+        swkbdConfigSetGuideText(&keyboard, prompt ? prompt : "");
+        swkbdConfigSetInitialText(&keyboard, initial_utf8 ? initial_utf8 : "");
+        if (max_chars > 0)
+            swkbdConfigSetStringLenMax(&keyboard, max_chars);
+        Result result = swkbdShow(&keyboard, out_buf, out_buf_cap);
+        swkbdClose(&keyboard);
+        return R_SUCCEEDED(result);
     }
 #endif
     (void)prompt; (void)max_chars;
@@ -1181,7 +1209,7 @@ static int init_video_window(int force_software) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 
     Uint32 base_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     base_flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
@@ -1259,7 +1287,57 @@ void eushully_sdl_request_quit(void) {
     ATOMIC_STORE_REL(g_running, 0);
 }
 
+#ifdef __SWITCH__
+static int switch_input(PadState* pad, int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
+    padUpdate(pad);
+    u64 down = padGetButtonsDown(pad), up = padGetButtonsUp(pad), held = padGetButtons(pad);
+    if (down & HidNpadButton_Plus) {
+        ATOMIC_STORE_REL(g_running, 0);
+        return 1;
+    }
+
+    HidAnalogStickState stick = padGetStickPos(pad, 0);
+    Uint64 now = SDL_GetTicks64();
+    int elapsed = (int)SDL_min(now - *last_update, 40);
+    *last_update = now;
+    int dx = abs(stick.x) > 5000 ? stick.x * elapsed / 64000 : 0;
+    int dy = abs(stick.y) > 5000 ? -stick.y * elapsed / 64000 : 0;
+    if (held & HidNpadButton_Left) dx = -elapsed / 2;
+    if (held & HidNpadButton_Right) dx = elapsed / 2;
+    if (held & HidNpadButton_Up) dy = -elapsed / 2;
+    if (held & HidNpadButton_Down) dy = elapsed / 2;
+    if (dx || dy) {
+        *cursor_x = SDL_clamp(*cursor_x + dx, 0, g_canvas_w - 1);
+        *cursor_y = SDL_clamp(*cursor_y + dy, 0, g_canvas_h - 1);
+        ome_input_pointer_move(*cursor_x, *cursor_y);
+    }
+    if ((down | up) & (HidNpadButton_ZR))
+        ome_set_ctrl_skip((held & HidNpadButton_ZR) != 0);
+    if (down & HidNpadButton_L) ome_input_mouse_wheel(120);
+    if (down & HidNpadButton_R) ome_input_mouse_wheel(-120);
+    if ((down | up) & HidNpadButton_A)
+        ome_input_mouse_button(0, (held & HidNpadButton_A) != 0, *cursor_x, *cursor_y);
+    if ((down | up) & HidNpadButton_B)
+        ome_input_mouse_button(1, (held & HidNpadButton_B) != 0, *cursor_x, *cursor_y);
+    if (dx || dy || ((down | up) & (HidNpadButton_A | HidNpadButton_B))) {
+        *visible = 1;
+        ATOMIC_STORE_REL(g_needs_present, 1);
+        return 1;
+    }
+    return 0;
+}
+
+int eushully_switch_engine_main(int argc, char** argv) {
+    g_headless = 0;
+    g_canvas_w = 800;
+    g_canvas_h = 600;
+    atomic_store_explicit(&g_log_ring_next, 0, memory_order_relaxed);
+    ATOMIC_STORE_REL(g_app_paused, 0);
+    ATOMIC_STORE_REL(g_metrics_dirty, 0);
+    SDL_SetMainReady();
+#else
 int main(int argc, char** argv) {
+#endif
     OmeCreateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.code_page = 0;
@@ -1346,7 +1424,10 @@ int main(int argc, char** argv) {
 
     ATOMIC_STORE_REL(g_touch_cancel_requested, 0);
 
-    Uint32 sdl_flags = g_headless ? SDL_INIT_EVENTS : (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER);
+    Uint32 sdl_flags = g_headless ? SDL_INIT_EVENTS : (SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+#ifndef __SWITCH__
+    if (!g_headless) sdl_flags |= SDL_INIT_GAMECONTROLLER;
+#endif
     if (SDL_Init(sdl_flags) != 0) {
         const char* sdl_err = SDL_GetError();
         LOGE("SDL_Init failed: %s", sdl_err);
@@ -1453,7 +1534,7 @@ int main(int argc, char** argv) {
 
     if (!g_headless && g_window) {
         SDL_SetWindowTitle(g_window, title_buf);
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
         SDL_SetWindowSize(g_window, g_canvas_w, g_canvas_h);
         SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
@@ -1479,7 +1560,18 @@ int main(int argc, char** argv) {
     const Uint64 max_cap_wait_ticks = (perf_freq * 20) / 1000;
     Uint64 last_present_ticks = SDL_GetPerformanceCounter();
 
+#ifdef __SWITCH__
+    PadState pad;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    padUpdate(&pad);
+    int cursor_x = g_canvas_w / 2, cursor_y = g_canvas_h / 2, cursor_visible = 0;
+    Uint64 last_pad_update = SDL_GetTicks64();
+#endif
     while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
+#ifdef __SWITCH__
+        if (!appletMainLoop()) break;
+#endif
         drain_pending_touch_cancel(&touch);
 
         if (!g_headless && ATOMIC_LOAD_ACQ(g_app_paused)) {
@@ -1504,7 +1596,17 @@ int main(int argc, char** argv) {
             if (handle_sdl_event(&ev, &touch)) {
                 consecutive_idle = 0;
             }
+#ifdef __SWITCH__
+            if (ev.type == SDL_FINGERDOWN && cursor_visible) {
+                cursor_visible = 0;
+                ATOMIC_STORE_REL(g_needs_present, 1);
+            }
+#endif
         }
+#ifdef __SWITCH__
+        if (!g_headless && switch_input(&pad, &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
+            consecutive_idle = 0;
+#endif
         drain_pending_touch_cancel(&touch);
         if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
 
@@ -1601,6 +1703,10 @@ int main(int argc, char** argv) {
 
         if (!g_headless && !ATOMIC_LOAD_ACQ(g_app_paused) && ATOMIC_LOAD_ACQ(g_needs_present)) {
             int skip_clear_present = 0;
+#ifdef __SWITCH__
+            int pointer_x = g_viewport.x + cursor_x * g_viewport.w / g_canvas_w;
+            int pointer_y = g_viewport.y + cursor_y * g_viewport.h / g_canvas_h;
+#endif
             if (g_use_gpu) {
                 int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
                 if (rec == 0) {
@@ -1609,6 +1715,9 @@ int main(int argc, char** argv) {
                             skip_clear_present = 1;
                         }
                     } else {
+#ifdef __SWITCH__
+                        if (cursor_visible) gpu_gl_draw_pointer(pointer_x, g_draw_h - 1 - pointer_y);
+#endif
                         SDL_ClearError();
                         SDL_GL_SwapWindow(g_window);
                         const char* swap_err = SDL_GetError();
@@ -1636,6 +1745,18 @@ int main(int argc, char** argv) {
                 SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
                 SDL_RenderClear(g_renderer);
                 SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
+#ifdef __SWITCH__
+                if (cursor_visible) {
+                    SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
+                    SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};
+                    SDL_SetRenderDrawColor(g_renderer, 30, 35, 50, 255);
+                    SDL_RenderDrawRect(g_renderer, &horizontal);
+                    SDL_RenderDrawRect(g_renderer, &vertical);
+                    SDL_SetRenderDrawColor(g_renderer, 255, 255, 255, 255);
+                    SDL_RenderDrawLine(g_renderer, pointer_x - 6, pointer_y, pointer_x + 6, pointer_y);
+                    SDL_RenderDrawLine(g_renderer, pointer_x, pointer_y - 6, pointer_x, pointer_y + 6);
+                }
+#endif
                 SDL_RenderPresent(g_renderer);
             }
             if (!skip_clear_present) {
@@ -1763,5 +1884,5 @@ int main(int argc, char** argv) {
 #ifndef __ANDROID__
     SDL_Quit();
 #endif
-    return 0;
+    return vm_fatal_error ? 4 : 0;
 }
