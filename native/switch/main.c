@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -25,6 +26,30 @@ static int make_dir(const char *path)
     struct stat info;
     return mkdir(path, 0755) == 0 ||
         (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
+}
+
+static void show_library_error(void)
+{
+    eushully_switch_video_close();
+    PrintConsole *console = consoleInit(NULL);
+    if (!console->consoleInitialised)
+        return;
+
+    puts("Could not open the EushullyHub game library.");
+    puts("Check " EUSHULLY_FONTS " or extract the complete Switch ZIP again.");
+    puts("Press B to exit.");
+
+    PadState pad;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    padUpdate(&pad);
+    while (eushully_switch_main_loop()) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & HidNpadButton_B)
+            break;
+        consoleUpdate(console);
+    }
+    consoleExit(console);
 }
 
 static SwitchPickerNotice launch_game(const char *name, int codepage)
@@ -98,8 +123,7 @@ int main(int argc, char **argv)
         int selection = eushully_switch_pick_game(name, sizeof(name), &codepage, notice);
         if (selection <= 0) {
             if (selection < 0 && !exit_requested) {
-                eushully_switch_video_close();
-                fatal_error("Could not open the game library. Check the bundled fonts.");
+                show_library_error();
                 rc = 1;
             }
             break;
