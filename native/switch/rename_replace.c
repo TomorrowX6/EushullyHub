@@ -1,13 +1,14 @@
 #include <errno.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 int32_t __real_SystemNative_Rename(const char *source, const char *destination);
+static atomic_uint backup_id;
 
 int32_t __wrap_SystemNative_Rename(const char *source, const char *destination)
 {
@@ -31,14 +32,20 @@ int32_t __wrap_SystemNative_Rename(const char *source, const char *destination)
         separator = strchr(destination, ':');
     int parent_length = separator ? separator - destination + 1 : 0;
     char backup_dir[PATH_MAX], backup[PATH_MAX];
-    int dir_length = snprintf(backup_dir, sizeof(backup_dir), "%.*s.eushully-rename.XXXXXX",
-                              parent_length, destination);
-    if (dir_length < 0 || dir_length + sizeof("/old") > sizeof(backup_dir)) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
-    if (!mkdtemp(backup_dir))
-        return -1;
+    int dir_length;
+    do {
+        unsigned id = atomic_fetch_add_explicit(&backup_id, 1, memory_order_relaxed);
+        dir_length = snprintf(backup_dir, sizeof(backup_dir), "%.*s.eushully-rename.%08x",
+                              parent_length, destination, id);
+        if (dir_length < 0 || dir_length + sizeof("/old") > sizeof(backup_dir)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        if (mkdir(backup_dir, 0700) == 0)
+            break;
+        if (errno != EEXIST)
+            return -1;
+    } while (1);
     snprintf(backup, sizeof(backup), "%.*s/old", dir_length, backup_dir);
 
     int error = 0;
