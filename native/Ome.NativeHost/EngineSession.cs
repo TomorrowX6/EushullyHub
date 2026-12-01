@@ -132,9 +132,15 @@ internal sealed unsafe class EngineSession : IDisposable
                     looseRoots.Add(loose);
         looseRoots.Add(gameRoot);
         using var store = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
-        using Stream script = store.Open(entry);
-        if (script.ReadByte() < 0)
-            throw SwitchZip.UserError(new InvalidDataException("No runnable AGE game was found."));
+        var table = OpcodeTableJson.LoadEmbedded(EngineBuilds.ForProfile(profile).AbiId);
+        try
+        {
+            _ = new Sys4ScriptProvider(table, catalog, store).RequireByName(boot);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            throw SwitchZip.UserError(ex, "No runnable AGE game was found.");
+        }
     }
 
     public static string SwitchInstalledProfileId(string gameRoot)
