@@ -33,8 +33,20 @@ xcodebuild -project "$ios/EushullyHub.xcodeproj" -scheme EushullyHub \
     MARKETING_VERSION="${IOS_MARKETING_VERSION:-0.1.0}" build
 
 app="$ios/build/app-$sdk/Build/Products/$configuration-$sdk/EushullyHub.app"
-test -x "$app/Frameworks/OpenMaidEngine.framework/OpenMaidEngine"
-xcrun otool -L "$app/EushullyHub" | grep -F '@rpath/OpenMaidEngine.framework/OpenMaidEngine'
+framework="$app/Frameworks/OpenMaidEngine.framework/OpenMaidEngine"
+if [[ ! -x "$framework" ]]; then
+    echo "Missing embedded OpenMaid engine: $framework" >&2
+    exit 1
+fi
+link_image="$app/EushullyHub"
+if [[ -f "$link_image.debug.dylib" ]]; then
+    link_image="$link_image.debug.dylib"
+fi
+linked_libraries="$(xcrun otool -L "$link_image")"
+if ! grep -F '@rpath/OpenMaidEngine.framework/OpenMaidEngine' <<< "$linked_libraries"; then
+    printf 'Missing OpenMaid engine link in %s:\n%s\n' "$link_image" "$linked_libraries" >&2
+    exit 1
+fi
 if [[ "$sdk" == iphoneos ]]; then
     package="$(mktemp -d "$ios/build/package.XXXXXX")"
     trap 'rm -rf "$package"' EXIT
