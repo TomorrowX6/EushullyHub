@@ -1409,10 +1409,13 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
     }
 
     u64 new_shoulder = down & chord;
+    u64 delayed_down = 0;
+    int delayed_x = menu->shoulder_x, delayed_y = menu->shoulder_y;
     if (new_shoulder)
         down &= ~new_shoulder;
     if (menu->pending_shoulder && ((up & menu->pending_shoulder) || now >= menu->shoulder_deadline)) {
-        down |= menu->pending_shoulder;
+        delayed_down = menu->pending_shoulder;
+        down |= delayed_down;
         menu->pending_shoulder = 0;
     }
     if (new_shoulder) {
@@ -1444,6 +1447,10 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         *cursor_y = SDL_clamp(*cursor_y + dy, 0, g_canvas_h - 1);
         ome_input_pointer_move(*cursor_x, *cursor_y);
     }
+    if (new_shoulder) {
+        menu->shoulder_x = *cursor_x;
+        menu->shoulder_y = *cursor_y;
+    }
     u64 skip = switch_bound_button(menu, PAD_SKIP), click = switch_bound_button(menu, PAD_CLICK);
     u64 right_click = switch_bound_button(menu, PAD_RIGHT_CLICK);
     u64 wheel_up = switch_bound_button(menu, PAD_WHEEL_UP), wheel_down = switch_bound_button(menu, PAD_WHEEL_DOWN);
@@ -1453,10 +1460,14 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         ome_set_ctrl_skip(menu->latched_skip);
     if (down & wheel_up) ome_input_mouse_wheel(120);
     if (down & wheel_down) ome_input_mouse_wheel(-120);
-    if (down & click) ome_input_mouse_button(0, 1, *cursor_x, *cursor_y);
+    if (down & click)
+        ome_input_mouse_button(0, 1, delayed_down & click ? delayed_x : *cursor_x, delayed_down & click ? delayed_y : *cursor_y);
     if (up & click) ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
-    if (down & right_click) ome_input_mouse_button(1, 1, *cursor_x, *cursor_y);
+    if (down & right_click)
+        ome_input_mouse_button(1, 1, delayed_down & right_click ? delayed_x : *cursor_x, delayed_down & right_click ? delayed_y : *cursor_y);
     if (up & right_click) ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
+    if ((delayed_down & (click | right_click)) && (delayed_x != *cursor_x || delayed_y != *cursor_y))
+        ome_input_pointer_move(*cursor_x, *cursor_y);
     if (dx || dy || ((down | up) & (click | right_click))) {
         *visible = 1;
         ATOMIC_STORE_REL(g_needs_present, 1);

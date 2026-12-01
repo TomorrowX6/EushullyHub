@@ -16,6 +16,7 @@ typedef struct {
     TTF_Font *font;
     int focus, speed, binding_delta;
     u64 pending_shoulder, shoulder_deadline;
+    int shoulder_x, shoulder_y;
     int language;
     bool latched_skip, wait_release, write_failed;
     const SwitchPreset *presets;
