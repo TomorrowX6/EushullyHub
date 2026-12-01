@@ -966,7 +966,18 @@ typedef struct {
     int down_y;
     int last_touch_x;
     int last_touch_y;
+#ifdef __SWITCH__
+    int pointer_updated;
+#endif
 } TouchState;
+
+static void touch_set_pointer(TouchState* touch, int x, int y) {
+    touch->last_touch_x = x;
+    touch->last_touch_y = y;
+#ifdef __SWITCH__
+    touch->pointer_updated = 1;
+#endif
+}
 
 static int touch_find_finger(const TouchState* touch, SDL_FingerID id) {
     for (int i = 0; i < touch->finger_count; i++) {
@@ -1114,9 +1125,8 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             int sy = (int)(ev->tfinger.y * g_draw_h);
             int x = 0, y = 0;
             map_window_to_canvas(sx, sy, &x, &y);
-            touch->last_touch_x = x;
-            touch->last_touch_y = y;
             if (touch->finger_count == 1) {
+                touch_set_pointer(touch, x, y);
                 touch->down_x = x;
                 touch->down_y = y;
                 touch->dragging = 0;
@@ -1124,6 +1134,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 ome_input_pointer_move(x, y);
                 ome_input_touch_button(0, 1, x, y);
             } else if (touch->finger_count == 2 && !touch->two_finger_gesture) {
+                touch_set_pointer(touch, x, y);
                 touch->two_finger_gesture = 1;
                 touch->dragging = 0;
                 ome_input_cancel_touch();
@@ -1150,8 +1161,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                     }
                     touch->dragging = 1;
                 }
-                touch->last_touch_x = x;
-                touch->last_touch_y = y;
+                touch_set_pointer(touch, x, y);
                 ome_input_pointer_move(x, y);
             }
             return 1;
@@ -1173,8 +1183,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 } else {
                     int up_x = touch->dragging ? x : touch->down_x;
                     int up_y = touch->dragging ? y : touch->down_y;
-                    touch->last_touch_x = up_x;
-                    touch->last_touch_y = up_y;
+                    touch_set_pointer(touch, up_x, up_y);
                     touch->dragging = 0;
                     ome_input_touch_button(0, 0, up_x, up_y);
                 }
@@ -1570,7 +1579,7 @@ int main(int argc, char** argv) {
 #endif
     while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
 #ifdef __SWITCH__
-        if (!appletMainLoop()) break;
+        if (!eushully_switch_main_loop()) break;
 #endif
         drain_pending_touch_cancel(&touch);
 
@@ -1596,14 +1605,17 @@ int main(int argc, char** argv) {
             if (handle_sdl_event(&ev, &touch)) {
                 consecutive_idle = 0;
             }
+        }
 #ifdef __SWITCH__
-            if (ev.type == SDL_FINGERDOWN && cursor_visible) {
+        if (touch.pointer_updated) {
+            touch.pointer_updated = 0;
+            cursor_x = touch.last_touch_x;
+            cursor_y = touch.last_touch_y;
+            if (cursor_visible) {
                 cursor_visible = 0;
                 ATOMIC_STORE_REL(g_needs_present, 1);
             }
-#endif
         }
-#ifdef __SWITCH__
         if (!g_headless && switch_input(&pad, &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
             consecutive_idle = 0;
 #endif

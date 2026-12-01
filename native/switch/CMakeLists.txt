@@ -58,7 +58,7 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c
+    main.c mono_bridge.c picker.c library.c rename_replace.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"
@@ -70,6 +70,7 @@ target_include_directories(EushullyHub PRIVATE
     "${runtime}/bin/mono/libnx.arm64.Debug/include/mono-2.0" "${icu}/include"
     "${ffmpeg}/include" "${VORBIS_INCLUDE_DIR}")
 target_compile_definitions(EushullyHub PRIVATE SDL_MAIN_HANDLED EUSHULLY_HAVE_FFMPEG=1 U_DISABLE_RENAMING=1)
+target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename")
 add_dependencies(EushullyHub ffmpeg_wma)
 target_link_libraries(EushullyHub PRIVATE
     "-Wl,--start-group"

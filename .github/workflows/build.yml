@@ -51,6 +51,7 @@ jobs:
       - name: Build and verify Switch package
         run: |
           bash native/switch/test-library.sh
+          bash native/switch/test-storage.sh
           bash native/switch/build.sh
       - uses: actions/upload-artifact@v4
         with:

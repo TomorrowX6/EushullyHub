@@ -6,6 +6,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int exit_requested;
+
+static void on_applet_event(AppletHookType event, void *userdata)
+{
+    (void)userdata;
+    if (event == AppletHookType_OnExitRequest)
+        exit_requested = 1;
+}
+
+int eushully_switch_main_loop(void)
+{
+    return !exit_requested && appletMainLoop() && !exit_requested;
+}
+
 static int make_dir(const char *path)
 {
     struct stat info;
@@ -15,6 +29,8 @@ static int make_dir(const char *path)
 
 void eushully_switch_error(const char *title, const char *message)
 {
+    if (exit_requested)
+        return;
     ErrorApplicationConfig error;
     if (R_SUCCEEDED(errorApplicationCreate(&error, title, message)) &&
         R_SUCCEEDED(errorApplicationShow(&error)))
@@ -25,7 +41,7 @@ void eushully_switch_error(const char *title, const char *message)
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padUpdate(&pad);
-    while (appletMainLoop()) {
+    while (eushully_switch_main_loop()) {
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & (HidNpadButton_A | HidNpadButton_Plus))
             break;
@@ -95,11 +111,13 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    AppletHookCookie exit_hook;
+    appletHook(&exit_hook, on_applet_event, NULL);
     char name[NAME_MAX + 1];
     int codepage = 0;
     int selftest_only = argc == 2 && !strcmp(argv[1], "--selftest");
     int rc = selftest_only ? selftest(0) : 0;
-    while (!selftest_only && appletMainLoop()) {
+    while (!selftest_only && eushully_switch_main_loop()) {
         int selection = eushully_switch_pick_game(name, sizeof(name), &codepage);
         if (selection < 0)
             eushully_switch_error("Could not open the game library.",
@@ -111,11 +129,12 @@ int main(int argc, char **argv)
             continue;
         }
         int result = launch_game(name, codepage);
-        if (result && appletMainLoop())
+        if (result && eushully_switch_main_loop())
             eushully_switch_error("The AGE engine could not run this game.",
                                   "Check the game's files and crash.log in its save folder.");
     }
 
+    appletUnhook(&exit_hook);
     mono_jit_cleanup(domain);
     application_terminate();
     return rc;

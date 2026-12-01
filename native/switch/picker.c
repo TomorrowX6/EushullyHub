@@ -103,7 +103,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     padUpdate(&pad); // Ignore the buttons held while returning from the game.
     int redraw = 1;
     AppletFocusState focus = appletGetFocusState();
-    while (appletMainLoop()) {
+    while (eushully_switch_main_loop()) {
         AppletFocusState current_focus = appletGetFocusState();
         if (focus != current_focus) {
             focus = current_focus;
