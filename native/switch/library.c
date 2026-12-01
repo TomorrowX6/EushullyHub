@@ -44,6 +44,37 @@ static int compare_games(const void *a, const void *b)
     return title ? title : strcmp(left->name, right->name);
 }
 
+static int find_path(const char *root, const char *name, char path[PATH_MAX], struct stat *info)
+{
+    DIR *dir = opendir(root);
+    if (!dir)
+        return 0;
+    struct dirent *entry;
+    int found = 0;
+    while ((entry = readdir(dir))) {
+        if (strcasecmp(entry->d_name, name))
+            continue;
+        int length = snprintf(path, PATH_MAX, "%s/%s", root, entry->d_name);
+        found = length > 0 && length < PATH_MAX && stat(path, info) == 0;
+        break;
+    }
+    closedir(dir);
+    return found;
+}
+
+int switch_has_translation(const char *game_root, int codepage)
+{
+    char mai[PATH_MAX], path[PATH_MAX];
+    struct stat info;
+    if (codepage == 936)
+        return 1;
+    if (find_path(game_root, "mai", mai, &info) && S_ISDIR(info.st_mode) &&
+        ((find_path(mai, "sc", path, &info) && S_ISDIR(info.st_mode)) ||
+         (find_path(mai, "word.mai", path, &info) && S_ISREG(info.st_mode) && info.st_size >= 65536)))
+        return 1;
+    return codepage == 0 && find_path(game_root, "cn_patch.marker", path, &info) && S_ISREG(info.st_mode);
+}
+
 void switch_mark_duplicate_titles(SwitchGame *games, size_t count)
 {
     for (size_t i = 0; i < count; ++i)

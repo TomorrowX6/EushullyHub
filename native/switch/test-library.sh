@@ -9,6 +9,8 @@ mkdir -p "$tmp/games/Pending"
 touch "$tmp/games/Pending/"{SYS4INI.BIN,.eushully-installing}
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
+mkdir -p "$tmp/games/Mixed/MAI/SC"
+touch "$tmp/games/Alpha/cn_patch.marker"
 
 python3 - <<'PY'
 import json
@@ -48,12 +50,21 @@ python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
 #include "modifiers.h"
 #include "preferences.h"
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 int main(int argc, char **argv)
 {
     assert(argc == 4);
+    assert(switch_has_translation("missing", 936));
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/Alpha", argv[1]);
+    assert(switch_has_translation(path, 0) && !switch_has_translation(path, 932));
+    snprintf(path, sizeof(path), "%s/Mixed", argv[1]);
+    assert(switch_has_translation(path, 932));
+    snprintf(path, sizeof(path), "%s/Zeta", argv[1]);
+    assert(!switch_has_translation(path, 0));
     SwitchGame *games;
     size_t count;
     assert(switch_read_library(argv[1], &games, &count) == 0 && count == 3);

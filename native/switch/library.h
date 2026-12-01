@@ -18,5 +18,6 @@ int switch_read_library(const char *root, SwitchGame **games, size_t *count);
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query);
 void switch_sort_library(SwitchGame *games, size_t count, SwitchSort sort);
 void switch_mark_duplicate_titles(SwitchGame *games, size_t count);
+int switch_has_translation(const char *game_root, int codepage);
 
 #endif

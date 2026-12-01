@@ -189,6 +189,7 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
         strcpy(v->art[slot].name, game->name);
         char path[PATH_MAX];
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+        game->translated = switch_has_translation(path, switch_get_encoding(EUSHULLY_SD_ROOT, game->name));
         SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", game->catalog_id);
         v->art[slot].texture = NULL;
         if (art) {
@@ -588,7 +589,6 @@ static void refresh(Hub *hub)
             if (!strcmp(id, catalog_order[j].id)) {
                 game->catalog_order = (int)j + 1;
                 game->release_year = catalog_order[j].year;
-                game->translated = catalog_order[j].translated;
                 game->catalog_id = catalog_order[j].id;
                 memcpy(game->titles, catalog_order[j].titles, sizeof(game->titles));
                 game->display_title = game->titles[hub->language];
@@ -607,6 +607,19 @@ static void refresh(Hub *hub)
                 hub->selected = i;
                 break;
             }
+}
+
+static void refresh_selection(Hub *hub)
+{
+    char selected[NAME_MAX + 1] = {0};
+    if (hub->selected < hub->count)
+        strcpy(selected, hub->games[hub->selected].name);
+    refresh(hub);
+    for (size_t i = 0; i < hub->count; ++i)
+        if (!strcmp(hub->games[i].name, selected)) {
+            hub->selected = i;
+            break;
+        }
 }
 
 static void search(Hub *hub, PadState *pad, int language)
@@ -867,7 +880,8 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
         refresh(hub);
         hub->online_focus = !hub->count;
         hub->screen = LIBRARY;
-    }
+    } else
+        refresh_selection(hub);
     return (SwitchPickerNotice){action == 1 ? "Game installed" : "Translation installed", detail};
 }
 
@@ -974,9 +988,11 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (hub.screen == PATCHES) {
                     hub.screen = DETAILS;
                     hub.focus = GAME_PATCHES;
-                } else if (hub.screen != LIBRARY)
+                } else if (hub.screen != LIBRARY) {
+                    if (hub.screen == DETAILS || hub.screen == SETTINGS)
+                        refresh_selection(&hub);
                     hub.screen = LIBRARY;
-                else if (*query) {
+                } else if (*query) {
                     *query = 0;
                     refresh(&hub);
                 } else
