@@ -69,14 +69,19 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull
 
     public void Clear()
     {
-        TValue[] removed;
+        TValue[]? removed = null;
         lock (_gate)
         {
-            removed = _recency.Select(entry => entry.Value).ToArray();
+            if (_onEvicted != null && _recency.Count > 0)
+            {
+                removed = new TValue[_recency.Count];
+                int i = 0;
+                foreach (Entry entry in _recency) removed[i++] = entry.Value;
+            }
             _entries.Clear();
             _recency.Clear();
         }
-        if (_onEvicted != null)
+        if (_onEvicted != null && removed != null)
             foreach (TValue value in removed) _onEvicted(value);
     }
 }

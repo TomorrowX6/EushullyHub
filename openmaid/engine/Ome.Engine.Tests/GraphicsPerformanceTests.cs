@@ -532,7 +532,324 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal(2, store.ReadCount("VO001.OGG"));
     }
 
+    // ---- 7. OOM Resilience, Private CreateSurface Reuse, Inter-Frame Eviction & Bounded AGF Scratch ----
+
+    [Fact]
+    public void CreateSurface_PrivateSameSizeBuffer_ReusesAndClearsInPlace_SharedAllocatesFresh()
+    {
+        var clock = new FrameClock();
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(32, 32));
+        graphics.CreateSurface(5, 8, 8);
+        graphics.State.BindDraw(100, 5, 0, 0, 8, 8, 0, 0);
+
+        byte[]? initialBuf = null;
+        Assert.True(graphics.MutateSurface(5, img =>
+        {
+            initialBuf = img.Pixels;
+            return RgbaSurfaceOps.FillRect(img, 0, 0, 8, 8, 255, 0x112233);
+        }));
+        Assert.NotNull(initialBuf);
+        Assert.True(graphics.IsSurfacePrivate(5));
+
+        // Re-creating the same slot at identical dimensions while still private reuses and zeros the buffer in place.
+        graphics.CreateSurface(5, 8, 8);
+        Assert.True(graphics.IsSurfacePrivate(5));
+        byte[]? reusedBuf = null;
+        Assert.True(graphics.MutateSurface(5, img =>
+        {
+            reusedBuf = img.Pixels;
+            Assert.All(img.Pixels, b => Assert.Equal((byte)0, b));
+            return RgbaSurfaceOps.FillRect(img, 0, 0, 8, 8, 255, 0x445566);
+        }));
+        Assert.Same(initialBuf, reusedBuf);
+
+        // LowerFrame exposes slot 5 to the renderer and marks it shared.
+        FrameDescription frame1 = graphics.LowerFrame(clock.NowMs);
+        Assert.False(graphics.IsSurfacePrivate(5));
+        RgbaImage published = Assert.Single(frame1.Items).Pixels!;
+        Assert.Same(initialBuf, published.Pixels);
+        byte[] publishedCopy = (byte[])published.Pixels.Clone();
+
+        // Re-creating a shared slot MUST allocate a fresh buffer so the published frame remains immutable.
+        graphics.CreateSurface(5, 8, 8);
+        Assert.True(graphics.IsSurfacePrivate(5));
+        RgbaImage afterRecreate = graphics.SurfacePixels(5)!;
+        Assert.NotSame(published.Pixels, afterRecreate.Pixels);
+        Assert.Equal(publishedCopy, published.Pixels);
+        Assert.All(afterRecreate.Pixels, b => Assert.Equal((byte)0, b));
+    }
+
+    [Fact]
+    public void Graphics_InterFrameLoadSurfaceAfterLowerFrame_EvictsDecodedImagesToBudget()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build([
+            "ID0.AGF", "A.AGF", "B.AGF", "C.AGF", "D.AGF"
+        ]));
+        Dictionary<string, long> ids = catalog.EnumerateAssets()
+            .ToDictionary(a => a.Asset.Name, a => (long)a.PackedId);
+
+        byte[] pngA = PngWriter.Write(SolidImage(8, 8, 0xff0000));
+        byte[] pngB = PngWriter.Write(SolidImage(8, 8, 0x00ff00));
+        byte[] pngC = PngWriter.Write(SolidImage(8, 8, 0x0000ff));
+        byte[] pngD = PngWriter.Write(SolidImage(8, 8, 0xffff00));
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["A.AGF"] = pngA, ["B.AGF"] = pngB, ["C.AGF"] = pngC, ["D.AGF"] = pngD,
+        });
+
+        long singleBytes = 8 * 8 * 4;
+        long budget = singleBytes * 2;
+        var clock = new FrameClock();
+        var graphics = new Graphics(new ResourceMap(catalog, store), clock, new Sys4LogicalCanvas(32, 32),
+                                    decodedImageBudgetBytes: budget);
+
+        graphics.LoadSurface(10, ids["A.AGF"], -1);
+        graphics.LoadSurface(11, ids["B.AGF"], -1);
+        graphics.State.BindDraw(1, 10, 0, 0, 8, 8, 0, 0);
+        graphics.State.BindDraw(2, 11, 0, 0, 8, 8, 8, 0);
+        _ = graphics.LowerFrame(clock.NowMs);
+
+        // Inter-frame texture loads after LowerFrame must still enforce the decoded-image budget.
+        graphics.LoadSurface(12, ids["C.AGF"], -1);
+        graphics.LoadSurface(13, ids["D.AGF"], -1);
+
+        Assert.True(graphics.DecodedImageBytes <= budget,
+            $"Expected DecodedImageBytes ({graphics.DecodedImageBytes}) <= budget ({budget})");
+        Assert.Equal(2, graphics.DecodedImageCount);
+    }
+
+    [Fact]
+    public void Graphics_OutOfMemoryOnSurfaceAllocation_ShedsCachesInvokesHandlerAndRetries()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "BG.AGF"]));
+        long bgId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "BG.AGF").PackedId;
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["BG.AGF"] = PngWriter.Write(SolidImage(8, 8, 0x102030)),
+        });
+
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(32, 32));
+        graphics.LoadSurface(1, bgId, 0x102030);
+        Assert.NotNull(graphics.SurfacePixels(1)); // populates both _images and ColorKeyedImages
+        Assert.Equal(1, graphics.DecodedImageCount);
+        Assert.Equal(1, graphics.ColorKeyedImageCount);
+
+        int pressureCalls = 0;
+        graphics.SetMemoryPressureHandler(() => pressureCalls++);
+
+        int attempts = 0;
+        graphics.RawPixelAllocatorForTesting = len =>
+        {
+            attempts++;
+            if (attempts == 1) throw new OutOfMemoryException("simulated heap limit");
+            return new byte[len];
+        };
+
+        graphics.CreateSurface(10, 16, 16);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(0, graphics.DecodedImageCount);
+        Assert.Equal(0, graphics.ColorKeyedImageCount);
+        Assert.Equal((16, 16), graphics.SurfaceSize(10));
+    }
+
+    [Fact]
+    public void AgfDecoder_LargeCompressedImage_DecodesCorrectlyAndReleasesScratchBuffers()
+    {
+        // Build a compressed 512x256 24bpp + alpha AGF (>256 KiB pixel section -> exercises bounded scratch path).
+        const int w = 512, h = 256;
+        byte[] info = new byte[0x38];
+        BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(0x14, 4), w);
+        BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(0x18, 4), h);
+        BinaryPrimitives.WriteInt16LittleEndian(info.AsSpan(0x1e, 2), 24);
+
+        byte[] rawPixels = new byte[w * h * 3];
+        for (int i = 0; i < rawPixels.Length; i += 3)
+        {
+            rawPixels[i] = 0x33;     // B
+            rawPixels[i + 1] = 0x66; // G
+            rawPixels[i + 2] = 0x99; // R
+        }
+        byte[] packedPixels = LzssEncoder.EncodeOrVerbatim(rawPixels);
+        Assert.True(packedPixels.Length < rawPixels.Length);
+
+        byte[] rawAlpha = new byte[w * h];
+        Array.Fill(rawAlpha, (byte)0x80);
+        byte[] packedAlpha = LzssEncoder.EncodeOrVerbatim(rawAlpha);
+        Assert.True(packedAlpha.Length < rawAlpha.Length);
+
+        using var ms = new MemoryStream();
+        using (var bw = new BinaryWriter(ms, System.Text.Encoding.ASCII, leaveOpen: true))
+        {
+            bw.Write("ACGF"u8);
+            bw.Write(2);            // type 2 (with alpha)
+            bw.Write(0);
+            bw.Write(info.Length);
+            bw.Write(0);
+            bw.Write(info.Length);
+            bw.Write(info);
+
+            bw.Write(0);
+            bw.Write(rawPixels.Length);
+            bw.Write(packedPixels.Length);
+            bw.Write(packedPixels);
+
+            byte[] acifHdr = new byte[0x24];
+            "ACIF"u8.CopyTo(acifHdr);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x10, 4), w);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x14, 4), h);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x1c, 4), rawAlpha.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x20, 4), packedAlpha.Length);
+            bw.Write(acifHdr);
+            bw.Write(packedAlpha);
+        }
+        byte[] agf = ms.ToArray();
+
+        RgbaImage decoded1 = AgfDecoder.Decode(agf, "BIG_TEST.AGF");
+        Assert.Equal((w, h), (decoded1.Width, decoded1.Height));
+        Assert.Equal([0x99, 0x66, 0x33, 0x80], decoded1.Pixels[..4]);
+
+        AgfDecoder.ReleaseScratchBuffers();
+
+        RgbaImage decoded2 = AgfDecoder.Decode(agf, "BIG_TEST.AGF");
+        Assert.Equal(decoded1.Pixels, decoded2.Pixels);
+    }
+
+    [Fact]
+    public void Graphics_RecoverMemoryPressure_StillRetriesWhenHostHandlerThrowsOom()
+    {
+        var graphics = new Graphics(resources: null, new FrameClock(), new Sys4LogicalCanvas(16, 16));
+        int handlerCalls = 0;
+        graphics.SetMemoryPressureHandler(() =>
+        {
+            handlerCalls++;
+            throw new OutOfMemoryException("simulated handler OOM");
+        });
+
+        int attempts = 0;
+        graphics.RawPixelAllocatorForTesting = len =>
+        {
+            attempts++;
+            if (attempts == 1) throw new OutOfMemoryException("simulated initial OOM");
+            return new byte[len];
+        };
+
+        graphics.CreateSurface(1, 8, 8);
+        Assert.Equal(1, handlerCalls);
+        Assert.Equal(2, attempts);
+        Assert.True(graphics.TryGetSurfaceSize(1, out var size));
+        Assert.Equal((8, 8), size);
+    }
+
+    [Fact]
+    public void Graphics_LoadSurface_ExhaustedOomRetryPropagatesAndPreservesExistingSlot()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF"]));
+        long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
+        var store = new ThrowingOomAssetStore();
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+
+        int pressureCalls = 0;
+        graphics.SetMemoryPressureHandler(() => pressureCalls++);
+
+        // Pre-populate slot 5 with a valid 4x4 surface.
+        graphics.CreateSurface(5, 4, 4);
+        Assert.True(graphics.TryGetSurfaceSize(5, out var before));
+        Assert.Equal((4, 4), before);
+
+        // Both attempts throw OOM -> recovers once, retries once, then propagates OOM without zeroing slot 5.
+        Assert.Throws<OutOfMemoryException>(() => graphics.LoadSurface(5, oomId, -1));
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(2, store.Attempts);
+        Assert.True(graphics.TryGetSurfaceSize(5, out var after));
+        Assert.Equal((4, 4), after);
+    }
+
+    [Fact]
+    public void Graphics_ReloadSurface_ExhaustedOomContinuesThrottlesRenderRetriesAndRecovers()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF", "OK.AGF"]));
+        long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
+        long okId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OK.AGF").PackedId;
+        var store = new SelectiveOomAssetStore("OOM.AGF", new Dictionary<string, byte[]>
+        {
+            ["OOM.AGF"] = PngWriter.Write(SolidImage(8, 4, 0xff0000)),
+            ["OK.AGF"] = PngWriter.Write(SolidImage(6, 5, 0x00ff00)),
+        });
+        var clock = new FrameClock();
+        var graphics = new Graphics(new ResourceMap(catalog, store), clock, new Sys4LogicalCanvas(16, 16));
+        int pressureCalls = 0;
+        graphics.SetMemoryPressureHandler(() => pressureCalls++);
+
+        // Exhausted OOM in ReloadSurface (numbered-save restore) must not throw and abort later slots.
+        graphics.ReloadSurface(1, oomId, -1);
+        graphics.ReloadSurface(2, okId, -1);
+
+        Assert.Equal(2, store.OomAttempts);
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(1, graphics.DecodedImageCount); // Only OK.AGF is cached; OOM.AGF was not cached as null.
+        Assert.True(graphics.TryGetSurfaceSize(2, out var okSize));
+        Assert.Equal((6, 5), okSize);
+
+        // Rendering both visible slots across successive frames must throttle OOM.AGF instead of
+        // re-running RecoverMemoryPressure() and evicting OK.AGF on every frame.
+        graphics.State.BindDraw(1, 1, 0, 0, 8, 4, 0, 0);
+        graphics.State.BindDraw(2, 2, 0, 0, 6, 5, 0, 0);
+        for (int f = 0; f < 3; f++)
+        {
+            clock.Advance(0.016); // 16 ms per 60 Hz frame
+            FrameDescription frame = graphics.LowerFrame(clock.NowMs);
+            Assert.Single(frame.Items); // OK.AGF renders while OOM.AGF is backed off.
+        }
+        Assert.Equal(2, store.OomAttempts);
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(1, graphics.DecodedImageCount);
+
+        // Once the cooldown expires and memory is available, OOM.AGF decodes and backfills slot 1 dimensions.
+        store.FailOom = false;
+        clock.Advance(5.0); // 5 seconds (exceeds OomDecodeCooldownMs)
+        FrameDescription recovered = graphics.LowerFrame(clock.NowMs);
+        Assert.Equal(2, recovered.Items.Count);
+        Assert.Equal(2, graphics.DecodedImageCount);
+        Assert.True(graphics.TryGetSurfaceSize(1, out var recoveredSize));
+        Assert.Equal((8, 4), recoveredSize);
+    }
+
+    [Fact]
+    public void Graphics_ResolveSurfaceTexture_ReleasedSlotFallbackDoesNotRestoreStaleDimensions()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OK.AGF"]));
+        long okId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OK.AGF").PackedId;
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["OK.AGF"] = PngWriter.Write(SolidImage(6, 5, 0x00ff00)),
+        });
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+
+        graphics.LoadSurface(7, okId, -1);
+        Assert.True(graphics.TryGetSurfaceSize(7, out var loadedSize));
+        Assert.Equal((6, 5), loadedSize);
+
+        graphics.ReleaseSurface(7);
+        Assert.False(graphics.TryGetSurfaceSize(7, out _));
+
+        // Drawing a captured transition object with released slot 7 and fallback okId must still resolve pixels
+        // without repopulating stale dimensions on empty slot 7.
+        SurfaceTexture? fallback = graphics.ResolveSurfaceTexture(7, okId);
+        Assert.NotNull(fallback);
+        Assert.Equal((6, 5), (fallback.Value.Image.Width, fallback.Value.Image.Height));
+        Assert.False(graphics.TryGetSurfaceSize(7, out _));
+    }
+
     // ---- helpers ----
+
+    private static RgbaImage SolidImage(int width, int height, int rgb)
+    {
+        var img = new RgbaImage(width, height, new byte[width * height * 4]);
+        RgbaSurfaceOps.FillRect(img, 0, 0, width, height, 255, rgb);
+        return img;
+    }
 
     private static byte[] BuildUncompressedAci(int width, int height, byte alpha)
     {
@@ -558,6 +875,41 @@ public sealed class GraphicsPerformanceTests
         public byte[] ReadAll(AssetEntry entry)
         {
             _reads[entry.Name] = _reads.GetValueOrDefault(entry.Name) + 1;
+            return (byte[])files[entry.Name].Clone();
+        }
+
+        public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), true);
+    }
+
+    private sealed class ThrowingOomAssetStore : IAssetStore
+    {
+        public int Attempts { get; private set; }
+
+        public Stream Open(AssetEntry entry) => throw new OutOfMemoryException("simulated stream OOM");
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            Attempts++;
+            throw new OutOfMemoryException("simulated read OOM");
+        }
+
+        public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), false);
+    }
+
+    private sealed class SelectiveOomAssetStore(string oomName, Dictionary<string, byte[]> files) : IAssetStore
+    {
+        public bool FailOom { get; set; } = true;
+        public int OomAttempts { get; private set; }
+
+        public Stream Open(AssetEntry entry) => new MemoryStream(ReadAll(entry));
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            if (FailOom && string.Equals(entry.Name, oomName, StringComparison.OrdinalIgnoreCase))
+            {
+                OomAttempts++;
+                throw new OutOfMemoryException("simulated selective OOM");
+            }
             return (byte[])files[entry.Name].Clone();
         }
 

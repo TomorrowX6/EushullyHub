@@ -114,8 +114,10 @@ public class SceneReloadTests
             "_sceneEffectsLastMs", "_leafClip", "_leafLight", "_effectViewport", "_skippedLightReported",
             // The pixel-shader level start-up reads once, which picks the composite surfaces' kind.
             "_pixelShaderLevel",
-            // Parts set after construction, and tracing.
+            // Parts set after construction, tracing, and host-lifetime memory-pressure hooks.
             "_movies", "_listeners", "TraceOps", "OpTrace",
+            "_onMemoryPressure", "_lastPressureCompactMs", "_pressureCompactCooldownMs",
+            "_oomDecodeRetryAfterMs", "RawPixelAllocatorForTesting",
         ],
         [typeof(GfxState)] =
         [

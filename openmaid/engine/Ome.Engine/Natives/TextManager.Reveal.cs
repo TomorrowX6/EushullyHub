@@ -242,7 +242,7 @@ public sealed partial class TextManager
         {
             int w = Math.Max(1, _graphics.Canvas.Width > 0 ? _graphics.Canvas.Width : 800);
             int h = Math.Max(1, _graphics.Canvas.Height > 0 ? _graphics.Canvas.Height : 600);
-            var dest = new RgbaImage(w, h, new byte[checked(w * h * 4)]);
+            var dest = new RgbaImage(w, h, _graphics.AllocatePixelBytes(checked(w * h * 4)));
             RenderDirectInto(dest);
             _graphics.PublishSurfacePixels(targetSurface, dest, updateSize: false);
             _graphics.RequestPresentation();

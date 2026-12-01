@@ -71,7 +71,7 @@ public sealed partial class Graphics
 
     internal bool IsSurfacePrivate(int slot) => _surfaceCoW.PrivateSlots.Contains(slot);
 
-    internal void SetAuxiliaryCacheBudgets(long colorKeyedBudgetBytes, long aciMaskBudgetBytes)
+    public void SetAuxiliaryCacheBudgets(long colorKeyedBudgetBytes, long aciMaskBudgetBytes)
     {
         _surfaceCoW.ColorKeyedImages = new ByteBudgetCache<(int AssetId, long ColorKey), CachedColorKeyedImage>(colorKeyedBudgetBytes);
         _surfaceCoW.AciMasks = new ByteBudgetCache<int, AciMask?>(aciMaskBudgetBytes);
@@ -95,9 +95,12 @@ public sealed partial class Graphics
     /// an alpha channel; anything else a managed texture); the port keeps whether it is 1.</summary>
     public void CreateSurface(int slot, int width, int height, long kind = 0)
     {
-        ReleaseSurfacePixels(slot);
+        ReleaseSurfacePixels(slot, out RgbaImage? releasedPrivate);
+        if (releasedPrivate is { } prev
+            && (prev.Width != System.Math.Max(0, width) || prev.Height != System.Math.Max(0, height)))
+            releasedPrivate = null;
         State.CreateSurface(slot);
-        CreateSurfacePixels(slot, width, height);
+        CreateSurfacePixels(slot, width, height, releasedPrivate);
         if (kind == 1) _alphaRenderTargets.Add(slot);
         if (kind == 2)
         {
@@ -122,8 +125,8 @@ public sealed partial class Graphics
         bool fromCache = false;
         if (_res != null)
         {
-            PictureLoadFailure? refused = _res.TryCheckAndDecodeTexture(
-                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
+                resourceId, throwOnExhaustedOom: true, out asset, out image, out decodeError, out fromCache);
             if (refused != null)
             {
                 if (refused.Opened)
@@ -174,8 +177,8 @@ public sealed partial class Graphics
         bool fromCache = false;
         if (_res != null)
         {
-            PictureLoadFailure? refused = _res.TryCheckAndDecodeTexture(
-                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
+                resourceId, throwOnExhaustedOom: false, out asset, out image, out decodeError, out fromCache);
             if (refused != null)
             {
                 if (refused.Opened)
@@ -190,6 +193,47 @@ public sealed partial class Graphics
         }
         State.SetSurface(slot, resourceId, colorKey);
         CommitLoadedSurfacePixels(resourceId, slot, colorKey, asset, image, decodeError, fromCache);
+    }
+
+    private PictureLoadFailure? TryCheckAndDecodeTextureWithRecovery(
+        long resourceId, bool throwOnExhaustedOom,
+        out AssetEntry? asset, out RgbaImage? image, out Exception? decodeError, out bool fromCache)
+    {
+        asset = null;
+        image = null;
+        decodeError = null;
+        fromCache = false;
+        bool retryOnOom = false;
+        try
+        {
+            PictureLoadFailure? refused = _res!.TryCheckAndDecodeTexture(
+                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+            if (refused != null || decodeError is not OutOfMemoryException)
+                return refused;
+            retryOnOom = true;
+        }
+        catch (OutOfMemoryException)
+        {
+            retryOnOom = true;
+        }
+        if (retryOnOom)
+        {
+            RecoverMemoryPressure();
+            try
+            {
+                PictureLoadFailure? retryRefused = _res!.TryCheckAndDecodeTexture(
+                    resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+                if (throwOnExhaustedOom && retryRefused == null && decodeError is OutOfMemoryException oom)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(oom).Throw();
+                return retryRefused;
+            }
+            catch (OutOfMemoryException ex) when (!throwOnExhaustedOom)
+            {
+                decodeError = ex;
+                image = null;
+            }
+        }
+        return null;
     }
 
     private bool IsSlotReleaseProtected(int slot)
@@ -210,8 +254,11 @@ public sealed partial class Graphics
 
     /// <summary>The release that ops 0x1f8, 0x1f9 and 0x249 run before they allocate.</summary>
     private void ReleaseSurfacePixels(int slot)
+        => ReleaseSurfacePixels(slot, out _);
+
+    private void ReleaseSurfacePixels(int slot, out RgbaImage? releasedPrivate)
     {
-        ReleaseSlotPixels(slot);
+        ReleaseSlotPixels(slot, out releasedPrivate);
         OpTrace?.Invoke($"release-surface slot={slot}");
     }
 
@@ -221,6 +268,11 @@ public sealed partial class Graphics
     {
         State.ReleaseSurfaceRange(firstSlot, count, IsSlotReleaseProtected);
         ReleaseSurfacePixelRange(firstSlot, count);
+        if (count >= 32)
+        {
+            _oomDecodeRetryAfterMs.Clear();
+            MaybeCompactOnSceneUnload();
+        }
         OpTrace?.Invoke($"release-surface-range first={firstSlot} count={count}");
     }
 
@@ -481,7 +533,7 @@ public sealed partial class Graphics
                 else
                 {
                     _surfaceImages[surfaceSlot] = KeepOpaque(
-                        surfaceSlot, new RgbaImage(image.Width, image.Height, new byte[image.Pixels.Length]));
+                        surfaceSlot, new RgbaImage(image.Width, image.Height, AllocatePixelBytes(image.Pixels.Length)));
                     _surfaceCoW.PrivateSlots.Add(surfaceSlot);
                     _surfaceCoW.Version++;
                 }
@@ -491,7 +543,7 @@ public sealed partial class Graphics
             {
                 _surfaceImages[surfaceSlot] = KeepOpaque(surfaceSlot, new RgbaImage(
                     dimensions.W, dimensions.H,
-                    new byte[checked(dimensions.W * dimensions.H * 4)]));
+                    AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))));
                 _surfaceCoW.PrivateSlots.Add(surfaceSlot);
                 _surfaceCoW.Version++;
             }
@@ -511,7 +563,7 @@ public sealed partial class Graphics
         return image;
     }
 
-    private void CreateSurfacePixels(int slot, int width, int height)
+    private void CreateSurfacePixels(int slot, int width, int height, RgbaImage? reusablePrivate = null)
     {
         _surfaceResources.Remove(slot);
         _surfaceCopySources.Remove(slot);
@@ -519,8 +571,19 @@ public sealed partial class Graphics
         _opaqueRenderTargets.Remove(slot);
         int safeWidth = System.Math.Max(0, width);
         int safeHeight = System.Math.Max(0, height);
-        _surfaceImages[slot] = new RgbaImage(safeWidth, safeHeight,
-            new byte[checked(safeWidth * safeHeight * 4)]);
+        int byteCount = checked(safeWidth * safeHeight * 4);
+        if (reusablePrivate is { } prev
+            && prev.Width == safeWidth
+            && prev.Height == safeHeight
+            && prev.Pixels.Length == byteCount)
+        {
+            System.Array.Clear(prev.Pixels);
+            _surfaceImages[slot] = prev;
+        }
+        else
+        {
+            _surfaceImages[slot] = new RgbaImage(safeWidth, safeHeight, AllocatePixelBytes(byteCount));
+        }
         _surfaceCoW.PrivateSlots.Add(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
@@ -547,8 +610,16 @@ public sealed partial class Graphics
                 _print($"AGF decode failed {asset.Name}: {decodeError.Message}");
                 image = null;
             }
-            _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
-            _images.Trim();
+            if (decodeError is not OutOfMemoryException)
+            {
+                ClearOomDecodeBackoff(asset.PackedId);
+                _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
+                _images.Trim();
+            }
+            else
+            {
+                NoteOomDecodeFailure(asset.PackedId);
+            }
         }
         _slotDims[slot] = image != null ? (image.Width, image.Height) : (0, 0);
         if (TraceOps) _print($"[op] set-texture slot={slot} resId=0x{resourceId:x} -> {(asset?.Name ?? "<none>")}");
@@ -559,13 +630,17 @@ public sealed partial class Graphics
     private bool TryGetCachedDecodedImage(int packedId, out RgbaImage? image)
         => _images.TryGet(packedId, out image);
 
-    private void ReleaseSlotPixels(int slot)
+    private void ReleaseSlotPixels(int slot, out RgbaImage? releasedPrivate)
     {
         _renderTargetSnapshots.Remove(slot);
         // Native deletes the slot's movie object first, finished or not.
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReleasing(slot);
+        // Capture the previous buffer ONLY if it remained private through SurfaceReleasing notifications.
+        releasedPrivate = _surfaceCoW.PrivateSlots.Remove(slot)
+                          && _surfaceImages.TryGetValue(slot, out var own)
+            ? own
+            : null;
         _surfaceImages.Remove(slot);
-        _surfaceCoW.PrivateSlots.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _surfaceColorKeys.Remove(slot);
         _surfaceResources.Remove(slot);
@@ -604,7 +679,7 @@ public sealed partial class Graphics
         RgbaImage? image = GetSurfacePixelsInternal(slot);
         return image == null
             ? null
-            : new RgbaImage(image.Width, image.Height, (byte[])image.Pixels.Clone());
+            : new RgbaImage(image.Width, image.Height, ClonePixelBytes(image.Pixels));
     }
 
     public bool ReplaceSurfacePixels(int slot, int width, int height, byte[] rgba)
@@ -618,7 +693,7 @@ public sealed partial class Graphics
             || image.Pixels.Length != checked(image.Width * image.Height * 4))
             return false;
         _surfaceImages[slot] =
-            new RgbaImage(image.Width, image.Height, (byte[])image.Pixels.Clone());
+            new RgbaImage(image.Width, image.Height, ClonePixelBytes(image.Pixels));
         _surfaceCoW.PrivateSlots.Add(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
@@ -975,7 +1050,7 @@ public sealed partial class Graphics
             if (!_surfaceImages.ContainsKey(slot) && !_surfaceResources.ContainsKey(slot))
             {
                 var blank = new RgbaImage(_screenWidth, _screenHeight,
-                    new byte[checked(_screenWidth * _screenHeight * 4)]);
+                    AllocatePixelBytes(checked(_screenWidth * _screenHeight * 4)));
                 RgbaSurfaceOps.FillRect(blank, 0, 0, _screenWidth, _screenHeight, 255, 0);
                 _surfaceImages[slot] = blank;
                 _surfaceCoW.PrivateSlots.Add(slot);
@@ -989,7 +1064,7 @@ public sealed partial class Graphics
         if (GetSurfacePixelsInternal(slot) is { } existing) return existing;
         if (_slotDims.TryGetValue(slot, out var dim) && dim.W > 0 && dim.H > 0)
         {
-            var blank = new RgbaImage(dim.W, dim.H, new byte[checked(dim.W * dim.H * 4)]);
+            var blank = new RgbaImage(dim.W, dim.H, AllocatePixelBytes(checked(dim.W * dim.H * 4)));
             RgbaSurfaceOps.FillRect(blank, 0, 0, dim.W, dim.H, 255, 0);
             _surfaceImages[slot] = blank;
             _surfaceCoW.PrivateSlots.Add(slot);
@@ -1000,7 +1075,7 @@ public sealed partial class Graphics
         {
             _slotDims[slot] = (_screenWidth, _screenHeight);
             var sys = new RgbaImage(_screenWidth, _screenHeight,
-                new byte[checked(_screenWidth * _screenHeight * 4)]);
+                AllocatePixelBytes(checked(_screenWidth * _screenHeight * 4)));
             RgbaSurfaceOps.FillRect(sys, 0, 0, _screenWidth, _screenHeight, 255, 0);
             _surfaceImages[slot] = sys;
             _surfaceCoW.PrivateSlots.Add(slot);
@@ -1025,12 +1100,12 @@ public sealed partial class Graphics
     private RgbaImage ResolveColorKeyedImage(RgbaImage raw, int assetId, bool dynamic, long colorKey)
     {
         if (!BlendMath.HasColorKey(colorKey)) return raw;
-        if (dynamic) return RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        if (dynamic) return WithColorKeyWithRecovery(raw, colorKey);
         var cacheKey = (assetId, colorKey);
         var cache = _surfaceCoW.ColorKeyedImages;
         if (cache.TryGet(cacheKey, out var cached) && cached.IsFrom(raw.Pixels))
             return cached.Image;
-        RgbaImage keyed = RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        RgbaImage keyed = WithColorKeyWithRecovery(raw, colorKey);
         long bytes = keyed.Pixels.LongLength;
         if (bytes <= cache.BudgetBytes)
         {
@@ -1040,23 +1115,57 @@ public sealed partial class Graphics
         return keyed;
     }
 
+    private RgbaImage WithColorKeyWithRecovery(RgbaImage raw, long colorKey)
+    {
+        MaybeCompactUnderPressure(raw.Pixels.Length);
+        try
+        {
+            return RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            return RgbaSurfaceOps.WithColorKey(raw, colorKey);
+        }
+    }
+
     private AciMask? DecodeAlphaMask(AssetEntry aciEntry)
     {
         var cache = _surfaceCoW.AciMasks;
         if (cache.TryGet(aciEntry.PackedId, out AciMask? cached))
             return cached;
         AciMask? mask;
+        bool oomFailed = false;
         try { mask = _res!.DecodeAlphaMask(aciEntry); }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            try { mask = _res!.DecodeAlphaMask(aciEntry); }
+            catch (OutOfMemoryException ex)
+            {
+                _print($"ACI decode OOM {aciEntry.Name}: {ex.Message}");
+                mask = null;
+                oomFailed = true;
+            }
+            catch (System.Exception ex)
+            {
+                _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
+                mask = null;
+            }
+        }
         catch (System.Exception ex)
         {
             _print($"ACI decode failed {aciEntry.Name}: {ex.Message}");
             mask = null;
         }
-        long bytes = mask?.Alpha.LongLength ?? 0;
-        if (bytes <= cache.BudgetBytes)
+        if (!oomFailed)
         {
-            cache.Set(aciEntry.PackedId, mask, bytes);
-            cache.Trim();
+            long bytes = mask?.Alpha.LongLength ?? 0;
+            if (bytes <= cache.BudgetBytes)
+            {
+                cache.Set(aciEntry.PackedId, mask, bytes);
+                cache.Trim();
+            }
         }
         return mask;
     }
@@ -1084,7 +1193,7 @@ public sealed partial class Graphics
                 inPlace = true;
                 return true;
             }
-            target = new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+            target = new RgbaImage(existing.Width, existing.Height, ClonePixelBytes(existing.Pixels));
             inPlace = false;
             return true;
         }
@@ -1097,7 +1206,7 @@ public sealed partial class Graphics
                 inPlace = false;
                 return false;
             }
-            target = new RgbaImage(resImg.Width, resImg.Height, (byte[])resImg.Pixels.Clone());
+            target = new RgbaImage(resImg.Width, resImg.Height, ClonePixelBytes(resImg.Pixels));
             inPlace = false;
             return true;
         }
@@ -1110,7 +1219,7 @@ public sealed partial class Graphics
                 inPlace = false;
                 return false;
             }
-            target = new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
+            target = new RgbaImage(dimensions.W, dimensions.H, AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4)));
             inPlace = false;
             return true;
         }
@@ -1129,17 +1238,17 @@ public sealed partial class Graphics
                 return existing;
             }
             inPlace = false;
-            return new RgbaImage(existing.Width, existing.Height, (byte[])existing.Pixels.Clone());
+            return new RgbaImage(existing.Width, existing.Height, ClonePixelBytes(existing.Pixels));
         }
         if (GetResourceSurfacePixels(slot) is { } resImg)
         {
             inPlace = false;
-            return new RgbaImage(resImg.Width, resImg.Height, (byte[])resImg.Pixels.Clone());
+            return new RgbaImage(resImg.Width, resImg.Height, ClonePixelBytes(resImg.Pixels));
         }
         if (_slotDims.TryGetValue(slot, out var dimensions) && dimensions.W >= 0 && dimensions.H >= 0)
         {
             inPlace = false;
-            return new RgbaImage(dimensions.W, dimensions.H, new byte[checked(dimensions.W * dimensions.H * 4)]);
+            return new RgbaImage(dimensions.W, dimensions.H, AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4)));
         }
         inPlace = false;
         return null;
@@ -1155,7 +1264,7 @@ public sealed partial class Graphics
             return current;
         }
         inPlace = false;
-        return new RgbaImage(resolved.Width, resolved.Height, (byte[])resolved.Pixels.Clone());
+        return new RgbaImage(resolved.Width, resolved.Height, ClonePixelBytes(resolved.Pixels));
     }
 
     private void CommitWriteTarget(int slot, RgbaImage target, bool inPlace)
@@ -1225,7 +1334,14 @@ public sealed partial class Graphics
             _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
             return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
         }
-        return fallbackResourceId != 0 ? ResolveResIdTexture(fallbackResourceId) : null;
+        if (fallbackResourceId == 0) return null;
+        SurfaceTexture? resolved = ResolveResIdTexture(fallbackResourceId);
+        if (resolved is { } tex
+            && _surfaceResources.TryGetValue(surfaceSlot, out long currentResourceId)
+            && currentResourceId == fallbackResourceId
+            && (!_slotDims.TryGetValue(surfaceSlot, out var existingDims) || (existingDims.W == 0 && existingDims.H == 0)))
+            _slotDims[surfaceSlot] = (tex.Image.Width, tex.Image.Height);
+        return resolved;
     }
 
     /// <summary>The packed resource id surface <paramref name="slot"/> loaded, or null when it loaded none (released,
@@ -1249,6 +1365,7 @@ public sealed partial class Graphics
     public void ForgetDecodedImages()
     {
         _images.Clear();
+        _oomDecodeRetryAfterMs.Clear();
         _surfaceCoW.ColorKeyedImages.Clear();
         _surfaceCoW.AciMasks.Clear();
         _res?.ClearPictureCheckCache();
@@ -1265,15 +1382,47 @@ public sealed partial class Graphics
     private RgbaImage? Decode(AssetEntry asset)
     {
         if (_images.TryGet(asset.PackedId, out var cached)) return cached;
+        if (IsOomDecodeBackedOff(asset.PackedId)) return null;
         RgbaImage? image;
-        try { image = _res!.DecodeTexture(asset); }
+        bool oomFailed = false;
+        try
+        {
+            image = _res!.DecodeTexture(asset);
+        }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            try
+            {
+                image = _res!.DecodeTexture(asset);
+            }
+            catch (OutOfMemoryException e)
+            {
+                _print($"AGF decode OOM {asset.Name}: {e.Message}");
+                image = null;
+                oomFailed = true;
+            }
+            catch (System.Exception e)
+            {
+                _print($"AGF decode failed {asset.Name}: {e.Message}");
+                image = null;
+            }
+        }
         catch (System.Exception e)
         {
             _print($"AGF decode failed {asset.Name}: {e.Message}");
             image = null;
         }
-        _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
-        _images.Trim();
+        if (!oomFailed)
+        {
+            ClearOomDecodeBackoff(asset.PackedId);
+            _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
+            _images.Trim();
+        }
+        else
+        {
+            NoteOomDecodeFailure(asset.PackedId);
+        }
         return image;
     }
 }

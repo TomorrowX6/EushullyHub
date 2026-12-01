@@ -38,13 +38,14 @@ public sealed class ReferenceRenderer
     /// <summary>The bytes of colour-keyed pixels the renderer keeps between frames.</summary>
     public const long PreparedPixelBudgetBytes = 64L << 20;
 
-    private readonly ByteBudgetCache<(int AssetId, long Key), CachedPixels> _pixelCache = new(PreparedPixelBudgetBytes);
+    private readonly ByteBudgetCache<(int AssetId, long Key), CachedPixels> _pixelCache;
 
-    public ReferenceRenderer(Sys4LogicalCanvas canvas)
+    public ReferenceRenderer(Sys4LogicalCanvas canvas, long preparedPixelBudgetBytes = PreparedPixelBudgetBytes)
     {
         _width = canvas.Width;
         _height = canvas.Height;
         _pixels = new byte[canvas.RgbaByteCount];
+        _pixelCache = new ByteBudgetCache<(int AssetId, long Key), CachedPixels>(preparedPixelBudgetBytes);
     }
 
     /// <summary>The drawn frame: <c>Width * Height</c> RGBA8 pixels, rows top down. Valid after <see cref="Draw"/>
@@ -56,9 +57,16 @@ public sealed class ReferenceRenderer
     /// <summary><c>--perf-log</c>'s per-frame counters.</summary>
     public PerformanceFrameLog? Perf { get; init; }
 
-    /// <summary>Drops the prepared pixels of every catalog image: after a language switch, its language assets apply
-    /// (localization spec §12).</summary>
-    public void ForgetPreparedPixels() => _pixelCache.Clear();
+    /// <summary>Drops the prepared pixels of every catalog image and idle scratch buffers: after a language switch,
+    /// its language assets apply (localization spec §12), and under memory pressure the renderer sheds idle LOH
+    /// buffers before compaction.</summary>
+    public void ForgetPreparedPixels()
+    {
+        _pixelCache.Clear();
+        _dynamicScratch = [];
+        _dynamicScratch2 = [];
+        _transitionSourcePixels = [];
+    }
 
     /// <summary>Draw <paramref name="frame"/> into <see cref="Pixels"/>. A frame that starts clean clears to black and
     /// fills its background colour; a whole-screen transition draws its source, then blends its flattened target

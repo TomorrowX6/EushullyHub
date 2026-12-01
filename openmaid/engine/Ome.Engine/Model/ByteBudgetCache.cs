@@ -50,6 +50,10 @@ public sealed class ByteBudgetCache<TKey, TValue> where TKey : notnull
     /// keeps.</summary>
     public void BeginFrame() => _frameStart = _clock + 1;
 
+    /// <summary>Marks the end of a frame so subsequent <see cref="Trim"/> calls outside a frame may evict entries
+    /// added or touched since the last <see cref="BeginFrame"/>.</summary>
+    public void EndFrame() => _frameStart = long.MaxValue;
+
     /// <summary>The entry under <paramref name="key"/>, which now counts as just used.</summary>
     public bool TryGet(TKey key, out TValue value)
     {
