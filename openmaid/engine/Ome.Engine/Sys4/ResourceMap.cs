@@ -292,15 +292,17 @@ public sealed class ResourceMap
     public AssetEntry? ResolveName(string name) => _catalog.ResolveName(name);
 
     /// <summary>
-    /// Resolve a BGM id to its catalog entry. BGM is addressed by DIRECT LITERAL NAME (BGM{id:D3}.OGG), NOT the
-    /// universal packed resource table used by voices/textures. Confirmed by ear (play-bgm 5->BGM005, 8->BGM008)
+    /// Resolve a BGM id to its catalog entry by DIRECT LITERAL NAME (BGM{id:D3} with an audio extension),
+    /// NOT the universal packed resource table used by voices/textures. Confirmed by ear (play-bgm 5->BGM005, 8->BGM008)
     /// and by the play-bgm 0x23->BGM035 case: BGM035 is a real standalone track (the BGM set skips 030-034),
     /// which the manifest mis-resolved to a graphics entry. See docs/asset-resolution-re.md.
     /// </summary>
     public AssetEntry? ResolveBgm(long id)
     {
-        var entry = _catalog.ResolveName($"BGM{id:D3}.OGG")
-                 ?? _catalog.ResolveName($"BGM{id:D3}.XWM");
+        string name = $"BGM{id:D3}";
+        var entry = _catalog.ResolveName(name + ".OGG")
+                 ?? _catalog.ResolveName(name + ".XWM")
+                 ?? _catalog.ResolveName(name + ".WAV");
         return entry is { IsPlaceholder: false } && IsAudio(entry) ? entry : null;
     }
 

@@ -8,7 +8,7 @@ namespace Ome.Engine.Natives;
 /// null for a sound the game does not have or that cannot be read.</summary>
 public interface IAudioAssets
 {
-    /// <summary>A BGM track by its direct-name number (op 0xbf: BGM005.OGG for 5).</summary>
+    /// <summary>A BGM track by its direct-name number (op 0xbf: BGM005 for 5, with its catalog audio extension).</summary>
     AudioClip? Bgm(long trackId);
 
     /// <summary>A voice by its packed catalog id (ops 0xc4, 0x1bd and 0x2c0).</summary>
@@ -124,7 +124,7 @@ public sealed class ResourceAudioAssets : IAudioAssets
         }
     }
 
-    // BGM and voices are Ogg Vorbis or xWMA (AGE 4.72+); a sound effect is RIFF wave, Ogg, or xWMA.
+    // Audio assets can be Ogg Vorbis, RIFF wave, or xWMA (AGE 4.72+).
     private static AudioEncoding EncodingOf(string name)
         => name.EndsWith(".OGG", StringComparison.OrdinalIgnoreCase) ? AudioEncoding.OggVorbis
          : name.EndsWith(".XWM", StringComparison.OrdinalIgnoreCase) ? AudioEncoding.Xwma
