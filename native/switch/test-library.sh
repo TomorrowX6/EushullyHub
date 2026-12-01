@@ -10,10 +10,12 @@ touch "$tmp/games/Pending/"{SYS4INI.BIN,.eushully-installing}
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
 
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. library.c preferences.c controller_profile.c -x c - \
+python3 gen_catalog.py ../.. "$tmp/online_catalog.h"
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" library.c preferences.c controller_profile.c modifiers.c -x c - \
     -o "$tmp/test" <<'EOF'
 #include "library.h"
 #include "controller_profile.h"
+#include "modifiers.h"
 #include "preferences.h"
 #include <assert.h>
 #include <stdlib.h>
@@ -60,6 +62,16 @@ int main(int argc, char **argv)
     profile.button[PAD_SKIP] = PAD_B;
     assert(!switch_profile_save(argv[2], "Mixed", profile));
     assert(switch_get_encoding(argv[2], "Alpha") == 932);
+    int preset_count;
+    const SwitchPreset *presets = switch_presets("bg0", &preset_count);
+    assert(preset_count == 10 && presets[0].address == 0x8B159 && presets[0].values[0] == 100000);
+    assert(switch_presets("unknown", &preset_count) == NULL && preset_count == 0);
+    assert(switch_modifier_speed(argv[2], "Mixed") == 100);
+    assert(switch_pref_write(argv[2], "Mixed", "speed", 150));
+    assert(switch_modifier_speed(argv[2], "Mixed") == 150 && switch_modifier_speed(argv[2], "Alpha") == 100);
+    assert(switch_modifier_enabled(argv[2], SWITCH_CTRL_SKIP));
+    assert(switch_pref_write(argv[2], NULL, SWITCH_CTRL_SKIP, 0));
+    assert(!switch_modifier_enabled(argv[2], SWITCH_CTRL_SKIP));
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"

@@ -1,13 +1,19 @@
 #include "runtime_menu.h"
+#include "preferences.h"
 #include "switch_host.h"
 #include "ome_abi.h"
 
 #include <stdio.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
 
-enum { RESUME, SPEED, SKIP, REMAP, RETURN_TO_TITLE, EXIT, MENU_ROWS };
+enum { RESUME, SPEED, SKIP, REMAP, RETURN_TO_TITLE, EXIT, LIVE, MENU_ROWS };
 
 static const char *const options[MENU_ROWS] = {
-    "Resume", "Game speed", "Ctrl skip", "Remap controller", "Return to title", "Return to library",
+    "Resume", "Game speed", "Ctrl skip", "Remap controller", "Return to title", "Return to library", "Live modifiers",
 };
 static const u64 masks[PAD_BUTTONS] = {
     HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y, HidNpadButton_L, HidNpadButton_R,
@@ -24,12 +30,84 @@ void switch_menu_open(SwitchMenu *menu)
     menu->page = GAME_MENU;
     menu->focus = 0;
     menu->wait_release = true;
+    menu->write_failed = false;
 }
 
 static void resume(SwitchMenu *menu)
 {
     menu->page = IN_GAME;
     menu->wait_release = true;
+}
+
+static bool prompt_integer(const char *guide, int64_t initial, bool address, int64_t *result)
+{
+    char text[40], input[40];
+    snprintf(text, sizeof(text), "%" PRId64, initial);
+    SwkbdConfig config;
+    if (R_FAILED(swkbdCreate(&config, 0)))
+        return false;
+    swkbdConfigMakePresetDefault(&config);
+    swkbdConfigSetGuideText(&config, guide);
+    swkbdConfigSetInitialText(&config, text);
+    swkbdConfigSetStringLenMax(&config, sizeof(input) - 1);
+    Result shown = swkbdShow(&config, input, sizeof(input));
+    swkbdClose(&config);
+    if (R_FAILED(shown))
+        return false;
+    char *end;
+    errno = 0;
+    int base = address && input[0] == '0' && (input[1] == 'x' || input[1] == 'X') ? 16 : 10;
+    int64_t number = strtoll(input, &end, base);
+    if (errno || end == input || *end || (address && (number < 0 || number > INT_MAX)))
+        return false;
+    *result = number;
+    return true;
+}
+
+static void read_variable(SwitchMenu *menu)
+{
+    int address = menu->focus ? menu->presets[menu->focus - 1].address : menu->address;
+    menu->value_known = ome_read_global_int(address, &menu->value) == 0;
+    menu->status = menu->value_known ? NULL : "Value unavailable at this address";
+}
+
+static void write_variable(SwitchMenu *menu, int address, int64_t value)
+{
+    if (ome_write_global_int(address, value) == 0) {
+        menu->value = value;
+        menu->value_known = true;
+        menu->status = "Value updated";
+    } else
+        menu->status = "Could not write this variable";
+}
+
+static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, int old_focus)
+{
+    if (menu->focus != old_focus) {
+        menu->quick = 0;
+        read_variable(menu);
+    }
+    if (menu->focus) {
+        const SwitchPreset *preset = &menu->presets[menu->focus - 1];
+        if (delta)
+            menu->quick = (menu->quick + delta + 3) % 3;
+        if (confirm)
+            write_variable(menu, preset->address, preset->values[menu->quick]);
+    } else {
+        if (down & HidNpadButton_X) {
+            int64_t address;
+            if (prompt_integer("Global integer address (decimal or 0x hex)", menu->address, true, &address)) {
+                menu->address = (int)address;
+                read_variable(menu);
+            }
+        } else if (confirm) {
+            int64_t value;
+            if (prompt_integer("New signed integer value", menu->value_known ? menu->value : 0, false, &value))
+                write_variable(menu, menu->address, value);
+        }
+    }
+    if (down & HidNpadButton_Y)
+        read_variable(menu);
 }
 
 bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
@@ -40,8 +118,8 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
         return false;
     }
     if (down & HidNpadButton_B) {
-        if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT) {
-            menu->focus = menu->page == REMAP_MENU ? REMAP : EXIT;
+        if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT || menu->page == MODIFIER_MENU) {
+            menu->focus = menu->page == REMAP_MENU ? REMAP : menu->page == MODIFIER_MENU ? LIVE : EXIT;
             menu->page = GAME_MENU;
         } else
             resume(menu);
@@ -50,12 +128,17 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     int delta = down & HidNpadButton_AnyRight ? 1 : down & HidNpadButton_AnyLeft ? -1 : 0;
     if (menu->page == EXIT_PROMPT)
         return (down & HidNpadButton_A) != 0;
-    int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
+    int count = menu->page == REMAP_MENU ? PAD_ACTIONS : menu->page == MODIFIER_MENU ? menu->preset_count + 1 : MENU_ROWS;
+    int old_focus = menu->focus;
     if ((down & HidNpadButton_AnyDown) && menu->focus + 1 < count)
         ++menu->focus;
     if ((down & HidNpadButton_AnyUp) && menu->focus > 0)
         --menu->focus;
     bool confirm = (down & HidNpadButton_A) != 0;
+    if (menu->page == MODIFIER_MENU) {
+        modifier_input(menu, down, delta, confirm, old_focus);
+        return false;
+    }
     if (menu->page == REMAP_MENU) {
         if (delta || confirm) {
             SwitchProfile next = menu->profile;
@@ -73,10 +156,11 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
         if (delta || confirm) {
             menu->speed = SDL_clamp(menu->speed + 25 * (delta ? delta : 1), 50, 800);
             ome_set_speed(menu->speed / 100.0f);
+            menu->write_failed = !switch_pref_write(EUSHULLY_SD_ROOT, menu->game, "speed", menu->speed);
         }
         break;
     case SKIP:
-        if (confirm) {
+        if (confirm && menu->skip_enabled) {
             menu->latched_skip = !menu->latched_skip;
             ome_set_ctrl_skip(menu->latched_skip);
         }
@@ -95,6 +179,13 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
         }
         break;
     case EXIT: if (confirm) menu->page = EXIT_PROMPT; break;
+    case LIVE:
+        if (confirm && menu->live_enabled) {
+            menu->focus = menu->quick = 0;
+            menu->page = MODIFIER_MENU;
+            read_variable(menu);
+        }
+        break;
     }
     return false;
 }
@@ -139,14 +230,40 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
     rectangle(renderer, (SDL_Rect){292, 110, 696, 500}, 24, 29, 43, 255);
     const SDL_Color ink = {240, 241, 248, 255}, accent = {172, 196, 255, 255};
     const char *heading = menu->page == REMAP_MENU ? "Controller profile" :
+        menu->page == MODIFIER_MENU ? "Live modifiers" :
         menu->page == EXIT_PROMPT ? "Return to the library?" : "In-game menu";
     label(renderer, menu->font, heading, 325, 130, accent);
-    if (menu->page != EXIT_PROMPT) {
+    if (menu->page == MODIFIER_MENU) {
+        int first = menu->focus / 5 * 5;
+        for (int i = first; i < first + 5 && i <= menu->preset_count; ++i) {
+            int y = 183 + (i - first) * 51;
+            if (i == menu->focus)
+                rectangle(renderer, (SDL_Rect){315, y, 650, 45}, 38, 53, 88, 255);
+            const SwitchPreset *preset = i ? &menu->presets[i - 1] : NULL;
+            label(renderer, menu->font, preset ? preset->en : "Custom global integer", 335, y + 5, ink);
+            char address[24];
+            snprintf(address, sizeof(address), "0x%X", (unsigned)(preset ? preset->address : menu->address));
+            label(renderer, menu->font, address, 805, y + 5, accent);
+        }
+        char value[96];
+        if (menu->value_known)
+            snprintf(value, sizeof(value), "Current: %" PRId64, menu->value);
+        else
+            snprintf(value, sizeof(value), "Current: unavailable");
+        if (menu->focus) {
+            size_t used = strlen(value);
+            snprintf(value + used, sizeof(value) - used, "    /    Quick value: %" PRId64,
+                     menu->presets[menu->focus - 1].values[menu->quick]);
+        }
+        label(renderer, menu->font, value, 325, 457, accent);
+        if (menu->status)
+            label(renderer, menu->font, menu->status, 325, 500, ink);
+    } else if (menu->page != EXIT_PROMPT) {
         const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
         for (int i = 0; i < count; ++i) {
-            int y = 186 + i * 57;
+            int y = 180 + i * (menu->page == GAME_MENU ? 50 : 57);
             if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){315, y, 650, 50}, 38, 53, 88, 255);
+                rectangle(renderer, (SDL_Rect){315, y, 650, 44}, 38, 53, 88, 255);
             label(renderer, menu->font, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 8, ink);
             const char *value = NULL;
             char speed[16];
@@ -156,15 +273,19 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
                 snprintf(speed, sizeof(speed), "%d%%", menu->speed);
                 value = speed;
             } else if (i == SKIP)
-                value = menu->latched_skip ? "On" : "Off";
+                value = !menu->skip_enabled ? "Disabled" : menu->latched_skip ? "On" : "Off";
+            else if (i == LIVE && !menu->live_enabled)
+                value = "Disabled";
             if (value)
                 label(renderer, menu->font, value, 696, y + 8, accent);
         }
     }
     const char *footer = menu->page == EXIT_PROMPT ? "A  Confirm     B  Cancel" :
+        menu->page == MODIFIER_MENU ? (menu->focus ? "← / →  Quick value   A  Apply   Y  Read   B  Back" :
+                                   "X  Address   A  Write value   Y  Read   B  Back") :
         menu->page == REMAP_MENU ? (menu->write_failed ? "Could not save profile. Check the SD card." :
                                   "Left / Right  Change     B  Back") :
-                                  "A  Select     Left / Right  Adjust     B  Resume";
+        menu->write_failed ? "Could not save default speed." : "A  Select     Left / Right  Adjust     B  Resume";
     label(renderer, menu->font, footer, 325, 553, accent);
 }
 

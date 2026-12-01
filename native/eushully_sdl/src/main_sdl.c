@@ -1415,7 +1415,7 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
     u64 skip = switch_bound_button(menu, PAD_SKIP), click = switch_bound_button(menu, PAD_CLICK);
     u64 right_click = switch_bound_button(menu, PAD_RIGHT_CLICK);
     u64 wheel_up = switch_bound_button(menu, PAD_WHEEL_UP), wheel_down = switch_bound_button(menu, PAD_WHEEL_DOWN);
-    if ((down | up) & skip)
+    if (menu->skip_enabled && ((down | up) & skip))
         ome_set_ctrl_skip(menu->latched_skip || (held & skip) != 0);
     if (down & wheel_up) ome_input_mouse_wheel(120);
     if (down & wheel_down) ome_input_mouse_wheel(-120);
@@ -1697,7 +1697,14 @@ int main(int argc, char** argv) {
     SwitchMenu switch_menu = {
         .profile = switch_profile_load(EUSHULLY_SD_ROOT, profile_game),
         .game = profile_game, .speed = (int)(ome_get_speed() * 100 + 0.5f),
+        .live_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_LIVE_MODIFIER),
+        .skip_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_CTRL_SKIP),
     };
+    if (cfg.game_root && switch_menu.live_enabled) {
+        char id[64] = {0};
+        switch_modifier_profile(cfg.game_root, id, sizeof(id));
+        switch_menu.presets = switch_presets(id, &switch_menu.preset_count);
+    }
 #endif
     while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
 #ifdef __SWITCH__

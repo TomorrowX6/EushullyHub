@@ -484,6 +484,12 @@ public static unsafe class NativeExports
     }
 
 #if EUSHULLY_SWITCH
+    public static int SwitchModifierProfile(byte* path, byte* output, int cap)
+    {
+        try { return WriteUtf8Safe(EngineSession.ModifierProfileId(new string((sbyte*)path)), output, cap); }
+        catch { return WriteUtf8Safe("", output, cap); }
+    }
+
     public static int SwitchPatchAction(int action, byte* root, byte* game, byte* output, int cap)
     {
         lock (LifecycleGate)

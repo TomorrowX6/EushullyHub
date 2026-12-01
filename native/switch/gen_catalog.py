@@ -14,6 +14,18 @@ game_pattern = re.compile(
 games = list(game_pattern.finditer(source))
 terms = ElementTree.parse(app / "res/values/strings.xml").find("string[@name='online_disclaimer_msg']").text
 with Path(sys.argv[2]).open("w") as output:
+    print("#ifdef EUSHULLY_CATALOG_PRESETS", file=output)
+    preset_pattern = re.compile(
+        r'ModifierPreset\(("[^"]+"), ("[^"]+"), ("[^"]+"), (0x[0-9A-Fa-f]+), \d+, longArrayOf\(([^)]+)\)\)'
+    )
+    print("static const SwitchPreset presets[] = {", file=output)
+    for i, game in enumerate(games):
+        end = games[i + 1].start() if i + 1 < len(games) else len(source)
+        id = json.dumps(game[1] or "bg0")
+        for preset in preset_pattern.finditer(source[game.end():end]):
+            values = preset[5].replace("_", "")
+            print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {{{values}}}}},", file=output)
+    print("};\n#else", file=output)
     print("static const struct { const char *id, *zh, *ja, *en; } online_games[] = {", file=output)
     for i, game in enumerate(games):
         end = games[i + 1].start() if i + 1 < len(games) else len(source)
@@ -25,3 +37,4 @@ with Path(sys.argv[2]).open("w") as output:
         for line in textwrap.wrap(paragraph, width=91, break_long_words=False) or [""]:
             print("    " + json.dumps(line, ensure_ascii=False) + ",", file=output)
     print("};", file=output)
+    print("#endif", file=output)

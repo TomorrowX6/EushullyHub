@@ -1,4 +1,5 @@
 #include "switch_host.h"
+#include "modifiers.h"
 #include "core.h"
 
 #include <errno.h>
@@ -54,7 +55,7 @@ static void show_library_error(void)
 
 static SwitchPickerNotice launch_game(const char *name, int codepage)
 {
-    char game_path[PATH_MAX], save_path[PATH_MAX], log_path[PATH_MAX], codepage_arg[8];
+    char game_path[PATH_MAX], save_path[PATH_MAX], log_path[PATH_MAX], codepage_arg[8], speed_arg[16];
     int game_length = snprintf(game_path, sizeof(game_path), EUSHULLY_GAMES "/%s", name);
     int save_length = snprintf(save_path, sizeof(save_path), EUSHULLY_SAVES "/%s", name);
     int log_length = snprintf(log_path, sizeof(log_path), "%s/crash.log", save_path);
@@ -64,9 +65,11 @@ static SwitchPickerNotice launch_game(const char *name, int codepage)
         return (SwitchPickerNotice){"Cannot create the game's save directory.", EUSHULLY_SAVES};
     }
     snprintf(codepage_arg, sizeof(codepage_arg), "%d", codepage);
+    int speed = switch_modifier_speed(EUSHULLY_SD_ROOT, name);
+    snprintf(speed_arg, sizeof(speed_arg), "%d.%02d", speed / 100, speed % 100);
     char *args[] = {"EushullyHub", "--game-root", game_path, "--save-dir", save_path,
                     "--codepage", codepage_arg, "--font-dir", EUSHULLY_FONTS,
-                    "--crash-log", log_path};
+                    "--crash-log", log_path, "--speed", speed_arg};
     if (eushully_switch_engine_main(sizeof(args) / sizeof(*args), args))
         return (SwitchPickerNotice){"The AGE engine could not run this game.",
                                     "Check the game's files and crash.log in its save folder."};

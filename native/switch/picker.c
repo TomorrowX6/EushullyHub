@@ -1,5 +1,6 @@
 #include "controller_profile.h"
 #include "library.h"
+#include "modifiers.h"
 #include "online_catalog.h"
 #include "preferences.h"
 #include "switch_host.h"
@@ -14,8 +15,8 @@
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME } Screen;
-typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_ACTIONS } GameAction;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS, PRESETS } Screen;
+typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_LINES = sizeof(online_terms) / sizeof(*online_terms),
     TERMS_PAGE = 12, TERMS_PAGES = (TERMS_LINES + TERMS_PAGE - 1) / TERMS_PAGE };
@@ -36,6 +37,8 @@ typedef struct {
     int read_error, encoding, default_encoding;
     int online_consent, pending_online;
     size_t catalog_selected;
+    const SwitchPreset *presets;
+    int preset_count, modifier_speed, live_enabled, skip_enabled;
 } Hub;
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
@@ -198,6 +201,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, GAME_SAVES, hub->focus, "Save manager", "SD card");
         row(v, GAME_CONTROLS, hub->focus, "Controller profile", "Per game");
         row(v, GAME_PATCHES, hub->focus, "Patches and translations", "SD card");
+        row(v, GAME_MODIFIERS, hub->focus, "Modifiers", NULL);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
@@ -304,6 +308,33 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, 1, hub->focus, "Download or resume base game", NULL);
         row(v, 2, hub->focus, "Download Chinese translation", "Requires base game");
         hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case MODIFIERS: {
+        char speed[16];
+        snprintf(speed, sizeof(speed), "%d%%", hub->modifier_speed);
+        heading(v, "Modifiers", hub->games[hub->selected].name);
+        row(v, 0, hub->focus, "Default game speed", speed);
+        row(v, 1, hub->focus, "Live modifier controls", hub->live_enabled ? "On (global)" : "Off (global)");
+        row(v, 2, hub->focus, "Ctrl skip controls", hub->skip_enabled ? "On (global)" : "Off (global)");
+        row(v, 3, hub->focus, "Browse game presets", hub->preset_count ? NULL : "No matched presets");
+        hint(v, "← / →", "Adjust speed", 64, 215);
+        hint(v, "X", "Reset speed", 315, 176);
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
+    case PRESETS:
+        heading(v, "Modifier presets", "EDIT LIVE FROM THE IN-GAME MENU");
+        for (int i = 0; i < hub->preset_count; i++) {
+            char address[24];
+            snprintf(address, sizeof(address), "0x%X", (unsigned)hub->presets[i].address);
+            row(v, i, hub->focus, hub->presets[i].en, address);
+        }
+        if (!hub->preset_count)
+            row(v, 0, 0, "No presets match this game", "Custom edits available in-game");
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -586,7 +617,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.pending_online = 0;
                 }
             } else if (pressed & HidNpadButton_B) {
-                if (hub.screen == ONLINE_GAME) {
+                if (hub.screen == PRESETS) {
+                    hub.screen = MODIFIERS;
+                    hub.focus = 3;
+                } else if (hub.screen == MODIFIERS) {
+                    hub.screen = DETAILS;
+                    hub.focus = GAME_MODIFIERS;
+                } else if (hub.screen == ONLINE_GAME) {
                     hub.screen = CATALOG;
                     hub.focus = hub.catalog_selected;
                 } else if (hub.screen == CONTROLS) {
@@ -634,10 +671,29 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
                     hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
                     hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
-                    hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? TERMS_PAGES : SETTINGS_ACTIONS;
+                    hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? TERMS_PAGES :
+                    hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? hub.preset_count : SETTINGS_ACTIONS;
                 size_t step = hub.screen != TERMS && (pressed & (HidNpadButton_L | HidNpadButton_R)) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
-            } else if (pressed & HidNpadButton_A) {
+            } else if (hub.screen == MODIFIERS) {
+                if (hub.focus == 0 && (pressed & (HidNpadButton_A | HidNpadButton_X | HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
+                    int next = pressed & HidNpadButton_X ? 100 :
+                        SDL_clamp(hub.modifier_speed + (pressed & HidNpadButton_AnyLeft ? -25 : 25), 50, 800);
+                    if (switch_pref_write(EUSHULLY_SD_ROOT, hub.games[hub.selected].name, "speed", next))
+                        hub.modifier_speed = next;
+                    else
+                        notice = (SwitchPickerNotice){"Could not save default speed", NULL};
+                } else if ((pressed & HidNpadButton_A) && (hub.focus == 1 || hub.focus == 2)) {
+                    int *value = hub.focus == 1 ? &hub.live_enabled : &hub.skip_enabled;
+                    if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, hub.focus == 1 ? SWITCH_LIVE_MODIFIER : SWITCH_CTRL_SKIP, !*value))
+                        *value = !*value;
+                    else
+                        notice = (SwitchPickerNotice){"Could not save modifier settings", NULL};
+                } else if ((pressed & HidNpadButton_A) && hub.focus == 3) {
+                    hub.screen = PRESETS;
+                    hub.focus = 0;
+                }
+            } else if (hub.screen != PRESETS && (pressed & HidNpadButton_A)) {
                 if (hub.screen == TERMS) {
                     if (hub.focus + 1 == TERMS_PAGES) {
                         if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, EUSHULLY_ONLINE_TERMS, EUSHULLY_ONLINE_TERMS_VERSION)) {
@@ -740,6 +796,16 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             hub.focus = 0;
                             hub.screen = PATCHES;
                         }
+                    } else if (hub.focus == GAME_MODIFIERS) {
+                        char path[PATH_MAX], id[64] = {0};
+                        snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+                        switch_modifier_profile(path, id, sizeof(id));
+                        hub.presets = switch_presets(id, &hub.preset_count);
+                        hub.modifier_speed = switch_modifier_speed(EUSHULLY_SD_ROOT, game->name);
+                        hub.live_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_LIVE_MODIFIER);
+                        hub.skip_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_CTRL_SKIP);
+                        hub.screen = MODIFIERS;
+                        hub.focus = 0;
                     }
                 } else {
                     switch (hub.focus) {

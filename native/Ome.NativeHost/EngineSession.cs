@@ -114,6 +114,16 @@ internal sealed unsafe class EngineSession : IDisposable
         return JsonSerializer.Serialize(dto, NativeHostJsonContext.Default.ProbeResultDto);
     }
 
+#if EUSHULLY_SWITCH
+    public static string ModifierProfileId(string gameRoot)
+    {
+        string sys4Ini = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(sys4Ini);
+        SelectedGameProfile selected = ResolveProfileWithFallback(null, detected, sys4Ini);
+        return selected.IdentityMatched ? selected.Profile.Id : "";
+    }
+#endif
+
     private static string ResolveSaveSubdirectory(Sys4StartupSettings startupSettings)
     {
         try

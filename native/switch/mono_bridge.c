@@ -46,6 +46,7 @@ static MonoMethod *managed_save_action;
 static MonoMethod *managed_import_action;
 static MonoMethod *managed_patch_action;
 static MonoMethod *managed_online_action;
+static MonoMethod *managed_modifier_profile;
 
 static MonoObject *call(MonoMethod *method, void **args)
 {
@@ -122,5 +123,12 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(import_action, SwitchImportAction, 5)
     BIND(patch_action, SwitchPatchAction, 5)
     BIND(online_action, SwitchOnlineAction, 9)
+    BIND(modifier_profile, SwitchModifierProfile, 3)
     return ome_version() == 2;
+}
+
+int switch_modifier_profile(const char *path, char *out, int cap)
+{
+    MonoObject *result = call(managed_modifier_profile, ARGS(PTR(path), out, &cap));
+    return result ? *(const int *)mono_object_unbox(result) : 0;
 }

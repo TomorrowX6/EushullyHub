@@ -31,6 +31,7 @@ int switch_online_action(int action, const char *id, char *out, int cap, SwitchP
 int switch_http_fetch(const char *url, const char *path, int64_t offset, int64_t limit, int64_t base,
                       int64_t total, SwitchProgress update, char *error, int cap);
 int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress update);
+int switch_modifier_profile(const char *path, char *out, int cap);
 typedef struct {
     const char *title;
     const char *detail;

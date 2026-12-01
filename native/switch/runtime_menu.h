@@ -2,12 +2,13 @@
 #define EUSHULLY_SWITCH_RUNTIME_MENU_H
 
 #include "controller_profile.h"
+#include "modifiers.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <switch.h>
 
-typedef enum { IN_GAME, GAME_MENU, REMAP_MENU, EXIT_PROMPT } SwitchMenuPage;
+typedef enum { IN_GAME, GAME_MENU, REMAP_MENU, EXIT_PROMPT, MODIFIER_MENU } SwitchMenuPage;
 typedef struct {
     SwitchProfile profile;
     SwitchMenuPage page;
@@ -15,6 +16,11 @@ typedef struct {
     TTF_Font *font;
     int focus, speed;
     bool latched_skip, wait_release, write_failed;
+    const SwitchPreset *presets;
+    int preset_count, quick, address;
+    int64_t value;
+    bool live_enabled, skip_enabled, value_known;
+    const char *status;
 } SwitchMenu;
 
 u64 switch_bound_button(const SwitchMenu *menu, PadAction action);
