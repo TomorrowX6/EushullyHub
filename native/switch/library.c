@@ -83,12 +83,37 @@ static int contains(const char *value, const char *query, size_t length)
     return 0;
 }
 
+static size_t whitespace_length(const char *text)
+{
+    static const char *const spaces[] = {
+        "\xc2\x85", "\xc2\xa0", "\xe1\x9a\x80", "\xe2\x80\x80", "\xe2\x80\x81",
+        "\xe2\x80\x82", "\xe2\x80\x83", "\xe2\x80\x84", "\xe2\x80\x85", "\xe2\x80\x86",
+        "\xe2\x80\x87", "\xe2\x80\x88", "\xe2\x80\x89", "\xe2\x80\x8a", "\xe2\x80\xa8",
+        "\xe2\x80\xa9", "\xe2\x80\xaf", "\xe2\x81\x9f", "\xe3\x80\x80",
+    };
+    if (*text && strchr(" \t\r\n\v\f\x1c\x1d\x1e\x1f", *text))
+        return 1;
+    for (size_t i = 0; i < sizeof(spaces) / sizeof(*spaces); ++i) {
+        size_t length = strlen(spaces[i]);
+        if (!strncmp(text, spaces[i], length))
+            return length;
+    }
+    return 0;
+}
+
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
 {
-    query += strspn(query, " \t\r\n");
-    size_t length = strlen(query);
-    while (length && strchr(" \t\r\n", query[length - 1]))
-        --length;
+    size_t space;
+    while ((space = whitespace_length(query)))
+        query += space;
+    size_t length = 0;
+    for (const char *p = query; *p;) {
+        space = whitespace_length(p);
+        if (space)
+            p += space;
+        else
+            length = ++p - query;
+    }
     if (!length)
         return count;
     size_t matches = 0;

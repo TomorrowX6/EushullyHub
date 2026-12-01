@@ -81,6 +81,9 @@ int main(int argc, char **argv)
         .titles = {"Ikusa Megami ZERO", "戦女神ZERO", "战女神ZERO"}}};
     assert(switch_filter_library(localized, 1, "  megami  ") == 1);
     assert(switch_filter_library(localized, 1, "戦女神") == 1);
+    assert(switch_filter_library(localized, 1, "　戦女神ZERO　 ") == 1);
+    assert(switch_filter_library(localized, 1, "\xc2\xa0" "BG0" "\xe2\x80\xaf") == 1);
+    assert(switch_filter_library(localized, 1, "　") == 1);
     assert(switch_filter_library(localized, 1, "战女神") == 1);
     assert(switch_filter_library(localized, 1, "BG0") == 1);
     assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_SYSTEM);
