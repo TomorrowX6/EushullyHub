@@ -388,6 +388,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 val stageResolver = ArchiveExtractor.CaseInsensitivePathResolver(stageDir)
                 var stagedCount = 0
                 var stagedBytes = 0L
+                var lastStageSpaceCheck = 0L
                 val buf = ByteArray(64 * 1024)
 
                 // Phase 1: Extract entire zip into temporary staging dir on the save filesystem and verify integrity first.
@@ -420,6 +421,12 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                     if (n < 0) break
                                     fos.write(buf, 0, n)
                                     stagedBytes += n
+                                    if (stagedBytes - lastStageSpaceCheck >= 4L * 1024L * 1024L) {
+                                        lastStageSpaceCheck = stagedBytes
+                                        if (StatFs(workParent.absolutePath).availableBytes < SAVE_SPACE_MARGIN_BYTES) {
+                                            throw IOException(getString(R.string.import_no_space))
+                                        }
+                                    }
                                 }
                             }
                             zis.closeEntry()
@@ -460,10 +467,25 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     throw IOException("Archive contains no valid save files")
                 }
 
-                // Pre-flight disk space check budgeting both incoming payload and worst-case backup copies.
-                val avail = StatFs(saveDir.absolutePath).availableBytes
-                if (avail < stagedBytes + existingBackupBytes + SAVE_SPACE_MARGIN_BYTES) {
-                    throw IOException(getString(R.string.import_no_space))
+                // Pre-flight disk space check:
+                // - On the same filesystem, staged files and existing originals already occupy their blocks and
+                //   atomic renameTo uses 0 extra payload bytes, so only the safety margin is required here
+                //   (and any fallback copy checks destination space explicitly before copying).
+                // - Across different filesystems, budget incoming copies on saveDir and backup copies on workParent.
+                val sameFs = runCatching {
+                    android.system.Os.stat(workParent.absolutePath).st_dev ==
+                        android.system.Os.stat(canonSave.absolutePath).st_dev
+                }.getOrElse { workParent.canonicalFile == canonSave.parentFile }
+                if (sameFs) {
+                    if (StatFs(canonSave.absolutePath).availableBytes < SAVE_SPACE_MARGIN_BYTES) {
+                        throw IOException(getString(R.string.import_no_space))
+                    }
+                } else {
+                    if (StatFs(canonSave.absolutePath).availableBytes < stagedBytes + SAVE_SPACE_MARGIN_BYTES ||
+                        StatFs(workParent.absolutePath).availableBytes < existingBackupBytes + SAVE_SPACE_MARGIN_BYTES
+                    ) {
+                        throw IOException(getString(R.string.import_no_space))
+                    }
                 }
 
                 // Phase 2: Move all existing case-variant originals into same-FS rollbackDir, then move staged files in.
@@ -473,9 +495,14 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 var appliedCount = 0
 
                 fun moveFileSameFsFirst(from: File, to: File) {
-                    to.parentFile?.mkdirs()
+                    val toParent = to.parentFile ?: throw IOException("Missing parent for ${to.absolutePath}")
+                    toParent.mkdirs()
                     if (from.renameTo(to)) return
-                    val tmp = File(to.parentFile, ".${to.name}.$stamp.tmp")
+                    // Copy fallback allocates extra bytes on the destination filesystem; check before writing.
+                    if (StatFs(toParent.absolutePath).availableBytes < from.length() + SAVE_SPACE_MARGIN_BYTES) {
+                        throw IOException(getString(R.string.import_no_space))
+                    }
+                    val tmp = File(toParent, ".${to.name}.$stamp.tmp")
                     try {
                         from.copyTo(tmp, overwrite = true)
                         if (!tmp.renameTo(to)) {

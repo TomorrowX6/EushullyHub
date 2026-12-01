@@ -13,18 +13,9 @@ public enum FullwidthTextValidationError
 public static class Cp932Text
 {
     public const int NativeNameByteLimit = 16;
-    private static readonly Encoding NativeEncoding;
-    private static readonly Encoding GbkEncoding;
 
-    static Cp932Text()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        NativeEncoding = Encoding.GetEncoding(932);
-        GbkEncoding = Encoding.GetEncoding(936);
-    }
-
-    private static Encoding ActiveEncoding
-        => Sys4TextEncoding.ActiveCodePage == 936 ? GbkEncoding : NativeEncoding;
+    // Active script encoding (CP932, CP932 + mai/word.mai remapping table, or CP936) with '?' fallback.
+    private static Encoding ActiveEncoding => Sys4TextEncoding.Replacing;
 
     private static bool IsLeadByte(byte value)
         => Sys4TextEncoding.ActiveCodePage == 936
@@ -173,20 +164,33 @@ public static class Cp932Text
     /// The longest prefix of <paramref name="value"/> whose width fits <paramref name="maxWidth"/>, a double-byte
     /// character counting <paramref name="doubleByteWidth"/> and any other byte <paramref name="singleByteWidth"/>: 魔導巧殻's
     /// dialog 10 (AGERC.DLL <c>+0x17c0</c>, 15, 8 and 564), which shows no error and keeps the prefix. A character is
-    /// double-byte when its first byte is a lead byte and its second a trail byte (the CRT's <c>_mbbtype</c>).
+    /// double-byte when its encoded bytes start with a lead byte and follow with a trail byte under the active script
+    /// encoding (CP932, CP932 + <c>word.mai</c>, or CP936). Slices the original Unicode input so kept characters never
+    /// degrade to fallback placeholders.
     /// </summary>
     public static string WidthPrefix(string value, int doubleByteWidth, int singleByteWidth, int maxWidth)
     {
+        int nul = value.IndexOf('\0');
+        int limit = nul < 0 ? value.Length : nul;
         Encoding encoding = ActiveEncoding;
-        byte[] bytes = EncodeCString(value, encoding);
-        int width = 0, length = 0;
-        while (length < bytes.Length)
+        Span<byte> encoded = stackalloc byte[8];
+        int width = 0;
+        int charEnd = 0;
+        while (charEnd < limit)
         {
-            bool doubleByte = length + 1 < bytes.Length && IsLeadByte(bytes[length]) && IsTrailByte(bytes[length + 1]);
-            width += doubleByte ? doubleByteWidth : singleByteWidth;
-            if (width > maxWidth) break;
-            length += doubleByte ? 2 : 1;
+            int charStep = charEnd + 1 < limit && char.IsSurrogatePair(value[charEnd], value[charEnd + 1]) ? 2 : 1;
+            int byteCount = encoding.GetBytes(value.AsSpan(charEnd, charStep), encoded);
+            int unitWidth = 0;
+            for (int off = 0; off < byteCount;)
+            {
+                bool doubleByte = off + 1 < byteCount && IsLeadByte(encoded[off]) && IsTrailByte(encoded[off + 1]);
+                unitWidth += doubleByte ? doubleByteWidth : singleByteWidth;
+                off += doubleByte ? 2 : 1;
+            }
+            if (width + unitWidth > maxWidth) break;
+            width += unitWidth;
+            charEnd += charStep;
         }
-        return length == bytes.Length ? value : encoding.GetString(bytes, 0, length);
+        return charEnd == value.Length ? value : value[..charEnd];
     }
 }

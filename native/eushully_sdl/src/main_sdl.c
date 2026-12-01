@@ -1605,7 +1605,7 @@ int main(int argc, char** argv) {
                 int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
                 if (rec == 0) {
                     if (gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h) != 0) {
-                        if (recover_gpu_context_if_lost(/*force_recover=*/1) == 1) {
+                        if (recover_gpu_context_if_lost(/*force_recover=*/1) != 0) {
                             skip_clear_present = 1;
                         }
                     } else {
@@ -1622,12 +1622,14 @@ int main(int argc, char** argv) {
                             gpu_gl_mark_context_lost();
                         }
                         if (swap_lost || gpu_gl_check_context_lost()) {
-                            if (recover_gpu_context_if_lost(/*force_recover=*/1) == 1) {
+                            if (recover_gpu_context_if_lost(/*force_recover=*/1) != 0) {
                                 skip_clear_present = 1;
                             }
                         }
                     }
-                } else if (rec == 1) {
+                } else {
+                    // Both rec == 1 (rebuilt, wait for fresh redraw) and rec == -1 (transient recovery
+                    // failure) must preserve g_needs_present so static frames keep retrying recovery.
                     skip_clear_present = 1;
                 }
             } else if (g_renderer && g_texture) {

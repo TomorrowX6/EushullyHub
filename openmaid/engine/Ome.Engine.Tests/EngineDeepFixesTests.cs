@@ -881,14 +881,24 @@ public sealed class EngineDeepFixesTests
             Assert.Contains("チュートリアルを開始します。", jpScript.Strings.Values.Single());
             Assert.Contains("威斯海德的魔导巧壳部队准备出击，騎士団前进！", cnScript.Strings.Values.Single());
 
-            // 3) GBK extension string `僅僅` (83 48 83 48 -> collides with Shift-JIS `ォォ`) inside a GBK script
-            //    and even as a standalone script MUST stay `僅僅`, never turn into `ォォ`!
+            // 3) GBK-majority script with `僅僅` (83 48 83 48 -> collides with Shift-JIS `ォォ`) AND an untranslated
+            //    Shift-JIS UI label `セーブ` (83 5A 81 5B 83 75):
+            //    `僅僅` MUST stay `僅僅` while `セーブ` rescues cleanly to `セーブ` (never `僙乕僽`)!
             byte[] gbkExtBytes = cp936.GetBytes("僅僅");
             Assert.Equal([0x83, 0x48, 0x83, 0x48], gbkExtBytes);
-            byte[] cnWithExt = BuildRawScript(table, cp936.GetBytes("中文对话内容测试"), gbkExtBytes);
-            Script cnExtScript = Sys4Loader.Parse(cnWithExt, table, "SC0001.BIN");
+            byte[] saveLabelSjis = cp932.GetBytes("セーブ");
+            Assert.Equal([0x83, 0x5A, 0x81, 0x5B, 0x83, 0x75], saveLabelSjis);
+            byte[] cnWithExtAndSave = BuildRawScript(
+                table,
+                cp936.GetBytes("中文对话内容测试"),
+                cp936.GetBytes("更多的汉化文本行"),
+                gbkExtBytes,
+                saveLabelSjis);
+            Script cnExtScript = Sys4Loader.Parse(cnWithExtAndSave, table, "SC0001.BIN");
             Assert.Contains("僅僅", cnExtScript.Strings.Values);
             Assert.DoesNotContain("ォォ", cnExtScript.Strings.Values);
+            Assert.Contains("セーブ", cnExtScript.Strings.Values);
+            Assert.DoesNotContain("僙乕僽", cnExtScript.Strings.Values);
 
             byte[] standaloneExt = BuildRawScript(table, gbkExtBytes);
             Script standaloneExtScript = Sys4Loader.Parse(standaloneExt, table, "SC0002.BIN");
@@ -970,9 +980,21 @@ public sealed class EngineDeepFixesTests
             string eighteenCn = "天结神缘存档备注测试十八个全角汉字啦";
             Assert.Equal(18, eighteenCn.Length);
             Assert.Equal(eighteenCn, amayui18.Check(eighteenCn).Text);
+
+            // word.mai active (CP932 + remapped Simplified Chinese Hanzi absent from stock CP932, e.g. '测' U+6D4B):
+            // WidthPrefix MUST count mapped Hanzi as double-byte (not '?' single-byte) and preserve Unicode when clipping!
+            byte[] wordMai = new byte[0x10000];
+            wordMai['测'] = 1;
+            Sys4TextEncoding.SetWordMaiTable(wordMai);
+            string nineteenMapped = new string('测', 19);
+            string clippedMapped = amayui18.Check(nineteenMapped).Text;
+            Assert.Equal(new string('测', 18), clippedMapped);
+            Assert.Equal(FullwidthTextValidationError.None, himegari.Check(new string('测', 8)).Error);
+            Assert.Equal(FullwidthTextValidationError.TooLong, himegari.Check(new string('测', 9)).Error);
         }
         finally
         {
+            Sys4TextEncoding.ClearWordMaiTable();
             Sys4TextEncoding.SetActiveCodePage(prevCp);
         }
     }

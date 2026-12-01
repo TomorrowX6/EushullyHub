@@ -163,24 +163,44 @@ object ArchiveExtractor {
         fun findCaseVariants(rawRelPath: String): List<File> {
             val sanitized = sanitizeRelPath(rawRelPath) ?: return emptyList()
             val parts = sanitized.split('/')
-            var cur = canonRoot
+            var currentDirs = listOf(canonRoot)
             for (seg in parts.dropLast(1)) {
-                val match = indexDir(cur)[seg.lowercase(Locale.ROOT)] ?: return emptyList()
-                if (!match.isDirectory) return emptyList()
-                cur = match
+                val nextDirs = ArrayList<File>()
+                val seenDirPaths = HashSet<String>()
+                for (dir in currentDirs) {
+                    val children = dir.listFiles() ?: continue
+                    for (child in children) {
+                        if (child.isDirectory && child.name.equals(seg, ignoreCase = true)) {
+                            val canon = child.canonicalFile
+                            if (canon.path.startsWith(canonPrefix) && seenDirPaths.add(canon.path)) {
+                                nextDirs.add(canon)
+                            }
+                        }
+                    }
+                }
+                if (nextDirs.isEmpty()) return emptyList()
+                currentDirs = nextDirs
             }
             val leaf = parts.last()
-            val children = cur.listFiles() ?: return emptyList()
             val matches = ArrayList<File>()
-            for (child in children) {
-                if (child.isFile && child.name.equals(leaf, ignoreCase = true)) {
-                    val canon = child.canonicalFile
-                    if (canon.path.startsWith(canonPrefix)) {
-                        matches.add(canon)
+            val seenFilePaths = HashSet<String>()
+            for (dir in currentDirs) {
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isFile && child.name.equals(leaf, ignoreCase = true)) {
+                        val canon = child.canonicalFile
+                        if (canon.path.startsWith(canonPrefix) && seenFilePaths.add(canon.path)) {
+                            matches.add(canon)
+                        }
                     }
                 }
             }
-            matches.sortWith(compareBy<File> { if (it.name == leaf) 0 else 1 }.thenBy { it.name })
+            matches.sortWith(
+                compareBy<File> {
+                    val rel = it.relativeTo(canonRoot).path.replace('\\', '/')
+                    if (rel == sanitized) 0 else if (it.name == leaf) 1 else 2
+                }.thenBy { it.path }
+            )
             return matches
         }
 
