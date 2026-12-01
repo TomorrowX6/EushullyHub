@@ -1493,12 +1493,11 @@ int main(int argc, char** argv) {
     ATOMIC_STORE_REL(g_touch_cancel_requested, 0);
 
     Uint32 sdl_flags = SDL_INIT_EVENTS;
-    if (!g_headless) {
-        sdl_flags |= SDL_INIT_AUDIO;
 #ifndef __SWITCH__
-        sdl_flags |= SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
-#endif
+    if (!g_headless) {
+        sdl_flags |= SDL_INIT_AUDIO | SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
     }
+#endif
     if (SDL_Init(sdl_flags) != 0) {
         const char* sdl_err = SDL_GetError();
         LOGE("SDL_Init failed: %s", sdl_err);
