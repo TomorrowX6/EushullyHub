@@ -268,18 +268,32 @@ patches.Restore();
 Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");
 
 const string buildCommit = "0123456789012345678901234567890123456789";
+const string newerCommit = "abcdef0123456789abcdef0123456789abcdef01";
 int requests = 0;
-(int Code, byte[] Body) Release(string url)
+(int Code, byte[] Body) SwitchPackage(string url)
 {
     requests++;
-    if (url.EndsWith("/releases/latest", StringComparison.Ordinal))
-        return (200, """{"tag_name":"v1.2.3"}"""u8.ToArray());
-    Check(url.EndsWith("/compare/v1.2.3..." + buildCommit + "?per_page=1", StringComparison.Ordinal), "Update comparison direction");
+    if (url.EndsWith("/actions/artifacts?name=EushullyHub-Switch&per_page=100&page=1", StringComparison.Ordinal))
+        return (200, System.Text.Encoding.UTF8.GetBytes($$$"""
+            {"artifacts":[
+              {"name":"EushullyHub-Switch","expired":true},
+              {"name":"EushullyHub-Android","expired":false},
+              {"name":"EushullyHub-Switch","expired":false,"workflow_run":{"head_branch":"feature"}},
+              {"name":"EushullyHub-Switch","expired":false,"workflow_run":{"head_branch":"main","repository_id":1,"head_repository_id":2}},
+              {"name":"EushullyHub-Switch","expired":false,"workflow_run":{"id":41,"head_branch":"main","head_sha":"{{{buildCommit}}}","repository_id":1,"head_repository_id":1}},
+              {"name":"EushullyHub-Switch","expired":false,"workflow_run":{"id":42,"head_branch":"main","head_sha":"{{{newerCommit}}}","repository_id":1,"head_repository_id":1}}
+            ]}
+            """));
+    Check(url.EndsWith("/compare/" + newerCommit + "..." + buildCommit + "?per_page=1", StringComparison.Ordinal),
+        "Update comparison direction");
     return (200, """{"status":"behind"}"""u8.ToArray());
 }
-Check(SwitchUpdates.Check(buildCommit, Release) == (1, "v1.2.3") && requests == 2, "Update available");
-Check(SwitchUpdates.Check("local", Release).Status == -1 && requests == 2, "Invalid build issued a request");
-Check(SwitchUpdates.Check(buildCommit, _ => (404, [])).Status == 0, "Missing releases");
+Check(SwitchUpdates.Check(buildCommit, SwitchPackage) == (1, "42") && requests == 2, "Switch update available");
+Check(SwitchUpdates.Check(newerCommit, SwitchPackage) == (0, "42") && requests == 3, "Current Switch build");
+Check(SwitchUpdates.Check("local", SwitchPackage).Status == -1 && requests == 3, "Invalid build issued a request");
+Check(SwitchUpdates.Check(buildCommit, _ => (200, """{"artifacts":[]}"""u8.ToArray())) == (0, ""), "Missing packages");
 Check(SwitchUpdates.Check(buildCommit, _ => (-2, [])).Status == -2, "Canceled update check");
-Check(SwitchUpdates.Check(buildCommit, _ => (200, """{"tag_name":"../escape"}"""u8.ToArray())).Status == -1, "Invalid update tag");
-Console.WriteLine("Switch release update checks passed.");
+Check(SwitchUpdates.Check(buildCommit, _ => (403, [])).Status == -1, "Update endpoint error");
+Check(SwitchUpdates.Check(buildCommit, _ => (200, """{"tag_name":"v1.2.3"}"""u8.ToArray())).Status == -1,
+    "Release metadata was treated as a Switch build");
+Console.WriteLine("Switch package update checks passed.");

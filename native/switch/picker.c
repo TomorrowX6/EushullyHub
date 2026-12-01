@@ -832,14 +832,14 @@ static int update_progress(int phase, int percent) { return show_progress(phase,
 static SwitchPickerNotice run_update(char *detail, int cap)
 {
     progress_ui.phase = -1;
-    char tag[65] = {0};
-    int status = switch_update_check(tag, sizeof(tag), update_progress);
+    char run_id[24] = {0};
+    int status = switch_update_check(run_id, sizeof(run_id), update_progress);
     if (status < 0)
         return (SwitchPickerNotice){status == -2 ? "Update check canceled" : "Could not check for updates", NULL};
     if (status == 0)
-        return (SwitchPickerNotice){*tag ? "No update available" : "No releases found", NULL};
-    snprintf(detail, cap, "github.com/TomorrowX6/EushullyHub/releases/tag/%s", tag);
-    return (SwitchPickerNotice){status == 1 ? "Switch update available" : "Latest release differs from this build", detail};
+        return (SwitchPickerNotice){*run_id ? "No update available" : "No Switch packages found", NULL};
+    snprintf(detail, cap, "github.com/TomorrowX6/EushullyHub/actions/runs/%s", run_id);
+    return (SwitchPickerNotice){status == 1 ? "Switch update available" : "Latest Switch package differs from this build", detail};
 }
 
 static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap)

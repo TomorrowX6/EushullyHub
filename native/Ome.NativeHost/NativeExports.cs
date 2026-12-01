@@ -531,7 +531,7 @@ public static unsafe class NativeExports
             return -1;
         try
         {
-            var (status, tag) = SwitchUpdates.Check(new string((sbyte*)commit), url =>
+            var (status, runId) = SwitchUpdates.Check(new string((sbyte*)commit), url =>
             {
                 var buffer = new byte[2 * 1024 * 1024];
                 int length = 0;
@@ -541,7 +541,7 @@ public static unsafe class NativeExports
                     return (code, buffer[..length]);
                 }
             });
-            WriteUtf8Safe(tag, output, cap);
+            WriteUtf8Safe(runId, output, cap);
             return status;
         }
         catch (Exception ex)
