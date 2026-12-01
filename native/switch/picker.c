@@ -813,30 +813,34 @@ static struct {
 
 static int show_progress(int phase, int percent, bool online, bool update)
 {
+    bool applying_translation = online && phase == 4;
     padUpdate(progress_ui.pad);
-    if (!eushully_switch_main_loop() || (padGetButtonsDown(progress_ui.pad) & HidNpadButton_B))
+    if (!applying_translation && (!eushully_switch_main_loop() || (padGetButtonsDown(progress_ui.pad) & HidNpadButton_B)))
         return 1;
     if (phase == progress_ui.phase && percent == progress_ui.percent)
         return 0;
     progress_ui.phase = phase;
     progress_ui.percent = percent;
     static const char *const import_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
-    static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files"};
+    static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files", "Applying translation…"};
     char detail[96];
     View *v = progress_ui.view;
-    if (!update)
+    if (!update && !applying_translation)
         snprintf(detail, sizeof(detail), "%s  /  %d%%",
                  switch_tr(v->language, online ? online_labels[phase] : import_labels[phase]), percent);
     draw_hub(v, progress_ui.hub, (SwitchPickerNotice){0});
     panel(v, 224, 244, 832, 236, 20, v->colors.selected);
     label(v, v->normal, update ? "Checking for updates…" : online ? "Online install" : "Importing local game", 260, 265, 760, v->colors.ink);
-    if (!update) {
+    if (applying_translation)
+        label(v, v->small, online_labels[phase], 260, 325, 760, v->colors.muted);
+    else if (!update) {
         label(v, v->small, detail, 260, 325, 760, v->colors.muted);
         panel(v, 260, 370, 758, 8, 4, v->colors.surface);
         if (percent)
             panel(v, 260, 370, 758 * percent / 100, 8, 4, v->colors.accent);
     }
-    label(v, v->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, v->colors.ink);
+    if (!applying_translation)
+        label(v, v->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, v->colors.ink);
     SDL_RenderPresent(v->renderer);
     eushully_switch_video_present(progress_ui.surface);
     return 0;

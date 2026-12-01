@@ -272,14 +272,16 @@ int FetchTranslation(string url, string path, long offset, long limit, long done
         File.WriteAllBytes(path, onlinePatchBytes);
     return 0;
 }
+var translationPhases = new List<int>();
 Check(SwitchOnline.Run(root, "catalog-fixture", 2, 8, (batch, done, total) =>
     {
         foreach (var part in batch)
             FetchTranslation(part.Url, part.Path, part.Offset, part.Limit, done, total);
-    }, Hash, (_, _) => { }, _ => { },
+    }, Hash, (phase, _) => translationPhases.Add(phase), _ => { },
     path => path == installed ? "catalog-fixture" : "") == "Folder" &&
     File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "online translation",
     "Catalog translation did not apply to a locally named installation");
+Check(translationPhases.SequenceEqual(new[] { 3, 4 }), "Translation must transition from cancellable preparation to applying");
 patches.Restore();
 Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");
 

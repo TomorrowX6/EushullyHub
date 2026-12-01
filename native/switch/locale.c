@@ -141,6 +141,7 @@ static const char *const translations[][3] = {
     {"A   Dismiss", "A   閉じる", "A   关闭"},
     {"B   Cancel", "B   キャンセル", "B   取消"},
     {"B   Pause", "B   一時停止", "B   暂停"},
+    {"Applying translation…", "翻訳パッチを適用しています…", "正在应用翻译补丁…"},
     {"SD card", "SDカード", "SD 卡"},
     {"Global", "共通", "全局"},
     {"Per game", "ゲーム別", "单个游戏"},

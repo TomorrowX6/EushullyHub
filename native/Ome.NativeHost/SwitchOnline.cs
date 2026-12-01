@@ -107,6 +107,7 @@ internal static class SwitchOnline
         progress(3, 0);
         if (action == 2)
         {
+            progress(4, 0);
             new SwitchPatches(root, installed!).Apply(downloads[0].Path);
             File.Delete(downloads[0].Path);
             return installed!;
