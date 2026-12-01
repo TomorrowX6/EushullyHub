@@ -74,8 +74,7 @@ internal static class SwitchImport
             try
             {
                 File.WriteAllText(marker, "");
-                CopyTree(game, target, (done, total) => progress(2, done, total));
-                File.Delete(marker);
+                MoveStagedTree(game, target, marker, (done, total) => progress(2, done, total));
             }
             catch
             {
@@ -84,6 +83,36 @@ internal static class SwitchImport
             }
         }
         return name;
+    }
+
+    private static void MoveStagedTree(string source, string target, string marker, Action<long, long> progress)
+    {
+        var files = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
+            .Select(path => (Path: path, Size: new FileInfo(path).Length)).ToArray();
+        long total = files.Sum(file => file.Size), done = 0;
+        int moved = 0;
+        try
+        {
+            foreach (var (path, size) in files)
+            {
+                string destination = Path.Combine(target, Path.GetRelativePath(source, path));
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Move(path, destination);
+                moved++;
+                done += size;
+                progress(done, total);
+            }
+            File.Delete(marker);
+        }
+        catch
+        {
+            while (moved > 0)
+            {
+                string path = files[--moved].Path;
+                File.Move(Path.Combine(target, Path.GetRelativePath(source, path)), path);
+            }
+            throw;
+        }
     }
 
     private static string? FindGame(string directory, int depth)

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using Ome.NativeHost;
 
 static void Check(bool ok, string message)
@@ -7,8 +8,11 @@ static void Check(bool ok, string message)
 }
 
 static void Zip(string path, params (string Name, string Data)[] entries)
+    => ZipEncoded(path, null, entries);
+
+static void ZipEncoded(string path, Encoding? encoding, params (string Name, string Data)[] entries)
 {
-    using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+    using var archive = ZipFile.Open(path, ZipArchiveMode.Create, encoding);
     foreach (var (name, data) in entries)
     {
         using var writer = new StreamWriter(archive.CreateEntry(name, CompressionLevel.NoCompression).Open());
@@ -26,10 +30,13 @@ File.WriteAllText(Path.Combine(live, "crash.log"), "diagnostics");
 saves.Export();
 using (var exported = ZipFile.OpenRead(Path.Combine(exchange, "export.zip")))
     Check(exported.Entries.Single().FullName == "slot/SAVE.DAT", "Export layout");
+File.WriteAllText(Path.Combine(live, "slot", "SAVE.BAK"), "older");
 saves.Delete("slot/SAVE.DAT");
 Check(saves.List().Length == 0, "Save deletion");
 saves.Import(restore: true);
 Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "Backup restoration");
+Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.BAK")) == "older", "Fallback backup restoration");
+File.Delete(Path.Combine(live, "slot", "SAVE.BAK"));
 string import = Path.Combine(exchange, "import.zip");
 Zip(import, ("slot/SAVE.DAT", "new"), ("別.dat", "new slot"));
 saves.Import(restore: false);
@@ -64,6 +71,36 @@ try
 }
 catch (InvalidDataException) { }
 Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "Corrupt archive touched saves");
+
+var cp932 = CodePagesEncodingProvider.Instance.GetEncoding(932)!;
+string legacyZip = Path.Combine(root, "legacy.zip");
+ZipEncoded(legacyZip, cp932, ("ソ/ソ.dat", "legacy"));
+string legacyExtract = Directory.CreateDirectory(Path.Combine(root, "legacy-extract")).FullName;
+SwitchZip.Extract(legacyZip, legacyExtract, 1024, 10);
+Check(File.ReadAllText(Path.Combine(legacyExtract, "ソ", "ソ.dat")) == "legacy", "CP932 ZIP entry names");
+
+if (OperatingSystem.IsLinux() && Environment.UserName != "root")
+{
+    string restoreLive = Directory.CreateDirectory(Path.Combine(root, "saves", "preserve")).FullName;
+    string locked = Directory.CreateDirectory(Path.Combine(restoreLive, "locked")).FullName;
+    File.WriteAllText(Path.Combine(locked, "old.dat"), "preserve me");
+    var restoreSaves = new SwitchSaves(root, "preserve");
+    restoreSaves.Delete("locked/old.dat");
+    string backup = Path.Combine(root, "save-zips", "preserve", "backup.zip");
+    byte[] before = File.ReadAllBytes(backup);
+    UnixFileMode mode = File.GetUnixFileMode(locked);
+    File.SetUnixFileMode(locked, mode & ~UnixFileMode.UserWrite);
+    try
+    {
+        restoreSaves.Import(restore: true);
+        throw new Exception("Restore unexpectedly wrote into a read-only folder");
+    }
+    catch (UnauthorizedAccessException) { }
+    finally { File.SetUnixFileMode(locked, mode); }
+    Check(File.ReadAllBytes(backup).SequenceEqual(before), "Failed restore overwrote its source backup");
+    restoreSaves.Import(restore: true);
+    Check(File.ReadAllText(Path.Combine(locked, "old.dat")) == "preserve me", "Could not retry failed restore");
+}
 Console.WriteLine("Switch save manager storage checks passed.");
 
 var inbox = Directory.CreateDirectory(SwitchImport.Inbox(root)).FullName;
@@ -101,7 +138,7 @@ var patches = new SwitchPatches(root, "Folder");
 string installed = Path.Combine(root, "games", "Folder");
 Directory.CreateDirectory(Path.GetDirectoryName(patches.Archive)!);
 Zip(patches.Archive, ("Wrapper/system4.bin", "translated"), ("Wrapper/mai/img/TEST.AGF", "art"),
-    ("Wrapper/legacy.dll", "ignored"));
+    ("Wrapper/legacy.dll", "ignored"), ("README.txt", "instructions"));
 patches.Apply();
 Check(patches.HasBackup && File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "translated", "Patch replacement");
 Check(File.Exists(Path.Combine(installed, "mai", "img", "TEST.AGF")) && !File.Exists(Path.Combine(installed, "legacy.dll")),
@@ -151,7 +188,8 @@ int Fetch(string url, string path, long offset, long limit, long done, long tota
 }
 int Hash(string path, byte[] expected) => Digest(File.ReadAllBytes(path)) ==
     Convert.ToHexString(expected).ToLowerInvariant() ? 0 : -1;
-string OnlineRun(string id, int action) => SwitchOnline.Run(root, id, action, Fetch, Hash, (_, _) => { }, _ => { });
+string OnlineRun(string id, int action, Action<int, int>? progress = null) =>
+    SwitchOnline.Run(root, id, action, Fetch, Hash, progress ?? ((_, _) => { }), _ => { }, _ => "");
 Check(OnlineRun("online-fixture", 0) == $"{onlineFiles.Values.Sum(bytes => bytes.Length)} 2", "Online manifest summary");
 try
 {
@@ -161,6 +199,21 @@ try
 catch (OperationCanceledException) { }
 Check(!Directory.Exists(Path.Combine(root, "games", "online-fixture")), "Partial download exposed in library");
 cancel = false;
+string onlinePart = Path.Combine(root, "downloads", "online-fixture", Digest(onlineFiles["SYS4INI.BIN"]) + ".part");
+bool cancelledAfterMove = false;
+try
+{
+    OnlineRun("online-fixture", 1, (phase, _) =>
+    {
+        if (phase != 3 || File.Exists(onlinePart))
+            return;
+        cancelledAfterMove = true;
+        throw new OperationCanceledException();
+    });
+}
+catch (OperationCanceledException) { }
+Check(cancelledAfterMove && File.ReadAllBytes(onlinePart).SequenceEqual(onlineFiles["SYS4INI.BIN"]),
+    "Moving a verified download must not duplicate storage or discard it when cancelled");
 Check(OnlineRun("online-fixture", 1) == "online-fixture" && resumed, "Resumed download did not install");
 Check(File.ReadAllBytes(Path.Combine(root, "games", "online-fixture", "SYSTEM4.BIN")).SequenceEqual(onlineFiles["SYSTEM4.BIN"]),
     "Verified file did not install");
@@ -176,4 +229,26 @@ catch (InvalidDataException ex) when (ex.Message.Contains("SHA-256"))
 }
 Check(!Directory.EnumerateFiles(Path.Combine(root, "downloads", "corrupt-fixture"), "*.part").Any(),
     "Corrupt download was retained for resume");
+
+string onlinePatch = Path.Combine(root, "online-patch.zip");
+Zip(onlinePatch, ("SYSTEM4.BIN", "online translation"));
+byte[] onlinePatchBytes = File.ReadAllBytes(onlinePatch);
+string translationManifest = System.Text.Json.JsonSerializer.Serialize(new
+{
+    files = new[] { new { path = "patch_cn.zip", key = "patch_cn.zip", size = onlinePatchBytes.Length,
+        sha256 = Digest(onlinePatchBytes), extract = true } }
+});
+int FetchTranslation(string url, string path, long offset, long limit, long done, long total)
+{
+    if (url.EndsWith("/manifest.json", StringComparison.Ordinal))
+        File.WriteAllText(path, translationManifest);
+    else
+        File.WriteAllBytes(path, onlinePatchBytes);
+    return 0;
+}
+Check(SwitchOnline.Run(root, "catalog-fixture", 2, FetchTranslation, Hash, (_, _) => { }, _ => { },
+    path => path == installed ? "catalog-fixture" : "") == "Folder" &&
+    File.ReadAllText(Path.Combine(installed, "SYSTEM4.BIN")) == "online translation",
+    "Catalog translation did not apply to a locally named installation");
+patches.Restore();
 Console.WriteLine("Switch online manifest, cancellation, resume, and checksum checks passed.");

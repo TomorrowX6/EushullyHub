@@ -115,7 +115,29 @@ internal sealed unsafe class EngineSession : IDisposable
     }
 
 #if EUSHULLY_SWITCH
-    public static string ModifierProfileId(string gameRoot)
+    public static void ValidateSwitchInstall(string gameRoot)
+    {
+        string ini = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(ini);
+        var profile = ResolveProfileWithFallback(null, detected, ini).Profile;
+        var catalog = Sys4AssetCatalog.Load(ini);
+        string boot = profile.NaturalBootScript;
+        var entry = catalog.ResolveName(boot);
+        if (entry == null || entry.IsPlaceholder)
+            throw SwitchZip.UserError(new FileNotFoundException("No runnable AGE game was found.", boot), "No runnable AGE game was found.");
+        var looseRoots = new List<string>();
+        if (FindDirectoryCaseInsensitive(gameRoot, "mai") is { } mai)
+            foreach (string folder in new[] { "sc", "img" })
+                if (FindDirectoryCaseInsensitive(mai, folder) is { } loose)
+                    looseRoots.Add(loose);
+        looseRoots.Add(gameRoot);
+        using var store = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        using Stream script = store.Open(entry);
+        if (script.ReadByte() < 0)
+            throw SwitchZip.UserError(new InvalidDataException("No runnable AGE game was found."));
+    }
+
+    public static string SwitchInstalledProfileId(string gameRoot)
     {
         string sys4Ini = FindSys4Ini(gameRoot);
         GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(sys4Ini);

@@ -62,6 +62,11 @@ internal sealed class SwitchSaves
             throw SwitchZip.UserError(new FileNotFoundException("Save file not found."));
         Snapshot(_live, _backup, names);
         File.Delete(Path.Combine(_live, name));
+        if (Path.GetFileName(name).Equals("SAVE.DAT", StringComparison.OrdinalIgnoreCase))
+            foreach (string backup in names.Where(path =>
+                Path.GetDirectoryName(path) == Path.GetDirectoryName(name) &&
+                Path.GetFileName(path).Equals("SAVE.BAK", StringComparison.OrdinalIgnoreCase)))
+                File.Delete(Path.Combine(_live, backup));
     }
 
     internal void Import(bool restore)
@@ -88,13 +93,15 @@ internal sealed class SwitchSaves
                     if (File.Exists(parent))
                         throw SwitchZip.UserError(new InvalidDataException("A save folder conflicts with an existing file."));
             }
-            Snapshot(_live, _backup, originals);
+            string rollbackZip = Path.Combine(stage, ".rollback-" + Guid.NewGuid().ToString("N") + ".zip");
+            Snapshot(_live, rollbackZip, originals);
             try
             {
                 if (restore)
                     foreach (var name in originals.Except(incoming, StringComparer.OrdinalIgnoreCase))
                         File.Delete(Path.Combine(_live, name));
                 CopyFiles(stage, incoming, targets);
+                File.Move(rollbackZip, _backup, overwrite: true);
             }
             catch
             {
@@ -105,7 +112,7 @@ internal sealed class SwitchSaves
                         File.Delete(target);
                 }
                 var rollback = Path.Combine(stage, "rollback-" + Guid.NewGuid().ToString("N"));
-                SwitchZip.Extract(_backup, rollback, MaxBytes, MaxEntries);
+                SwitchZip.Extract(rollbackZip, rollback, MaxBytes, MaxEntries);
                 CopyFiles(rollback, originals, originals);
                 throw;
             }

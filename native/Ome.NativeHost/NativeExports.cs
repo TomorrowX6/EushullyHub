@@ -492,7 +492,7 @@ public static unsafe class NativeExports
 
     public static int SwitchModifierProfile(byte* path, byte* output, int cap)
     {
-        try { return WriteUtf8Safe(EngineSession.ModifierProfileId(new string((sbyte*)path)), output, cap); }
+        try { return WriteUtf8Safe(EngineSession.SwitchInstalledProfileId(new string((sbyte*)path)), output, cap); }
         catch { return WriteUtf8Safe("", output, cap); }
     }
 
@@ -561,7 +561,7 @@ public static unsafe class NativeExports
                     {
                         if (progress(phase, percent) != 0)
                             throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
-                    }, path => EngineSession.ProbeGameJson(path));
+                    }, EngineSession.ValidateSwitchInstall, EngineSession.SwitchInstalledProfileId);
                 WriteUtf8Safe(result, output, cap);
                 return 0;
             }
@@ -592,7 +592,7 @@ public static unsafe class NativeExports
                 long lastUpdate = 0;
                 int lastPhase = -1, lastPercent = -1;
                 string game = SwitchImport.Install(basePath, new string((sbyte*)source),
-                    path => EngineSession.ProbeGameJson(path),
+                    EngineSession.ValidateSwitchInstall,
                     (phase, done, total) =>
                     {
                         int percent = total > 0 ? (int)(100 * done / total) : 0;

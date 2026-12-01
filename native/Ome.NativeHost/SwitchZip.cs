@@ -1,9 +1,24 @@
 using System.IO.Compression;
+using System.Text;
 
 namespace Ome.NativeHost;
 
 internal static class SwitchZip
 {
+    private sealed class LegacyNameEncoding() : UTF8Encoding(false, true)
+    {
+        private static readonly Encoding Cp932 = CodePagesEncodingProvider.Instance.GetEncoding(932,
+            EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
+
+        public override string GetString(byte[] bytes, int index, int count)
+        {
+            try { return base.GetString(bytes, index, count); }
+            catch (DecoderFallbackException) { return Cp932.GetString(bytes, index, count); }
+        }
+    }
+
+    private static readonly Encoding EntryNames = new LegacyNameEncoding();
+
     internal static T UserError<T>(T error, string? key = null) where T : Exception
     {
         error.Data["SwitchLocaleKey"] = key ?? error.Message;
@@ -41,7 +56,7 @@ internal static class SwitchZip
     internal static void Extract(string source, string stage, long maxBytes, int maxEntries,
         Action<long, long>? progress = null)
     {
-        using var archive = ZipFile.OpenRead(source);
+        using var archive = ZipFile.Open(source, ZipArchiveMode.Read, EntryNames);
         if (archive.Entries.Count > maxEntries)
             throw SwitchZip.UserError(new InvalidDataException("Too many archive entries."));
         var paths = new Dictionary<string, (string Name, bool File)>(StringComparer.OrdinalIgnoreCase);

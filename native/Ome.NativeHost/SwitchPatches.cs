@@ -47,19 +47,24 @@ internal sealed class SwitchPatches
         for (int depth = 0; depth < 3; depth++)
         {
             string[] contents = Directory.GetFileSystemEntries(directory).Where(p => !Ignore(p)).ToArray();
-            if (contents.Length != 1 || !Directory.Exists(contents[0]))
+            string[] folders = contents.Where(Directory.Exists).ToArray();
+            if (folders.Length != 1 || contents.Any(p => p != folders[0] && !IsReadme(p)))
                 break;
-            string name = Path.GetFileName(contents[0]);
+            string name = Path.GetFileName(folders[0]);
             if (name.ToLowerInvariant() is "mai" or "data" or "savedata" ||
                 Directory.EnumerateDirectories(_game).Any(p => Path.GetFileName(p).Equals(name, StringComparison.OrdinalIgnoreCase)))
                 break;
-            directory = contents[0];
+            directory = folders[0];
         }
         return directory;
     }
 
     private static bool Ignore(string path) => Path.GetFileName(path).ToLowerInvariant() is
         "__macosx" or ".ds_store" or "thumbs.db" or "desktop.ini";
+
+    private static bool IsReadme(string path) =>
+        Path.GetFileNameWithoutExtension(path).Equals("readme", StringComparison.OrdinalIgnoreCase) &&
+        Path.GetExtension(path).ToLowerInvariant() is "" or ".txt" or ".md" or ".nfo" or ".html";
 
     private void ApplyStaged(string stage)
     {

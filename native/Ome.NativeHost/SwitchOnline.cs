@@ -46,16 +46,16 @@ internal static class SwitchOnline
     }
 
     internal static string Run(string root, string id, int action, Fetch fetch, Func<string, byte[], int> hash,
-        Action<int, int> progress, Action<string> validate)
+        Action<int, int> progress, Action<string> validate, Func<string, string> identify)
     {
         if (action is < 0 or > 2)
             throw new ArgumentOutOfRangeException(nameof(action));
         if (id.Length is < 1 or > 44 || !id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-'))
             throw SwitchZip.UserError(new InvalidDataException("Invalid catalog ID."));
-        bool installed = Directory.Exists(Path.Combine(root, "games", id));
-        if (action == 1 && installed)
+        string? installed = action == 0 ? null : FindInstallation(root, id, identify);
+        if (action == 1 && installed != null)
             throw SwitchZip.UserError(new IOException("This game is already installed."));
-        if (action == 2 && !installed)
+        if (action == 2 && installed == null)
             throw SwitchZip.UserError(new IOException("Install the base game before downloading its translation."));
         string cdn = "https://eushully.000.moe/" + id;
         string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
@@ -85,16 +85,15 @@ internal static class SwitchOnline
         progress(3, 0);
         if (action == 2)
         {
-            new SwitchPatches(root, id).Apply(downloads[0].Path);
+            new SwitchPatches(root, installed!).Apply(downloads[0].Path);
             File.Delete(downloads[0].Path);
-            return id;
+            return installed!;
         }
         string stage = Path.Combine(cache, ".stage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
+        var moved = new Dictionary<string, string>(StringComparer.Ordinal);
         try
         {
-            foreach (var (entry, part) in downloads.Where(item => !item.Entry.Extract))
-                Copy(part, Path.Combine(stage, entry.Path), () => progress(3, 0));
             foreach (var (entry, part) in downloads.Where(item => item.Entry.Extract))
             {
                 string extract = Path.Combine(cache, ".extract-" + Guid.NewGuid().ToString("N"));
@@ -104,11 +103,31 @@ internal static class SwitchOnline
                     SwitchZip.Extract(part, extract, MaxInstall, 100000, (bytes, size) =>
                         progress(3, size > 0 ? (int)(100 * bytes / size) : 0));
                     foreach (string file in Directory.EnumerateFiles(extract, "*", SearchOption.AllDirectories))
-                        Copy(file, Path.Combine(stage, Path.GetRelativePath(extract, file)), () => progress(3, 0));
+                    {
+                        string target = Path.Combine(stage, Path.GetRelativePath(extract, file));
+                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                        File.Move(file, target, overwrite: true);
+                        progress(3, 0);
+                    }
                 }
                 finally
                 {
                     Directory.Delete(extract, recursive: true);
+                }
+            }
+            foreach (var (entry, part) in downloads.Where(item => !item.Entry.Extract))
+            {
+                string target = Path.Combine(stage, entry.Path);
+                if (File.Exists(target))
+                    continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (moved.TryGetValue(part, out string? source))
+                    Copy(source, target, () => progress(3, 0));
+                else
+                {
+                    File.Move(part, target);
+                    moved.Add(part, target);
+                    progress(3, 0);
                 }
             }
             string game = SwitchImport.InstallStaged(root, stage, id, validate,
@@ -117,11 +136,49 @@ internal static class SwitchOnline
                 File.Delete(part);
             return game;
         }
+        catch
+        {
+            foreach (var (part, target) in moved)
+                if (File.Exists(target))
+                    File.Move(target, part);
+            throw;
+        }
         finally
         {
             if (Directory.Exists(stage))
                 Directory.Delete(stage, recursive: true);
         }
+    }
+
+    private static string? FindInstallation(string root, string id, Func<string, string> identify)
+    {
+        string library = Path.Combine(root, "games");
+        if (!Directory.Exists(library))
+            return null;
+        string? match = null;
+        bool ambiguous = false;
+        foreach (var folder in new DirectoryInfo(library).EnumerateDirectories())
+        {
+            if (folder.Name.StartsWith('.') || folder.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                File.Exists(Path.Combine(folder.FullName, SwitchImport.Marker)))
+                continue;
+            if (folder.Name.Equals(id, StringComparison.OrdinalIgnoreCase))
+                return folder.Name;
+            try
+            {
+                if (identify(folder.FullName) != id)
+                    continue;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException)
+            {
+                continue;
+            }
+            ambiguous |= match != null;
+            match = folder.Name;
+        }
+        if (ambiguous)
+            throw SwitchZip.UserError(new IOException("More than one installed game matches this catalog entry."));
+        return match;
     }
 
     private static void FetchEntry(Entry entry, string url, string part, long done, long total, Fetch fetch,

@@ -287,6 +287,7 @@ static const char *const translations[][3] = {
     {"Text is too long.", "入力が長すぎます。", "输入过长。"},
     {"Use full-width characters only.", "全角文字のみ使用してください。", "请仅使用全角字符。"},
     {"Confirm", "確定", "确认"},
+    {"More than one installed game matches this catalog entry.", "このカタログ項目に一致するインストール済みゲームが複数あります。", "有多个已安装游戏与此目录条目匹配。"},
 };
 
 int switch_language(const char *root)
