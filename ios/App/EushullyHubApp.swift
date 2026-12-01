@@ -41,7 +41,9 @@ struct LauncherView: View {
                 }
                 ForEach(games) { game in
                     NavigationLink {
-                        GameDetailView(game: game, saves: storage.saveFolder(for: game))
+                        GameDetailView(game: game,
+                                       saves: storage.saveFolder(for: game),
+                                       saveFiles: storage.saveFilesFolder(for: game))
                     } label: {
                         Label {
                             VStack(alignment: .leading) {
@@ -138,6 +140,7 @@ private struct HubSettingsView: View {
 private struct GameDetailView: View {
     let game: InstalledGame
     let saves: URL
+    let saveFiles: URL
     @AppStorage("codepage") private var codepage = 0
     @AppStorage("speed") private var speed = 1.0
     @State private var playing = false
@@ -148,7 +151,7 @@ private struct GameDetailView: View {
             Section {
                 Button { play() } label: { Label("Play", systemImage: "play.fill") }
                     .disabled(playing)
-                NavigationLink(destination: SaveFilesView(folder: saves)) {
+                NavigationLink(destination: SaveFilesView(root: saves, importDestination: saveFiles)) {
                     Label("Save files", systemImage: "folder")
                 }
                 .disabled(playing)
@@ -189,9 +192,16 @@ private struct GameDetailView: View {
     }
 }
 
+private struct SaveFileItem: Identifiable {
+    let url: URL
+    let relativePath: String
+    var id: URL { url }
+}
+
 private struct SaveFilesView: View {
-    let folder: URL
-    @State private var items: [URL] = []
+    let root: URL
+    let importDestination: URL
+    @State private var items: [SaveFileItem] = []
     @State private var importing = false
     @State private var error: String?
 
@@ -199,11 +209,11 @@ private struct SaveFilesView: View {
         List {
             Section {
                 if items.isEmpty { Text("No save files yet.").foregroundStyle(.secondary) }
-                ForEach(items, id: \.self) { item in
+                ForEach(items) { item in
                     Button {
-                        export(item)
+                        export(item.url)
                     } label: {
-                        Label(item.lastPathComponent, systemImage: "square.and.arrow.up")
+                        Label(item.relativePath, systemImage: "square.and.arrow.up")
                     }
                 }
             } footer: {
@@ -224,7 +234,11 @@ private struct SaveFilesView: View {
                 defer { if access { source.stopAccessingSecurityScopedResource() } }
                 let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
-                try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(source.lastPathComponent))
+                let destinationFolder = source.lastPathComponent.caseInsensitiveCompare("SYS4REG.INI") == .orderedSame
+                    ? root : importDestination
+                let fm = FileManager.default
+                try fm.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
+                try fm.copyItem(at: source, to: destinationFolder.appendingPathComponent(source.lastPathComponent))
                 refresh()
             } catch { self.error = error.localizedDescription }
         }
@@ -238,10 +252,22 @@ private struct SaveFilesView: View {
     private func refresh() {
         do {
             let fm = FileManager.default
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            items = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
-                .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
+            let rootPath = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
+            var found: [SaveFileItem] = []
+            if let entries = fm.enumerator(at: resolvedRoot,
+                                           includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                                           options: .skipsHiddenFiles) {
+                for case let entry as URL in entries {
+                    let info = try entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard info.isRegularFile == true, info.isSymbolicLink != true else { continue }
+                    let fullPath = entry.resolvingSymlinksInPath().standardizedFileURL.path
+                    let rel = fullPath.hasPrefix(rootPath) ? String(fullPath.dropFirst(rootPath.count)) : entry.lastPathComponent
+                    found.append(SaveFileItem(url: entry, relativePath: rel))
+                }
+            }
+            items = found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
         } catch { self.error = error.localizedDescription }
     }
 

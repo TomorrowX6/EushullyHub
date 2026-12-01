@@ -6,6 +6,7 @@ struct GameProfile: Decodable {
     let EngineBuild: String
     let CatalogTitle: String
     let IdentityMatched: Bool
+    let SaveSubdirectory: String?
 }
 
 struct InstalledGame: Identifiable {
@@ -59,6 +60,17 @@ struct LibraryStorage {
 
     func saveFolder(for game: InstalledGame) -> URL {
         saves.appendingPathComponent(game.id, isDirectory: true)
+    }
+
+    func saveFilesFolder(for game: InstalledGame) -> URL {
+        let base = saveFolder(for: game)
+        let components = (game.profile.SaveSubdirectory ?? "")
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        return components.reduce(base) { url, part in
+            url.appendingPathComponent(part, isDirectory: true)
+        }
     }
 
     func importGame(_ source: URL) throws {
