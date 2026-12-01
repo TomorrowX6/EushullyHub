@@ -103,4 +103,5 @@ int main(int argc, char **argv)
 EOF
 "$tmp/test" "$tmp"
 test "$(find "$tmp" -name '.eushully-rename.*' -print -quit)" = ""
+(cd ../../openmaid && python3 -X utf8 tools/opcodes_build.py --build)
 dotnet run --project tests/StorageTests.csproj --artifacts-path "$tmp/artifacts" -p:EushullySwitch=true -- "$tmp"
