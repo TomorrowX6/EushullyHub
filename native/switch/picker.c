@@ -189,7 +189,6 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
         strcpy(v->art[slot].name, game->name);
         char path[PATH_MAX];
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
-        game->translated = switch_has_translation(path, switch_get_encoding(EUSHULLY_SD_ROOT, game->name));
         SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", game->catalog_id);
         v->art[slot].texture = NULL;
         if (art) {
@@ -584,6 +583,7 @@ static void refresh(Hub *hub)
         SwitchGame *game = &hub->games[i];
         char path[PATH_MAX], id[64] = {0};
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+        game->translated = switch_has_translation(path, switch_get_encoding(EUSHULLY_SD_ROOT, game->name));
         switch_modifier_profile(path, id, sizeof(id));
         for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
             if (!strcmp(id, catalog_order[j].id)) {

@@ -60,7 +60,7 @@ internal static class SwitchOnline
             throw SwitchZip.UserError(new IOException("This game is already installed."));
         if (action == 2 && installed == null)
             throw SwitchZip.UserError(new IOException("Install the base game before downloading its translation."));
-        string target = action == 1 ? ReinstallFolder(root, id) : id;
+        string installName = action == 1 ? ReinstallFolder(root, id) : id;
         string cdn = "https://eushully.000.moe/" + id;
         string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
         string manifest = Path.Combine(cache, "manifest.json");
@@ -153,7 +153,7 @@ internal static class SwitchOnline
                     progress(3, 0);
                 }
             }
-            string game = SwitchImport.InstallStaged(root, stage, target, validate,
+            string game = SwitchImport.InstallStaged(root, stage, installName, validate,
                 (_, bytes, size) => progress(3, size > 0 ? (int)(100 * bytes / size) : 0), keepName: true);
             foreach (string part in downloads.Select(item => item.Path).Distinct(StringComparer.Ordinal))
                 File.Delete(part);
