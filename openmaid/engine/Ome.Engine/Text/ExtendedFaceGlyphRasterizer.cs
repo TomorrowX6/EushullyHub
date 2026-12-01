@@ -1,3 +1,5 @@
+using Ome.Engine.Sys4;
+
 namespace Ome.Engine.Text;
 
 /// <summary>
@@ -21,8 +23,10 @@ namespace Ome.Engine.Text;
 /// </summary>
 public sealed class ExtendedFaceGlyphRasterizer : IGlyphMaskRasterizer
 {
-    /// <summary>The first and last code drawn with the face.</summary>
+    /// <summary>The first and last CP932 user-defined-area codes drawn with the extended face.</summary>
     public const ushort FirstCode = 0xf040, LastCode = 0xf9fc;
+    /// <summary>The Shift-JIS EUDC Private Use Area Unicode scalar range (<c>U+E000..U+E757</c>).</summary>
+    public const int FirstUnicodeScalar = 0xe000, LastUnicodeScalar = 0xe757;
 
     private readonly IGlyphMaskRasterizer _inner;
     private readonly string _face;
@@ -35,13 +39,23 @@ public sealed class ExtendedFaceGlyphRasterizer : IGlyphMaskRasterizer
     }
 
     /// <summary>Whether native draws a glyph with this CP932 code in the extended face: the test is
-    /// <c>(ushort)(code + 0xfc0) &lt; 0x9bd</c>.</summary>
-    public static bool IsExtended(ushort? code) => code is >= FirstCode and <= LastCode;
+    /// <c>(ushort)(code + 0xfc0) &lt; 0x9bd</c>. Guarded to active CP932 so raw GBK Hanzi bytes in
+    /// <c>0xF040..0xF9FC</c> under CP936 are never hijacked to <c>AGE Extend</c>.</summary>
+    public static bool IsExtended(ushort? code)
+        => Sys4TextEncoding.ActiveCodePage == 932 && code is >= FirstCode and <= LastCode;
+
+    /// <summary>Whether <paramref name="request"/> targets the extended glyph face: true for Shift-JIS EUDC PUA
+    /// scalars (<c>U+E000..U+E757</c>) regardless of code page, or for raw CP932 codes <c>0xF040..0xF9FC</c> when
+    /// CP932 is active.</summary>
+    public static bool IsExtended(GlyphRasterRequest request)
+        => request != null
+           && (request.UnicodeScalar is >= FirstUnicodeScalar and <= LastUnicodeScalar
+               || IsExtended(request.Cp932Code));
 
     public GlyphMask Rasterize(GlyphRasterRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!IsExtended(request.Cp932Code)) return _inner.Rasterize(request);
+        if (!IsExtended(request)) return _inner.Rasterize(request);
         ExtendedGlyphFont font = request.ExtendedFont ?? new ExtendedGlyphFont(request.PixelHeight, request.Weight);
         GlyphMask glyph = _inner.Rasterize(new GlyphRasterRequest(
             _face, font.PixelHeight, -(font.PixelHeight / 2), font.Weight, request.UnicodeScalar,

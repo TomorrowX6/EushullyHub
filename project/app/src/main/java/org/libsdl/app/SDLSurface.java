@@ -328,18 +328,9 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                     break;
 
                 case MotionEvent.ACTION_CANCEL:
-                    for (i = 0; i < pointerCount; i++) {
-                        pointerFingerId = event.getPointerId(i);
-                        x = event.getX(i) / mWidth;
-                        y = event.getY(i) / mHeight;
-                        p = event.getPressure(i);
-                        if (p > 1.0f) {
-                            // may be larger than 1.0f on some devices
-                            // see the documentation of getPressure(i)
-                            p = 1.0f;
-                        }
-                        SDLActivity.onNativeTouch(touchDevId, pointerFingerId, MotionEvent.ACTION_UP, x, y, p);
-                    }
+                    // Do not convert ACTION_CANCEL to ACTION_UP (SDL_FINGERUP), which fires
+                    // spurious clicks on CLICKONUP=1 games and 0x0cc raw mouse-callback menus.
+                    io.github.eushullyhub.EushullyBridge.cancelTouchSafe();
                     break;
 
                 default:

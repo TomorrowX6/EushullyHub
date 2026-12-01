@@ -37,7 +37,13 @@ public sealed partial class Graphics
     /// </summary>
     public void ReadSaveRecords(GfxPersistenceSnapshot snapshot, bool releaseAllSurfaces, bool clearPolygons = false)
     {
-        if (releaseAllSurfaces) ReleaseSurfaceRange(0, 1000);
+        if (releaseAllSurfaces)
+        {
+            ReleaseSurfaceRange(0, 1000);
+            // Also release any Late-SYS4 D2D internal pool surfaces (>= 2048) so they never leak across loads.
+            foreach (int slot in LiveSurfaceSlots())
+                if (slot >= 2048) ReleaseSurface(slot);
+        }
         if (clearPolygons)
         {
             State.ClearPolygons();
@@ -46,15 +52,35 @@ public sealed partial class Graphics
         }
         var restoredSurfaces = State.CapturePersistenceSnapshot().Surfaces
             .ToDictionary(item => item.Slot);
-        foreach (GfxSurfacePersistenceState surface in snapshot.Surfaces
-                     .Where(item => item.ReloadOnRestore && item.ResourceId >= 0))
+        // Visible restored retained objects whose saved surface record holds an asset resource id (for example,
+        // soukai1 4.13C SC0100@0x1052..0x10ec where op 0x203 creates an unbound object before op 0x215 returns slot 0,
+        // loading EV019A.AGF into slot 0 which op 0x258 never flagged ReloadOnRestore): on cold boot slot 0 holds
+        // SYSTEM4's blank kind-2 render target, so failing to reload it renders the background CG solid black.
+        var visibleObjectSlots = new HashSet<int>();
+        foreach (var (_, obj) in snapshot.Objects)
+            if (obj.Visible && obj.SourceSlot >= 0) visibleObjectSlots.Add(obj.SourceSlot);
+
+        var surfacesToReload = new List<GfxSurfacePersistenceState>();
+        foreach (GfxSurfacePersistenceState surface in snapshot.Surfaces)
+        {
+            if (surface.ResourceId < 0) continue;
+            bool shouldReload = surface.ReloadOnRestore;
+            if (!shouldReload && visibleObjectSlots.Contains(surface.Slot))
+            {
+                bool liveMatches = restoredSurfaces.TryGetValue(surface.Slot, out var live)
+                    && !live.Created
+                    && live.ResourceId == surface.ResourceId;
+                if (!liveMatches) shouldReload = true;
+            }
+            if (!shouldReload) continue;
             restoredSurfaces[surface.Slot] = surface;
+            surfacesToReload.Add(surface);
+        }
         State.RestorePersistenceSnapshot(snapshot with
         {
             Surfaces = restoredSurfaces.Values.OrderBy(item => item.Slot).ToArray(),
         });
-        foreach (GfxSurfacePersistenceState surface in snapshot.Surfaces
-                     .Where(item => item.ReloadOnRestore && item.ResourceId >= 0))
+        foreach (GfxSurfacePersistenceState surface in surfacesToReload)
             ReloadSurface(surface.Slot, surface.ResourceId, surface.ColorKey);
     }
 }

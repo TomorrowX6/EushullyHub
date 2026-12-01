@@ -12,8 +12,11 @@ namespace Ome.Engine.Natives;
 // that does not read, where native's read or parse fails.
 public sealed partial class Graphics
 {
-    private readonly Dictionary<int, MocModel> _live2DModels = new();
-    private readonly Dictionary<int, MtnMotion> _live2DMotions = new();
+    private const int Live2DModelCacheCapacity = 32;
+    private const int Live2DMotionCacheCapacity = 128;
+
+    private readonly ByteBudgetCache<int, MocModel> _live2DModels = new(Live2DModelCacheCapacity);
+    private readonly ByteBudgetCache<int, MtnMotion> _live2DMotions = new(Live2DMotionCacheCapacity);
 
     /// <summary>Op 0x341 (gfx_live2d_slot_load_model@0x4a1860): the slot releases what it held, then loads the
     /// <c>.MOC</c>. False, the slot left empty, when the record does not load; <paramref name="name"/> names it for
@@ -23,7 +26,7 @@ public sealed partial class Graphics
         State.ReleaseLive2DSlot(slot);
         if (!FindLive2DFile(resourceId, ".MOC", out name, out AssetEntry? entry)) return false;
         MocModel? model = null;
-        if (entry != null && !_live2DModels.TryGetValue(entry.PackedId, out model))
+        if (entry != null && !_live2DModels.TryGet(entry.PackedId, out model))
         {
             try { model = _res!.DecodeLive2DModel(entry); }
             catch (Exception exception) when (exception is MocFormatException or IOException)
@@ -31,7 +34,8 @@ public sealed partial class Graphics
                 _print($"Live2D model read failed {entry.Name}: {exception.Message}");
                 return false;
             }
-            _live2DModels[entry.PackedId] = model;
+            _live2DModels.Set(entry.PackedId, model, 1);
+            _live2DModels.Trim();
         }
         State.LoadLive2DModel(slot, resourceId, model);
         _timeline?.Event("live2d-model-load", new() { ["slot"] = slot, ["resource"] = resourceId, ["name"] = name });
@@ -50,7 +54,7 @@ public sealed partial class Graphics
     {
         if (!FindLive2DFile(resourceId, ".MTN", out name, out AssetEntry? entry)) return false;
         MtnMotion? motion = null;
-        if (entry != null && !_live2DMotions.TryGetValue(entry.PackedId, out motion))
+        if (entry != null && !_live2DMotions.TryGet(entry.PackedId, out motion))
         {
             try { motion = _res!.DecodeLive2DMotion(entry); }
             catch (IOException exception)
@@ -58,7 +62,8 @@ public sealed partial class Graphics
                 _print($"Live2D motion read failed {entry.Name}: {exception.Message}");
                 return false;
             }
-            _live2DMotions[entry.PackedId] = motion;
+            _live2DMotions.Set(entry.PackedId, motion, 1);
+            _live2DMotions.Trim();
         }
         return State.LoadLive2DMotion(slot, resourceId, which, loop, motion, _clock.NowMs);
     }

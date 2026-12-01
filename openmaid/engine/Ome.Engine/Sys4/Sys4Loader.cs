@@ -77,6 +77,10 @@ public static class Sys4Loader
         int i = 0;
         int lastOp = -1;
         bool hasAppendedStrings = false;
+        bool checkCp932Fallback = Sys4TextEncoding.ActiveCodePage == 936 && !Sys4TextEncoding.IsWordMaiActive;
+        Dictionary<int, byte[]>? rawStrings = checkCp932Fallback ? new Dictionary<int, byte[]>() : null;
+        var scriptAcc = default(ScriptCodePageDetector.ScoreAccumulator);
+
         while (i < codeEnd)
         {
             int op = (int)dw[i];
@@ -112,7 +116,20 @@ public static class Sys4Loader
                 {
                     if (aval < codeEnd) codeEnd = (int)aval;
                     else if (aval >= fields[8]) hasAppendedStrings = true;
-                    if (!strings.ContainsKey((int)aval))
+                    if (rawStrings != null)
+                    {
+                        if (!rawStrings.ContainsKey((int)aval))
+                        {
+                            var (raw, _) = Sys4StringCodec.DecodeRaw(dw, (int)aval);
+                            if (raw != null)
+                            {
+                                rawStrings[(int)aval] = raw;
+                                if (raw.Length > 0)
+                                    ScriptCodePageDetector.ScoreRawString(raw, ref scriptAcc);
+                            }
+                        }
+                    }
+                    else if (!strings.ContainsKey((int)aval))
                     {
                         var (text, _) = Sys4StringCodec.Decode(dw, (int)aval);
                         if (text != null) strings[(int)aval] = text;
@@ -127,6 +144,34 @@ public static class Sys4Loader
             instrs.Add(new Instruction(i, op, args));
             lastOp = op;
             i = baseI + 2 * argc;
+        }
+        if (rawStrings != null)
+        {
+            // Rescue untranslated Shift-JIS archive scripts (e.g. DATA1.ALF scripts not covered by a CP936 patch)
+            // and untranslated pure-kana Shift-JIS UI strings without ever mis-decoding Simplified/Traditional GBK.
+            bool scriptIsSjis = scriptAcc.SjisKanaCount >= 2
+                && scriptAcc.SjisScore > Math.Max(0L, scriptAcc.GbkScore) * 3 / 2
+                && scriptAcc.SjisKanaCount > scriptAcc.GbkCommonCount * 2;
+            foreach (var (offset, raw) in rawStrings)
+            {
+                if (raw.Length == 0)
+                {
+                    strings[offset] = "";
+                    continue;
+                }
+                bool useCp932 = scriptIsSjis;
+                if (!useCp932)
+                {
+                    var strAcc = default(ScriptCodePageDetector.ScoreAccumulator);
+                    ScriptCodePageDetector.ScoreRawString(raw, ref strAcc);
+                    useCp932 = strAcc.GbkCommonCount == 0
+                        && strAcc.SjisInvalidCount == 0
+                        && strAcc.SjisKanaCount >= 2;
+                }
+                strings[offset] = useCp932
+                    ? Sys4TextEncoding.DecodeCp932Bytes(raw)
+                    : Sys4TextEncoding.Strict.GetString(raw);
+            }
         }
         return (instrs.ToArray(), idx, strings);
     }

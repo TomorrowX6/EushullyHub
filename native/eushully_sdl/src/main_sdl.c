@@ -22,8 +22,23 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#else
+#include <direct.h>
 #endif
+
+extern int  gpu_gl_check_context_lost(void);
+extern void gpu_gl_handle_context_lost(void);
+extern void eushully_font_set_prefer_sc(int prefer_sc);
+
+#ifdef __ANDROID__
+extern int eushully_android_text_entry_dialog(const char* title, const char* prompt,
+                                              const char* initial_utf8, int max_chars,
+                                              char* out_utf8, int out_cap);
+#endif
+
+#define EUSHULLY_USEREVENT_CANCEL_TOUCH 0x45544348 /* 'ETCH' */
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -53,10 +68,28 @@ static int g_win_h = 600;
 static int g_draw_w = 800;
 static int g_draw_h = 600;
 static SDL_Rect g_viewport = { 0, 0, 800, 600 };
+#if !defined(_WIN32)
+static _Atomic int g_running = 1;
+static _Atomic int g_app_paused = 0;
+static _Atomic int g_needs_present = 0;
+static _Atomic int g_metrics_dirty = 0;
+static _Atomic int g_touch_cancel_requested = 0;
+static _Atomic int g_sdl_events_ready = 0;
+#define ATOMIC_LOAD_ACQ(v)       atomic_load_explicit(&(v), memory_order_acquire)
+#define ATOMIC_STORE_REL(v, val) atomic_store_explicit(&(v), (val), memory_order_release)
+#define ATOMIC_XCHG_ACQREL(v, val) atomic_exchange_explicit(&(v), (val), memory_order_acq_rel)
+#else
 static volatile int g_running = 1;
 static volatile int g_app_paused = 0;
 static volatile int g_needs_present = 0;
 static volatile int g_metrics_dirty = 0;
+static volatile int g_touch_cancel_requested = 0;
+static volatile int g_sdl_events_ready = 0;
+#define ATOMIC_LOAD_ACQ(v)       (v)
+#define ATOMIC_STORE_REL(v, val) ((v) = (val))
+static inline int win32_xchg_int(volatile int* p, int val) { int old = *p; *p = val; return old; }
+#define ATOMIC_XCHG_ACQREL(v, val) win32_xchg_int(&(v), (val))
+#endif
 static int g_headless = 0;
 
 /* Static crash metadata & lock-free recent-log ring buffer (async-signal-safe). */
@@ -479,8 +512,68 @@ static void crash_write_all_targets(int is_signal, int sig, uintptr_t fault_addr
     }
 }
 
+static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext);
+
+static int sigaction_has_chained_handler(const struct sigaction* prev) {
+    if (!prev) return 0;
+    if (prev->sa_flags & SA_SIGINFO) {
+        return prev->sa_sigaction != NULL && prev->sa_sigaction != crash_signal_handler;
+    }
+    return prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN && prev->sa_handler != NULL;
+}
+
 static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     int suppressed = atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) != 0;
+
+    // On SIGSEGV, ART and .NET NativeAOT raise recoverable faults (null checks, GC barriers,
+    // stack probes) and handle them internally before returning. Chain to prev FIRST so we
+    // never emit false-positive crash.log files on recovered SIGSEGV; if prev treats the
+    // fault as fatal it either calls abort() (SIGABRT -> logged below) or resets SIGSEGV
+    // away from prev before returning (detected and logged below).
+    if (sig == SIGSEGV) {
+        const struct sigaction* prev = NULL;
+        for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
+            if (g_crash_signals[i] == SIGSEGV) {
+                prev = &g_old_sigactions[i];
+                break;
+            }
+        }
+        if (sigaction_has_chained_handler(prev)) {
+            (void)sigaction(SIGSEGV, prev, NULL);
+            if (prev->sa_flags & SA_SIGINFO) {
+                prev->sa_sigaction(sig, info, ucontext);
+            } else {
+                prev->sa_handler(sig);
+            }
+            struct sigaction cur;
+            memset(&cur, 0, sizeof(cur));
+            int still_installed = 0;
+            if (sigaction(SIGSEGV, NULL, &cur) == 0) {
+                if (prev->sa_flags & SA_SIGINFO) {
+                    still_installed = ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == prev->sa_sigaction);
+                } else {
+                    still_installed = (!(cur.sa_flags & SA_SIGINFO) && cur.sa_handler == prev->sa_handler);
+                }
+            }
+            if (still_installed) {
+                if (!suppressed && atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) == 0) {
+                    (void)sigaction(SIGSEGV, &g_crash_sigaction, NULL);
+                }
+                return;
+            }
+            // prev uninstalled itself (e.g. reset to SIG_DFL for fatal fault) and returned to die:
+            // record crash.log now before returning to the faulting instruction.
+            if (!suppressed && atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) == 0) {
+                atomic_store_explicit(&g_crash_owner_thread, (uintptr_t)pthread_self(), memory_order_release);
+                uintptr_t fault_addr = info ? (uintptr_t)info->si_addr : 0u;
+                uint64_t epoch_sec = crash_now_epoch_sec();
+                crash_write_all_targets(1, sig, fault_addr, NULL, NULL, epoch_sec);
+                (void)crash_emit_report(STDERR_FILENO, 1, sig, fault_addr, NULL, NULL, epoch_sec);
+            }
+            return;
+        }
+    }
+
     uintptr_t self = (uintptr_t)pthread_self();
     if (atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) != 0) {
         if (atomic_load_explicit(&g_crash_owner_thread, memory_order_acquire) != self) {
@@ -645,6 +738,17 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
 
 static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_bytes,
                                 char* out_buf, int out_buf_cap) {
+#ifdef __ANDROID__
+    if (!g_headless) {
+        return eushully_android_text_entry_dialog(
+            "",
+            prompt ? prompt : "",
+            initial_utf8 ? initial_utf8 : "",
+            max_bytes,
+            out_buf,
+            out_buf_cap);
+    }
+#endif
     (void)prompt; (void)max_bytes;
     if (out_buf && out_buf_cap > 0) {
         snprintf(out_buf, (size_t)out_buf_cap, "%s", initial_utf8 ? initial_utf8 : "");
@@ -720,56 +824,238 @@ static void save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
     SDL_FreeSurface(surf);
 }
 
+static void ensure_dir_exists(const char* dir) {
+    if (!dir || !dir[0]) return;
+    char tmp[1024];
+    size_t len = strlen(dir);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, dir, len + 1);
+    while (len > 1 && tmp[len - 1] == '/') {
+        tmp[--len] = '\0';
+    }
+    for (char* p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+#if defined(_WIN32)
+            (void)_mkdir(tmp);
+#else
+            (void)mkdir(tmp, 0755);
+#endif
+            *p = '/';
+        }
+    }
+#if defined(_WIN32)
+    (void)_mkdir(tmp);
+#else
+    (void)mkdir(tmp, 0755);
+#endif
+}
+
+static void set_gl_attributes(void) {
+#ifdef __ANDROID__
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+}
+
+// Returns 0 if GL context is healthy, 1 if context was lost and successfully recovered, -1 on recovery failure.
+static int recover_gpu_context_if_lost(void) {
+    if (!g_use_gpu || g_headless || !g_window) return 0;
+
+    if (SDL_GL_GetCurrentContext() == NULL && g_gl_ctx != NULL) {
+        (void)SDL_GL_MakeCurrent(g_window, g_gl_ctx);
+    }
+
+    if (!gpu_gl_check_context_lost()) {
+        return 0;
+    }
+
+    LOGW("[render] GL/EGL context lost or invalidated; rebuilding GL context and resources");
+    crash_log_ring_push(1, "[render] GL/EGL context lost; recovering");
+
+    gpu_gl_handle_context_lost();
+    if (g_gl_ctx) {
+        SDL_GL_DeleteContext(g_gl_ctx);
+        g_gl_ctx = NULL;
+    }
+
+    set_gl_attributes();
+    g_gl_ctx = SDL_GL_CreateContext(g_window);
+    if (!g_gl_ctx || SDL_GL_MakeCurrent(g_window, g_gl_ctx) != 0 || gpu_gl_init() != 0) {
+        LOGE("[render] GL/EGL context recovery failed: %s", SDL_GetError());
+        if (g_gl_ctx) {
+            gpu_gl_handle_context_lost();
+            SDL_GL_DeleteContext(g_gl_ctx);
+            g_gl_ctx = NULL;
+        }
+        return -1;
+    }
+
+    SDL_GL_SetSwapInterval(1);
+    refresh_window_metrics();
+    ome_gpu_reset_textures();
+    ATOMIC_STORE_REL(g_needs_present, 1);
+    ome_request_redraw();
+    LOGI("[render] GL/EGL context recovered");
+    return 1;
+}
+
 static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
     (void)userdata;
     if (!ev) return 1;
     if (ev->type == SDL_APP_WILLENTERBACKGROUND) {
-        g_app_paused = 1;
+        ATOMIC_STORE_REL(g_app_paused, 1);
+        ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
     } else if (ev->type == SDL_APP_DIDENTERFOREGROUND) {
-        g_app_paused = 0;
-        g_metrics_dirty = 1;
-        g_needs_present = 1;
+        ATOMIC_STORE_REL(g_app_paused, 0);
+        ATOMIC_STORE_REL(g_metrics_dirty, 1);
+        ATOMIC_STORE_REL(g_needs_present, 1);
     } else if (ev->type == SDL_APP_TERMINATING) {
-        g_running = 0;
+        ATOMIC_STORE_REL(g_running, 0);
     }
     return 1;
 }
 
+#define MAX_TOUCH_FINGERS 16
+
 typedef struct {
-    int active_fingers;
+    SDL_FingerID finger_ids[MAX_TOUCH_FINGERS];
+    int finger_count;
     int two_finger_gesture;
+    int dragging;
+    int down_x;
+    int down_y;
     int last_touch_x;
     int last_touch_y;
 } TouchState;
+
+static int touch_find_finger(const TouchState* touch, SDL_FingerID id) {
+    for (int i = 0; i < touch->finger_count; i++) {
+        if (touch->finger_ids[i] == id) return i;
+    }
+    return -1;
+}
+
+static int touch_add_finger(TouchState* touch, SDL_FingerID id) {
+    if (touch_find_finger(touch, id) >= 0) return 0;
+    if (touch->finger_count >= MAX_TOUCH_FINGERS) return 0;
+    touch->finger_ids[touch->finger_count++] = id;
+    return 1;
+}
+
+static int touch_remove_finger(TouchState* touch, SDL_FingerID id) {
+    int idx = touch_find_finger(touch, id);
+    if (idx < 0) return 0;
+    for (int i = idx; i + 1 < touch->finger_count; i++) {
+        touch->finger_ids[i] = touch->finger_ids[i + 1];
+    }
+    touch->finger_count--;
+    return 1;
+}
+
+static void cancel_touch_state(TouchState* touch) {
+    int had_rmb = touch->two_finger_gesture;
+    int rmb_x = touch->last_touch_x;
+    int rmb_y = touch->last_touch_y;
+    touch->finger_count = 0;
+    touch->two_finger_gesture = 0;
+    touch->dragging = 0;
+    ome_input_cancel_touch();
+    if (had_rmb) {
+        ome_input_mouse_button(1, 0, rmb_x, rmb_y);
+    }
+}
+
+static void drain_pending_touch_cancel(TouchState* touch) {
+    if (ATOMIC_XCHG_ACQREL(g_touch_cancel_requested, 0) != 0) {
+        cancel_touch_state(touch);
+    }
+}
+
+void eushully_cancel_all_touches(void) {
+    ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
+    ome_input_cancel_touch();
+    if (ATOMIC_LOAD_ACQ(g_sdl_events_ready) != 0) {
+        SDL_Event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = SDL_USEREVENT;
+        ev.user.code = EUSHULLY_USEREVENT_CANCEL_TOUCH;
+        SDL_PushEvent(&ev);
+    }
+}
 
 // Returns 1 if the event represents user input or redraw activity (should exit idle pacing).
 static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
     switch (ev->type) {
         case SDL_QUIT:
         case SDL_APP_TERMINATING:
-            g_running = 0;
+            ATOMIC_STORE_REL(g_running, 0);
             return 0;
         case SDL_APP_WILLENTERBACKGROUND:
-            g_app_paused = 1;
+            ATOMIC_STORE_REL(g_app_paused, 1);
+            cancel_touch_state(touch);
             return 0;
         case SDL_APP_DIDENTERFOREGROUND: {
-            g_app_paused = 0;
-            g_metrics_dirty = 0;
+            ATOMIC_STORE_REL(g_app_paused, 0);
+            ATOMIC_STORE_REL(g_metrics_dirty, 0);
             refresh_window_metrics();
-            g_needs_present = 1;
+            if (g_use_gpu) {
+                (void)recover_gpu_context_if_lost();
+            }
+            ATOMIC_STORE_REL(g_needs_present, 1);
             ome_request_redraw();
             return 1;
         }
+        case SDL_RENDER_DEVICE_RESET:
+        case SDL_RENDER_TARGETS_RESET:
+            if (!g_use_gpu && g_renderer) {
+                if (g_texture) {
+                    SDL_DestroyTexture(g_texture);
+                    g_texture = NULL;
+                }
+                g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888,
+                                              SDL_TEXTUREACCESS_STREAMING, g_canvas_w, g_canvas_h);
+                refresh_window_metrics();
+                ATOMIC_STORE_REL(g_needs_present, 1);
+                ome_request_redraw();
+                return 1;
+            }
+            return 0;
         case SDL_WINDOWEVENT:
+            if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                cancel_touch_state(touch);
+                return 0;
+            }
             if (ev->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                 ev->window.event == SDL_WINDOWEVENT_RESIZED ||
                 ev->window.event == SDL_WINDOWEVENT_EXPOSED ||
                 ev->window.event == SDL_WINDOWEVENT_RESTORED) {
-                g_metrics_dirty = 0;
+                ATOMIC_STORE_REL(g_metrics_dirty, 0);
                 refresh_window_metrics();
-                g_needs_present = 1;
+                if (g_use_gpu && ev->window.event == SDL_WINDOWEVENT_RESTORED) {
+                    (void)recover_gpu_context_if_lost();
+                }
+                ATOMIC_STORE_REL(g_needs_present, 1);
                 ome_request_redraw();
                 return 1;
+            }
+            return 0;
+        case SDL_USEREVENT:
+            if (ev->user.code == EUSHULLY_USEREVENT_CANCEL_TOUCH) {
+                ATOMIC_STORE_REL(g_touch_cancel_requested, 0);
+                cancel_touch_state(touch);
             }
             return 0;
         case SDL_MOUSEMOTION: {
@@ -798,40 +1084,77 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             if (ev->wheel.x != 0) ome_input_mouse_hwheel(ev->wheel.x * 120);
             return (ev->wheel.y != 0 || ev->wheel.x != 0) ? 1 : 0;
         case SDL_FINGERDOWN: {
+            if (!touch_add_finger(touch, ev->tfinger.fingerId)) {
+                return 1;
+            }
             int sx = (int)(ev->tfinger.x * g_draw_w);
             int sy = (int)(ev->tfinger.y * g_draw_h);
-            map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
-            touch->active_fingers++;
-            if (touch->active_fingers == 1) {
+            int x = 0, y = 0;
+            map_window_to_canvas(sx, sy, &x, &y);
+            touch->last_touch_x = x;
+            touch->last_touch_y = y;
+            if (touch->finger_count == 1) {
+                touch->down_x = x;
+                touch->down_y = y;
+                touch->dragging = 0;
                 touch->two_finger_gesture = 0;
-                ome_input_pointer_move(touch->last_touch_x, touch->last_touch_y);
-                ome_input_touch_button(0, 1, touch->last_touch_x, touch->last_touch_y);
-            } else if (touch->active_fingers == 2) {
+                ome_input_pointer_move(x, y);
+                ome_input_touch_button(0, 1, x, y);
+            } else if (touch->finger_count == 2 && !touch->two_finger_gesture) {
                 touch->two_finger_gesture = 1;
-                ome_input_touch_button(0, 0, touch->last_touch_x, touch->last_touch_y);
-                ome_input_mouse_button(1, 1, touch->last_touch_x, touch->last_touch_y);
+                touch->dragging = 0;
+                ome_input_cancel_touch();
+                ome_input_mouse_button(1, 1, x, y);
             }
             return 1;
         }
         case SDL_FINGERMOTION: {
-            int sx = (int)(ev->tfinger.x * g_draw_w);
-            int sy = (int)(ev->tfinger.y * g_draw_h);
-            map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
-            ome_input_pointer_move(touch->last_touch_x, touch->last_touch_y);
+            if (touch_find_finger(touch, ev->tfinger.fingerId) < 0) {
+                return 1;
+            }
+            if (touch->finger_count == 1 && !touch->two_finger_gesture) {
+                int sx = (int)(ev->tfinger.x * g_draw_w);
+                int sy = (int)(ev->tfinger.y * g_draw_h);
+                int x = 0, y = 0;
+                map_window_to_canvas(sx, sy, &x, &y);
+                int dx = x - touch->down_x;
+                int dy = y - touch->down_y;
+                if (!touch->dragging) {
+                    if (dx * dx + dy * dy <= 144) {
+                        // Hold pointer pinned at down_x/down_y within 12px logical slop so finger jitter
+                        // does not trip tight drag thresholds (e.g. amayui ALLMAP.BIN dist2 > 4).
+                        return 1;
+                    }
+                    touch->dragging = 1;
+                }
+                touch->last_touch_x = x;
+                touch->last_touch_y = y;
+                ome_input_pointer_move(x, y);
+            }
             return 1;
         }
         case SDL_FINGERUP: {
+            if (!touch_remove_finger(touch, ev->tfinger.fingerId)) {
+                // Orphan SDL_FINGERUP (e.g. synthesized after ACTION_CANCEL): silently ignore.
+                return 1;
+            }
             int sx = (int)(ev->tfinger.x * g_draw_w);
             int sy = (int)(ev->tfinger.y * g_draw_h);
-            map_window_to_canvas(sx, sy, &touch->last_touch_x, &touch->last_touch_y);
-            if (touch->active_fingers > 0) touch->active_fingers--;
-            if (touch->two_finger_gesture) {
-                if (touch->active_fingers == 0) {
+            int x = 0, y = 0;
+            map_window_to_canvas(sx, sy, &x, &y);
+            if (touch->finger_count == 0) {
+                if (touch->two_finger_gesture) {
                     ome_input_mouse_button(1, 0, touch->last_touch_x, touch->last_touch_y);
                     touch->two_finger_gesture = 0;
+                    touch->dragging = 0;
+                } else {
+                    int up_x = touch->dragging ? x : touch->down_x;
+                    int up_y = touch->dragging ? y : touch->down_y;
+                    touch->last_touch_x = up_x;
+                    touch->last_touch_y = up_y;
+                    touch->dragging = 0;
+                    ome_input_touch_button(0, 0, up_x, up_y);
                 }
-            } else if (touch->active_fingers == 0) {
-                ome_input_touch_button(0, 0, touch->last_touch_x, touch->last_touch_y);
             }
             return 1;
         }
@@ -868,22 +1191,7 @@ static int init_video_window(int force_software) {
 #endif
 
     if (!force_software) {
-#ifdef __ANDROID__
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-#else
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-#endif
-        SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        set_gl_attributes();
 
         g_window = SDL_CreateWindow("EushullyHub", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                     g_canvas_w, g_canvas_h, base_flags | SDL_WINDOW_OPENGL);
@@ -953,13 +1261,13 @@ void eushully_sdl_request_quit(void) {
 #else
     g_quit_requested = 1;
 #endif
-    g_running = 0;
+    ATOMIC_STORE_REL(g_running, 0);
 }
 
 int main(int argc, char** argv) {
     OmeCreateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.code_page = 932;
+    cfg.code_page = 0;
     cfg.initial_speed = 1.0f;
 
     const char* crash_log_arg = NULL;
@@ -1037,6 +1345,12 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (shot_dir && shot_dir[0]) {
+        ensure_dir_exists(shot_dir);
+    }
+
+    ATOMIC_STORE_REL(g_touch_cancel_requested, 0);
+
     Uint32 sdl_flags = g_headless ? SDL_INIT_EVENTS : (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER);
     if (SDL_Init(sdl_flags) != 0) {
         const char* sdl_err = SDL_GetError();
@@ -1046,10 +1360,12 @@ int main(int argc, char** argv) {
         restore_crash_signal_handlers();
         return 1;
     }
+    ATOMIC_STORE_REL(g_sdl_events_ready, 1);
 
     if (!g_headless) {
         SDL_AddEventWatch(lifecycle_event_watch, NULL);
         if (init_video_window(force_software) != 0) {
+            ATOMIC_STORE_REL(g_sdl_events_ready, 0);
             restore_crash_signal_handlers();
             SDL_DelEventWatch(lifecycle_event_watch, NULL);
 #ifndef __ANDROID__
@@ -1060,6 +1376,7 @@ int main(int argc, char** argv) {
     }
 
     eushully_font_init(cfg.font_dirs);
+    eushully_font_set_prefer_sc(cfg.code_page == 936 ? 1 : 0);
     if (!g_headless) {
         eushully_audio_init();
     }
@@ -1112,12 +1429,13 @@ int main(int argc, char** argv) {
 #endif
         }
 #ifdef __ANDROID__
-        if (!g_app_paused) {
+        if (!ATOMIC_LOAD_ACQ(g_app_paused)) {
             eushully_audio_shutdown();
         }
 #else
         eushully_audio_shutdown();
 #endif
+        ATOMIC_STORE_REL(g_sdl_events_ready, 0);
         if (g_use_gpu) {
             gpu_gl_shutdown();
             if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
@@ -1151,13 +1469,14 @@ int main(int argc, char** argv) {
         refresh_window_metrics();
     }
 
-    g_running = is_quit_requested() ? 0 : 1;
-    g_needs_present = 0;
+    ATOMIC_STORE_REL(g_running, is_quit_requested() ? 0 : 1);
+    ATOMIC_STORE_REL(g_needs_present, 0);
     int frame_count = 0;
     int shot_saved = 0;
     int consecutive_idle = 0;
     int vm_fatal_error = 0;
-    TouchState touch = { 0, 0, 0, 0 };
+    TouchState touch;
+    memset(&touch, 0, sizeof(touch));
 
     const Uint64 perf_freq = SDL_GetPerformanceFrequency();
     // 15.5 ms pacing target: zero extra wait on 60 Hz VSync, locks 120 Hz phones to 60 FPS
@@ -1165,8 +1484,10 @@ int main(int argc, char** argv) {
     const Uint64 max_cap_wait_ticks = (perf_freq * 20) / 1000;
     Uint64 last_present_ticks = SDL_GetPerformanceCounter();
 
-    while (g_running && !is_quit_requested()) {
-        if (!g_headless && g_app_paused) {
+    while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
+        drain_pending_touch_cancel(&touch);
+
+        if (!g_headless && ATOMIC_LOAD_ACQ(g_app_paused)) {
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
                 if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
@@ -1174,12 +1495,12 @@ int main(int argc, char** argv) {
                     if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                 }
             }
+            drain_pending_touch_cancel(&touch);
             last_present_ticks = SDL_GetPerformanceCounter();
             continue;
         }
 
-        if (!g_headless && g_metrics_dirty) {
-            g_metrics_dirty = 0;
+        if (!g_headless && ATOMIC_XCHG_ACQREL(g_metrics_dirty, 0) != 0) {
             refresh_window_metrics();
         }
 
@@ -1189,7 +1510,8 @@ int main(int argc, char** argv) {
                 consecutive_idle = 0;
             }
         }
-        if (!g_running || is_quit_requested()) break;
+        drain_pending_touch_cancel(&touch);
+        if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
 
         if (click_at_frame > 0 && frame_count == click_at_frame) {
             ome_input_pointer_move(click_x, click_y);
@@ -1251,7 +1573,7 @@ int main(int argc, char** argv) {
                         save_rgba_bmp(shot_path, shot_px, fw, fh);
                         shot_saved = 1;
                         if (g_headless && !shot_dir) {
-                            g_running = 0;
+                            ATOMIC_STORE_REL(g_running, 0);
                         }
                     }
                     if (want_dir_shot) {
@@ -1266,7 +1588,7 @@ int main(int argc, char** argv) {
             if (!g_headless && !g_use_gpu && g_renderer && g_texture && pixels) {
                 SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
             }
-            g_needs_present = 1;
+            ATOMIC_STORE_REL(g_needs_present, 1);
         } else if (rc < 0) {
             if (rc == -2) {
                 char err[4096] = { 0 };
@@ -1278,21 +1600,34 @@ int main(int argc, char** argv) {
             } else {
                 LOGI("VM exited cleanly");
             }
-            g_running = 0;
+            ATOMIC_STORE_REL(g_running, 0);
             break;
         }
 
-        if (!g_headless && !g_app_paused && g_needs_present) {
+        if (!g_headless && !ATOMIC_LOAD_ACQ(g_app_paused) && ATOMIC_LOAD_ACQ(g_needs_present)) {
+            int skip_clear_present = 0;
             if (g_use_gpu) {
-                gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h);
-                SDL_GL_SwapWindow(g_window);
+                int rec = recover_gpu_context_if_lost();
+                if (rec == 0) {
+                    gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h);
+                    SDL_GL_SwapWindow(g_window);
+                    if (gpu_gl_check_context_lost()) {
+                        if (recover_gpu_context_if_lost() == 1) {
+                            skip_clear_present = 1;
+                        }
+                    }
+                } else if (rec == 1) {
+                    skip_clear_present = 1;
+                }
             } else if (g_renderer && g_texture) {
                 SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
                 SDL_RenderClear(g_renderer);
                 SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
                 SDL_RenderPresent(g_renderer);
             }
-            g_needs_present = 0;
+            if (!skip_clear_present) {
+                ATOMIC_STORE_REL(g_needs_present, 0);
+            }
 
             // 60 FPS frame cap when active (prevents 120 Hz phones from spinning at 120 FPS).
             // Drain any SDL events woken during pacing and anchor target_ticks to prevent timer drift.
@@ -1302,7 +1637,7 @@ int main(int argc, char** argv) {
                 if (target_ticks - now > max_cap_wait_ticks) {
                     target_ticks = now + max_cap_wait_ticks;
                 }
-                while (g_running && !g_app_paused && !is_quit_requested()) {
+                while (ATOMIC_LOAD_ACQ(g_running) && !ATOMIC_LOAD_ACQ(g_app_paused) && !is_quit_requested()) {
                     now = SDL_GetPerformanceCounter();
                     if (now >= target_ticks) break;
                     Uint32 rem_ms = (Uint32)(((target_ticks - now) * 1000) / perf_freq);
@@ -1313,6 +1648,7 @@ int main(int argc, char** argv) {
                             if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                         }
                     }
+                    drain_pending_touch_cancel(&touch);
                 }
                 now = SDL_GetPerformanceCounter();
                 if (now >= target_ticks && (now - target_ticks) < (min_frame_ticks / 2)) {
@@ -1345,6 +1681,7 @@ int main(int argc, char** argv) {
                         if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                     }
                 }
+                drain_pending_touch_cancel(&touch);
             } else {
                 SDL_Delay((Uint32)idle_wait_ms);
             }
@@ -1355,7 +1692,7 @@ int main(int argc, char** argv) {
         frame_count++;
         if (max_frames > 0 && frame_count >= max_frames) {
             LOGI("Reached max-frames=%d", max_frames);
-            g_running = 0;
+            ATOMIC_STORE_REL(g_running, 0);
         }
     }
 
@@ -1364,6 +1701,7 @@ int main(int argc, char** argv) {
         LOGI("Shutting down after %lld VM steps (%d frames)", (long long)steps, frame_count);
     }
 
+    ATOMIC_STORE_REL(g_sdl_events_ready, 0);
     if (!g_headless) {
         SDL_DelEventWatch(lifecycle_event_watch, NULL);
     }
@@ -1382,7 +1720,7 @@ int main(int argc, char** argv) {
 
 #ifdef __ANDROID__
     // Stop audio before GL/window teardown only when not paused (avoids SDL2 AAudio pause-lock race).
-    if (!g_app_paused) {
+    if (!ATOMIC_LOAD_ACQ(g_app_paused)) {
         eushully_audio_shutdown();
     }
 #endif

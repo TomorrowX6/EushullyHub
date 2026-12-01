@@ -52,7 +52,8 @@ internal sealed unsafe class EngineSession : IDisposable
 
     private readonly Sys4LogicalCanvas _canvas;
     private readonly ReferenceRenderer? _renderer;
-    private readonly GpuFrameSubmitter? _gpuSubmitter;
+    private readonly object _gpuGate = new();
+    private GpuFrameSubmitter? _gpuSubmitter;
     private readonly GCHandle _pixelBufferHandle;
 
     private readonly SavesAndSettings _saves;
@@ -117,7 +118,7 @@ internal sealed unsafe class EngineSession : IDisposable
         _clock.Speed = initialSpeed;
 
         string? fontDirsRaw = NativeUtf8.Read(cfg.FontDirs);
-        InstalledFontIndex installedFonts = ScanFonts(fontDirsRaw);
+        var installedFonts = new Lazy<InstalledFontIndex>(() => ScanFonts(fontDirsRaw));
 
         if (_selftest)
         {
@@ -164,7 +165,7 @@ internal sealed unsafe class EngineSession : IDisposable
                     Presented: null,
                     PresentedCacheCapacity: 2048,
                     FontFamilies: () => FontFamilyCatalog.Build(
-                        new OpenTypeFontFamilySource(installedFonts), false, []),
+                        new OpenTypeFontFamilySource(installedFonts.Value), false, []),
                     FontMetrics: _glyphRasterizer),
                 engineBuild.Rules.Text.Ruby.For(Sys4StartupSettings.Empty, null),
                 blankExtentMode: false,
@@ -187,7 +188,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
             // Render a test text banner onto a visible surface so SDL2 displays real FreeType glyphs in selftest!
             _graphics.CreateSurface(0, _canvas.Width, _canvas.Height);
-            _graphics.FillSurfaceRect(new SurfaceRectFill(0, 0, 0, _canvas.Width, _canvas.Height, 0x161b26, 255));
+            _graphics.FillSurfaceRect(new SurfaceRectFill(0, 0, 0, _canvas.Width, _canvas.Height, 255, 0x161b26));
             var style = AdvTextStyle.Default with
             {
                 PrimaryFontSize = 28,
@@ -333,8 +334,8 @@ internal sealed unsafe class EngineSession : IDisposable
         // when the profile's own persistence policy allows writes!
         if (selectedProfile.Profile.Persistence.WritesEnabled)
         {
-            nativeSaveStore = persistence.CreateNativeDatStore()
-                ?? new DirectoryNativeDatStore(persistence.NativePaths.SaveDirectory, persistence.NativeIdentity);
+            NativeSaveIdentity saveIdentity = persistence.NativeIdentity.WithCatalogTitleBytes(catalog.RawTitleBytes.Span);
+            nativeSaveStore = new DirectoryNativeDatStore(persistence.NativePaths.SaveDirectory, saveIdentity);
             foreach (SharedProfileLoadFailure failure in shared.LoadRecovering(nativeSaveStore))
             {
                 Log(1, $"[persistence] {failure.File} unreadable, starting empty: {failure.Error.Message}");
@@ -417,7 +418,7 @@ internal sealed unsafe class EngineSession : IDisposable
                 Presented: null,
                 PresentedCacheCapacity: 2048,
                 FontFamilies: () => FontFamilyCatalog.Build(
-                    new OpenTypeFontFamilySource(installedFonts),
+                    new OpenTypeFontFamilySource(installedFonts.Value),
                     catalog.StartupSettings.UseProportionalFont,
                     catalog.StartupSettings.ValidFontCheckers),
                 FontMetrics: _glyphRasterizer),
@@ -459,6 +460,7 @@ internal sealed unsafe class EngineSession : IDisposable
             AutoFreeTex: catalog.StartupSettings.AutoFreeTex,
             WheelKeyUpAction: catalog.StartupSettings.WheelKeyUpAction,
             WheelKeyDownAction: catalog.StartupSettings.WheelKeyDownAction,
+            GameVersion: ResolveGameVersion(catalog.StartupSettings),
             HWheelKeyUpAction: catalog.StartupSettings.HWheelKeyUpAction,
             HWheelKeyDownAction: catalog.StartupSettings.HWheelKeyDownAction,
             TransferMusicVolume: catalog.StartupSettings.TransferMusicVolume,
@@ -514,13 +516,16 @@ internal sealed unsafe class EngineSession : IDisposable
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
         if (frame != null)
         {
-            if (_gpuSubmitter != null)
+            lock (_gpuGate)
             {
-                _gpuSubmitter.Submit(frame);
-                outPixels = null;
-                outW = frame.Width;
-                outH = frame.Height;
-                return 1;
+                if (_gpuSubmitter != null)
+                {
+                    _gpuSubmitter.Submit(frame);
+                    outPixels = null;
+                    outW = frame.Width;
+                    outH = frame.Height;
+                    return 1;
+                }
             }
             _renderer!.Draw(frame);
             outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
@@ -558,6 +563,7 @@ internal sealed unsafe class EngineSession : IDisposable
     public void PointerMoved(int x, int y) => _waits.PointerMoved(x, y);
     public void MouseButton(int button, bool pressed, int x, int y) => _waits.MouseButton(button, pressed, x, y);
     public void TouchButton(int button, bool pressed, int x, int y) => _waits.TouchButton(button, pressed, x, y);
+    public void CancelTouch() => _waits.CancelTouchInput();
     public void MouseWheel(int delta) => _waits.MouseWheel(delta);
     public void MouseHorizontalWheel(int delta) => _waits.MouseHorizontalWheel(delta);
     public void Key(int vk, bool pressed) => _waits.Key(vk, pressed);
@@ -580,6 +586,20 @@ internal sealed unsafe class EngineSession : IDisposable
     public void RequestRedraw()
     {
         _waits.TryInvoke(() => { _graphics.RequestPresentation(); return true; }, 50, out _);
+    }
+
+    public void ResetGpuTextures()
+    {
+        lock (_gpuGate)
+        {
+            if (_gpuSubmitter != null && !_disposed)
+            {
+                _gpuSubmitter.ForgetStaticTextures();
+                _gpuSubmitter.Dispose();
+                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+            }
+        }
+        RequestRedraw();
     }
 
     public bool IsWaiting => _waits.IsWaiting;
@@ -649,7 +669,11 @@ internal sealed unsafe class EngineSession : IDisposable
 
         _movies.Shutdown();
         _locator.Dispose();
-        _gpuSubmitter?.Dispose();
+        lock (_gpuGate)
+        {
+            _gpuSubmitter?.Dispose();
+            _gpuSubmitter = null;
+        }
         _assetStore?.Dispose();
         if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
     }
@@ -755,25 +779,58 @@ internal sealed unsafe class EngineSession : IDisposable
         }
     }
 
+    private static string ResolveGameVersion(Sys4StartupSettings settings)
+    {
+        // Mirrors Ome.Engine.Frontend.Shell.GameVersionRule.Of (Ome.NativeHost does not reference Ome.Engine.Frontend).
+        string guid = settings.GetValueOrDefault("VERREGPOS") ?? "";
+        if (guid.Length == 0)
+            return settings.GetValueOrDefault("GAMEVERSION") ?? "";
+        return "1.00.0000";
+    }
+
     private InstalledFontIndex ScanFonts(string? fontDirsRaw)
     {
         var files = new List<string>();
+        var seenDirs = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddDir(string dir, bool recursive)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !seenDirs.Add(dir) || !Directory.Exists(dir)) return;
+            try
+            {
+                var opts = new EnumerationOptions
+                {
+                    RecurseSubdirectories = recursive,
+                    IgnoreInaccessible = true,
+                };
+                foreach (string f in Directory.EnumerateFiles(dir, "*", opts))
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext is ".ttf" or ".otf" or ".ttc" or ".otc") files.Add(f);
+                }
+            }
+            catch { /* ignore unreadable dirs */ }
+        }
+
         if (!string.IsNullOrWhiteSpace(fontDirsRaw))
         {
             foreach (string dir in fontDirsRaw.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                if (!Directory.Exists(dir)) continue;
-                try
-                {
-                    foreach (string f in Directory.EnumerateFiles(dir))
-                    {
-                        string ext = Path.GetExtension(f).ToLowerInvariant();
-                        if (ext is ".ttf" or ".otf" or ".ttc") files.Add(f);
-                    }
-                }
-                catch { /* ignore unreadable dirs */ }
+                AddDir(dir, recursive: false);
             }
         }
+
+        // Always include Android /system/fonts (and platform system font dirs on Linux/macOS/Windows as fallback)
+        // so ops 0x2dc/0x2dd/0x2de in-game Font Selector is populated even when no user fonts are present.
+        AddDir("/system/fonts", recursive: false);
+        if (files.Count == 0)
+        {
+            foreach (string sysDir in SystemFontFiles.Directories())
+            {
+                AddDir(sysDir, recursive: true);
+            }
+        }
+
         if (files.Count == 0) return InstalledFontIndex.Empty;
         return InstalledFontIndex.Scan(files, m => Log(1, $"[font-scan] {m}"));
     }

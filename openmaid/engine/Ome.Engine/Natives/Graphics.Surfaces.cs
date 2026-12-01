@@ -669,6 +669,71 @@ public sealed partial class Graphics
         return true;
     }
 
+    /// <summary>Device-free RGBA view of <paramref name="slot"/> for handler-layer helpers (such as Late-SYS4 D2D
+    /// bitmap brushes) that cannot name <see cref="RgbaImage"/> across the <c>Ome.Engine.Vm</c> boundary.</summary>
+    public bool TryGetSurfaceRgba(int slot, out int width, out int height, out byte[] pixels)
+    {
+        if (SurfacePixels(slot) is { Width: > 0, Height: > 0 } image)
+        {
+            width = image.Width;
+            height = image.Height;
+            pixels = image.Pixels;
+            return true;
+        }
+        width = 0;
+        height = 0;
+        pixels = [];
+        return false;
+    }
+
+    /// <summary>Modulates non-transparent pixels in <paramref name="slot"/> by <paramref name="brushAlpha"/> and, when
+    /// <paramref name="bitmapSlot"/> &gt;= 0 resolves to a surface, fills their RGB/alpha from that tiled bitmap.</summary>
+    public void ApplyD2DBrushToSurface(int slot, byte brushAlpha, int bitmapSlot = -1)
+    {
+        RgbaImage? bitmap = bitmapSlot >= 0 ? SurfacePixels(bitmapSlot) : null;
+        if (bitmap == null && brushAlpha == 255) return;
+        MutateSurface(slot, image =>
+        {
+            byte[] dst = image.Pixels;
+            int w = image.Width, h = image.Height;
+            bool changed = false;
+            if (bitmap is { Width: > 0, Height: > 0 })
+            {
+                byte[] src = bitmap.Pixels;
+                int bw = bitmap.Width, bh = bitmap.Height;
+                for (int py = 0; py < h; py++)
+                {
+                    int by = py % bh;
+                    int dstRow = py * w * 4;
+                    int srcRow = by * bw * 4;
+                    for (int px = 0; px < w; px++)
+                    {
+                        int di = dstRow + px * 4;
+                        byte cov = dst[di + 3];
+                        if (cov == 0) continue;
+                        int si = srcRow + (px % bw) * 4;
+                        dst[di] = src[si];
+                        dst[di + 1] = src[si + 1];
+                        dst[di + 2] = src[si + 2];
+                        dst[di + 3] = (byte)(cov * src[si + 3] * brushAlpha / (255 * 255));
+                        changed = true;
+                    }
+                }
+            }
+            else if (brushAlpha < 255)
+            {
+                for (int i = 3; i < dst.Length; i += 4)
+                {
+                    byte cov = dst[i];
+                    if (cov == 0) continue;
+                    dst[i] = (byte)(cov * brushAlpha / 255);
+                    changed = true;
+                }
+            }
+            return changed;
+        }, requestPresentation: false);
+    }
+
     /// <summary>Take a surface's own pixels away (a movie starting on it keeps them until its first sample).</summary>
     public RgbaImage? TakeSurfacePixels(int slot)
     {

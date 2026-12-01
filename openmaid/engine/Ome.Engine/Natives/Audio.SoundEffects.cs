@@ -8,10 +8,10 @@ public sealed partial class Audio
     // sfx_set_delay@0x482720's per-channel slot: the start mode and when the start is due.
     private readonly record struct DelayedStart(int StartMode, long DueMs);
 
-    private readonly string?[] _soundEffectNames = new string?[SoundEffectChannelCount];
-    private readonly long[] _soundEffectResourceIds = new long[SoundEffectChannelCount];   // numbered saves
+    private readonly string?[] _soundEffectNames;
+    private readonly long[] _soundEffectResourceIds;   // numbered saves
 
-    /// <summary>Op 0xb4: load a sound effect on a channel (0..9), replacing what it held.</summary>
+    /// <summary>Op 0xb4: load a sound effect on a channel (0..SfxChannelCount-1), replacing what it held.</summary>
     public void LoadSoundEffect(long resourceId, int channel)
     {
         LoadSoundEffectChannel(resourceId, channel);
@@ -20,19 +20,18 @@ public sealed partial class Audio
 
     /// <summary>Ops 0xb5 (start mode 0, once) and 0xba (1, the decoder rewinds at the end): start a channel that holds
     /// a sound (sfx_channel_start@0x4825d0, then sound_manager_start_channel@0x482f00; 4.33G the same). Nothing starts
-    /// while the sound effect route is off. The manager's channels go to 12 (14 with three voices): channel 11 is the
-    /// BGM's and 12 on the voices', whose sound plays again from its start; channel 10 never holds one.</summary>
+    /// while the sound effect route is off.</summary>
     public void StartSoundEffect(int channel, int startMode)
     {
         if (!SoundEffectRouteOn()) return;
-        if (channel == BgmChannel)
+        if (channel == _bgmChannel)
         {
             StartBgmChannel(startMode);
             return;
         }
         if (IsVoiceChannel(channel))
         {
-            StartVoiceChannel(channel - VoiceChannel, startMode);
+            StartVoiceChannel(channel - _voiceBase, startMode);
             return;
         }
         if (!IsSoundEffectChannel(channel) || _soundEffectNames[channel] == null) return;
@@ -60,16 +59,16 @@ public sealed partial class Audio
         UpdateTimedWork();
     }
 
-    /// <summary>Whether a channel of the sound manager holds a sound: a sound effect's (0..9), the BGM's (11, the track
-    /// last played) or a voice's (12 on, its last voice). Ops 0xb5 and 0xba trace a start of one that does not.</summary>
+    /// <summary>Whether a channel of the sound manager holds a sound: a sound effect's (0..SfxChannelCount-1), the
+    /// BGM's, or a voice's. Ops 0xb5 and 0xba trace a start of one that does not.</summary>
     public bool ChannelHoldsSound(int channel)
     {
-        if (channel == BgmChannel) return _bgmChannelTrackId != 0;
-        if (IsVoiceChannel(channel)) return _voiceLoaded[channel - VoiceChannel];
+        if (channel == _bgmChannel) return _bgmChannelTrackId != 0;
+        if (IsVoiceChannel(channel)) return _voiceLoaded[channel - _voiceBase];
         return IsSoundEffectChannel(channel) && _soundEffectNames[channel] != null;
     }
 
-    private bool IsVoiceChannel(int channel) => channel >= VoiceChannel && channel < ChannelCount;
+    private bool IsVoiceChannel(int channel) => channel >= _voiceBase && channel < ChannelCount;
 
     // sfx_channel_start@0x4825d0 starts nothing while the facade's route flag (+0x414, ctx+0x14438, which
     // sound_set_sfx_route_enabled writes) is clear: an op 0xb5 or 0xba start, and a delayed start falling due.
@@ -113,7 +112,7 @@ public sealed partial class Audio
 
     private void ServiceDelayedSoundEffects(long now)
     {
-        for (int channel = 0; channel < SoundEffectChannelCount; channel++)
+        for (int channel = 0; channel < _sfxChannels; channel++)
         {
             if (_scene.DelayedStarts[channel] is not { } start || now < start.DueMs) continue;
             _scene.DelayedStarts[channel] = null;
@@ -133,5 +132,5 @@ public sealed partial class Audio
         return false;
     }
 
-    private static bool IsSoundEffectChannel(int channel) => (uint)channel < SoundEffectChannelCount;
+    private bool IsSoundEffectChannel(int channel) => (uint)channel < (uint)_sfxChannels;
 }

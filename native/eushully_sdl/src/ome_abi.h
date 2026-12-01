@@ -151,6 +151,7 @@ int   ome_step_frame(int timeout_ms, const uint8_t** out_pixels, int* out_w, int
 void  ome_input_pointer_move(int x, int y);
 void  ome_input_mouse_button(int button, int pressed, int x, int y);
 void  ome_input_touch_button(int button, int pressed, int x, int y);
+void  ome_input_cancel_touch(void);
 void  ome_input_mouse_wheel(int delta);
 void  ome_input_mouse_hwheel(int delta);
 void  ome_input_key(int win32_vk, int pressed);
@@ -163,6 +164,7 @@ float ome_get_speed(void);
 void  ome_set_ctrl_skip(int held);
 void  ome_request_return_to_title(void);
 void  ome_request_redraw(void);
+void  ome_gpu_reset_textures(void);
 int   ome_is_waiting(void);
 int   ome_get_step_count(int64_t* out_steps);
 int   ome_get_last_error(char* out_buf, int out_cap);

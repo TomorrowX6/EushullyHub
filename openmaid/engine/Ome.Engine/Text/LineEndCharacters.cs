@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Ome.Engine.Sys4;
 
@@ -46,41 +47,86 @@ public abstract class LineEndRule
 /// </summary>
 public sealed class LineEndCharacters
 {
-    private readonly HashSet<ushort> _codes;
+    // Standard Japanese + Chinese line-end forbidden-at-line-start (kinsoku) punctuation used when a Chinese
+    // translation (CP936 or word.mai) is active, so GBK punctuation (lead bytes 0xA1..0xA9) and Unicode full-width
+    // punctuation never dangle alone at the start of a wrapped line.
+    private static readonly HashSet<int> ChineseKinsokuScalars =
+    [
+        '、', '。', '，', '」', '』', '！', '？', '：', '；', '）', '】', '》',
+        '…', '—', '”', '’', '〕', '〉', '］', '｝', '．', '～',
+    ];
 
-    private LineEndCharacters(IEnumerable<ushort> codes) => _codes = [.. codes];
+    private readonly HashSet<ushort> _codes;
+    private readonly HashSet<int> _unicodeScalars;
+
+    private LineEndCharacters(IEnumerable<ushort> codes, IEnumerable<int> unicodeScalars)
+    {
+        _codes = [.. codes];
+        _unicodeScalars = [.. unicodeScalars];
+    }
 
     /// <summary>、 。 and 」 (<see cref="LineEndRule.FixedThree"/>).</summary>
-    public static LineEndCharacters FixedThree { get; } = new([0x8141, 0x8142, 0x8176]);
+    public static LineEndCharacters FixedThree { get; } = new([0x8141, 0x8142, 0x8176], ['、', '。', '」']);
 
     /// <summary>No character: every glyph that crosses the bound wraps.</summary>
-    public static LineEndCharacters None { get; } = new([]);
+    public static LineEndCharacters None { get; } = new([], []);
 
     /// <summary>
     /// The characters <paramref name="entries"/> name (<see cref="LineEndRule.CatalogList"/>). Native compares a
     /// glyph's one or two CP932 bytes with a whole entry, so an entry that is not exactly one character matches no
-    /// glyph and is left out, as is a character CP932 lacks.
+    /// glyph and is left out, as is a character the active code page lacks. Single-rune Unicode scalars are also
+    /// retained so Chinese/Unicode punctuation matches cleanly under CP936 and word.mai.
     /// </summary>
     public static LineEndCharacters Of(IEnumerable<string> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        Encoding cp932 = Sys4TextEncoding.Strict;
+        Encoding activeEncoding = Sys4TextEncoding.Strict;
+        bool isGbk = Sys4TextEncoding.ActiveCodePage == 936;
         var codes = new List<ushort>();
+        var scalars = new List<int>();
         foreach (string entry in entries)
         {
+            if (string.IsNullOrEmpty(entry)) continue;
+            if (Rune.DecodeFromUtf16(entry, out Rune rune, out int consumed) == OperationStatus.Done
+                && consumed == entry.Length)
+                scalars.Add(rune.Value);
+
             byte[] bytes;
-            try { bytes = cp932.GetBytes(entry ?? ""); }
+            try { bytes = activeEncoding.GetBytes(entry); }
             catch (EncoderFallbackException) { continue; }
-            if (bytes.Length == 1) codes.Add(bytes[0]);
-            else if (bytes.Length == 2 && bytes[0] is >= 0x81 and <= 0x9f or >= 0xe0 and <= 0xfc)
+            if (bytes.Length == 1)
+                codes.Add(bytes[0]);
+            else if (bytes.Length == 2
+                     && (isGbk
+                         ? bytes[0] is >= 0x81 and <= 0xfe
+                         : bytes[0] is >= 0x81 and <= 0x9f or >= 0xe0 and <= 0xfc))
                 codes.Add((ushort)(bytes[0] << 8 | bytes[1]));
         }
-        return new LineEndCharacters(codes);
+        return new LineEndCharacters(codes, scalars);
     }
 
-    /// <summary>The CP932 codes, a single byte as its value and a double byte as lead × 256 + trail.</summary>
+    /// <summary>The CP932/active-codepage codes, a single byte as its value and a double byte as lead × 256 + trail.</summary>
     public IReadOnlyCollection<ushort> Codes => _codes;
+
+    /// <summary>The Unicode scalars explicitly registered in this line-end character set.</summary>
+    public IReadOnlyCollection<int> UnicodeScalars => _unicodeScalars;
 
     /// <summary>Whether a glyph with this CP932 code stays on the line it overflows.</summary>
     public bool Contains(ushort cp932) => _codes.Contains(cp932);
+
+    /// <summary>Whether <paramref name="request"/> stays on the line it overflows. Under CP936 or word.mai, matches
+    /// by Unicode scalar (including standard Chinese/Japanese closing punctuation whenever any kinsoku rule is active);
+    /// under native CP932, matches the configured CP932 code first and falls back to Unicode scalar when no code is set.</summary>
+    public bool Contains(GlyphRasterRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Sys4TextEncoding.ActiveCodePage == 936 || Sys4TextEncoding.IsWordMaiActive)
+        {
+            if (_unicodeScalars.Contains(request.UnicodeScalar)) return true;
+            return (_codes.Count > 0 || _unicodeScalars.Count > 0)
+                   && ChineseKinsokuScalars.Contains(request.UnicodeScalar);
+        }
+        if (request.Cp932Code is ushort code) return _codes.Contains(code);
+        return _unicodeScalars.Contains(request.UnicodeScalar);
+    }
 }

@@ -510,7 +510,8 @@ object OnlineInstaller {
         onBytes: (doneInFile: Long, deltaBytes: Long) -> Unit
     ) {
         var lastErr: Exception? = null
-        for (attempt in 0 until 4) {
+        var rangeResets = 0
+        for (attempt in 0 until 5) {
             checkAbort()
             var existing = if (partFile.isFile) partFile.length() else 0L
             if (existing > expectedSize) {
@@ -535,11 +536,35 @@ object OnlineInstaller {
                 val append: Boolean
                 var written: Long
                 when (code) {
+                    416 -> {
+                        // Range Not Satisfiable: discard stale partial file and restart from byte 0.
+                        partFile.delete()
+                        onBytes(0L, 0L)
+                        if (rangeResets < 2) {
+                            rangeResets++
+                            continue
+                        }
+                        throw IOException("HTTP 416 Range Not Satisfiable for $url")
+                    }
                     HttpURLConnection.HTTP_PARTIAL -> {
+                        val contentRange = conn.getHeaderField("Content-Range")?.trim()
+                        val expectedPrefix = "bytes $existing-"
+                        if (contentRange == null || !contentRange.startsWith(expectedPrefix, ignoreCase = true)) {
+                            partFile.delete()
+                            onBytes(0L, 0L)
+                            if (rangeResets < 2) {
+                                rangeResets++
+                                continue
+                            }
+                            throw IOException("Invalid Content-Range '$contentRange' (expected '$expectedPrefix') for $url")
+                        }
                         append = existing > 0L
                         written = existing
                     }
                     HttpURLConnection.HTTP_OK -> {
+                        if (existing > 0L) {
+                            onBytes(0L, 0L)
+                        }
                         append = false
                         written = 0L
                     }
@@ -572,7 +597,7 @@ object OnlineInstaller {
             } catch (e: Exception) {
                 checkAbort()
                 lastErr = e
-                if (attempt < 3) Thread.sleep(1500L * (attempt + 1))
+                if (attempt < 4) Thread.sleep(1500L * (attempt + 1))
             } finally {
                 conn?.disconnect()
             }
@@ -581,7 +606,9 @@ object OnlineInstaller {
     }
 
     private fun extractZipSafe(zipFile: File, destDir: File, checkAbort: () -> Unit) {
+        destDir.mkdirs()
         val canonRoot = destDir.canonicalPath + File.separator
+        val resolver = ArchiveExtractor.CaseInsensitivePathResolver(destDir)
         val buf = ByteArray(64 * 1024)
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 64 * 1024)).use { zis ->
             while (true) {
@@ -592,13 +619,20 @@ object OnlineInstaller {
                     zis.closeEntry()
                     continue
                 }
-                val outFile = File(destDir, name)
-                if (!outFile.canonicalPath.startsWith(canonRoot)) {
+                val rawCheck = File(destDir, name)
+                if (!rawCheck.canonicalPath.startsWith(canonRoot) && rawCheck.canonicalFile != resolver.canonRoot) {
                     throw IOException("Zip slip detected: ${entry.name}")
                 }
                 if (entry.isDirectory) {
-                    outFile.mkdirs()
+                    val outDir = resolver.resolveDir(name, createDirs = true)
+                        ?: throw IOException("Zip slip detected: ${entry.name}")
+                    outDir.mkdirs()
                 } else {
+                    val outFile = resolver.resolveFile(
+                        rawRelPath = name,
+                        createParentDirs = true,
+                        purgeCaseDuplicates = true
+                    ) ?: throw IOException("Zip slip detected: ${entry.name}")
                     outFile.parentFile?.mkdirs()
                     FileOutputStream(outFile).use { fos ->
                         while (true) {

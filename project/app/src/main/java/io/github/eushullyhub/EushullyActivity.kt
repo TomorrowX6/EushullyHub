@@ -1,5 +1,6 @@
 package io.github.eushullyhub
 
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
@@ -9,8 +10,12 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.text.InputFilter
+import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -23,16 +28,23 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.libsdl.app.SDLActivity
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Native SDL2 + OpenMaidEngine runtime activity running in the isolated `:game` process.
@@ -48,18 +60,36 @@ class EushullyActivity : SDLActivity() {
         const val EXTRA_SAVE_DIR = "SAVE_DIR"
         const val EXTRA_CODE_PAGE = "CODE_PAGE"
         const val EXTRA_SELFTEST = "SELFTEST"
+
+        @Volatile
+        private var activeInstance: WeakReference<EushullyActivity>? = null
+
+        fun showTextEntryDialog(title: String, prompt: String, initial: String, maxChars: Int): String? {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                Log.w(TAG, "showTextEntryDialog called on main thread; refusing to block")
+                return null
+            }
+            val act = activeInstance?.get() ?: return null
+            if (act.isFinishing || act.isDestroyed || act.exitRequested) return null
+            return act.showTextEntryDialogBlocking(title, prompt, initial, maxChars)
+        }
     }
 
     private var gameId: String = GameCatalog.ID_BG0
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var gamepadView: VirtualGamepadView? = null
+    private var cursorOverlay: VirtualCursorOverlayView? = null
     private var floatingOverlay: FloatingModifierOverlay? = null
-    private var gamepadConfigDialog: android.app.AlertDialog? = null
+    private var gamepadConfigDialog: AlertDialog? = null
+    private var textEntryDialog: AlertDialog? = null
+    @Volatile private var textEntryLatch: CountDownLatch? = null
     private var exitConfirmDialog: Dialog? = null
+    private var pendingRightClickRelease: Runnable? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
     private var backInvokedCallback: Any? = null
     private var backHandledInCurrentGesture = false
     private var lastBackDispatchMs = 0L
-    private var exitRequested = false
+    @Volatile private var exitRequested = false
     private val fallbackFinishRunnable = Runnable {
         if (!isFinishing && !isDestroyed) {
             finish()
@@ -115,13 +145,35 @@ class EushullyActivity : SDLActivity() {
         ErrorReportKit.installUncaughtExceptionHandler(this)
         ErrorReportKit.ensureSeenBaselineInitialized(this, offsetMs = -1000L)
         gameId = intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() } ?: GameCatalog.ID_BG0
+        activeInstance = WeakReference(this)
         super.onCreate(savedInstanceState)
+        EushullyBridge.ensureLoaded()
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        AppSettings.setRunningGameId(this, gameId)
+        AppSettings.setRunningGameIdSync(this, gameId)
 
         attachOverlays()
         registerModernBackCallback()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        val incomingId = intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() }
+        if (incomingId != null && incomingId != gameId) {
+            // Do not overwrite runningGameId or switch intents; this :game process is still executing gameId.
+            AppSettings.setRunningGameIdSync(this, gameId)
+            val curTitle = GameCatalog.descriptorFor(this, gameId).localizedTitle(this)
+            Toast.makeText(
+                this,
+                GamepadBridge.tr(
+                    this,
+                    "《$curTitle》仍在后台运行，请先退出当前游戏后再启动其他游戏",
+                    "「$curTitle」が実行中です。終了してから他のゲームを起動してください",
+                    "\"$curTitle\" is still running. Exit it before launching another game."
+                ),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     override fun onResume() {
@@ -139,21 +191,34 @@ class EushullyActivity : SDLActivity() {
     }
 
     override fun onDestroy() {
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
+        pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
+        pendingRightClickRelease = null
         runCatching { window?.decorView?.removeCallbacks(fallbackFinishRunnable) }
         unregisterModernBackCallback()
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
+        GamepadBridge.onCursorUpdated = null
+        cursorOverlay?.hide()
+        cursorOverlay = null
         if (exitRequested) {
             GamepadBridge.clearLocalVirtualInputState()
         } else {
             GamepadBridge.nativeClearVirtualInputs()
         }
+        try { if (textEntryDialog?.isShowing == true) textEntryDialog?.dismiss() } catch (_: Throwable) {}
+        textEntryDialog = null
+        textEntryLatch?.countDown()
+        textEntryLatch = null
         try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
         exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         gamepadConfigDialog = null
         floatingOverlay?.detach()
-        AppSettings.setRunningGameId(this, null)
+        // Synchronously commit runningGameId removal before killing the isolated :game process.
+        AppSettings.clearRunningGameIdSync(this)
         try {
             // Let SDL stop and join its native thread before terminating the isolated :game process.
             super.onDestroy()
@@ -496,6 +561,13 @@ class EushullyActivity : SDLActivity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
+        val cursor = VirtualCursorOverlayView(this)
+        cursorOverlay = cursor
+        root.addView(
+            cursor,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
         val overlay = FloatingModifierOverlay(
             activity = this,
             gameId = gameId,
@@ -506,18 +578,16 @@ class EushullyActivity : SDLActivity() {
                 runCatching { EushullyBridge.nativeSetSpeed(pct / 100f) }
             },
             onOpenGamepadConfig = { openGamepadConfigDialog() },
-            onRightClick = {
-                runCatching {
-                    EushullyBridge.nativeInjectMouse(1, true, 400, 300)
-                    EushullyBridge.nativeInjectMouse(1, false, 400, 300)
-                }
-            },
+            onRightClick = { triggerOverlayRightClick() },
             onReturnToTitle = { runCatching { EushullyBridge.nativeReturnToTitle() } },
             onExitGame = { showExitConfirmDialog() }
         )
         floatingOverlay = overlay
         overlay.attach(root)
 
+        GamepadBridge.onCursorUpdated = { cx, cy, cw, ch, vis ->
+            cursorOverlay?.updateCanvasPosition(cx, cy, cw, ch, vis)
+        }
         GamepadBridge.onEmulatorCommand = { cmd ->
             when (cmd) {
                 GamepadBridge.EMU_OPEN_MENU -> floatingOverlay?.openMainMenu()
@@ -529,7 +599,7 @@ class EushullyActivity : SDLActivity() {
                     GamepadBridge.syncProfileToNative(toggled)
                     gamepadView?.setProfile(toggled)
                 }
-                GamepadBridge.EMU_TOGGLE_CURSOR -> GamepadBridge.nativeResetGamepadCursor(true)
+                GamepadBridge.EMU_TOGGLE_CURSOR -> GamepadBridge.toggleGamepadCursor()
             }
         }
         GamepadBridge.onCtrlToggleChanged = { latched ->
@@ -538,6 +608,155 @@ class EushullyActivity : SDLActivity() {
         }
 
         reloadGamepadProfile()
+    }
+
+    private fun triggerOverlayRightClick() {
+        if (exitRequested || isFinishing || isDestroyed) return
+        pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
+        pendingRightClickRelease = null
+
+        val (x, y) = GamepadBridge.getCurrentPointerOrCenter()
+        runCatching {
+            EushullyBridge.nativeInjectPointerMove(x, y)
+            EushullyBridge.nativeInjectMouse(1, true, x, y)
+        }
+        val release = Runnable {
+            pendingRightClickRelease = null
+            if (!exitRequested && !isDestroyed) {
+                runCatching {
+                    EushullyBridge.nativeInjectMouse(1, false, x, y)
+                }
+            }
+        }
+        pendingRightClickRelease = release
+        mainHandler.postDelayed(release, 65L)
+    }
+
+    private fun showTextEntryDialogBlocking(
+        title: String,
+        prompt: String,
+        initial: String,
+        maxChars: Int
+    ): String? {
+        val latch = CountDownLatch(1)
+        val done = AtomicBoolean(false)
+        val result = AtomicReference<String?>(null)
+        textEntryLatch = latch
+
+        fun complete(value: String?) {
+            if (done.compareAndSet(false, true)) {
+                result.set(value)
+                if (textEntryLatch === latch) {
+                    textEntryLatch = null
+                }
+                latch.countDown()
+            }
+        }
+
+        val posted = mainHandler.post {
+            if (isFinishing || isDestroyed || exitRequested) {
+                complete(null)
+                return@post
+            }
+            val uiCtx = ContextThemeWrapper(
+                AppSettings.wrapThemeContext(this),
+                AppSettings.resolveThemeRes(this)
+            )
+            val desc = GameCatalog.descriptorFor(this, gameId)
+            val resolvedTitle = title.trim().ifEmpty {
+                GamepadBridge.tr(uiCtx, "输入文本", "テキスト入力", "Enter Text")
+            }
+            val padH = UiKit.dpInt(uiCtx, 20)
+            val padV = UiKit.dpInt(uiCtx, 8)
+            val edit = EditText(uiCtx).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                isSingleLine = true
+                imeOptions = EditorInfo.IME_ACTION_DONE
+                if (maxChars > 0) {
+                    filters = arrayOf(InputFilter.LengthFilter(maxChars))
+                }
+                setText(initial)
+                setSelection(text?.length ?: 0)
+            }
+            val container = FrameLayout(uiCtx).apply {
+                setPadding(padH, padV, padH, padV)
+                addView(
+                    edit,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+
+            try { if (textEntryDialog?.isShowing == true) textEntryDialog?.dismiss() } catch (_: Throwable) {}
+            val builder = AlertDialog.Builder(uiCtx)
+                .setTitle(resolvedTitle)
+                .setView(container)
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    complete(edit.text?.toString().orEmpty())
+                }
+                .setNegativeButton(R.string.cancel) { _, _ ->
+                    complete(null)
+                }
+                .setOnCancelListener {
+                    complete(null)
+                }
+            val cleanPrompt = prompt.trim()
+            if (cleanPrompt.isNotEmpty() && !cleanPrompt.equals(resolvedTitle, ignoreCase = true)) {
+                builder.setMessage(cleanPrompt)
+            }
+
+            val dlg = builder.create()
+            edit.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    complete(edit.text?.toString().orEmpty())
+                    try { dlg.dismiss() } catch (_: Throwable) {}
+                    true
+                } else {
+                    false
+                }
+            }
+            dlg.setOnDismissListener {
+                if (textEntryDialog === dlg) {
+                    textEntryDialog = null
+                }
+                complete(null)
+                if (!exitRequested && !isFinishing && !isDestroyed) {
+                    applyImmersiveFullscreen()
+                    window.decorView.post {
+                        if (!exitRequested && !isFinishing && !isDestroyed) {
+                            applyImmersiveFullscreen()
+                        }
+                    }
+                }
+            }
+
+            textEntryDialog = dlg
+            try {
+                dlg.show()
+                UiKit.tintAlertDialog(dlg, desc.accentColor)
+                dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                edit.requestFocus()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to show text entry dialog", e)
+                if (textEntryDialog === dlg) {
+                    textEntryDialog = null
+                }
+                complete(null)
+            }
+        }
+        if (!posted) {
+            complete(null)
+            return null
+        }
+        return try {
+            latch.await()
+            result.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
     }
 
     private fun reloadGamepadProfile() {

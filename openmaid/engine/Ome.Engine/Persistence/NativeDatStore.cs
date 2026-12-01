@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace Ome.Engine.Persistence;
 
@@ -8,6 +9,9 @@ namespace Ome.Engine.Persistence;
 /// it into every file and never checks it on read, so files from other engine builds load; the port does the same.</param>
 /// <param name="LegacyGameIds">Further game ids accepted on read but never written: misspellings that earlier port
 /// builds wrote, so their files load once and are rewritten with <paramref name="GameId"/>.</param>
+/// <param name="AdditionalGameIds">Optional read-only alternate game ids (for example, the active install's
+/// Chinese-patched <c>SYS4INI.BIN</c> header title decoded as CP936/CP932 so PC saves written by a translated exe
+/// import cleanly while new saves keep writing <paramref name="GameId"/>).</param>
 public sealed record NativeSaveIdentity(
     NativeSaveMagic Magic,
     uint CompatibilityId,
@@ -17,15 +21,64 @@ public sealed record NativeSaveIdentity(
     NativeSaveBankDimensions? BankDimensions = null,
     int NumberedGfxRecordSize = NativeGfxSaveLayout.BaseRecordSize,
     IReadOnlyList<string>? LegacyGameIds = null,
-    bool NumberedSaveKeepsFloats = false)
+    bool NumberedSaveKeepsFloats = false,
+    IReadOnlyList<string>? AdditionalGameIds = null)
 {
     public NativeSaveMetadata CreateMetadata(NativeSystemTime timestamp, uint accumulatedPlaySeconds)
         => new(Magic, CompatibilityId, GameId, timestamp, accumulatedPlaySeconds, SaveVersion1, SaveVersion2);
 
-    /// <summary>AGE's read check: the game id must equal its own (SYS4INI header +8).</summary>
+    /// <summary>AGE's read check: the game id must equal its own (SYS4INI header +8), or an accepted legacy/alternate id.</summary>
     public bool AcceptsGameId(string gameId)
         => StringComparer.Ordinal.Equals(gameId, GameId)
-           || (LegacyGameIds?.Contains(gameId, StringComparer.Ordinal) ?? false);
+           || (LegacyGameIds?.Contains(gameId, StringComparer.Ordinal) ?? false)
+           || (AdditionalGameIds?.Contains(gameId, StringComparer.Ordinal) ?? false);
+
+    /// <summary>Returns a copy accepting <paramref name="gameIds"/> on read without changing the written <see cref="GameId"/>.</summary>
+    public NativeSaveIdentity WithAdditionalGameIds(IEnumerable<string> gameIds)
+    {
+        ArgumentNullException.ThrowIfNull(gameIds);
+        var merged = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { GameId };
+        if (LegacyGameIds != null)
+            foreach (string id in LegacyGameIds) seen.Add(id);
+        if (AdditionalGameIds != null)
+            foreach (string id in AdditionalGameIds)
+                if (!string.IsNullOrEmpty(id) && seen.Add(id)) merged.Add(id);
+        foreach (string id in gameIds)
+            if (!string.IsNullOrEmpty(id) && seen.Add(id)) merged.Add(id);
+        return this with { AdditionalGameIds = merged.Count == 0 ? null : merged.ToArray() };
+    }
+
+    /// <summary>Returns a copy accepting any valid CP932/CP936 decoding of the active install's raw
+    /// <c>SYS4INI.BIN</c> title bytes on read, so Chinese-patched PC saves import transparently.</summary>
+    public NativeSaveIdentity WithCatalogTitleBytes(ReadOnlySpan<byte> rawTitleBytes)
+        => WithAdditionalGameIds(DecodeAlternateGameIds(rawTitleBytes));
+
+    /// <summary>Decodes raw catalog title bytes as strict CP932, replacing CP932, and strict CP936 (GBK),
+    /// returning every distinct non-empty interpretation.</summary>
+    public static IReadOnlyList<string> DecodeAlternateGameIds(ReadOnlySpan<byte> rawTitleBytes)
+    {
+        int nul = rawTitleBytes.IndexOf((byte)0);
+        if (nul >= 0) rawTitleBytes = rawTitleBytes[..nul];
+        if (rawTitleBytes.IsEmpty) return [];
+
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var results = new List<string>(3);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void TryAdd(Encoding encoding, ReadOnlySpan<byte> bytes)
+        {
+            try
+            {
+                string decoded = encoding.GetString(bytes);
+                if (!string.IsNullOrEmpty(decoded) && seen.Add(decoded)) results.Add(decoded);
+            }
+            catch (DecoderFallbackException) { }
+        }
+        TryAdd(Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback), rawTitleBytes);
+        TryAdd(Encoding.GetEncoding(932, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback), rawTitleBytes);
+        TryAdd(Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback), rawTitleBytes);
+        return results;
+    }
 
     /// <summary>AGE's header check (<c>save_container_read_and_decode</c>): magic, game id, and the save versions.
     /// The compatibility id is not checked.</summary>

@@ -96,7 +96,7 @@ public sealed partial class Audio
         _timeline?.Event("voice-volume", new() { ["voice"] = voice, ["scale"] = scale });
         if (!_voiceLoaded[voice] || _voiceChannelMuted[voice]) return;
         _voiceChannelLevels[voice] = ScaledLevel(scale);
-        _device.SetVolume(VoiceChannel + voice, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
+        _device.SetVolume(_voiceBase + voice, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
     }
 
     /// <summary>Op 0x1bd: a voice replayed from History, on voice 0 with playback variant 1. It plays audibly and
@@ -126,7 +126,7 @@ public sealed partial class Audio
             _scene.HeldVoices[voice] = null;
             _scene.VoiceMuteFlags[voice] = 0;
             _scene.VoiceVolumeFlags[voice] = 0;
-            StopChannel(VoiceChannel + voice);
+            StopChannel(_voiceBase + voice);
         }
         UpdateTimedWork();
     }
@@ -142,7 +142,7 @@ public sealed partial class Audio
         _scene.VoiceVolumeFlags[voice] = 0;
         _voiceLoaded[voice] = false;
         _voicePlaybackVariants[voice] = 0;
-        UnloadChannel(VoiceChannel + voice);
+        UnloadChannel(_voiceBase + voice);
         UpdateTimedWork();
     }
 
@@ -201,7 +201,7 @@ public sealed partial class Audio
                 _scene.HeldVoices[voice] = start;
             }))
         {
-            if (first) StopChannel(VoiceChannel + voice);
+            if (first) StopChannel(_voiceBase + voice);
             return;
         }
         DispatchVoice(voice, clip, playbackVariant, muted, duck: true, scale);
@@ -221,8 +221,8 @@ public sealed partial class Audio
         _voiceLoaded[voice] = true;
         _voiceChannelLevels[voice] = muted ? 0 : ScaledLevel(scale);
         _voiceChannelMuted[voice] = muted;
-        _device.Load(VoiceChannel + voice, AudioBus.Voice, clip);
-        PlayChannel(VoiceChannel + voice, loop: false, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
+        _device.Load(_voiceBase + voice, AudioBus.Voice, clip);
+        PlayChannel(_voiceBase + voice, loop: false, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
     }
 
     // Ops 0xb5/0xba on a voice channel: the voice the channel holds plays again from its start at its level, so a muted
@@ -232,9 +232,9 @@ public sealed partial class Audio
     private void StartVoiceChannel(int voice, int startMode)
     {
         if (!_voiceLoaded[voice]) return;
-        _timeline?.Event("sfx-start", new() { ["channel"] = VoiceChannel + voice, ["start_mode"] = startMode });
+        _timeline?.Event("sfx-start", new() { ["channel"] = _voiceBase + voice, ["start_mode"] = startMode });
         _voicePlaybackVariants[voice] = startMode;
-        PlayChannel(VoiceChannel + voice, loop: false, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
+        PlayChannel(_voiceBase + voice, loop: false, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
     }
 
     /// <summary>sound:MusicFadeOnVoicePlaying (registered default 1) and sound:MusicFadeOnVoicePlayingVolume (50).</summary>
@@ -307,13 +307,13 @@ public sealed partial class Audio
     {
         bool othersPlay = false;
         for (int other = 1; other < MaxVoices; other++)
-            if (_playing[VoiceChannel + (voice + other) % MaxVoices]) othersPlay = true;
-        if (_playing[VoiceChannel + voice])
+            if (_playing[_voiceBase + (voice + other) % MaxVoices]) othersPlay = true;
+        if (_playing[_voiceBase + voice])
         {
             if (!othersPlay) return true;
             request.Armed = true;
             request.StartMs = null;
-            StopChannel(VoiceChannel + voice);
+            StopChannel(_voiceBase + voice);
             return true;
         }
         if (othersPlay)

@@ -390,6 +390,7 @@ public static class EngineBuilds
         AbiId = "SYS4472",
         Rules = Age460B.Rules with
         {
+            Audio = Age460B.Rules.Audio with { SfxChannels = 64 },
             Saves = new SaveRules(versionStamp: "472 ", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
                                   floatSectionsFromMinor: 20),
             Settings = Age460B.Rules.Settings

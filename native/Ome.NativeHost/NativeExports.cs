@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -9,9 +10,65 @@ namespace Ome.NativeHost;
 /// </summary>
 public static unsafe class NativeExports
 {
-    private static readonly object Gate = new();
-    private static volatile EngineSession? _session;
+    private static readonly object LifecycleGate = new();
+    private static readonly object StateGate = new();
+    private static EngineSession? _session;
+    private static int _activeCalls;
+    private static bool _destroying;
     private static volatile string _lastError = "";
+
+    private static EngineSession? TryAcquireSession()
+    {
+        lock (StateGate)
+        {
+            if (_destroying || _session == null)
+                return null;
+            _activeCalls++;
+            return _session;
+        }
+    }
+
+    private static void ReleaseSession()
+    {
+        lock (StateGate)
+        {
+            _activeCalls--;
+            if (_activeCalls == 0 && _destroying)
+                Monitor.PulseAll(StateGate);
+        }
+    }
+
+    private static void DestroyCurrentSessionLocked()
+    {
+        EngineSession? toDispose;
+        lock (StateGate)
+        {
+            toDispose = _session;
+            if (toDispose == null)
+                return;
+            _destroying = true;
+            _session = null;
+            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5L;
+            while (_activeCalls > 0)
+            {
+                long remainingTicks = deadline - Stopwatch.GetTimestamp();
+                if (remainingTicks <= 0) break;
+                int waitMs = (int)Math.Clamp((remainingTicks * 1000L) / Stopwatch.Frequency, 1L, 250L);
+                Monitor.Wait(StateGate, waitMs);
+            }
+        }
+
+        string? sessionErr = toDispose.LastError;
+        if (!string.IsNullOrEmpty(sessionErr))
+            _lastError = sessionErr;
+
+        try { toDispose.Dispose(); } catch { }
+
+        lock (StateGate)
+        {
+            _destroying = false;
+        }
+    }
 
     private static int WriteUtf8Safe(string? value, byte* buf, int cap)
     {
@@ -77,14 +134,18 @@ public static unsafe class NativeExports
             WriteUtf8Safe(_lastError, outErr, outErrCap);
             return -1;
         }
-        lock (Gate)
+        lock (LifecycleGate)
         {
+            DestroyCurrentSessionLocked();
             try
             {
                 _lastError = "";
-                _session?.Dispose();
-                _session = null;
-                _session = new EngineSession(*cfg, *cbs);
+                var created = new EngineSession(*cfg, *cbs);
+                lock (StateGate)
+                {
+                    _session = created;
+                    _destroying = false;
+                }
                 return 0;
             }
             catch (Exception ex)
@@ -100,36 +161,56 @@ public static unsafe class NativeExports
     [UnmanagedCallersOnly(EntryPoint = "ome_get_canvas_size")]
     public static void GetCanvasSize(int* outW, int* outH)
     {
+        EngineSession? s = TryAcquireSession();
+        if (s == null)
+        {
+            if (outW != null) *outW = 800;
+            if (outH != null) *outH = 600;
+            return;
+        }
         try
         {
-            EngineSession? s = _session;
-            if (outW != null) *outW = s?.CanvasWidth ?? 800;
-            if (outH != null) *outH = s?.CanvasHeight ?? 600;
+            if (outW != null) *outW = s.CanvasWidth;
+            if (outH != null) *outH = s.CanvasHeight;
         }
         catch
         {
             if (outW != null) *outW = 800;
             if (outH != null) *outH = 600;
         }
+        finally
+        {
+            ReleaseSession();
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_get_game_title")]
     public static int GetGameTitle(byte* outBuf, int outCap)
     {
+        EngineSession? s = TryAcquireSession();
+        if (s == null)
+        {
+            try { return WriteUtf8Safe("EushullyHub", outBuf, outCap); }
+            catch { return 0; }
+        }
         try
         {
-            return WriteUtf8Safe(_session?.GameTitle ?? "EushullyHub", outBuf, outCap);
+            return WriteUtf8Safe(s.GameTitle ?? "EushullyHub", outBuf, outCap);
         }
         catch
         {
             return WriteUtf8Safe("EushullyHub", outBuf, outCap);
+        }
+        finally
+        {
+            ReleaseSession();
         }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_step_frame")]
     public static int StepFrame(int timeoutMs, byte** outPixels, int* outW, int* outH)
     {
-        EngineSession? s = _session;
+        EngineSession? s = TryAcquireSession();
         if (s == null) return -1;
         try
         {
@@ -137,6 +218,8 @@ public static unsafe class NativeExports
             if (outPixels != null) *outPixels = px;
             if (outW != null) *outW = w;
             if (outH != null) *outH = h;
+            if (rc == -2 && !string.IsNullOrEmpty(s.LastError))
+                _lastError = s.LastError;
             return rc;
         }
         catch (Exception ex)
@@ -146,105 +229,173 @@ public static unsafe class NativeExports
             s.SetLastError(formatted);
             return -2;
         }
+        finally
+        {
+            ReleaseSession();
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_pointer_move")]
     public static void InputPointerMove(int x, int y)
     {
-        try { _session?.PointerMoved(x, y); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.PointerMoved(x, y); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_button")]
     public static void InputMouseButton(int button, int pressed, int x, int y)
     {
-        try { _session?.MouseButton(button, pressed != 0, x, y); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.MouseButton(button, pressed != 0, x, y); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_touch_button")]
     public static void InputTouchButton(int button, int pressed, int x, int y)
     {
-        try { _session?.TouchButton(button, pressed != 0, x, y); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.TouchButton(button, pressed != 0, x, y); } catch { }
+        finally { ReleaseSession(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_cancel_touch")]
+    public static void InputCancelTouch()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.CancelTouch(); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_wheel")]
     public static void InputMouseWheel(int delta)
     {
-        try { _session?.MouseWheel(delta); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.MouseWheel(delta); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_hwheel")]
     public static void InputMouseHWheel(int delta)
     {
-        try { _session?.MouseHorizontalWheel(delta); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.MouseHorizontalWheel(delta); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_key")]
     public static void InputKey(int vk, int pressed)
     {
-        try { _session?.Key(vk, pressed != 0); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.Key(vk, pressed != 0); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_button")]
     public static void InputJoyButton(int btn, int pressed)
     {
-        try { _session?.JoystickButton(btn, pressed != 0); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.JoystickButton(btn, pressed != 0); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_pov")]
     public static void InputJoyPov(int pov)
     {
-        try { _session?.JoystickPov(pov); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.JoystickPov(pov); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_input_joy_axis")]
     public static void InputJoyAxis(int axis, float value)
     {
-        try { _session?.JoystickAxis(axis, value); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.JoystickAxis(axis, value); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_set_speed")]
     public static void SetSpeed(float speed)
     {
-        try { _session?.SetSpeed(speed); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.SetSpeed(speed); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_get_speed")]
     public static float GetSpeed()
     {
-        try { return _session?.GetSpeed() ?? 1.0f; } catch { return 1.0f; }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return 1.0f;
+        try { return s.GetSpeed(); } catch { return 1.0f; }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_set_ctrl_skip")]
     public static void SetCtrlSkip(int held)
     {
-        try { _session?.SetCtrlSkip(held != 0); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.SetCtrlSkip(held != 0); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_request_return_to_title")]
     public static void RequestReturnToTitle()
     {
-        try { _session?.RequestReturnToTitle(); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.RequestReturnToTitle(); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_request_redraw")]
     public static void RequestRedraw()
     {
-        try { _session?.RequestRedraw(); } catch { }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.RequestRedraw(); } catch { }
+        finally { ReleaseSession(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_gpu_reset_textures")]
+    public static void GpuResetTextures()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.ResetGpuTextures(); } catch { }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_is_waiting")]
     public static int IsWaiting()
     {
-        try { return (_session?.IsWaiting ?? false) ? 1 : 0; } catch { return 0; }
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return 0;
+        try { return s.IsWaiting ? 1 : 0; } catch { return 0; }
+        finally { ReleaseSession(); }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_get_step_count")]
     public static int GetStepCount(long* outSteps)
     {
+        if (outSteps == null) return -1;
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
         try
         {
-            EngineSession? s = _session;
-            if (s == null || outSteps == null) return -1;
             *outSteps = s.Steps;
             return 0;
         }
@@ -252,14 +403,24 @@ public static unsafe class NativeExports
         {
             return -1;
         }
+        finally
+        {
+            ReleaseSession();
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_get_last_error")]
     public static int GetLastError(byte* outBuf, int outCap)
     {
+        string? err = null;
+        EngineSession? s = TryAcquireSession();
+        if (s != null)
+        {
+            try { err = s.LastError; } catch { }
+            finally { ReleaseSession(); }
+        }
         try
         {
-            string? err = _session?.LastError;
             if (string.IsNullOrEmpty(err))
                 err = _lastError;
             return WriteUtf8Safe(err, outBuf, outCap);
@@ -273,44 +434,48 @@ public static unsafe class NativeExports
     [UnmanagedCallersOnly(EntryPoint = "ome_read_global_int")]
     public static int ReadGlobalInt(int addr, long* outVal)
     {
+        if (outVal == null) return -1;
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
         try
         {
-            EngineSession? s = _session;
-            if (s == null || outVal == null) return -1;
             return s.TryReadGlobalInt(addr, out *outVal) ? 0 : -1;
         }
         catch
         {
             return -1;
         }
+        finally
+        {
+            ReleaseSession();
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_write_global_int")]
     public static int WriteGlobalInt(int addr, long val)
     {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
         try
         {
-            EngineSession? s = _session;
-            if (s == null) return -1;
             return s.TryWriteGlobalInt(addr, val) ? 0 : -1;
         }
         catch
         {
             return -1;
         }
+        finally
+        {
+            ReleaseSession();
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_destroy")]
     public static void Destroy()
     {
-        lock (Gate)
+        lock (LifecycleGate)
         {
-            EngineSession? s = _session;
-            _session = null;
-            if (s != null)
-            {
-                try { s.Dispose(); } catch { }
-            }
+            DestroyCurrentSessionLocked();
         }
     }
 }

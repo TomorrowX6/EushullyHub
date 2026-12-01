@@ -17,14 +17,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AUDIO_MAX_CHANNELS     16
+#define AUDIO_MAX_CHANNELS     96
 #define AUDIO_MAX_BUSES        5
 #define AUDIO_OUT_RATE         48000
 #define AUDIO_CALLBACK_FRAMES  1024
 #define AUDIO_STREAM_THRESHOLD (64 * 1024)
 #define STREAM_CHUNK_FRAMES    2048
 #define STREAM_TARGET_FILL     1024
-#define ENDED_QUEUE_CAP        128
+#define ENDED_QUEUE_CAP        256
 
 typedef enum {
     SRC_PCM16 = 0,       // Fully decoded compact int16_t at native sample rate & channels (1 or 2)
@@ -329,42 +329,75 @@ static AudioSource* decode_wav_s16(const uint8_t* data, int len) {
     if (!data || len < 44) return NULL;
     if (memcmp(data, "RIFF", 4) != 0 || memcmp(data + 8, "WAVE", 4) != 0) return NULL;
 
-    uint32_t riff_limit = rd32(data + 4) + 8;
-    if (riff_limit > (uint32_t)len) riff_limit = (uint32_t)len;
+    static const uint8_t ksdataformat_subtype_tail[14] = {
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00,
+        0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+    };
+
+    size_t ulen = (size_t)len;
+    uint32_t riff_sz = rd32(data + 4);
+    size_t riff_limit = ulen;
+    if (riff_sz >= 4u && (size_t)riff_sz <= ulen - 8u) {
+        riff_limit = (size_t)riff_sz + 8u;
+    }
 
     uint16_t fmt_tag = 0, channels = 0, bits = 0;
     uint32_t rate = 0;
     const uint8_t* pcm_data = NULL;
-    uint32_t pcm_bytes = 0;
+    size_t pcm_bytes = 0;
+    int got_fmt = 0;
 
-    uint32_t pos = 12;
-    while (pos + 8 <= riff_limit) {
+    size_t pos = 12u;
+    while (pos <= riff_limit && riff_limit - pos >= 8u) {
         const uint8_t* ck = data + pos;
-        uint32_t ck_size = rd32(ck + 4);
-        uint32_t body_pos = pos + 8;
-        if (body_pos + ck_size > riff_limit) ck_size = riff_limit - body_pos;
+        uint32_t raw_ck_size = rd32(ck + 4);
+        size_t body_pos = pos + 8u;
+        size_t avail = riff_limit - body_pos;
+        size_t ck_size = ((size_t)raw_ck_size > avail) ? avail : (size_t)raw_ck_size;
 
-        if (memcmp(ck, "fmt ", 4) == 0 && ck_size >= 16) {
-            fmt_tag = rd16(data + body_pos);
+        if (memcmp(ck, "fmt ", 4) == 0 && ck_size >= 16u) {
+            uint16_t tag = rd16(data + body_pos);
             channels = rd16(data + body_pos + 2);
             rate = rd32(data + body_pos + 4);
             bits = rd16(data + body_pos + 14);
+            if (tag == 0xFFFEu) {
+                // WAVE_FORMAT_EXTENSIBLE: inspect 16-byte SubFormat GUID at offset 24.
+                if (ck_size >= 40u) {
+                    const uint8_t* subfmt = data + body_pos + 24;
+                    if (memcmp(subfmt + 2, ksdataformat_subtype_tail, sizeof(ksdataformat_subtype_tail)) == 0) {
+                        uint16_t sub_tag = rd16(subfmt);
+                        if (sub_tag == 1u || sub_tag == 3u) {
+                            tag = sub_tag;
+                        }
+                    }
+                }
+            }
+            fmt_tag = tag;
+            got_fmt = 1;
+            if (pcm_data) break;
         } else if (memcmp(ck, "data", 4) == 0) {
             pcm_data = data + body_pos;
             pcm_bytes = ck_size;
-            break;
+            if (got_fmt) break;
         }
-        pos = body_pos + ck_size + (ck_size & 1u);
+
+        size_t pad = ck_size & 1u;
+        if (ck_size > avail - pad) break;
+        pos = body_pos + ck_size + pad;
     }
 
-    if (!pcm_data || pcm_bytes == 0 || (channels != 1 && channels != 2) || rate == 0) return NULL;
-    if (fmt_tag != 1 && fmt_tag != 3) return NULL;
+    if (!got_fmt || !pcm_data || pcm_bytes == 0 || (channels != 1 && channels != 2) || rate == 0) return NULL;
+    if (fmt_tag != 1u && fmt_tag != 3u) return NULL;
+    if (bits != 8u && bits != 16u && bits != 24u && bits != 32u) return NULL;
 
-    uint32_t bytes_per_sample = bits / 8;
-    if (bytes_per_sample == 0) return NULL;
-    int64_t frames = (int64_t)(pcm_bytes / (bytes_per_sample * channels));
-    if (frames <= 0) return NULL;
+    size_t bytes_per_sample = (size_t)(bits / 8u);
+    size_t frame_bytes = bytes_per_sample * (size_t)channels;
+    if (frame_bytes == 0) return NULL;
+    size_t uframes = pcm_bytes / frame_bytes;
+    if (uframes == 0) return NULL;
+    if (uframes > SIZE_MAX / ((size_t)channels * sizeof(int16_t))) return NULL;
 
+    int64_t frames = (int64_t)uframes;
     int64_t total_samples = frames * (int64_t)channels;
     int16_t* dst = (int16_t*)malloc((size_t)total_samples * sizeof(int16_t));
     if (!dst) return NULL;

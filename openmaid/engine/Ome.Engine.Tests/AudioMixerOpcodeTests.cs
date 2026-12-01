@@ -53,7 +53,7 @@ public class AudioMixerOpcodeTests
 
         Assert.Equal(8000, vm.Globals[10]);
         Assert.Equal(4500, vm.Globals[11]);
-        Assert.Equal(AudioMixerSettings.UnconfiguredVolume, vm.Globals[12]);
+        Assert.Equal(AudioMixerSettings.MaximumVolume, vm.Globals[12]);
         Assert.Equal(0, vm.Globals[13]);
         Assert.Equal(1, vm.Globals[14]);
         // With no retained track the Music route's change releases the source (bgm_stop_release).

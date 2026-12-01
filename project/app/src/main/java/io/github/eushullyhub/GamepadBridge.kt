@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -15,6 +16,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 
 enum class VirtualControlKind(val id: Int) {
     BUTTON(0),
@@ -362,21 +364,112 @@ object GamepadBridge {
 
     // --- Runtime input dispatch state (pure Kotlin -> EushullyBridge JNI) ---
 
+    private const val MIN_TAP_HOLD_MS = 60L
+    private const val STICK_TICK_INTERVAL_MS = 16L
+    private const val TRIGGER_PRESS_THRESHOLD = 0.55f
+    private const val TRIGGER_RELEASE_THRESHOLD = 0.35f
+
     @Volatile var activeProfile: GamepadProfile = GamepadProfile()
     @Volatile var onEmulatorCommand: ((Int) -> Unit)? = null
     @Volatile var onCtrlToggleChanged: ((Boolean) -> Unit)? = null
+    @Volatile var onCursorUpdated: ((x: Float, y: Float, canvasW: Int, canvasH: Int, visible: Boolean) -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val heldVks = HashSet<Int>()
+    private val heldMouseButtons = HashSet<Int>()
+    private val heldJoyButtons = HashSet<Int>()
+    private val keyPressTimeMs = HashMap<Int, Long>()
+    private val pendingKeyRelease = HashMap<Int, Runnable>()
+    private val mousePressTimeMs = HashMap<Int, Long>()
+    private val pendingMouseRelease = HashMap<Int, Runnable>()
+    private val joyPressTimeMs = HashMap<Int, Long>()
+    private val pendingJoyRelease = HashMap<Int, Runnable>()
     private val slotToggleStates = HashMap<Int, Boolean>()
     private val slotActiveSpec = HashMap<Int, GamepadActionSpec>()
     private var dpadState = BooleanArray(4)
-    private var stickDirState = BooleanArray(4)
+    private var physDpadDigital = BooleanArray(4)
+    private var physDpadHat = BooleanArray(4)
+    // Stick sources: 0=virtual L, 1=virtual R, 2=physical L, 3=physical R
+    private val stickDirStates = Array(4) { BooleanArray(4) }
+    private val stickDirModes = IntArray(4) { STICK_NONE }
+    private val stickVecX = FloatArray(4)
+    private val stickVecY = FloatArray(4)
+    private val stickActiveModes = IntArray(4) { STICK_NONE }
+    private val stickLastWheelMs = LongArray(4)
+    private val joyAxisNonZero = BooleanArray(4)
+    private var stickTickerRunning = false
+    private var lastStickTickMs = 0L
     private var physButtonsMask = 0
+    private var physLtDigital = false
+    private var physLtAnalog = false
+    private var physLtEffective = false
+    private var physRtDigital = false
+    private var physRtAnalog = false
+    private var physRtEffective = false
     private var physAxes = FloatArray(8)
     private var ctrlLatched = false
     private var cursorX = 400f
     private var cursorY = 300f
+    private var cursorInitialized = false
+    private var cursorVisible = false
+
+    private val stickTickRunnable = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            val dtSec = ((now - lastStickTickMs).coerceIn(4L, 50L)) / 1000f
+            lastStickTickMs = now
+            val keepGoing = stepActiveAnalogSticks(now, dtSec)
+            if (keepGoing) {
+                mainHandler.postDelayed(this, STICK_TICK_INTERVAL_MS)
+            } else {
+                stickTickerRunning = false
+            }
+        }
+    }
+
+    fun queryCanvasSize(): Pair<Int, Int> {
+        val arr = runCatching {
+            if (EushullyBridge.ensureLoaded()) EushullyBridge.nativeGetCanvasSize() else null
+        }.getOrNull()
+        val w = if (arr != null && arr.size >= 2 && arr[0] > 0) arr[0] else 800
+        val h = if (arr != null && arr.size >= 2 && arr[1] > 0) arr[1] else 600
+        return w to h
+    }
+
+    private fun ensureCursorInitialized(cw: Int, ch: Int) {
+        val maxX = (cw - 1).coerceAtLeast(0).toFloat()
+        val maxY = (ch - 1).coerceAtLeast(0).toFloat()
+        if (!cursorInitialized) {
+            cursorX = cw * 0.5f
+            cursorY = ch * 0.5f
+            cursorInitialized = true
+        } else {
+            cursorX = cursorX.coerceIn(0f, maxX)
+            cursorY = cursorY.coerceIn(0f, maxY)
+        }
+    }
+
+    fun getCurrentPointerOrCenter(): Pair<Int, Int> {
+        val (cw, ch) = queryCanvasSize()
+        return if (cursorVisible && cursorInitialized) {
+            cursorX.toInt().coerceIn(0, (cw - 1).coerceAtLeast(0)) to
+                cursorY.toInt().coerceIn(0, (ch - 1).coerceAtLeast(0))
+        } else {
+            (cw / 2) to (ch / 2)
+        }
+    }
+
+    private fun notifyCursorUpdated(cw: Int, ch: Int) {
+        val cx = cursorX
+        val cy = cursorY
+        val vis = cursorVisible
+        val cb = onCursorUpdated ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cb.invoke(cx, cy, cw, ch, vis)
+        } else {
+            mainHandler.post { onCursorUpdated?.invoke(cx, cy, cw, ch, vis) }
+        }
+    }
 
     fun setCtrlSkipLatched(latched: Boolean) {
         ctrlLatched = latched
@@ -391,36 +484,199 @@ object GamepadBridge {
     }
 
     fun nativeSetVirtualStick(stickId: Int, x: Float, y: Float) {
-        val mode = if (stickId == 0) activeProfile.virtual.leftStickMode else activeProfile.virtual.rightStickMode
-        applyStickVector(mode, x, y)
+        val sourceId = if (stickId == 1) 1 else 0
+        val mode = if (sourceId == 0) activeProfile.virtual.leftStickMode else activeProfile.virtual.rightStickMode
+        applyStickVector(sourceId, mode, x, y)
     }
 
-    private fun applyStickVector(mode: Int, x: Float, y: Float) {
+    private fun deadzoneFraction(): Float =
+        (activeProfile.physical.deadzonePct / 100f).coerceIn(0.05f, 0.55f)
+
+    private fun rescaleStick(x: Float, y: Float, dead: Float): Pair<Float, Float> {
+        val mag = hypot(x.toDouble(), y.toDouble()).toFloat()
+        if (mag <= dead || mag <= 1e-5f) return 0f to 0f
+        val scaled = ((mag - dead) / (1f - dead)).coerceIn(0f, 1f)
+        val factor = scaled / mag
+        return (x * factor) to (y * factor)
+    }
+
+    private fun releaseStickDirections(sourceId: Int) {
+        val prevMode = stickDirModes[sourceId]
+        val dirs = stickDirStates[sourceId]
+        if (prevMode == STICK_ARROWS || prevMode == STICK_WASD) {
+            val keys = if (prevMode == STICK_WASD) {
+                intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
+            } else {
+                intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
+            }
+            for (i in 0 until 4) {
+                if (dirs[i]) {
+                    dirs[i] = false
+                    injectKeyTracked(keys[i], false)
+                }
+            }
+        } else {
+            dirs.fill(false)
+        }
+        stickDirModes[sourceId] = STICK_NONE
+    }
+
+    private fun applyStickVector(sourceId: Int, mode: Int, x: Float, y: Float) {
+        if (stickDirModes[sourceId] != mode && stickDirModes[sourceId] != STICK_NONE) {
+            releaseStickDirections(sourceId)
+        }
+        stickVecX[sourceId] = x.coerceIn(-1f, 1f)
+        stickVecY[sourceId] = y.coerceIn(-1f, 1f)
+        stickActiveModes[sourceId] = mode
+
+        val dead = deadzoneFraction()
         when (mode) {
             STICK_MOUSE -> {
-                val speed = (activeProfile.physical.cursorSpeedPct / 100f) * 14f
-                cursorX = (cursorX + x * speed).coerceIn(0f, 800f)
-                cursorY = (cursorY + y * speed).coerceIn(0f, 600f)
+                val (sx, sy) = rescaleStick(stickVecX[sourceId], stickVecY[sourceId], dead)
+                if (sx != 0f || sy != 0f) {
+                    if (!stickTickerRunning) {
+                        stepMouseCursor(sx, sy, 0.016f)
+                        ensureStickTickerRunning()
+                    }
+                } else {
+                    maybeStopStickTicker()
+                }
+            }
+            STICK_WHEEL -> {
+                val ay = abs(stickVecY[sourceId])
+                if (ay > dead) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - stickLastWheelMs[sourceId] >= 120L) {
+                        stickLastWheelMs[sourceId] = now
+                        val delta = if (stickVecY[sourceId] < 0f) 1 else -1
+                        runCatching { EushullyBridge.nativeInjectMouseWheel(delta) }
+                    }
+                    ensureStickTickerRunning()
+                } else {
+                    stickLastWheelMs[sourceId] = 0L
+                    maybeStopStickTicker()
+                }
             }
             STICK_ARROWS, STICK_WASD -> {
-                val dead = (activeProfile.physical.deadzonePct / 100f).coerceIn(0.10f, 0.55f)
-                val l = x < -dead
-                val r = x > dead
-                val u = y < -dead
-                val d = y > dead
+                val dirDead = dead.coerceIn(0.10f, 0.55f)
+                val l = x < -dirDead
+                val r = x > dirDead
+                val u = y < -dirDead
+                val d = y > dirDead
                 val keys = if (mode == STICK_WASD) {
                     intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
                 } else {
                     intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
                 }
+                val dirs = stickDirStates[sourceId]
+                stickDirModes[sourceId] = mode
                 val next = booleanArrayOf(l, r, u, d)
                 for (i in 0 until 4) {
-                    if (stickDirState[i] != next[i]) {
-                        stickDirState[i] = next[i]
+                    if (dirs[i] != next[i]) {
+                        dirs[i] = next[i]
                         injectKeyTracked(keys[i], next[i])
                     }
                 }
+                maybeStopStickTicker()
             }
+            STICK_JOYPAD -> {
+                val (sx, sy) = rescaleStick(stickVecX[sourceId], stickVecY[sourceId], dead)
+                val axisX = if (sourceId == 0 || sourceId == 2) 0 else 2
+                val axisY = axisX + 1
+                joyAxisNonZero[axisX] = sx != 0f
+                joyAxisNonZero[axisY] = sy != 0f
+                runCatching {
+                    EushullyBridge.nativeInjectJoyAxis(axisX, sx)
+                    EushullyBridge.nativeInjectJoyAxis(axisY, sy)
+                }
+                maybeStopStickTicker()
+            }
+            else -> {
+                maybeStopStickTicker()
+            }
+        }
+    }
+
+    private fun stepMouseCursor(sx: Float, sy: Float, dtSec: Float) {
+        val (cw, ch) = queryCanvasSize()
+        ensureCursorInitialized(cw, ch)
+        val speedPct = activeProfile.physical.cursorSpeedPct
+            .coerceIn(CURSOR_SPEED_PCT_MIN, CURSOR_SPEED_PCT_MAX) / 100f
+        val pxPerSec = cw.toFloat() * 0.65f * speedPct
+        val step = pxPerSec * dtSec
+        val maxX = (cw - 1).coerceAtLeast(0).toFloat()
+        val maxY = (ch - 1).coerceAtLeast(0).toFloat()
+        cursorX = (cursorX + sx * step).coerceIn(0f, maxX)
+        cursorY = (cursorY + sy * step).coerceIn(0f, maxY)
+        cursorVisible = true
+        runCatching { EushullyBridge.nativeInjectPointerMove(cursorX.toInt(), cursorY.toInt()) }
+        notifyCursorUpdated(cw, ch)
+    }
+
+    private fun stepActiveAnalogSticks(now: Long, dtSec: Float): Boolean {
+        val dead = deadzoneFraction()
+        var anyActive = false
+        var mouseDx = 0f
+        var mouseDy = 0f
+        for (i in 0 until 4) {
+            when (stickActiveModes[i]) {
+                STICK_MOUSE -> {
+                    val (sx, sy) = rescaleStick(stickVecX[i], stickVecY[i], dead)
+                    if (sx != 0f || sy != 0f) {
+                        mouseDx += sx
+                        mouseDy += sy
+                        anyActive = true
+                    }
+                }
+                STICK_WHEEL -> {
+                    val rawY = stickVecY[i]
+                    val ay = abs(rawY)
+                    if (ay > dead) {
+                        anyActive = true
+                        val strength = ((ay - dead) / (1f - dead)).coerceIn(0f, 1f)
+                        val intervalMs = (260L - (strength * 170f).toLong()).coerceIn(90L, 260L)
+                        if (now - stickLastWheelMs[i] >= intervalMs) {
+                            stickLastWheelMs[i] = now
+                            val delta = if (rawY < 0f) 1 else -1
+                            runCatching { EushullyBridge.nativeInjectMouseWheel(delta) }
+                        }
+                    }
+                }
+            }
+        }
+        if (mouseDx != 0f || mouseDy != 0f) {
+            stepMouseCursor(mouseDx.coerceIn(-1f, 1f), mouseDy.coerceIn(-1f, 1f), dtSec)
+        }
+        return anyActive
+    }
+
+    private fun hasActiveContinuousStick(): Boolean {
+        val dead = deadzoneFraction()
+        for (i in 0 until 4) {
+            when (stickActiveModes[i]) {
+                STICK_MOUSE -> {
+                    val (sx, sy) = rescaleStick(stickVecX[i], stickVecY[i], dead)
+                    if (sx != 0f || sy != 0f) return true
+                }
+                STICK_WHEEL -> {
+                    if (abs(stickVecY[i]) > dead) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun ensureStickTickerRunning() {
+        if (stickTickerRunning) return
+        stickTickerRunning = true
+        lastStickTickMs = SystemClock.uptimeMillis()
+        mainHandler.postDelayed(stickTickRunnable, STICK_TICK_INTERVAL_MS)
+    }
+
+    private fun maybeStopStickTicker() {
+        if (stickTickerRunning && !hasActiveContinuousStick()) {
+            mainHandler.removeCallbacks(stickTickRunnable)
+            stickTickerRunning = false
         }
     }
 
@@ -460,7 +716,7 @@ object GamepadBridge {
             }
             return
         }
-        if (toggleMode && actionType in listOf(ACTION_VK, ACTION_MOUSE_BTN, ACTION_COMBO)) {
+        if (toggleMode && actionType in listOf(ACTION_VK, ACTION_MOUSE_BTN, ACTION_COMBO, ACTION_JOYPAD_BTN)) {
             if (!pressed) return
             val next = !(slotToggleStates[slotId] ?: false)
             slotToggleStates[slotId] = next
@@ -481,16 +737,16 @@ object GamepadBridge {
                     VK_MBUTTON -> 2
                     else -> 0
                 }
-                runCatching {
-                    EushullyBridge.nativeInjectMouse(btn, pressed, cursorX.toInt(), cursorY.toInt())
-                }
+                injectMouseBtnTracked(btn, pressed)
             }
             ACTION_MOUSE_WHEEL -> {
                 if (pressed) {
-                    val vk = if (spec.code >= 0) VK_PRIOR else VK_NEXT
-                    injectKeyTracked(vk, true)
-                    injectKeyTracked(vk, false)
+                    val delta = if (spec.code >= 0) 1 else -1
+                    runCatching { EushullyBridge.nativeInjectMouseWheel(delta) }
                 }
+            }
+            ACTION_JOYPAD_BTN -> {
+                injectJoyBtnTracked(spec.code, pressed)
             }
             ACTION_COMBO -> {
                 if (pressed) {
@@ -506,24 +762,176 @@ object GamepadBridge {
 
     private fun injectKeyTracked(vk: Int, pressed: Boolean) {
         if (vk == 0) return
-        if (pressed) heldVks.add(vk) else heldVks.remove(vk)
-        runCatching { EushullyBridge.nativeInjectKey(vk, pressed) }
+        if (pressed) {
+            pendingKeyRelease.remove(vk)?.let { mainHandler.removeCallbacks(it) }
+            keyPressTimeMs[vk] = SystemClock.uptimeMillis()
+            heldVks.add(vk)
+            runCatching { EushullyBridge.nativeInjectKey(vk, true) }
+        } else {
+            pendingKeyRelease.remove(vk)?.let { mainHandler.removeCallbacks(it) }
+            val elapsed = SystemClock.uptimeMillis() - (keyPressTimeMs[vk] ?: 0L)
+            if (heldVks.contains(vk) && elapsed in 0 until MIN_TAP_HOLD_MS) {
+                val delay = MIN_TAP_HOLD_MS - elapsed
+                val r = Runnable {
+                    pendingKeyRelease.remove(vk)
+                    if (heldVks.remove(vk)) {
+                        runCatching { EushullyBridge.nativeInjectKey(vk, false) }
+                    }
+                }
+                pendingKeyRelease[vk] = r
+                mainHandler.postDelayed(r, delay)
+            } else {
+                heldVks.remove(vk)
+                runCatching { EushullyBridge.nativeInjectKey(vk, false) }
+            }
+        }
+    }
+
+    private fun injectMouseBtnTracked(btn: Int, pressed: Boolean) {
+        val (cw, ch) = queryCanvasSize()
+        ensureCursorInitialized(cw, ch)
+        val cx = cursorX.toInt()
+        val cy = cursorY.toInt()
+        if (pressed) {
+            pendingMouseRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
+            mousePressTimeMs[btn] = SystemClock.uptimeMillis()
+            heldMouseButtons.add(btn)
+            runCatching {
+                EushullyBridge.nativeInjectPointerMove(cx, cy)
+                EushullyBridge.nativeInjectMouse(btn, true, cx, cy)
+            }
+        } else {
+            pendingMouseRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
+            val elapsed = SystemClock.uptimeMillis() - (mousePressTimeMs[btn] ?: 0L)
+            if (heldMouseButtons.contains(btn) && elapsed in 0 until MIN_TAP_HOLD_MS) {
+                val delay = MIN_TAP_HOLD_MS - elapsed
+                val r = Runnable {
+                    pendingMouseRelease.remove(btn)
+                    if (heldMouseButtons.remove(btn)) {
+                        val (rw, rh) = queryCanvasSize()
+                        ensureCursorInitialized(rw, rh)
+                        runCatching { EushullyBridge.nativeInjectMouse(btn, false, cursorX.toInt(), cursorY.toInt()) }
+                    }
+                }
+                pendingMouseRelease[btn] = r
+                mainHandler.postDelayed(r, delay)
+            } else {
+                heldMouseButtons.remove(btn)
+                runCatching { EushullyBridge.nativeInjectMouse(btn, false, cx, cy) }
+            }
+        }
+    }
+
+    private fun injectJoyBtnTracked(btn: Int, pressed: Boolean) {
+        if (btn < 0) return
+        if (pressed) {
+            pendingJoyRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
+            joyPressTimeMs[btn] = SystemClock.uptimeMillis()
+            heldJoyButtons.add(btn)
+            runCatching { EushullyBridge.nativeInjectJoyButton(btn, true) }
+        } else {
+            pendingJoyRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
+            val elapsed = SystemClock.uptimeMillis() - (joyPressTimeMs[btn] ?: 0L)
+            if (heldJoyButtons.contains(btn) && elapsed in 0 until MIN_TAP_HOLD_MS) {
+                val delay = MIN_TAP_HOLD_MS - elapsed
+                val r = Runnable {
+                    pendingJoyRelease.remove(btn)
+                    if (heldJoyButtons.remove(btn)) {
+                        runCatching { EushullyBridge.nativeInjectJoyButton(btn, false) }
+                    }
+                }
+                pendingJoyRelease[btn] = r
+                mainHandler.postDelayed(r, delay)
+            } else {
+                heldJoyButtons.remove(btn)
+                runCatching { EushullyBridge.nativeInjectJoyButton(btn, false) }
+            }
+        }
+    }
+
+    private fun cancelPendingDelayedReleases() {
+        for (r in pendingKeyRelease.values) mainHandler.removeCallbacks(r)
+        pendingKeyRelease.clear()
+        for (r in pendingMouseRelease.values) mainHandler.removeCallbacks(r)
+        pendingMouseRelease.clear()
+        for (r in pendingJoyRelease.values) mainHandler.removeCallbacks(r)
+        pendingJoyRelease.clear()
     }
 
     fun clearLocalVirtualInputState() {
+        mainHandler.removeCallbacks(stickTickRunnable)
+        stickTickerRunning = false
+        cancelPendingDelayedReleases()
         heldVks.clear()
+        heldMouseButtons.clear()
+        heldJoyButtons.clear()
+        keyPressTimeMs.clear()
+        mousePressTimeMs.clear()
+        joyPressTimeMs.clear()
         slotToggleStates.clear()
         slotActiveSpec.clear()
         dpadState = BooleanArray(4)
-        stickDirState = BooleanArray(4)
+        physDpadDigital = BooleanArray(4)
+        physDpadHat = BooleanArray(4)
+        for (i in 0 until 4) {
+            stickDirStates[i].fill(false)
+            stickDirModes[i] = STICK_NONE
+            stickVecX[i] = 0f
+            stickVecY[i] = 0f
+            stickActiveModes[i] = STICK_NONE
+            stickLastWheelMs[i] = 0L
+            joyAxisNonZero[i] = false
+        }
         physButtonsMask = 0
+        physLtDigital = false
+        physLtAnalog = false
+        physLtEffective = false
+        physRtDigital = false
+        physRtAnalog = false
+        physRtEffective = false
     }
 
     fun nativeClearVirtualInputs() {
+        mainHandler.removeCallbacks(stickTickRunnable)
+        stickTickerRunning = false
+        cancelPendingDelayedReleases()
         for (vk in heldVks.toList()) {
             runCatching { EushullyBridge.nativeInjectKey(vk, false) }
         }
+        val (cw, ch) = queryCanvasSize()
+        ensureCursorInitialized(cw, ch)
+        for (btn in heldMouseButtons.toList()) {
+            runCatching { EushullyBridge.nativeInjectMouse(btn, false, cursorX.toInt(), cursorY.toInt()) }
+        }
+        for (jbtn in heldJoyButtons.toList()) {
+            runCatching { EushullyBridge.nativeInjectJoyButton(jbtn, false) }
+        }
+        for (axis in joyAxisNonZero.indices) {
+            if (joyAxisNonZero[axis]) {
+                runCatching { EushullyBridge.nativeInjectJoyAxis(axis, 0f) }
+            }
+        }
         clearLocalVirtualInputState()
+    }
+
+    private fun syncPhysicalDpad(dpadMode: Int) {
+        val l = physDpadDigital[0] || physDpadHat[0]
+        val r = physDpadDigital[1] || physDpadHat[1]
+        val u = physDpadDigital[2] || physDpadHat[2]
+        val d = physDpadDigital[3] || physDpadHat[3]
+        nativeSetVirtualDPad(dpadMode, l, r, u, d)
+    }
+
+    private fun syncPhysicalTrigger(isRight: Boolean, phys: PhysicalPadConfig) {
+        val slot = if (isRight) PAD_RT else PAD_LT
+        val next = if (isRight) (physRtDigital || physRtAnalog) else (physLtDigital || physLtAnalog)
+        val prev = if (isRight) physRtEffective else physLtEffective
+        physButtonsMask = if (next) physButtonsMask or (1 shl slot) else physButtonsMask and (1 shl slot).inv()
+        if (next == prev) return
+        if (isRight) physRtEffective = next else physLtEffective = next
+        if (!phys.enabled) return
+        val action = phys.bindings[slot] ?: return
+        nativeSetVirtualButton(100 + slot, action.type, action.code, action.code2, action.toggleMode, next)
     }
 
     fun nativeSetAndroidControllerKey(@Suppress("UNUSED_PARAMETER") deviceId: Int, keycode: Int, pressed: Boolean) {
@@ -539,16 +947,27 @@ object GamepadBridge {
             }
         } else rawSlot
 
+        if (slot == PAD_LT) {
+            physLtDigital = pressed
+            syncPhysicalTrigger(isRight = false, phys = phys)
+            return
+        }
+        if (slot == PAD_RT) {
+            physRtDigital = pressed
+            syncPhysicalTrigger(isRight = true, phys = phys)
+            return
+        }
+
         physButtonsMask = if (pressed) physButtonsMask or (1 shl slot) else physButtonsMask and (1 shl slot).inv()
         if (!phys.enabled) return
 
         when (slot) {
             PAD_DPAD_LEFT, PAD_DPAD_RIGHT, PAD_DPAD_UP, PAD_DPAD_DOWN -> {
-                val l = (physButtonsMask and (1 shl PAD_DPAD_LEFT)) != 0
-                val r = (physButtonsMask and (1 shl PAD_DPAD_RIGHT)) != 0
-                val u = (physButtonsMask and (1 shl PAD_DPAD_UP)) != 0
-                val d = (physButtonsMask and (1 shl PAD_DPAD_DOWN)) != 0
-                nativeSetVirtualDPad(phys.dpadMode, l, r, u, d)
+                physDpadDigital[0] = (physButtonsMask and (1 shl PAD_DPAD_LEFT)) != 0
+                physDpadDigital[1] = (physButtonsMask and (1 shl PAD_DPAD_RIGHT)) != 0
+                physDpadDigital[2] = (physButtonsMask and (1 shl PAD_DPAD_UP)) != 0
+                physDpadDigital[3] = (physButtonsMask and (1 shl PAD_DPAD_DOWN)) != 0
+                syncPhysicalDpad(phys.dpadMode)
             }
             else -> {
                 val action = phys.bindings[slot] ?: return
@@ -565,9 +984,26 @@ object GamepadBridge {
         physAxes = floatArrayOf(lx, ly, rx, ry, lt, rt, hatX, hatY)
         val phys = activeProfile.physical
         if (!phys.enabled) return
-        applyStickVector(phys.leftStickMode, lx, ly)
-        if (abs(hatX) > 0.3f || abs(hatY) > 0.3f || dpadState.any { it }) {
-            nativeSetVirtualDPad(phys.dpadMode, hatX < -0.5f, hatX > 0.5f, hatY < -0.5f, hatY > 0.5f)
+
+        applyStickVector(2, phys.leftStickMode, lx, ly)
+        applyStickVector(3, phys.rightStickMode, rx, ry)
+
+        // Analog triggers with hysteresis (press >= 0.55f, release <= 0.35f)
+        physLtAnalog = if (physLtAnalog) lt > TRIGGER_RELEASE_THRESHOLD else lt >= TRIGGER_PRESS_THRESHOLD
+        syncPhysicalTrigger(isRight = false, phys = phys)
+        physRtAnalog = if (physRtAnalog) rt > TRIGGER_RELEASE_THRESHOLD else rt >= TRIGGER_PRESS_THRESHOLD
+        syncPhysicalTrigger(isRight = true, phys = phys)
+
+        val hatL = hatX < -0.5f
+        val hatR = hatX > 0.5f
+        val hatU = hatY < -0.5f
+        val hatD = hatY > 0.5f
+        if (physDpadHat[0] != hatL || physDpadHat[1] != hatR || physDpadHat[2] != hatU || physDpadHat[3] != hatD) {
+            physDpadHat[0] = hatL
+            physDpadHat[1] = hatR
+            physDpadHat[2] = hatU
+            physDpadHat[3] = hatD
+            syncPhysicalDpad(phys.dpadMode)
         }
     }
 
@@ -581,9 +1017,20 @@ object GamepadBridge {
             .toString()
     }
 
-    fun nativeResetGamepadCursor(@Suppress("UNUSED_PARAMETER") visible: Boolean) {
-        cursorX = 400f
-        cursorY = 300f
+    fun toggleGamepadCursor() {
+        nativeResetGamepadCursor(!cursorVisible)
+    }
+
+    fun nativeResetGamepadCursor(visible: Boolean) {
+        val (cw, ch) = queryCanvasSize()
+        cursorX = cw * 0.5f
+        cursorY = ch * 0.5f
+        cursorInitialized = true
+        cursorVisible = visible
+        if (visible) {
+            runCatching { EushullyBridge.nativeInjectPointerMove(cursorX.toInt(), cursorY.toInt()) }
+        }
+        notifyCursorUpdated(cw, ch)
     }
 
     // --- Localization & profile storage helpers ---

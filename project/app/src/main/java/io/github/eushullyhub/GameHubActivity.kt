@@ -40,6 +40,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     }
     private val refreshGeneration = AtomicInteger(0)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingLaunchRunnable: Runnable? = null
     private var sizeRefreshStarted = false
     private var skipNextResumeRefresh = false
     private var lastInstallingHere = false
@@ -153,6 +154,8 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
     override fun onDestroy() {
         refreshGeneration.incrementAndGet()
+        pendingLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLaunchRunnable = null
         dismissProgressDialog()
         dismissTrackedDialogs()
         sizeExecutor.shutdownNow()
@@ -430,11 +433,43 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         )
     }
 
+    private fun isThisGameRunning(): Boolean =
+        GameCatalog.isGameProcessRunning(this) && AppSettings.getRunningGameId(this) == gameId
+
+    private fun blockIfThisGameRunning(actionZh: String, actionJa: String, actionEn: String): Boolean {
+        if (!isThisGameRunning()) return false
+        val name = descriptor.localizedTitle(this)
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(GamepadBridge.tr(this, "游戏正在运行", "ゲーム実行中", "Game Is Running"))
+                .setMessage(
+                    GamepadBridge.tr(
+                        this,
+                        "《$name》正在后台运行，请先退出游戏后再$actionZh。",
+                        "「$name」が実行中です。${actionJa}前にゲームを終了してください。",
+                        "\"$name\" is currently running. Please exit the game before $actionEn."
+                    )
+                )
+                .setPositiveButton(R.string.ok, null)
+                .show()
+        )
+        return true
+    }
+
     private fun launchGame(g: InstalledGame) {
         val root = g.gameRoot ?: return
+        val runningId = AppSettings.getRunningGameId(this)
+        if (GameCatalog.isGameProcessRunning(this) && runningId != null && runningId != g.descriptor.id) {
+            showOtherGameRunningDialog(runningId, g, root)
+            return
+        }
+        startGameActivityNow(g, root)
+    }
+
+    private fun startGameActivityNow(g: InstalledGame, root: File) {
         val saveDir = AppStorage.gameSaveDir(this, g.descriptor.id)
         val cp = g.effectiveCodePage(this)
-        AppSettings.setRunningGameId(this, g.descriptor.id)
+        AppSettings.setRunningGameIdSync(this, g.descriptor.id)
         startActivity(Intent(this, EushullyActivity::class.java).apply {
             putExtra(EushullyActivity.EXTRA_GAME_ID, g.descriptor.id)
             putExtra(EushullyActivity.EXTRA_GAME_ROOT, root.absolutePath)
@@ -443,7 +478,70 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         })
     }
 
+    private fun showOtherGameRunningDialog(runningGameId: String, targetGame: InstalledGame, targetRoot: File) {
+        val runningTitle = GameCatalog.descriptorFor(this, runningGameId).localizedTitle(this)
+        val targetTitle = targetGame.descriptor.localizedTitle(this)
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(GamepadBridge.tr(this, "已有游戏正在运行", "他のゲームが実行中です", "Another Game Is Running"))
+                .setMessage(
+                    GamepadBridge.tr(
+                        this,
+                        "《$runningTitle》仍在后台运行，请先切换回去保存退出，或强制关闭后再启动《$targetTitle》。",
+                        "「$runningTitle」がバックグラウンドで実行中です。戻ってセーブ・終了するか、強制終了してから「$targetTitle」を起動してください。",
+                        "\"$runningTitle\" is still running in the background. Switch back to save and exit, or force close it before launching \"$targetTitle\"."
+                    )
+                )
+                .setPositiveButton(
+                    GamepadBridge.tr(this, "切换回当前游戏", "実行中のゲームに戻る", "Switch to Running Game")
+                ) { _, _ ->
+                    startActivity(Intent(this, EushullyActivity::class.java).apply {
+                        putExtra(EushullyActivity.EXTRA_GAME_ID, runningGameId)
+                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    })
+                }
+                .setNeutralButton(
+                    GamepadBridge.tr(this, "强制关闭并启动", "強制終了して起動", "Force Close & Launch")
+                ) { _, _ ->
+                    forceCloseAndLaunchGame(targetGame, targetRoot)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
+    }
+
+    private fun forceCloseAndLaunchGame(targetGame: InstalledGame, targetRoot: File) {
+        pendingLaunchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLaunchRunnable = null
+        GameCatalog.killGameProcess(this)
+        AppSettings.clearRunningGameIdSync(this)
+
+        var attempts = 0
+        val poll = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) {
+                    pendingLaunchRunnable = null
+                    return
+                }
+                if (!GameCatalog.isGameProcessRunning(this@GameHubActivity) || attempts >= 18) {
+                    pendingLaunchRunnable = null
+                    startGameActivityNow(targetGame, targetRoot)
+                } else {
+                    attempts++
+                    mainHandler.postDelayed(this, 80L)
+                }
+            }
+        }
+        pendingLaunchRunnable = poll
+        mainHandler.postDelayed(poll, 120L)
+    }
+
     private fun onOnlineInstallClicked() {
+        if (currentGame?.isInstalled == true &&
+            blockIfThisGameRunning("重新安装游戏", "ゲームを再インストールする", "reinstalling this game")
+        ) {
+            return
+        }
         if (InstallManager.isInstalling()) {
             if (InstallManager.isInstallingForGame(gameId)) {
                 InstallManager.restoreDialog()
@@ -612,11 +710,13 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     private fun confirmDeleteGame() {
         val g = currentGame ?: return
         if (!g.isInstalled) return
+        if (blockIfThisGameRunning("删除游戏", "ゲームを削除する", "deleting this game")) return
         trackDialog(
             AlertDialog.Builder(this)
                 .setTitle(R.string.action_delete_base_game)
                 .setMessage(getString(R.string.delete_base_game_message, g.descriptor.localizedTitle(this)))
                 .setPositiveButton(R.string.confirm) { _, _ ->
+                    if (blockIfThisGameRunning("删除游戏", "ゲームを削除する", "deleting this game")) return@setPositiveButton
                     GameList.deleteGame(this, g)
                     currentGame = InstalledGame(g.descriptor, null, null, false)
                     refreshState()
@@ -627,6 +727,11 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun launchLocalImportPicker() {
+        if (currentGame?.isInstalled == true &&
+            blockIfThisGameRunning("重新导入游戏", "ゲームを再インポートする", "re-importing this game")
+        ) {
+            return
+        }
         if (InstallManager.isInstalling()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
@@ -648,6 +753,12 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode == RESULT_OK) {
             val uri = data?.data ?: return
+            if ((requestCode == REQ_IMPORT_ARCHIVE || requestCode == REQ_IMPORT_FOLDER) &&
+                currentGame?.isInstalled == true &&
+                blockIfThisGameRunning("重新导入游戏", "ゲームを再インポートする", "re-importing this game")
+            ) {
+                return
+            }
             when (requestCode) {
                 REQ_IMPORT_ARCHIVE -> {
                     InstallForegroundService.requestNotificationPermissionIfNeeded(this)

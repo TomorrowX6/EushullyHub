@@ -106,12 +106,25 @@ public sealed class RetainedGlyphLayoutEngine
             fontSizes: _fontSizes)[0];
 
     /// <summary>A glyph's advance and the width of its record's cell (<see cref="Room"/>); <paramref name="mask"/> is
-    /// needed only outside aspect mode.</summary>
+    /// needed only outside aspect mode (and for proportional ASCII overflow guards under PortableUnicode).</summary>
     internal static (int Advance, int Width) Measure(GlyphRasterRequest request, GlyphMask? mask, GlyphMask? aspectReference)
     {
         if (aspectReference == null) return (mask!.CellAdvanceX, mask.CellWidth);
+        int halfCells = CharacterCells.HalfCells(request);
         int cell = GlyphMaskNarrowing.Scale(
-            aspectReference.CellAdvanceX / (CharacterCells.HalfCells(request) == 2 ? 1 : 2), request.WidthPercent);
+            aspectReference.CellAdvanceX / (halfCells == 2 ? 1 : 2), request.WidthPercent);
+        if (mask != null && halfCells == 1
+            && request.Policy == GlyphRasterPolicy.PortableUnicode
+            && request.UnicodeScalar is > 0x20 and < 0x80)
+        {
+            int inkExtent = Math.Max(mask.OriginX + mask.Width, mask.Width);
+            if (inkExtent > cell)
+            {
+                int fullCell = GlyphMaskNarrowing.Scale(aspectReference.CellAdvanceX, request.WidthPercent);
+                int widened = Math.Min(fullCell, Math.Max(mask.CellAdvanceX, inkExtent));
+                if (widened > cell) return (widened, widened);
+            }
+        }
         return (cell, cell);
     }
 
@@ -199,7 +212,7 @@ public sealed class RetainedGlyphLayoutEngine
 
             if (overflow.HasFlag(AdvTextOverflowFlags.Horizontal)
                 && options.WrapHorizontally
-                && (request.Cp932Code == null || !_lineEnd.Contains(request.Cp932Code.Value)))
+                && !_lineEnd.Contains(request))
             {
                 cursorX = checked(options.LineOriginX + Shift(++row));
                 cursorY = checked(cursorY + LineAdvance(request.PixelHeight));

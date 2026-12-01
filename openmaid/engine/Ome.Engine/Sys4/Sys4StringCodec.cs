@@ -8,7 +8,7 @@ namespace Ome.Engine.Sys4;
 /// </summary>
 public static class Sys4StringCodec
 {
-    public static (string? Text, int NDwords) Decode(IReadOnlyList<uint> dwords, int start, int limit = 4096)
+    public static (byte[]? Raw, int NDwords) DecodeRaw(IReadOnlyList<uint> dwords, int start, int limit = 4096)
     {
         int n = dwords.Count, end = Math.Min(start + limit, n);
         var raw = new List<byte>();
@@ -23,7 +23,14 @@ public static class Sys4StringCodec
         if (!sawNul) return (null, 0);
         int nul = raw.IndexOf(0);
         byte[] s = raw.GetRange(0, nul < 0 ? raw.Count : nul).ToArray();
+        return (s, s.Length < 1 ? 1 : (s.Length / 4) + 1);
+    }
+
+    public static (string? Text, int NDwords) Decode(IReadOnlyList<uint> dwords, int start, int limit = 4096)
+    {
+        var (s, ndwords) = DecodeRaw(dwords, start, limit);
+        if (s == null) return (null, 0);
         if (s.Length < 1) return ("", 1);
-        return (Sys4TextEncoding.Strict.GetString(s), (s.Length / 4) + 1);
+        return (Sys4TextEncoding.Strict.GetString(s), ndwords);
     }
 }

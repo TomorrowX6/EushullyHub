@@ -590,6 +590,7 @@ class VirtualGamepadView(context: Context) : View(context) {
     private fun cancelPassthrough() {
         if (passthroughCount == 0) return
         val target = passthroughTargetProvider?.invoke()
+        var dispatched = false
         if (target != null) {
             ensurePointerScratch(passthroughCount)
             var count = 0
@@ -616,12 +617,17 @@ class VirtualGamepadView(context: Context) : View(context) {
                 )
                 try {
                     target.dispatchTouchEvent(out)
+                    dispatched = true
                 } catch (_: Throwable) {
                 } finally {
                     out.recycle()
                 }
             }
         }
+        if (!dispatched) {
+            EushullyBridge.cancelTouchSafe()
+        }
+        passthroughHasPos.fill(false, 0, passthroughCount)
         passthroughCount = 0
     }
 
@@ -1113,6 +1119,8 @@ class VirtualGamepadView(context: Context) : View(context) {
 class VirtualCursorOverlayView(context: Context) : View(context) {
     private var normX = 0.5f
     private var normY = 0.5f
+    private var canvasWidth = 0
+    private var canvasHeight = 0
     private var cursorVisible = false
     private val density = resources.displayMetrics.density
 
@@ -1139,6 +1147,23 @@ class VirtualCursorOverlayView(context: Context) : View(context) {
         visibility = GONE
     }
 
+    fun updateCanvasPosition(canvasX: Float, canvasY: Float, canvasW: Int, canvasH: Int, visible: Boolean) {
+        val nextW = canvasW.coerceAtLeast(0)
+        val nextH = canvasH.coerceAtLeast(0)
+        val nextX = if (nextW > 1) (canvasX / (nextW - 1).toFloat()).coerceIn(0f, 1f) else 0.5f
+        val nextY = if (nextH > 1) (canvasY / (nextH - 1).toFloat()).coerceIn(0f, 1f) else 0.5f
+        val changed = visible != cursorVisible || nextX != normX || nextY != normY ||
+            nextW != canvasWidth || nextH != canvasHeight
+        normX = nextX
+        normY = nextY
+        canvasWidth = nextW
+        canvasHeight = nextH
+        cursorVisible = visible
+        val targetVis = if (visible) VISIBLE else GONE
+        if (visibility != targetVis) visibility = targetVis
+        if (visible && changed) invalidate()
+    }
+
     fun updateFromPackedParam(param: Int) {
         val ix = param and 0x3FFF
         val iy = (param ushr 14) and 0x3FFF
@@ -1148,6 +1173,8 @@ class VirtualCursorOverlayView(context: Context) : View(context) {
         val changed = vis != cursorVisible || nextX != normX || nextY != normY
         normX = nextX
         normY = nextY
+        canvasWidth = 0
+        canvasHeight = 0
         cursorVisible = vis
         val targetVis = if (vis) VISIBLE else GONE
         if (visibility != targetVis) visibility = targetVis
@@ -1162,8 +1189,22 @@ class VirtualCursorOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!cursorVisible || width <= 0 || height <= 0) return
-        val x = normX * (width - 1)
-        val y = normY * (height - 1)
+        val x: Float
+        val y: Float
+        if (canvasWidth > 0 && canvasHeight > 0) {
+            val scaleX = width.toFloat() / canvasWidth.toFloat()
+            val scaleY = height.toFloat() / canvasHeight.toFloat()
+            val scale = min(scaleX, scaleY)
+            val vpW = (canvasWidth * scale).coerceAtLeast(1f)
+            val vpH = (canvasHeight * scale).coerceAtLeast(1f)
+            val vpX = (width - vpW) * 0.5f
+            val vpY = (height - vpH) * 0.5f
+            x = vpX + normX * vpW
+            y = vpY + normY * vpH
+        } else {
+            x = normX * (width - 1)
+            y = normY * (height - 1)
+        }
         val s = 18f * density
 
         canvas.drawCircle(x, y, 7f * density, ringPaint)

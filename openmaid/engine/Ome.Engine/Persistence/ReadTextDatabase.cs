@@ -40,6 +40,7 @@ public static class ReadTextDatabaseCodec
     public const int VersionMinor = 0;
     private const uint Magic = 0x54523353; // S3RT
     private static readonly Encoding ShiftJis = CreateShiftJis();
+    private static readonly Encoding GbkStrict = CreateGbkStrict();
 
     public static byte[] Encode(ReadTextDatabaseSnapshot snapshot, NativeSaveIdentity identity)
     {
@@ -148,13 +149,22 @@ public static class ReadTextDatabaseCodec
         int terminator = source.IndexOf((byte)0);
         if (terminator < 0)
             throw new InvalidDataException("RT.DAT game id is not NUL-terminated.");
+        ReadOnlySpan<byte> raw = source[..terminator];
         try
         {
-            return ShiftJis.GetString(source[..terminator]);
+            return ShiftJis.GetString(raw);
         }
-        catch (DecoderFallbackException error)
+        catch (DecoderFallbackException shiftJisError)
         {
-            throw new InvalidDataException("RT.DAT game id is not valid CP932.", error);
+            // Chinese-patched PC installs write GBK (CP936) titles into RT.DAT.
+            try
+            {
+                return GbkStrict.GetString(raw);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new InvalidDataException("RT.DAT game id is not valid CP932.", shiftJisError);
+            }
         }
     }
 
@@ -172,6 +182,12 @@ public static class ReadTextDatabaseCodec
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         return Encoding.GetEncoding(
             932, Encoding.GetEncoding(932).EncoderFallback, DecoderFallback.ExceptionFallback);
+    }
+
+    private static Encoding CreateGbkStrict()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
 }
 

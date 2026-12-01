@@ -72,13 +72,13 @@ public sealed partial class Audio
                 RestartBgmForRoute(enabled);
                 break;
             case AudioMixerCategory.SoundEffect when !enabled:
-                // sound_set_sfx_route_enabled@0x408010 stops channels 0..9 and leaves their delayed starts, which the
+                // sound_set_sfx_route_enabled@0x408010 stops SFX channels and leaves their delayed starts, which the
                 // tick uses up without playing while the route stays off.
-                for (int channel = 0; channel < SoundEffectChannelCount; channel++) StopChannel(channel);
+                for (int channel = 0; channel < _sfxChannels; channel++) StopChannel(channel);
                 break;
             case AudioMixerCategory.Voice when !enabled:
                 // sound_set_voice_route_enabled pauses every voice's channel (4.45D 0x4086f0).
-                for (int voice = 0; voice < _voices; voice++) StopChannel(VoiceChannel + voice);
+                for (int voice = 0; voice < _voices; voice++) StopChannel(_voiceBase + voice);
                 break;
         }
         if (BusOf(category) is { } bus) _device.SetBusMuted(bus, !enabled);
@@ -99,11 +99,18 @@ public sealed partial class Audio
     /// <summary>The audio records of a numbered save: the BGM track (a fade to zero that has ended has cleared it) and
     /// each sound-effect channel's loaded sound.</summary>
     public NativeNumberedSaveState WriteSaveRecords(NativeNumberedSaveState state)
-        => state with
+    {
+        int savedSlotCount = NativeNumberedSaveState.SoundEffectChannelCount;
+        var savedSfx = new int[savedSlotCount];
+        int copyCount = Math.Min(_sfxChannels, savedSlotCount);
+        for (int i = 0; i < copyCount; i++)
+            savedSfx[i] = unchecked((int)_soundEffectResourceIds[i]);
+        return state with
         {
             BgmTrackId = unchecked((int)CurrentBgmTrack),
-            SoundEffectResourceIds = SoundEffectResourceIds.Select(id => unchecked((int)id)).ToArray(),
+            SoundEffectResourceIds = savedSfx,
         };
+    }
 
     /// <summary>A numbered load's audio records (<see cref="RestoreSaved"/>).</summary>
     public void ReadSaveRecords(NativeNumberedSaveState state)
@@ -126,7 +133,7 @@ public sealed partial class Audio
             ReleaseBgmSource();
         }
         else StartBgm(_scene.BgmTrack, startMode: 1, forced: false);
-        for (int channel = 0; channel < SoundEffectChannelCount; channel++)
+        for (int channel = 0; channel < _sfxChannels; channel++)
         {
             ReleaseSoundEffectChannel(channel);
             long resourceId = channel < soundEffectResourceIds.Count ? soundEffectResourceIds[channel] : 0;
