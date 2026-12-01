@@ -964,7 +964,7 @@ sealed class AudioTrace(ResourceMap res) : IAudioAssets, IAudioDevice
     public AudioClip? Bgm(long trackId)                 // BGM: direct name, not the manifest
     {
         var entry = res.ResolveBgm(trackId);
-        Events.Add(("play-bgm", trackId, entry != null ? $"{entry.Archive} {entry.Name}" : $"BGM{trackId:D3}.OGG <missing>"));
+        Events.Add(("play-bgm", trackId, entry != null ? $"{entry.Archive} {entry.Name}" : $"BGM{trackId:D3} <missing>"));
         return _assets.Bgm(trackId);
     }
 

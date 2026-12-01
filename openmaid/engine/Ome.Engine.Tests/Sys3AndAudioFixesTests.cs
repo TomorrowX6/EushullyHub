@@ -216,6 +216,51 @@ public class Sys3AndAudioFixesTests
         Assert.Equal((0, 255, 0), (scaleOpaque.Pixels[0], scaleOpaque.Pixels[1], scaleOpaque.Pixels[2]));
     }
 
+    [Fact]
+    public void GracestaPlaysWaveSceneBgmAndXwmaTitleBgm()
+    {
+        EngineBuild build = EngineBuilds.Age472;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+        var files = new Dictionary<string, byte[]>
+        {
+            ["BGM036.XWM"] = "RIFF\0\0\0\0XWMA"u8.ToArray(),
+            ["BGM010.WAV"] = "RIFF\0\0\0\0WAVE"u8.ToArray(),
+        };
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build([.. files.Keys], "S4IC472 "));
+        var assets = new ResourceAudioAssets(new ResourceMap(catalog, new MemoryAssetStore(files)));
+        var rig = new AudioRig(assets: assets, rules: build.Rules.Audio);
+
+        Script script = ScriptAssembler.Assemble(table, "BGM.BIN",
+            [(0xbf, [I(36)]), (0xbf, [I(10)]), (0x02, [])], []);
+        var vm = new VirtualMachine(script, table, new RecordingWaits { Clock = rig.Clock }, build: build,
+                                    skipAndAuto: rig.Skip, audio: rig.Audio, tick: rig.Tick);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Null(vm.ScriptError);
+        Assert.Equal(["BGM036.XWM", "BGM010.WAV"], rig.Device.PlayedOn(rig.Audio.BgmChannelIndex));
+        Assert.Contains("load 65 Music BGM010.WAV", rig.Device.Commands);
+        var wave = Assert.IsType<AudioClip>(assets.Bgm(10));
+        Assert.Equal(AudioEncoding.Wave, wave.Encoding);
+        Assert.Equal(files["BGM010.WAV"], wave.Bytes);
+    }
+
+    [Theory]
+    [InlineData("BGM010.OGG", true, true)]
+    [InlineData("BGM010.XWM", false, true)]
+    [InlineData("BGM010.WAV", false, false)]
+    public void BgmLookupPreservesExistingFormatPrecedence(string expected, bool hasOgg, bool hasXwm)
+    {
+        var names = new List<string> { "BGM010.WAV" };
+        if (hasOgg) names.Add("BGM010.OGG");
+        if (hasXwm) names.Add("BGM010.XWM");
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(names));
+        var resources = new ResourceMap(catalog, new MemoryAssetStore([]));
+
+        Assert.Equal(expected, resources.ResolveBgm(10)?.Name);
+        Assert.Null(resources.ResolveBgm(11));
+    }
+
     [Theory]
     [InlineData("4.72", "SYS4472")]
     [InlineData("4.82J", "SYS4482")]
