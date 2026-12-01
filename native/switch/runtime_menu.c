@@ -60,7 +60,8 @@ static bool prompt_integer(int language, const char *guide, int64_t initial, boo
     errno = 0;
     int base = address && input[0] == '0' && (input[1] == 'x' || input[1] == 'X') ? 16 : 10;
     int64_t number = strtoll(input, &end, base);
-    if (errno || end == input || *end || (address && (number < 0 || number > INT_MAX)))
+    if (errno || end == input || *end || (address ? (number < 0 || number > INT_MAX) :
+        (number < INT32_MIN || number > INT32_MAX)))
         return false;
     *result = number;
     return true;
@@ -92,7 +93,7 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
     if (menu->focus) {
         const SwitchPreset *preset = &menu->presets[menu->focus - 1];
         if (delta)
-            menu->quick = (menu->quick + delta + 3) % 3;
+            menu->quick = (menu->quick + delta + preset->value_count) % preset->value_count;
         if (confirm)
             write_variable(menu, preset->address, preset->values[menu->quick]);
     } else {
@@ -121,6 +122,7 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     }
     if (down & HidNpadButton_B) {
         if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT || menu->page == MODIFIER_MENU) {
+            menu->binding_delta = 0;
             menu->focus = menu->page == REMAP_MENU ? REMAP : menu->page == MODIFIER_MENU ? LIVE : EXIT;
             menu->page = GAME_MENU;
         } else
@@ -142,13 +144,17 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
         return false;
     }
     if (menu->page == REMAP_MENU) {
-        if (delta || confirm) {
+        if (old_focus != menu->focus)
+            menu->binding_delta = 0;
+        menu->binding_delta = (menu->binding_delta + delta + PAD_BUTTONS) % PAD_BUTTONS;
+        if (confirm && menu->binding_delta) {
             SwitchProfile next = menu->profile;
-            int current = next.button[menu->focus];
-            switch_profile_bind(&next, menu->focus, (current + PAD_BUTTONS + (delta ? delta : 1)) % PAD_BUTTONS);
+            switch_profile_bind(&next, menu->focus, switch_profile_candidate(menu->profile, menu->focus, menu->binding_delta));
             menu->write_failed = !switch_profile_save(EUSHULLY_SD_ROOT, menu->game, next);
-            if (!menu->write_failed)
+            if (!menu->write_failed) {
                 menu->profile = next;
+                menu->binding_delta = 0;
+            }
         }
         return false;
     }
@@ -272,7 +278,8 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             const char *value = NULL;
             char speed[16];
             if (menu->page == REMAP_MENU)
-                value = switch_pad_buttons[menu->profile.button[i]];
+                value = switch_pad_buttons[i == menu->focus ?
+                    switch_profile_candidate(menu->profile, i, menu->binding_delta) : menu->profile.button[i]];
             else if (i == SPEED) {
                 snprintf(speed, sizeof(speed), "%d%%", menu->speed);
                 value = speed;
@@ -288,7 +295,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
         menu->page == MODIFIER_MENU ? (menu->focus ? "← / →  Quick value   A  Apply   Y  Read   B  Back" :
                                    "X  Address   A  Write value   Y  Read   B  Back") :
         menu->page == REMAP_MENU ? (menu->write_failed ? "Could not save profile. Check the SD card." :
-                                  "Left / Right  Change     B  Back") :
+                                  "Left / Right  Change     A  Confirm     B  Back") :
         menu->write_failed ? "Could not save default speed." : "A  Select     Left / Right  Adjust     B  Resume";
     label(renderer, menu, footer, 325, 553, accent);
 }

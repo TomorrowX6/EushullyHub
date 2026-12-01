@@ -53,3 +53,8 @@ void switch_profile_bind(SwitchProfile *profile, PadAction action, PadButton but
             profile->button[i] = profile->button[action];
     profile->button[action] = button;
 }
+
+PadButton switch_profile_candidate(SwitchProfile profile, PadAction action, int delta)
+{
+    return (profile.button[action] + delta) % PAD_BUTTONS;
+}

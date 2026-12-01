@@ -205,7 +205,7 @@ static const char *const translations[][3] = {
     {"← / →  Quick value   A  Apply   Y  Read   B  Back", "← / →  プリセット値   A  適用   Y  読む   B  戻る", "← / →  预设值   A  应用   Y  读取   B  返回"},
     {"X  Address   A  Write value   Y  Read   B  Back", "X  アドレス   A  書き込む   Y  読む   B  戻る", "X  地址   A  写入值   Y  读取   B  返回"},
     {"Could not save profile. Check the SD card.", "プロファイルを保存できませんでした。SDカードを確認してください。", "无法保存配置。请检查 SD 卡。"},
-    {"Left / Right  Change     B  Back", "左右で変更     B  戻る", "左右键更改     B  返回"},
+    {"Left / Right  Change     A  Confirm     B  Back", "左右で変更     A  確定     B  戻る", "左右键更改     A  确认     B  返回"},
     {"Could not save default speed.", "既定の速度を保存できませんでした。", "无法保存默认速度。"},
     {"A  Select     Left / Right  Adjust     B  Resume", "A  選択     左右で調整     B  再開", "A  选择     左右键调整     B  继续"},
     {"Left click", "左クリック", "左键单击"},

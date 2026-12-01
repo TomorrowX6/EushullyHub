@@ -28,8 +28,10 @@ with Path(sys.argv[2]).open("w") as output:
         if len(presets) != len(re.findall(r"\bModifierPreset\(", game_source)):
             raise ValueError(f"Every preset for {id} must have a label in EN, JA, and ZH")
         for preset in presets:
-            values = preset[5].replace("_", "")
-            print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {{{values}}}}},", file=output)
+            values = preset[5].replace("_", "").split(",")
+            if not 1 <= len(values) <= 3:
+                raise ValueError(f"Expected one to three quick values for {id}")
+            print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {len(values)}, {{{','.join(values)}}}}},", file=output)
     print("};\n#else", file=output)
     print("static const struct { const char *id, *zh, *ja, *en; } online_games[] = {", file=output)
     for i, game in enumerate(games):

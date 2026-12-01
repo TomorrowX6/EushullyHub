@@ -1388,20 +1388,16 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
                         int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
     padUpdate(pad);
     u64 down = padGetButtonsDown(pad), up = padGetButtonsUp(pad), held = padGetButtons(pad);
+    Uint64 now = SDL_GetTicks64();
     u64 chord = HidNpadButton_L | HidNpadButton_R;
     bool opening = menu->page == IN_GAME && !menu->wait_release &&
         ((down & HidNpadButton_Plus) || ((held & chord) == chord && (down & chord)));
     if (opening) {
-        u64 previously_held = (held & ~down) | up;
-        if (previously_held & switch_bound_button(menu, PAD_CLICK))
-            ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
-        if (previously_held & switch_bound_button(menu, PAD_RIGHT_CLICK))
-            ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
+        menu->pending_shoulder = 0;
         ome_set_ctrl_skip(menu->latched_skip);
         cancel_touch_state(touch);
         switch_menu_open(menu);
     }
-    Uint64 now = SDL_GetTicks64();
     if (menu->page != IN_GAME || menu->wait_release) {
         hidGetTouchScreenStates(previous_touch, 1);
         *last_update = now;
@@ -1410,6 +1406,18 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         if (opening || down)
             ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
+    }
+
+    u64 new_shoulder = down & chord;
+    if (new_shoulder)
+        down &= ~new_shoulder;
+    if (menu->pending_shoulder && ((up & menu->pending_shoulder) || now >= menu->shoulder_deadline)) {
+        down |= menu->pending_shoulder;
+        menu->pending_shoulder = 0;
+    }
+    if (new_shoulder) {
+        menu->pending_shoulder = new_shoulder;
+        menu->shoulder_deadline = now + 75;
     }
 
     switch_poll_touch(previous_touch, touch);
@@ -1439,14 +1447,16 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
     u64 skip = switch_bound_button(menu, PAD_SKIP), click = switch_bound_button(menu, PAD_CLICK);
     u64 right_click = switch_bound_button(menu, PAD_RIGHT_CLICK);
     u64 wheel_up = switch_bound_button(menu, PAD_WHEEL_UP), wheel_down = switch_bound_button(menu, PAD_WHEEL_DOWN);
-    if (menu->skip_enabled && ((down | up) & skip))
-        ome_set_ctrl_skip(menu->latched_skip || (held & skip) != 0);
+    if (menu->skip_enabled && (down & skip))
+        ome_set_ctrl_skip(1);
+    if (menu->skip_enabled && (up & skip))
+        ome_set_ctrl_skip(menu->latched_skip);
     if (down & wheel_up) ome_input_mouse_wheel(120);
     if (down & wheel_down) ome_input_mouse_wheel(-120);
-    if ((down | up) & click)
-        ome_input_mouse_button(0, (held & click) != 0, *cursor_x, *cursor_y);
-    if ((down | up) & right_click)
-        ome_input_mouse_button(1, (held & right_click) != 0, *cursor_x, *cursor_y);
+    if (down & click) ome_input_mouse_button(0, 1, *cursor_x, *cursor_y);
+    if (up & click) ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
+    if (down & right_click) ome_input_mouse_button(1, 1, *cursor_x, *cursor_y);
+    if (up & right_click) ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
     if (dx || dy || ((down | up) & (click | right_click))) {
         *visible = 1;
         ATOMIC_STORE_REL(g_needs_present, 1);

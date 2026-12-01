@@ -49,6 +49,7 @@ typedef struct {
     size_t count, selected, focus;
     Screen screen, controls_parent;
     SwitchProfile profile;
+    int binding_delta;
     char *save_files;
     size_t save_count;
     char *import_files;
@@ -71,7 +72,8 @@ static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chines
 static const unsigned ink = 0xf0f1f8, muted = 0xafb7cf, primary = 0xacc4ff;
 static const unsigned surface_color = 0x181d2b, outline = 0x373f55, chip = 0x263558;
 static Framebuffer framebuffer;
-static char query[65], returned_game[NAME_MAX + 1];
+enum { SEARCH_CHARACTERS = 64 };
+static char query[SEARCH_CHARACTERS * 4 + 1], returned_game[NAME_MAX + 1];
 
 static const char *const *terms_lines(int language)
 {
@@ -191,8 +193,11 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
             SDL_Surface *scaled = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
             if (scaled) {
                 SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, 24, 29, 43, 255));
-                if (SDL_BlitScaled(art, &src, scaled, NULL) == 0)
+                SDL_Surface *source = art->format->palette ? SDL_ConvertSurfaceFormat(art, SDL_PIXELFORMAT_RGBA32, 0) : art;
+                if (source && SDL_BlitScaled(source, &src, scaled, NULL) == 0)
                     v->art[slot].texture = SDL_CreateTextureFromSurface(v->renderer, scaled);
+                if (source && source != art)
+                    SDL_FreeSurface(source);
                 SDL_FreeSurface(scaled);
             }
             SDL_FreeSurface(art);
@@ -317,8 +322,10 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
     case CONTROLS:
         heading(v, "Controller profile", hub->controls_parent == DETAILS ? hub->games[hub->selected].name : "GLOBAL  /  EUSHULLYHUB");
         for (size_t i = 0; i < PAD_ACTIONS; ++i)
-            row(v, i, hub->focus, switch_pad_actions[i], switch_pad_buttons[hub->profile.button[i]]);
-        hint(v, "A", "Change", 900, 142);
+            row(v, i, hub->focus, switch_pad_actions[i], switch_pad_buttons[i == hub->focus ?
+                switch_profile_candidate(hub->profile, i, hub->binding_delta) : hub->profile.button[i]]);
+        hint(v, "← / →", "Change", 64, 230);
+        hint(v, "A", "Confirm", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     case SAVES: {
@@ -561,10 +568,11 @@ static void search(Hub *hub, PadState *pad, int language)
     if (R_FAILED(swkbdCreate(&keyboard, 0)))
         return;
     swkbdConfigMakePresetDefault(&keyboard);
+    swkbdConfigSetType(&keyboard, SwkbdType_Normal);
     swkbdConfigSetHeaderText(&keyboard, switch_tr(language, "Search your games"));
     swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
     swkbdConfigSetInitialText(&keyboard, query);
-    swkbdConfigSetStringLenMax(&keyboard, sizeof(query) - 1);
+    swkbdConfigSetStringLenMax(&keyboard, SEARCH_CHARACTERS);
     char value[sizeof(query)] = {0};
     Result result = swkbdShow(&keyboard, value, sizeof(value));
     swkbdClose(&keyboard);
@@ -873,6 +881,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.screen = CATALOG;
                     hub.focus = hub.catalog_selected;
                 } else if (hub.screen == CONTROLS) {
+                    hub.binding_delta = 0;
                     hub.screen = hub.controls_parent;
                     hub.focus = hub.screen == DETAILS ? GAME_CONTROLS : GLOBAL_CONTROLS;
                 } else if (hub.screen == SAVES) {
@@ -913,6 +922,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (pressed & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_AnyUp | HidNpadButton_AnyDown)) {
                     move_selection(&hub.selected, hub.count, COLUMNS, pressed & (HidNpadButton_R | HidNpadButton_AnyDown));
                 }
+            } else if (hub.screen == CONTROLS && (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
+                hub.binding_delta = (hub.binding_delta + (pressed & HidNpadButton_AnyRight ? 1 : PAD_BUTTONS - 1)) % PAD_BUTTONS;
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
                     hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
@@ -924,7 +935,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.screen == DOCUMENT ? (hub.line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : SETTINGS_ACTIONS;
                 size_t step = hub.screen != TERMS && hub.screen != DOCUMENT &&
                     (pressed & (HidNpadButton_L | HidNpadButton_R)) ? ROWS : 1;
+                size_t old_focus = hub.focus;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
+                if (hub.screen == CONTROLS && hub.focus != old_focus)
+                    hub.binding_delta = 0;
             } else if (hub.screen == MODIFIERS) {
                 if (hub.focus == 0 && (pressed & (HidNpadButton_A | HidNpadButton_X | HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
                     int next = pressed & HidNpadButton_X ? 100 :
@@ -1004,13 +1018,14 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         notice = (SwitchPickerNotice){hub.focus == 1 ? "Download the base game?" : "Download and apply this translation?",
                             "Partial downloads are kept on the SD card for resume."};
                     }
-                } else if (hub.screen == CONTROLS) {
+                } else if (hub.screen == CONTROLS && hub.binding_delta) {
                     const char *game = hub.controls_parent == DETAILS ? hub.games[hub.selected].name : NULL;
                     SwitchProfile next = hub.profile;
-                    switch_profile_bind(&next, hub.focus, (next.button[hub.focus] + 1) % PAD_BUTTONS);
-                    if (switch_profile_save(EUSHULLY_SD_ROOT, game, next))
+                    switch_profile_bind(&next, hub.focus, switch_profile_candidate(hub.profile, hub.focus, hub.binding_delta));
+                    if (switch_profile_save(EUSHULLY_SD_ROOT, game, next)) {
                         hub.profile = next;
-                    else
+                        hub.binding_delta = 0;
+                    } else
                         notice = (SwitchPickerNotice){"Could not save controller profile", "Check that the SD card is writable."};
                 } else if (hub.screen == IMPORTS) {
                     if (hub.import_count) {

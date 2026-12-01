@@ -12,5 +12,6 @@ extern const char *const switch_pad_buttons[PAD_BUTTONS];
 SwitchProfile switch_profile_load(const char *root, const char *game);
 bool switch_profile_save(const char *root, const char *game, SwitchProfile profile);
 void switch_profile_bind(SwitchProfile *profile, PadAction action, PadButton button);
+PadButton switch_profile_candidate(SwitchProfile profile, PadAction action, int delta);
 
 #endif

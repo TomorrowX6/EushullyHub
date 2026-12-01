@@ -14,7 +14,8 @@ typedef struct {
     SwitchMenuPage page;
     const char *game;
     TTF_Font *font;
-    int focus, speed;
+    int focus, speed, binding_delta;
+    u64 pending_shoulder, shoulder_deadline;
     int language;
     bool latched_skip, wait_release, write_failed;
     const SwitchPreset *presets;

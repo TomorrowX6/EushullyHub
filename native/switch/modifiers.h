@@ -9,7 +9,7 @@
 
 typedef struct {
     const char *id, *zh, *ja, *en;
-    int address;
+    int address, value_count;
     int64_t values[3];
 } SwitchPreset;
 

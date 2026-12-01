@@ -81,6 +81,10 @@ int main(int argc, char **argv)
     assert(switch_get_encoding(argv[2], "Mixed") == 0);
     SwitchProfile profile = switch_profile_load(argv[2], NULL);
     assert(profile.button[PAD_CLICK] == PAD_A && profile.button[PAD_SKIP] == PAD_ZR);
+    SwitchProfile preview = profile;
+    assert(switch_profile_candidate(preview, PAD_CLICK, 1) == PAD_B);
+    switch_profile_bind(&preview, PAD_CLICK, switch_profile_candidate(preview, PAD_CLICK, 2));
+    assert(preview.button[PAD_CLICK] == PAD_X && preview.button[PAD_RIGHT_CLICK] == PAD_B);
     switch_profile_bind(&profile, PAD_CLICK, PAD_B);
     assert(profile.button[PAD_CLICK] == PAD_B && profile.button[PAD_RIGHT_CLICK] == PAD_A);
     assert(switch_profile_save(argv[2], NULL, profile));
@@ -95,6 +99,12 @@ int main(int argc, char **argv)
     int preset_count;
     const SwitchPreset *presets = switch_presets("bg0", &preset_count);
     assert(preset_count == 10 && presets[0].address == 0x8B159 && presets[0].values[0] == 100000);
+    presets = switch_presets("rhapsody", &preset_count);
+    int power = 0;
+    while (power < preset_count && presets[power].address != 0x9A201)
+        ++power;
+    assert(power < preset_count && presets[power].value_count == 2);
+    assert(presets[power].values[0] == 20 && presets[power].values[1] == 40);
     assert(switch_presets("unknown", &preset_count) == NULL && preset_count == 0);
     assert(switch_modifier_speed(argv[2], "Mixed") == 100);
     assert(switch_pref_write(argv[2], "Mixed", "speed", 150));
