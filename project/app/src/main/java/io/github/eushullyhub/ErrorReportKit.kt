@@ -232,7 +232,7 @@ internal object ErrorReportKit {
         if (activity.isFinishing || activity.isDestroyed) return
         if (activeStandaloneDialog?.isShowing == true) return
         if (GameCatalog.isGameProcessRunning(activity)) {
-            if (remainingRetries > 0 && findPendingCrashFile(activity) != null) {
+            if (remainingRetries > 0) {
                 val ref = WeakReference(activity)
                 val retry = Runnable {
                     pendingCrashRetryRunnable = null

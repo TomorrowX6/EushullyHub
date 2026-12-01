@@ -48,6 +48,21 @@ public interface IInterpreterInput
     /// <summary>input_latch_mouse_click: a flush that found a mouse button down armed a one-shot suppressor, and the
     /// next click clears it instead of latching. True means this click is that one.</summary>
     bool TryConsumeClickSuppressor();
+
+    /// <summary>Touchscreen button change (<paramref name="physicalButton"/> 0 is left, 1 is right) at native client
+    /// pixel (<paramref name="x"/>, <paramref name="y"/>). Returns true when handled by phased touch-menu synthesis
+    /// for an active <c>0x0cc</c> raw mouse-callback menu; false to fall through to normal mouse button routing with
+    /// zero latency.</summary>
+    bool TryRouteTouchButton(int physicalButton, bool pressed, int x, int y) => false;
+
+    /// <summary>Cancel any in-flight phased touch-menu tap (releasing synthetic LMB if pressed), e.g. when a desktop
+    /// mouse button or two-finger right-click arrives.</summary>
+    void CancelTouchMenuTap() { }
+
+    /// <summary>Consume an unmatched physical touchscreen release whose press was claimed by phased touch-menu
+    /// synthesis before the sequence was canceled (e.g. callback unregistered, frame exited, scene reset, or a
+    /// transition started), preventing <c>CLICKONUP=1</c> from treating the lift as a new click.</summary>
+    bool TryConsumeTouchMenuRelease(int physicalButton) => false;
 }
 
 /// <summary>Where <see cref="IInterpreterInput.ApplyMouseWheel"/> sent one wheel delta.</summary>

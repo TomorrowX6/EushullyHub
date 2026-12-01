@@ -86,11 +86,9 @@ public sealed partial class SavesAndSettings
             _profile.Save(_store, timestamp, playSeconds);
             return 0;
         }
-        catch (Exception error) when (
-            error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentException or InvalidOperationException or OverflowException)
+        catch (Exception error) when (IsRecoverablePersistenceError(error))
         {
-            Console.Error.WriteLine($"[save] SaveNumbered(slot={slot}) failed: {error.GetType().Name}: {error.Message}");
+            LogPersistenceError($"SaveNumbered(slot={slot})", error);
             return 1;
         }
     }
@@ -130,11 +128,9 @@ public sealed partial class SavesAndSettings
             records.Scripting?.ReadSaveRecord(slot, file.Sidecars, file.Document.Metadata, fullLoad: restoreHistory);
             return NumberedLoad.Loaded;
         }
-        catch (Exception error) when (
-            error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentException or InvalidOperationException or OverflowException)
+        catch (Exception error) when (IsRecoverablePersistenceError(error) || error is IndexOutOfRangeException)
         {
-            Console.Error.WriteLine($"[save] LoadNumbered(slot={slot}) failed: {error.GetType().Name}: {error.Message}");
+            LogPersistenceError($"LoadNumbered(slot={slot})", error);
             _loaded = null;
             return NumberedLoad.Failed;
         }
@@ -159,14 +155,26 @@ public sealed partial class SavesAndSettings
         {
             return 2;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             return 1;
         }
     }
 
-    /// <summary>Op 0x1ab: the store's result, 2 without a store.</summary>
-    public int DeleteNumbered(int slot) => _store?.DeleteNumberedPair(slot) ?? 2;
+    /// <summary>Op 0x1ab: the store's result, 2 without a store or when the delete fails.</summary>
+    public int DeleteNumbered(int slot)
+    {
+        try
+        {
+            return _store?.DeleteNumberedPair(slot) ?? 2;
+        }
+        catch (Exception error) when (error is ArgumentException or IOException
+                                          or UnauthorizedAccessException or NotSupportedException)
+        {
+            LogPersistenceError($"DeleteNumbered(slot={slot})", error);
+            return 2;
+        }
+    }
 
     /// <summary>Op 0x1ac: the store's result, 2 without a store or when the copy fails.</summary>
     public int CopyNumbered(int sourceSlot, int destinationSlot)
@@ -175,9 +183,10 @@ public sealed partial class SavesAndSettings
         {
             return _store?.CopyNumberedPair(sourceSlot, destinationSlot) ?? 2;
         }
-        catch (Exception error) when (error is ArgumentOutOfRangeException or IOException
-                                          or UnauthorizedAccessException)
+        catch (Exception error) when (error is ArgumentException or IOException
+                                          or UnauthorizedAccessException or NotSupportedException)
         {
+            LogPersistenceError($"CopyNumbered(source={sourceSlot}, destination={destinationSlot})", error);
             return 2;
         }
     }
@@ -199,7 +208,7 @@ public sealed partial class SavesAndSettings
         {
             return _store?.HasNumberedThumbnail(slot) ?? false;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException) { return false; }
     }
 
     /// <summary>A numbered save's records, in native's order of the payload: the save native's carried records and

@@ -144,6 +144,8 @@ public sealed partial class VirtualMachine
         }
     }
 
+    private enum TouchMenuPhase { Idle, HoverBeforePress, ArmPressOnNextDispatch, PressObserved }
+
     // Scene-lifetime state: op 0x9's reset rebuilds it (engine layering spec §5.1, rule 5).
     private sealed class Scene
     {
@@ -155,6 +157,11 @@ public sealed partial class VirtualMachine
         public long? HostedScenePackedId;            // set once the coordinator returned, until the scene enters
         public ExecFrame? InteractiveFrame;
         public ExecFrame? RawInputFrame;
+        // Phased touchscreen tap synthesis for active 0x0cc raw mouse-callback menus.
+        public TouchMenuPhase TouchMenuPhase;
+        public bool TouchMenuReleasePending;
+        public int TouchMenuX;
+        public int TouchMenuY;
         public int MouseWheelDelta;
         public int MouseHorizontalWheelDelta;   // AGE 4.38D, ctx+0x1c38: op 0x2e5 reads and clears it
         // AGE 4.38D's stepped callbacks: how many steps op 0x104 cycles through (ctx+0x771ac, op 0x103) and the
@@ -208,6 +215,9 @@ public sealed partial class VirtualMachine
     }
 
     private Scene _scene = new() { InitialRootRun = true };
+    // Tracks whether a physical primary finger press was claimed by 0x0cc touch-menu synthesis.
+    // Kept outside Scene so an unmatched physical touch-up after scene reset / callback exit is still consumed.
+    private bool _touchMenuPhysicalButtonDown;
 
     public VirtualMachine(Script s, OpcodeTable t, IInputAndWaits waits, VmOptions? o = null,
                           IScriptProvider? provider = null, ITraceSink? sink = null,
@@ -333,6 +343,11 @@ public sealed partial class VirtualMachine
     /// <summary>Update the native 800x600 cursor coordinate without advancing the current ADV page.</summary>
     public void UpdatePointer(int x, int y)
     {
+        if (_scene.TouchMenuPhase != TouchMenuPhase.Idle)
+        {
+            _scene.TouchMenuX = x;
+            _scene.TouchMenuY = y;
+        }
         bool wake;
         wake = MovePointerTo(x, y);
         if (wake) _waits.WakeInputCallbackService();
@@ -1402,6 +1417,7 @@ public sealed partial class VirtualMachine
         // (-1). It keeps the 0xcc target, which no script dispatches before registering again; the port clears it
         // with its owner. The scene is no longer the run's first (SYSTEM4 skips LOGO/OP from now on), and a return to
         // title reloads the root the natural way: TITLE runs, and nothing ends the run at a scene's return.
+        CancelTouchMenuTap();
         _scene = new();
         FlushActionTriggers();   // scene_context_init_reset flushes the input latch as input_flush_action_triggers does
         _audio.ResetScene();
@@ -1425,6 +1441,7 @@ public sealed partial class VirtualMachine
         ExecFrame? previousRawInputFrame;
         previousInteractiveFrame = _scene.InteractiveFrame;
         previousRawInputFrame = _scene.RawInputFrame;
+        if (previousRawInputFrame != null && cause != FrameCause.ModCall) CancelTouchMenuTap();
         var prev = _cur; _cur = frame; _depth++;
         ExecFrame? previousDebugActiveFrame;
         long previousDebugActiveFrameId;
@@ -1513,7 +1530,11 @@ public sealed partial class VirtualMachine
             else if (cause == FrameCause.ModCall) _scene.InteractiveFrame = previousInteractiveFrame;
             else if (ReferenceEquals(_scene.InteractiveFrame, frame))
                 _scene.InteractiveFrame = null;
-            if (ReferenceEquals(_scene.RawInputFrame, frame)) _scene.RawInputFrame = previousRawInputFrame;
+            if (ReferenceEquals(_scene.RawInputFrame, frame))
+            {
+                CancelTouchMenuTap();
+                _scene.RawInputFrame = previousRawInputFrame;
+            }
             try
             {
                 if (hostContextEntered) _waits.ExitScriptContext(frame.Script.Name);

@@ -69,8 +69,18 @@ public sealed partial class Graphics
     /// <summary>The logical screen.</summary>
     public Sys4LogicalCanvas Canvas => new(_screenWidth, _screenHeight);
 
+    private readonly int _drawMode = 1;
+
     /// <summary>AGE startup <c>DRAWMODE</c> (1 for SYS4 D3D9 retained objects, 0 for SYS3 DirectDraw 2D surfaces).</summary>
-    public int DrawMode { get; init; } = 1;
+    public int DrawMode
+    {
+        get => _drawMode;
+        init
+        {
+            _drawMode = value;
+            if (_drawMode == 0) EnsureDirectDrawSystemSurfaces();
+        }
+    }
 
     /// <summary>The movie native, which answers which surfaces a movie shows (it attaches itself).</summary>
     public void AttachMovies(IGraphicsMovies movies) => _movies = movies ?? NoGraphicsMovies.Instance;

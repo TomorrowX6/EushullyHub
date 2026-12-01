@@ -13,7 +13,7 @@ namespace Ome.Engine.Natives;
 // (IInterpreterInput). While no engine thread runs, an event is routed at once.
 public sealed partial class InputAndWaits
 {
-    private enum InputKind { Pointer, Wheel, HorizontalWheel, Button, Key, JoystickButton, JoystickAxis, JoystickPov, HoldKey, Advance }
+    private enum InputKind { Pointer, Wheel, HorizontalWheel, Button, TouchButton, Key, JoystickButton, JoystickAxis, JoystickPov, HoldKey, Advance }
 
     private readonly record struct InputEvent(InputKind Kind, int A, int B = 0, int C = 0, bool Pressed = false,
                                               double Value = 0);
@@ -94,6 +94,12 @@ public sealed partial class InputAndWaits
     /// pixel (<paramref name="x"/>, <paramref name="y"/>).</summary>
     public void MouseButton(int physicalButton, bool pressed, int x, int y)
         => Queue(new(InputKind.Button, physicalButton, x, y, pressed));
+
+    /// <summary>A touchscreen tap button (<paramref name="physicalButton"/> 0 is primary tap, 1 is two-finger right-click)
+    /// changed at native client pixel (<paramref name="x"/>, <paramref name="y"/>). Synthesizes hover-before-press on
+    /// active <c>0x0cc</c> raw mouse-callback menus and falls through with zero latency everywhere else.</summary>
+    public void TouchButton(int physicalButton, bool pressed, int x, int y)
+        => Queue(new(InputKind.TouchButton, physicalButton, x, y, pressed));
 
     /// <summary>A key, as its Win32 virtual key (WM_KEYDOWN and WM_KEYUP), through the script's bindings.</summary>
     public void Key(int virtualKey, bool pressed) => Queue(new(InputKind.Key, virtualKey, Pressed: pressed));
@@ -181,6 +187,7 @@ public sealed partial class InputAndWaits
             case InputKind.Wheel: RouteMouseWheel(input.A); break;
             case InputKind.HorizontalWheel: _interpreter.ApplyMouseHorizontalWheel(input.A); break;
             case InputKind.Button: RouteMouseButton(input.A, input.Pressed, input.B, input.C); break;
+            case InputKind.TouchButton: RouteTouchButton(input.A, input.Pressed, input.B, input.C); break;
             case InputKind.Key: RouteKey(input.A, input.Pressed); break;
             case InputKind.JoystickButton: RouteJoystickButton(input.A, input.Pressed); break;
             case InputKind.JoystickAxis: _interpreter.UpdateJoystickAxisState(input.A, input.Value); break;
@@ -214,8 +221,25 @@ public sealed partial class InputAndWaits
         return true;
     }
 
+    private bool RouteTouchButton(int physicalButton, bool pressed, int x, int y)
+    {
+        if (_scene.ModalMovieWaiting || _scene.TransitionWaiting || _text.IsRevealing)
+        {
+            _interpreter.CancelTouchMenuTap();
+            if (pressed)
+                _interpreter.TryConsumeTouchMenuRelease(physicalButton);
+            else if (_interpreter.TryConsumeTouchMenuRelease(physicalButton))
+                return true;
+            return RouteMouseButton(physicalButton, pressed, x, y);
+        }
+        if (_interpreter.TryRouteTouchButton(physicalButton, pressed, x, y))
+            return true;
+        return RouteMouseButton(physicalButton, pressed, x, y);
+    }
+
     private bool RouteMouseButton(int physicalButton, bool pressed, int x, int y)
     {
+        _interpreter.CancelTouchMenuTap();
         bool advPageSuspended = _text.IsAdvPagePresentationSuspended;
         bool rawInputCallbackActive = _interpreter.IsRawInputCallbackActive;
         _interpreter.UpdatePointer(x, y);

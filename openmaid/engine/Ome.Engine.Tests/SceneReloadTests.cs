@@ -52,9 +52,10 @@ public class SceneReloadTests
             "_hiddenWindowWheelTriggers",
             // Input: the pointer stays where it is, and the reset polls the latch and discards it (TakeHeldTriggers).
             "_pointerX", "_pointerY", "_heldTriggers",
-            // The buttons GetAsyncKeyState reads, which a reset does not change, and the one-shot click suppressor
-            // (ctx+0x1c30), which the reset arms while a button is down and the next click clears (FlushActionTriggers).
-            "_mouseButtonState", "_clickSuppressorArmed",
+            // The buttons GetAsyncKeyState reads, which a reset does not change, the one-shot click suppressor
+            // (ctx+0x1c30), which the reset arms while a button is down and the next click clears (FlushActionTriggers),
+            // and the physical touch-down claim that consumes the matching touch-up after a canceled menu tap.
+            "_mouseButtonState", "_clickSuppressorArmed", "_touchMenuPhysicalButtonDown",
             // The action op 0x104 dispatched last is a module global in native (0x5e73fc), which no reset touches.
             "_lastSteppedInputAction",
             // Read only with a mouse callback target (the scene's), and set when one registers.

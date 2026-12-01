@@ -805,10 +805,10 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             if (touch->active_fingers == 1) {
                 touch->two_finger_gesture = 0;
                 ome_input_pointer_move(touch->last_touch_x, touch->last_touch_y);
-                ome_input_mouse_button(0, 1, touch->last_touch_x, touch->last_touch_y);
+                ome_input_touch_button(0, 1, touch->last_touch_x, touch->last_touch_y);
             } else if (touch->active_fingers == 2) {
                 touch->two_finger_gesture = 1;
-                ome_input_mouse_button(0, 0, touch->last_touch_x, touch->last_touch_y);
+                ome_input_touch_button(0, 0, touch->last_touch_x, touch->last_touch_y);
                 ome_input_mouse_button(1, 1, touch->last_touch_x, touch->last_touch_y);
             }
             return 1;
@@ -831,7 +831,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                     touch->two_finger_gesture = 0;
                 }
             } else if (touch->active_fingers == 0) {
-                ome_input_mouse_button(0, 0, touch->last_touch_x, touch->last_touch_y);
+                ome_input_touch_button(0, 0, touch->last_touch_x, touch->last_touch_y);
             }
             return 1;
         }
@@ -968,6 +968,7 @@ int main(int argc, char** argv) {
     int shot_every = 30;
     int auto_click_every = 0;
     int click_at_frame = -1, click_x = 0, click_y = 0;
+    int touch_at_frame = -1, touch_x = 0, touch_y = 0;
     int max_frames = 0;
     int probe_only = 0;
     int force_software = 0;
@@ -990,6 +991,9 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--auto-click") == 0 && i + 1 < argc) auto_click_every = atoi(argv[++i]);
         else if (strcmp(argv[i], "--click-at") == 0 && i + 1 < argc) {
             sscanf(argv[++i], "%d:%d:%d", &click_at_frame, &click_x, &click_y);
+        }
+        else if (strcmp(argv[i], "--touch-at") == 0 && i + 1 < argc) {
+            sscanf(argv[++i], "%d:%d:%d", &touch_at_frame, &touch_x, &touch_y);
         }
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) max_frames = atoi(argv[++i]);
         else if (argv[i][0] != '-' && !cfg.game_root) cfg.game_root = argv[i];
@@ -1193,6 +1197,14 @@ int main(int argc, char** argv) {
             consecutive_idle = 0;
         } else if (click_at_frame > 0 && frame_count == click_at_frame + 2) {
             ome_input_mouse_button(0, 0, click_x, click_y);
+            consecutive_idle = 0;
+        }
+        if (touch_at_frame > 0 && frame_count == touch_at_frame) {
+            ome_input_pointer_move(touch_x, touch_y);
+            ome_input_touch_button(0, 1, touch_x, touch_y);
+            consecutive_idle = 0;
+        } else if (touch_at_frame > 0 && frame_count == touch_at_frame + 2) {
+            ome_input_touch_button(0, 0, touch_x, touch_y);
             consecutive_idle = 0;
         }
         if (auto_click_every > 0 && frame_count > 0 && (frame_count % auto_click_every) == 0) {

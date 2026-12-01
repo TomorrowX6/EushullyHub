@@ -20,6 +20,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     /// current message as read.</summary>
     private void WaitAtAdvInputPoll(int layoutSlot, bool textPage)
     {
+        CancelTouchMenuTap();
         _advWaitCoroutineYieldRequested = 0; // a request belongs to the wait it reached
         bool outerWaitPolling = _advTextWaitPolling;
         bool outerPageless = _advInputPollPageless;
@@ -127,6 +128,8 @@ public sealed partial class VirtualMachine : IInterpreterInput
         // op_0xcc_register_mouse_callback@0x420f70: one engine-wide registration (target +0x5f684, owner
         // +0x5f6ac, interval timer +0x5f320). A registration from any frame replaces the earlier one.
         int targetOffset = (int)Read(a[1]);
+        if (targetOffset < 0 || targetOffset != _scene.MouseCallbackTarget || !ReferenceEquals(_scene.MouseCallbackOwner, _cur.Script))
+            CancelTouchMenuTap();
         _scene.MouseCallbackTarget = targetOffset;
         _scene.MouseCallbackOwner = _cur.Script;
         _scene.MouseCallbackTargetIndex = targetOffset >= 0 && _cur.Script.IndexByOffset.TryGetValue(targetOffset, out int idx)
@@ -157,16 +160,122 @@ public sealed partial class VirtualMachine : IInterpreterInput
             if (ReferenceEquals(owner, _cur.Script))
             {
                 int cached = _scene.MouseCallbackTargetIndex;
-                if (cached >= 0) return StepResult.Jump(cached);
+                if (cached >= 0)
+                {
+                    AdvanceTouchMenuPhaseBeforeDispatch();
+                    return StepResult.Jump(cached);
+                }
                 _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
                 return StepResult.Next;
             }
             if (!IsSameScript(owner, _cur.Script))
                 return StepResult.Jump(RaiseInstructionScriptError(DepthError(owner), pc));
         }
-        if (_cur.Script.IndexByOffset.TryGetValue(_scene.MouseCallbackTarget, out int target)) return StepResult.Jump(target);
+        if (_cur.Script.IndexByOffset.TryGetValue(_scene.MouseCallbackTarget, out int target))
+        {
+            AdvanceTouchMenuPhaseBeforeDispatch();
+            return StepResult.Jump(target);
+        }
         _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
         return StepResult.Next;
+    }
+
+    /// <summary>Touchscreen button routing for <c>IInterpreterInput</c>. On active <c>0x0cc</c> raw mouse-callback
+    /// menus (outside ADV text waits), synthesizes a 3-dispatch hover -> LMB press -> LMB release sequence so menus
+    /// that hit-test on hover before latching clicks activate the tapped item rather than the previous selection.</summary>
+    public bool TryRouteTouchButton(int physicalButton, bool pressed, int x, int y)
+    {
+        if (physicalButton != 0)
+        {
+            CancelTouchMenuTap();
+            return false;
+        }
+        bool rawMouseMenuActive = IsRawInputCallbackActive
+            && !_advTextWaitPolling
+            && _scene.MouseCallbackTarget >= 0
+            && _scene.MouseCallbackOwner != null
+            && ReferenceEquals(_scene.MouseCallbackOwner, _cur?.Script);
+        if (pressed)
+        {
+            if (!rawMouseMenuActive)
+            {
+                _touchMenuPhysicalButtonDown = false;
+                CancelTouchMenuTap();
+                return false;
+            }
+            CancelTouchMenuTap();
+            UpdatePointer(x, y);
+            _scene.TouchMenuX = x;
+            _scene.TouchMenuY = y;
+            _scene.TouchMenuReleasePending = false;
+            _scene.TouchMenuPhase = TouchMenuPhase.HoverBeforePress;
+            _touchMenuPhysicalButtonDown = true;
+            _waits.WakeInputCallbackService();
+            return true;
+        }
+        bool wasClaimed = _touchMenuPhysicalButtonDown;
+        _touchMenuPhysicalButtonDown = false;
+        if (_scene.TouchMenuPhase == TouchMenuPhase.Idle)
+            return wasClaimed;
+        if (!rawMouseMenuActive)
+        {
+            CancelTouchMenuTap();
+            return true;
+        }
+        UpdatePointer(x, y);
+        _scene.TouchMenuX = x;
+        _scene.TouchMenuY = y;
+        _scene.TouchMenuReleasePending = true;
+        _waits.WakeInputCallbackService();
+        return true;
+    }
+
+    /// <summary>Consume an unmatched physical touch-up after a synthesized touch-menu sequence was canceled.</summary>
+    public bool TryConsumeTouchMenuRelease(int physicalButton)
+    {
+        if (physicalButton != 0 || !_touchMenuPhysicalButtonDown) return false;
+        _touchMenuPhysicalButtonDown = false;
+        return true;
+    }
+
+    /// <summary>Cancel any in-flight phased touch-menu tap and release synthetic LMB if it was pressed.</summary>
+    public void CancelTouchMenuTap()
+    {
+        TouchMenuPhase phase = _scene.TouchMenuPhase;
+        if (phase == TouchMenuPhase.Idle) return;
+        _scene.TouchMenuPhase = TouchMenuPhase.Idle;
+        _scene.TouchMenuReleasePending = false;
+        if (phase == TouchMenuPhase.PressObserved)
+        {
+            UpdateMouseButtonState(0x1, false);
+            UpdatePhysicalMouseButtonState(0, false);
+        }
+    }
+
+    private void AdvanceTouchMenuPhaseBeforeDispatch()
+    {
+        switch (_scene.TouchMenuPhase)
+        {
+            case TouchMenuPhase.HoverBeforePress:
+                // Dispatch #1 runs with LMB=0 so the script's 0x12e hit-test updates the hovered/selected item.
+                _scene.TouchMenuPhase = TouchMenuPhase.ArmPressOnNextDispatch;
+                break;
+            case TouchMenuPhase.ArmPressOnNextDispatch:
+                // Dispatch #2 runs with LMB=1 so the script latches the button press on the newly hovered item.
+                UpdatePointer(_scene.TouchMenuX, _scene.TouchMenuY);
+                UpdateMouseButtonState(0x1, true);
+                UpdatePhysicalMouseButtonState(0, true);
+                _scene.TouchMenuPhase = TouchMenuPhase.PressObserved;
+                break;
+            case TouchMenuPhase.PressObserved when _scene.TouchMenuReleasePending:
+                // Dispatch #3 runs with LMB=0 so the script observes the release and activates the tapped item.
+                UpdatePointer(_scene.TouchMenuX, _scene.TouchMenuY);
+                UpdateMouseButtonState(0x1, false);
+                UpdatePhysicalMouseButtonState(0, false);
+                _scene.TouchMenuPhase = TouchMenuPhase.Idle;
+                _scene.TouchMenuReleasePending = false;
+                break;
+        }
     }
 
     // 0xfb (input index, local target dword offset)

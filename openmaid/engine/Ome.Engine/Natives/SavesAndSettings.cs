@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security;
 using Ome.Engine.Persistence;
 
 namespace Ome.Engine.Natives;
@@ -138,11 +140,10 @@ public sealed partial class SavesAndSettings
             _profile.Save(_store, NativeSystemTime.FromLocalDateTime(DateTime.Now), AccumulatedPlaySeconds);
             return new(SharedProfileShutdownFlushOutcome.Saved);
         }
-        catch (Exception error) when (
-            error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentException or InvalidOperationException or OverflowException)
+        catch (Exception error) when (IsRecoverablePersistenceError(error))
         {
-            return new(SharedProfileShutdownFlushOutcome.Failed, error.Message);
+            LogPersistenceError("FlushSharedProfileOnShutdown", error);
+            return new(SharedProfileShutdownFlushOutcome.Failed, FormatPersistenceError(error));
         }
     }
 
@@ -163,11 +164,32 @@ public sealed partial class SavesAndSettings
             store.SaveReadTextSkip(readTextSkip);
             return null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (IsRecoverablePersistenceError(error))
         {
-            return error.Message;
+            LogPersistenceError("FlushMessageSettingsOnShutdown", error);
+            return FormatPersistenceError(error);
         }
     }
+
+    private static bool IsRecoverablePersistenceError(Exception error)
+        => error switch
+        {
+            TypeInitializationException { InnerException: OutOfMemoryException } => false,
+            IOException or UnauthorizedAccessException or SecurityException
+                or InvalidDataException or ArgumentException or InvalidOperationException
+                or OverflowException or FormatException or NotSupportedException
+                or TypeInitializationException or TypeLoadException
+                or ExternalException => true,
+            _ => false,
+        };
+
+    private static string FormatPersistenceError(Exception error)
+        => error.InnerException is { } inner
+            ? $"{error.GetType().Name}: {error.Message} ({inner.GetType().Name}: {inner.Message})"
+            : $"{error.GetType().Name}: {error.Message}";
+
+    private static void LogPersistenceError(string operation, Exception error)
+        => Console.Error.WriteLine($"[save] {operation} failed: {FormatPersistenceError(error)}");
 
     private long PlayClockSeconds() => _playClock.GetTimestamp() / _playClock.TimestampFrequency;
 }

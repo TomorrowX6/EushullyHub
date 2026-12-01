@@ -160,6 +160,12 @@ public static unsafe class NativeExports
         try { _session?.MouseButton(button, pressed != 0, x, y); } catch { }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "ome_input_touch_button")]
+    public static void InputTouchButton(int button, int pressed, int x, int y)
+    {
+        try { _session?.TouchButton(button, pressed != 0, x, y); } catch { }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ome_input_mouse_wheel")]
     public static void InputMouseWheel(int delta)
     {
