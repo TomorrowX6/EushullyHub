@@ -1338,6 +1338,7 @@ static int switch_input(PadState* pad, int* cursor_x, int* cursor_y, int* visibl
 
 int eushully_switch_engine_main(int argc, char** argv) {
     g_headless = 0;
+    g_use_gpu = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
     atomic_store_explicit(&g_log_ring_next, 0, memory_order_relaxed);
