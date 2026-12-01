@@ -32,3 +32,10 @@ EushullyHub incorporates or builds upon the following open-source components:
 ## 7. .NET 10 NativeAOT Runtime
 - **URL:** https://github.com/dotnet/runtime
 - **License:** MIT License
+
+## 8. Nintendo Switch build
+- **mono-nx rel-3 / .NET 9 Switch runtime (MIT):** https://github.com/exelix11/mono-nx and https://github.com/exelix11/dotnet_runtime
+- **devkitPro libnx (ISC) and SDL2_ttf (zlib):** https://github.com/switchbrew/libnx and https://github.com/libsdl-org/SDL_ttf
+- **ICU 77.1 (Unicode License V3 and other notices):** https://github.com/unicode-org/icu/tree/release-77-1
+- **Noto Sans CJK (SIL Open Font License 1.1):** https://github.com/notofonts/noto-cjk
+- **FFmpeg 7.1.5 (LGPL-2.1-or-later):** https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz. The Switch artifact includes the exact FFmpeg source archive; use `native/switch/build.sh` from the EushullyHub source to rebuild and relink the application.

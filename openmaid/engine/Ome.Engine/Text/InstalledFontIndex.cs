@@ -199,7 +199,7 @@ public static class SystemFontFiles
         string dataDirs = Environment.GetEnvironmentVariable("XDG_DATA_DIRS") is { Length: > 0 } dirs
             ? dirs : "/usr/local/share:/usr/share";
         // The system directories in XDG order, /usr/share before /usr/local/share as fontconfig lists them.
-        foreach (string dir in dataDirs.Split(':', StringSplitOptions.RemoveEmptyEntries).Reverse())
+        foreach (string dir in dataDirs.Split(':', StringSplitOptions.RemoveEmptyEntries).AsEnumerable().Reverse())
             directories.Add(Path.Combine(dir, "fonts"));
         string dataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } dataHomeDir
             ? dataHomeDir : Path.Combine(home, ".local", "share");
