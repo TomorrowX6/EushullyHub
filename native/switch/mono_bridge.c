@@ -40,6 +40,7 @@
 #define DECLARE_RET(type, failure, ...) DECLARE(__VA_ARGS__)
 METHODS(DECLARE_RET, DECLARE)
 static MonoMethod *managed_save_action;
+static MonoMethod *managed_import_action;
 
 static MonoObject *call(MonoMethod *method, void **args)
 {
@@ -72,6 +73,11 @@ int switch_save_action(int action, const char *game, const char *name, char *out
     return result ? *(const int *)mono_object_unbox(result) : -1;
 }
 
+int switch_import_action(const char *source, char *out, int cap, SwitchProgress progress)
+{
+    MonoObject *result = call(managed_import_action, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(source), out, &cap, PTR(progress)));
+    return result ? *(const int *)mono_object_unbox(result) : -1;
+}
 int eushully_switch_bind_engine(const char *assembly_path)
 {
     MonoAssembly *assembly = mono_domain_assembly_open(mono_domain_get(), assembly_path);
@@ -89,5 +95,6 @@ int eushully_switch_bind_engine(const char *assembly_path)
 #define BIND_RET(type, failure, ...) BIND(__VA_ARGS__)
     METHODS(BIND_RET, BIND)
     BIND(save_action, SwitchSaveAction, 6)
+    BIND(import_action, SwitchImportAction, 5)
     return ome_version() == 2;
 }

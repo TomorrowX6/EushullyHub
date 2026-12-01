@@ -17,6 +17,10 @@ static int game_system(const char *path)
     int found = 0;
     struct dirent *entry;
     while ((entry = readdir(dir))) {
+        if (!strcasecmp(entry->d_name, ".eushully-installing")) {
+            found = 0;
+            break;
+        }
         int system = !strcasecmp(entry->d_name, "SYS4INI.BIN") ? 4 :
                      !strcasecmp(entry->d_name, "SYS3INI.BIN") ? 3 : 0;
         if (system <= found)

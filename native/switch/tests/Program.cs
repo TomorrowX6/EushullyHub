@@ -65,3 +65,34 @@ try
 catch (InvalidDataException) { }
 Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "Corrupt archive touched saves");
 Console.WriteLine("Switch save manager storage checks passed.");
+
+var inbox = Directory.CreateDirectory(SwitchImport.Inbox(root)).FullName;
+string folder = Path.Combine(inbox, "Folder");
+Directory.CreateDirectory(folder);
+File.WriteAllText(Path.Combine(folder, "Sys4Ini.bin"), "test");
+File.WriteAllText(Path.Combine(folder, "SYSTEM4.BIN"), "game");
+Zip(Path.Combine(inbox, "Game.zip"), ("Wrapped/SYS3INI.BIN", "test"), ("Wrapped/DATA.ALF", "game"));
+Zip(Path.Combine(inbox, "Invalid.zip"), ("SYS4INI.BIN", "test"));
+var phases = new HashSet<int>();
+void Progress(int phase, long done, long total)
+{
+    phases.Add(phase);
+    Check(done <= total, "Invalid progress");
+}
+void Validate(string path)
+{
+    Check(Directory.EnumerateFiles(path).Count() == 2, "Invalid staged file set");
+}
+Check(SwitchImport.Sources(root).Length == 3, "Import list");
+Check(SwitchImport.Install(root, "Folder", Validate, Progress) == "Folder", "Folder import");
+Check(SwitchImport.Install(root, "Game.zip", Validate, Progress) == "Wrapped", "Wrapped ZIP import");
+Check(phases.SetEquals([0, 1, 2]), "Missing installation progress");
+try
+{
+    SwitchImport.Install(root, "Invalid.zip", Validate, Progress);
+    throw new Exception("Catalog-only ZIP accepted");
+}
+catch (InvalidDataException) { }
+Check(!Directory.EnumerateDirectories(inbox).Any(path => Path.GetFileName(path).StartsWith('.')), "Leaked staging");
+Check(Directory.EnumerateDirectories(Path.Combine(root, "games")).Count() == 2, "Invalid import was installed");
+Console.WriteLine("Switch local import storage checks passed.");

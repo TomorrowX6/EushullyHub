@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../Ome.NativeHost/SwitchZip.cs" />
     <Compile Include="../../Ome.NativeHost/SwitchSaves.cs" />
+    <Compile Include="../../Ome.NativeHost/SwitchImport.cs" />
   </ItemGroup>
 </Project>

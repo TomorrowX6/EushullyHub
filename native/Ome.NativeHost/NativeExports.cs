@@ -484,6 +484,47 @@ public static unsafe class NativeExports
     }
 
 #if EUSHULLY_SWITCH
+    public static int SwitchImportAction(byte* root, byte* source, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        lock (LifecycleGate)
+        {
+            try
+            {
+                string basePath = new((sbyte*)root);
+                if (source == null)
+                {
+                    string list = string.Join('\n', SwitchImport.Sources(basePath));
+                    int size = Encoding.UTF8.GetByteCount(list);
+                    if (size < cap)
+                        WriteUtf8Safe(list, output, cap);
+                    return size;
+                }
+                long lastUpdate = 0;
+                int lastPhase = -1, lastPercent = -1;
+                string game = SwitchImport.Install(basePath, new string((sbyte*)source),
+                    path => EngineSession.ProbeGameJson(path),
+                    (phase, done, total) =>
+                    {
+                        int percent = total > 0 ? (int)(100 * done / total) : 0;
+                        long now = Environment.TickCount64;
+                        if (phase == lastPhase && percent == lastPercent && now - lastUpdate < 100)
+                            return;
+                        (lastPhase, lastPercent, lastUpdate) = (phase, percent, now);
+                        if (progress != null && progress(phase, percent) != 0)
+                            throw new OperationCanceledException("Import cancelled.");
+                    });
+                WriteUtf8Safe(game, output, cap);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteUtf8Safe(ex.Message, output, cap);
+                return -1;
+            }
+        }
+    }
+
     public static int SwitchSaveAction(int action, byte* root, byte* game, byte* name, byte* output, int cap)
     {
         lock (LifecycleGate)

@@ -9,10 +9,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES } Screen;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS } Screen;
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, SETTINGS_ACTIONS } SettingsAction;
 typedef struct {
@@ -26,6 +27,8 @@ typedef struct {
     SwitchProfile profile;
     char *save_files;
     size_t save_count;
+    char *import_files;
+    size_t import_count;
     int save_pending;
     int read_error, encoding, default_encoding;
 } Hub;
@@ -150,9 +153,8 @@ static void row(View *v, size_t index, size_t focus, const char *title, const ch
         label(v, v->small, value, 870, y + 15, 316, muted);
 }
 
-static const char *save_file(const Hub *hub, size_t index)
+static const char *list_entry(const char *name, size_t index)
 {
-    const char *name = hub->save_files;
     while (index--)
         name += strlen(name) + 1;
     return name;
@@ -177,10 +179,11 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         draw_library(v, hub);
         if (hub->count > COLUMNS) {
             hint(v, "L", "Previous page", 64, 173);
-            hint(v, "R", "Next page", 296, 150);
+            hint(v, "R", "Next page", 259, 150);
         }
-        hint(v, "Y", "Settings", 506, 130);
-        hint(v, "X", "Search", 692, 145);
+        hint(v, "-", "Import", 425, 132);
+        hint(v, "Y", "Settings", 580, 130);
+        hint(v, "X", "Search", 737, 145);
         if (hub->count) hint(v, "A", "Details", 900, 142);
         hint(v, "B", *query ? "Clear" : "Exit", 1094, 116);
         break;
@@ -232,6 +235,30 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", hub->focus < 3 ? "Select" : "Delete", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
+    case IMPORTS: {
+        heading(v, "Import local game", "FOLDER OR ZIP  /  SD CARD");
+        const char *name = hub->import_files;
+        for (size_t i = 0; i < hub->import_count; ++i) {
+            size_t length = strlen(name);
+            if (i / ROWS == hub->focus / ROWS) {
+                char path[PATH_MAX];
+                struct stat info;
+                snprintf(path, sizeof(path), EUSHULLY_SD_ROOT "/imports/%s", name);
+                row(v, i, hub->focus, name, stat(path, &info) == 0 && S_ISDIR(info.st_mode) ? "Folder" : "ZIP");
+            }
+            name += length + 1;
+        }
+        if (hub->import_count == 0) {
+            row(v, 0, 0, "No folders or ZIPs to import", NULL);
+            label(v, v->small, "Copy a folder or ZIP to /switch/eushullyhub/imports/", 88, 321, 1100, muted);
+        } else {
+            hint(v, "L", "Previous page", 64, 173);
+            hint(v, "R", "Next page", 296, 150);
+            hint(v, "A", "Import", 900, 142);
+        }
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -334,32 +361,37 @@ static void open_controls(Hub *hub)
     hub->focus = 0;
 }
 
-static bool read_saves(Hub *hub, const char *game, char *error, int cap)
+static int read_list(const char *game, char *out, int cap)
 {
-    free(hub->save_files);
-    hub->save_files = NULL;
-    hub->save_count = 0;
-    int size = switch_save_action(SAVE_LIST, game, NULL, error, cap);
+    return game ? switch_save_action(SAVE_LIST, game, NULL, out, cap) : switch_import_action(NULL, out, cap, NULL);
+}
+
+static bool load_list(char **files, size_t *count, const char *game, char *error, int cap)
+{
+    free(*files);
+    *files = NULL;
+    *count = 0;
+    int size = read_list(game, error, cap);
     if (size < 0)
         return false;
     if (!size)
         return true;
-    hub->save_files = malloc((size_t)size + 1);
-    if (!hub->save_files) {
-        snprintf(error, cap, "Not enough memory to list saves.");
+    *files = malloc((size_t)size + 1);
+    if (!*files) {
+        snprintf(error, cap, "Not enough memory to list files.");
         return false;
     }
     if (size < cap)
-        memcpy(hub->save_files, error, (size_t)size + 1);
-    else if (switch_save_action(SAVE_LIST, game, NULL, hub->save_files, size + 1) != size) {
-        snprintf(error, cap, "The saves changed while reading the folder.");
+        memcpy(*files, error, (size_t)size + 1);
+    else if (read_list(game, *files, size + 1) != size) {
+        snprintf(error, cap, "The files changed while reading the folder.");
         return false;
     }
-    hub->save_count = 1;
-    for (char *p = hub->save_files; p < hub->save_files + size; ++p) {
+    *count = 1;
+    for (char *p = *files; p < *files + size; ++p) {
         if (*p == '\n') {
             *p = 0;
-            ++hub->save_count;
+            ++*count;
         }
     }
     return true;
@@ -368,7 +400,7 @@ static bool read_saves(Hub *hub, const char *game, char *error, int cap)
 static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, int cap)
 {
     const char *game = hub->games[hub->selected].name;
-    const char *name = action == SAVE_DELETE ? save_file(hub, hub->focus - 3) : NULL;
+    const char *name = action == SAVE_DELETE ? list_entry(hub->save_files, hub->focus - 3) : NULL;
     *detail = 0;
     if (switch_save_action(action, game, name, detail, cap) < 0)
         return (SwitchPickerNotice){"Save operation failed", detail};
@@ -376,7 +408,7 @@ static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, in
         snprintf(detail, cap, "sdmc:" EUSHULLY_SAVE_ZIPS "/%s/export.zip", game);
         return (SwitchPickerNotice){"Saves exported", detail};
     }
-    if (!read_saves(hub, game, detail, cap)) {
+    if (!load_list(&hub->save_files, &hub->save_count, game, detail, cap)) {
         hub->focus = 0;
         return (SwitchPickerNotice){"Saved changes, but could not reload the list", detail};
     }
@@ -385,6 +417,40 @@ static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, in
     return (SwitchPickerNotice){action == SAVE_DELETE ? "Save deleted" :
                                 action == SAVE_IMPORT ? "Saves imported" : "Backup restored",
                                 "The previous state is kept in backup.zip."};
+}
+
+static struct {
+    View *view;
+    SDL_Surface *surface;
+    Hub *hub;
+    PadState *pad;
+    int phase, percent;
+} progress_ui;
+
+static int import_progress(int phase, int percent)
+{
+    padUpdate(progress_ui.pad);
+    if (!eushully_switch_main_loop() || (padGetButtonsDown(progress_ui.pad) & HidNpadButton_B))
+        return 1;
+    if (phase == progress_ui.phase && percent == progress_ui.percent)
+        return 0;
+    progress_ui.phase = phase;
+    progress_ui.percent = percent;
+    static const char *const phase_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%s  /  %d%%", phase_labels[phase], percent);
+    View *view = progress_ui.view;
+    draw_hub(view, progress_ui.hub, (SwitchPickerNotice){0});
+    panel(view, 224, 244, 832, 236, 20, chip);
+    label(view, view->normal, "Importing local game", 260, 265, 760, ink);
+    label(view, view->small, detail, 260, 325, 760, muted);
+    panel(view, 260, 370, 758, 8, 4, surface_color);
+    if (percent)
+        panel(view, 260, 370, 758 * percent / 100, 8, 4, primary);
+    label(view, view->small, "B   Cancel", 260, 405, 160, ink);
+    SDL_RenderPresent(view->renderer);
+    eushully_switch_video_present(progress_ui.surface);
+    return 0;
 }
 
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
@@ -442,7 +508,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else
                     break;
             } else if (hub.screen == LIBRARY) {
-                if (pressed & HidNpadButton_Y) {
+                if (pressed & HidNpadButton_Minus) {
+                    if (load_list(&hub.import_files, &hub.import_count, NULL, detail, sizeof(detail))) {
+                        hub.screen = IMPORTS;
+                        hub.focus = 0;
+                    } else
+                        notice = (SwitchPickerNotice){"Could not open the import folder", detail};
+                } else if (pressed & HidNpadButton_Y) {
                     hub.screen = SETTINGS;
                     hub.focus = 0;
                 } else if (pressed & HidNpadButton_X) {
@@ -459,7 +531,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 }
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
-                    hub.screen == SAVES ? hub.save_count + 3 : SETTINGS_ACTIONS;
+                    hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count : SETTINGS_ACTIONS;
                 size_t step = pressed & (HidNpadButton_L | HidNpadButton_R) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
             } else if (pressed & HidNpadButton_A) {
@@ -471,6 +543,25 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         hub.profile = next;
                     else
                         notice = (SwitchPickerNotice){"Could not save controller profile", "Check that the SD card is writable."};
+                } else if (hub.screen == IMPORTS) {
+                    if (hub.import_count) {
+                        progress_ui.view = &view;
+                        progress_ui.surface = surface;
+                        progress_ui.hub = &hub;
+                        progress_ui.pad = &pad;
+                        progress_ui.phase = -1;
+                        const char *source = list_entry(hub.import_files, hub.focus);
+                        *detail = 0;
+                        if (switch_import_action(source, detail, sizeof(detail), import_progress) < 0)
+                            notice = (SwitchPickerNotice){"Import did not finish", detail};
+                        else {
+                            snprintf(returned_game, sizeof(returned_game), "%.*s", NAME_MAX, detail);
+                            *query = 0;
+                            refresh(&hub);
+                            hub.screen = LIBRARY;
+                            notice = (SwitchPickerNotice){"Game imported", detail};
+                        }
+                    }
                 } else if (hub.screen == SAVES) {
                     if (hub.focus == 0)
                         notice = run_save_action(&hub, SAVE_EXPORT, detail, sizeof(detail));
@@ -483,7 +574,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         notice = (SwitchPickerNotice){"Replace current saves with the last backup?", "The current saves will become the new backup."};
                     } else {
                         hub.save_pending = SAVE_DELETE;
-                        notice = (SwitchPickerNotice){"Delete this save?", save_file(&hub, hub.focus - 3)};
+                        notice = (SwitchPickerNotice){"Delete this save?", list_entry(hub.save_files, hub.focus - 3)};
                     }
                 } else if (hub.screen == DETAILS) {
                     const SwitchGame *game = &hub.games[hub.selected];
@@ -499,7 +590,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         snprintf(detail, sizeof(detail), "sdmc:" EUSHULLY_GAMES "/%s", game->name);
                         notice = (SwitchPickerNotice){"Game folder", detail};
                     } else if (hub.focus == GAME_SAVES) {
-                        if (read_saves(&hub, game->name, detail, sizeof(detail))) {
+                        if (load_list(&hub.save_files, &hub.save_count, game->name, detail, sizeof(detail))) {
                             hub.screen = SAVES;
                             hub.focus = 0;
                         } else
@@ -551,6 +642,7 @@ quit_ui:
 quit_sdl:
     SDL_Quit();
 done:
+    free(hub.import_files);
     free(hub.save_files);
     free(hub.games);
     return result;

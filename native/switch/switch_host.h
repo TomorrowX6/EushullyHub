@@ -18,6 +18,8 @@ int eushully_switch_engine_main(int argc, char **argv);
 int eushully_switch_bind_engine(const char *assembly_path);
 enum { SAVE_LIST, SAVE_DELETE, SAVE_EXPORT, SAVE_IMPORT, SAVE_RESTORE };
 int switch_save_action(int action, const char *game, const char *name, char *out, int cap);
+typedef int (*SwitchProgress)(int phase, int percent);
+int switch_import_action(const char *source, char *out, int cap, SwitchProgress progress);
 typedef struct {
     const char *title;
     const char *detail;

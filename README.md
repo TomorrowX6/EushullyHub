@@ -54,7 +54,9 @@
 
 在游戏详情打开存档管理，可查看、删除、导出或恢复存档。将待导入的存档 ZIP 命名为 `import.zip`，放在 `/switch/eushullyhub/save-zips/<游戏目录名>/`；导出使用同一目录下的 `export.zip`。删除、导入和恢复前会把当前存档备份到 `backup.zip`。请先退出游戏再管理存档。
 
-Switch 版使用软件渲染，不包含 Android 的下载、游戏压缩包导入或修改器界面。在设置中可调整默认编码（自动 / 日文 CP932 / 简中 CP936），或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
+也可将游戏文件夹或 ZIP 放入 `/switch/eushullyhub/imports/`，在库中按 **−** 打开导入列表。应用会暂存文件、验证 AGE 游戏，并显示进度；不会覆盖同名游戏。
+
+Switch 版使用软件渲染，不包含 Android 的下载或修改器界面。在设置中可调整默认编码（自动 / 日文 CP932 / 简中 CP936），或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
 
 <details>
 <summary><strong>支持游戏（23 款：17 款 SYS4 + 6 款 SYS3）</strong></summary>

@@ -5,6 +5,8 @@ cd -- "$(dirname -- "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/games/"{Zeta,Alpha,Mixed,Invalid/SYS4INI.BIN} "$tmp/empty"
+mkdir -p "$tmp/games/Pending"
+touch "$tmp/games/Pending/"{SYS4INI.BIN,.eushully-installing}
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
 
