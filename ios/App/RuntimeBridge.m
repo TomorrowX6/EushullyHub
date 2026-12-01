@@ -6,6 +6,13 @@
 int eushully_sdl_main(int argc, char **argv);
 
 static __weak UIWindow *launcherWindow;
+static EushullyRuntimeSetup configureRuntime;
+static EushullyRuntimeTick tickRuntime;
+
+void eushully_ios_tick(void)
+{
+    if (tickRuntime) tickRuntime();
+}
 
 static UIWindow *activeWindow(void)
 {
@@ -32,27 +39,10 @@ static UIInterfaceOrientationMask maskForOrientation(UIInterfaceOrientation orie
     }
 }
 
-static void sendKey(SDL_Keycode key, Uint32 type)
+void eushully_ios_exit_game(void)
 {
-    SDL_Event event = {0};
-    event.type = type;
-    event.key.state = (type == SDL_KEYDOWN) ? SDL_PRESSED : SDL_RELEASED;
-    event.key.keysym.sym = key;
-    event.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+    SDL_Event event = {.type = SDL_QUIT};
     SDL_PushEvent(&event);
-}
-
-static UIButton *control(NSString *title, NSString *symbol)
-{
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
-    button.accessibilityLabel = title;
-    button.tintColor = UIColor.whiteColor;
-    button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
-    button.layer.cornerRadius = 22;
-    [button.widthAnchor constraintEqualToConstant:44].active = YES;
-    [button.heightAnchor constraintEqualToConstant:44].active = YES;
-    return button;
 }
 
 void eushully_ios_show_window(SDL_Window *window)
@@ -75,36 +65,12 @@ void eushully_ios_show_window(SDL_Window *window)
         [UIViewController attemptRotationToDeviceOrientation];
     }
 
-    UIButton *exit = control(NSLocalizedString(@"Exit game", nil), @"xmark");
-    [exit addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        SDL_Event event = {.type = SDL_QUIT};
-        SDL_PushEvent(&event);
-    }] forControlEvents:UIControlEventTouchUpInside];
-    UIButton *escape = control(NSLocalizedString(@"Escape", nil), @"escape");
-    [escape addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        sendKey(SDLK_ESCAPE, SDL_KEYDOWN);
-        sendKey(SDLK_ESCAPE, SDL_KEYUP);
-    }] forControlEvents:UIControlEventTouchUpInside];
-    UIButton *skip = control(NSLocalizedString(@"Hold to skip", nil), @"forward.fill");
-    [skip addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        sendKey(SDLK_LCTRL, SDL_KEYDOWN);
-    }] forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
-    [skip addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        sendKey(SDLK_LCTRL, SDL_KEYUP);
-    }] forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
-                        UIControlEventTouchCancel | UIControlEventTouchDragExit];
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[skip, escape, exit]];
-    buttons.spacing = 8;
-    buttons.translatesAutoresizingMaskIntoConstraints = NO;
-    [host.view addSubview:buttons];
-    [NSLayoutConstraint activateConstraints:@[
-        [buttons.topAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.topAnchor constant:6],
-        [buttons.trailingAnchor constraintEqualToAnchor:host.view.safeAreaLayoutGuide.trailingAnchor constant:-6],
-    ]];
+    if (configureRuntime) configureRuntime(host);
 }
 
 int eushully_ios_play(const char *root, const char *saves, const char *profile,
-                     const char *fonts, int codepage, double speed)
+                     const char *fonts, int codepage, double speed, EushullyRuntimeSetup setup,
+                     EushullyRuntimeTick tick)
 {
     launcherWindow = activeWindow();
     if (!launcherWindow) return 1;
@@ -119,7 +85,11 @@ int eushully_ios_play(const char *root, const char *saves, const char *profile,
     SDL_SetMainReady();
     SDL_iPhoneSetEventPump(SDL_TRUE);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    configureRuntime = setup;
+    tickRuntime = tick;
     int status = eushully_sdl_main((int)(sizeof(args) / sizeof(args[0])) - 1, (char **)args);
+    configureRuntime = nil;
+    tickRuntime = nil;
     SDL_iPhoneSetEventPump(SDL_FALSE);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
     [launcherWindow makeKeyAndVisible];
@@ -137,6 +107,12 @@ int eushully_ios_play(const char *root, const char *saves, const char *profile,
 
 int eushully_ios_selftest(const char *shot)
 {
+    if (ome_movie_backend_version() != 3) {
+        char error[1024] = {0};
+        ome_get_last_error(error, sizeof(error));
+        NSLog(@"OpenMaid FFmpeg backend is unavailable: %s", error);
+        return 1;
+    }
     const char *args[] = {"EushullyHub", "--selftest", "--headless", "--shot", shot,
                           "--codepage", "936", "--max-frames", "30", NULL};
     SDL_SetMainReady();

@@ -2,6 +2,7 @@
 #define EUSHULLY_AUDIO_MIXER_H
 
 #include <stdint.h>
+#include "ome_abi.h"
 
 int  eushully_audio_init(void);
 void eushully_audio_shutdown(void);
@@ -15,5 +16,8 @@ void eushully_audio_set_volume(int channel, float volume_db);
 void eushully_audio_set_bus_volume(int bus, float volume_db);
 void eushully_audio_set_bus_muted(int bus, int muted);
 int  eushully_audio_poll_ended(int* out_channel, int* out_play_id);
+#ifdef EUSHULLY_IOS
+extern const OmeMovieAudioCallbacks eushully_movie_audio;
+#endif
 
 #endif

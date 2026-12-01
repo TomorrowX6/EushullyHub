@@ -131,7 +131,7 @@ internal sealed unsafe class EngineSession : IDisposable
         }
     }
 
-    public EngineSession(OmeCreateConfig cfg, OmeHostCallbacks cbs)
+    public EngineSession(OmeCreateConfig cfg, OmeHostCallbacks cbs, IAudioStreamDevice? movieAudio)
     {
         _cbs = cbs;
         _selftest = cfg.Selftest != 0;
@@ -452,7 +452,12 @@ internal sealed unsafe class EngineSession : IDisposable
             TextureBits = settingsStore?.LoadInt("display", "TextureBit", 32) ?? 32,
         };
         _graphics.SetAuxiliaryCacheBudgets(ColorKeyedImageBudgetBytes, DecodedAlphaMaskBudgetBytes);
-        _movies = new Movies(_graphics, new ResourceMovieAssets(resources), decoders: null, sound: null,
+#if EUSHULLY_SWITCH
+        IMovieDecoderFactory? movieDecoders = null;
+#else
+        IMovieDecoderFactory? movieDecoders = movieAudio == null ? null : new FfmpegMovieDecoderFactory();
+#endif
+        _movies = new Movies(_graphics, new ResourceMovieAssets(resources), decoders: movieDecoders, sound: movieAudio,
                              catalog.StartupSettings.DependMovieSound, timeline: null, print: m => Log(0, m));
         _locator = PageLocatorState.Open(Path.GetFileNameWithoutExtension(bootName), null, out _);
 
@@ -694,6 +699,7 @@ internal sealed unsafe class EngineSession : IDisposable
     }
 
     public bool IsWaiting => _waits.IsWaiting;
+    public bool IsModalMoviePlaying => _waits.IsModalMovieWaiting;
     public long Steps => _vm.Steps;
     public string LastError => _lastError;
 

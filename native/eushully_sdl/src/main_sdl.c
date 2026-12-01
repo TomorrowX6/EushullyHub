@@ -846,21 +846,38 @@ static void map_window_to_canvas(int wx, int wy, int* cx, int* cy) {
     *cy = y;
 }
 
-static void save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
-    if (!path || !rgba || w <= 0 || h <= 0) return;
+static int save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
+    if (!path || !rgba || w <= 0 || h <= 0) return -1;
     SDL_Surface* surf = SDL_CreateRGBSurfaceWithFormatFrom(
         (void*)rgba, w, h, 32, w * 4, SDL_PIXELFORMAT_ABGR8888);
     if (!surf) {
         LOGE("[shot] surface create failed: %s", SDL_GetError());
-        return;
+        return -1;
     }
-    if (SDL_SaveBMP(surf, path) == 0) {
+    int status = SDL_SaveBMP(surf, path);
+    if (status == 0) {
         LOGI("[shot] saved %dx%d BMP -> %s", w, h, path);
     } else {
         LOGE("[shot] SDL_SaveBMP failed: %s", SDL_GetError());
     }
     SDL_FreeSurface(surf);
+    return status;
 }
+
+#ifdef EUSHULLY_IOS
+static const uint8_t* last_software_frame;
+
+int eushully_ios_screenshot(const char* path) {
+    if (!g_window || g_canvas_w <= 0 || g_canvas_h <= 0) return -1;
+    if (!g_use_gpu) return save_rgba_bmp(path, last_software_frame, g_canvas_w, g_canvas_h);
+    uint8_t* pixels = malloc((size_t)g_canvas_w * (size_t)g_canvas_h * 4);
+    if (!pixels) return -1;
+    int status = gpu_gl_read_canvas(pixels, g_canvas_w, g_canvas_h);
+    if (status == 0) status = save_rgba_bmp(path, pixels, g_canvas_w, g_canvas_h);
+    free(pixels);
+    return status;
+}
+#endif
 
 static void ensure_dir_exists(const char* dir) {
     if (!dir || !dir[0]) return;
@@ -1213,6 +1230,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             }
             return 0;
         }
+#ifndef EUSHULLY_IOS
         case SDL_CONTROLLERBUTTONDOWN:
         case SDL_CONTROLLERBUTTONUP:
             ome_input_joy_button(ev->cbutton.button, ev->type == SDL_CONTROLLERBUTTONDOWN ? 1 : 0);
@@ -1220,6 +1238,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_CONTROLLERAXISMOTION:
             ome_input_joy_axis(ev->caxis.axis, (float)ev->caxis.value / 32767.0f);
             return 1;
+#endif
         default:
             return 0;
     }
@@ -1358,6 +1377,13 @@ void eushully_sdl_request_quit(void) {
     ATOMIC_STORE_REL(g_running, 0);
 }
 
+#ifdef EUSHULLY_IOS
+void eushully_ios_canvas_size(int *width, int *height) {
+    *width = g_canvas_w;
+    *height = g_canvas_h;
+}
+#endif
+
 #ifdef __SWITCH__
 static int switch_input(PadState* pad, int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
     padUpdate(pad);
@@ -1414,6 +1440,7 @@ int eushully_sdl_main(int argc, char** argv) {
     g_headless = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
+    last_software_frame = NULL;
 #else
 int main(int argc, char** argv) {
 #endif
@@ -1568,7 +1595,13 @@ int main(int argc, char** argv) {
     }
 
     char err_buf[4096] = { 0 };
-    if (ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf)) != 0) {
+#ifdef EUSHULLY_IOS
+    int create_status = ome_create_with_movies(&cfg, &cbs, g_headless ? NULL : &eushully_movie_audio,
+                                              err_buf, (int)sizeof(err_buf));
+#else
+    int create_status = ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf));
+#endif
+    if (create_status != 0) {
         char last_err[4096] = { 0 };
         ome_get_last_error(last_err, (int)sizeof(last_err));
         const char* detail = last_err[0] ? last_err : err_buf;
@@ -1706,6 +1739,9 @@ int main(int argc, char** argv) {
         drain_pending_touch_cancel(&touch);
         if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
 
+#ifdef EUSHULLY_IOS
+        if (!g_headless) eushully_ios_tick();
+#endif
         if (click_at_frame > 0 && frame_count == click_at_frame) {
             ome_input_pointer_move(click_x, click_y);
             ome_input_mouse_button(0, 1, click_x, click_y);
@@ -1780,6 +1816,9 @@ int main(int argc, char** argv) {
 
             if (!g_headless && !g_use_gpu && g_renderer && g_texture && pixels) {
                 SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
+#ifdef EUSHULLY_IOS
+                last_software_frame = pixels;
+#endif
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
         } else if (rc < 0) {
@@ -1942,6 +1981,9 @@ int main(int argc, char** argv) {
     }
 
     // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly
+#ifdef EUSHULLY_IOS
+    last_software_frame = NULL;
+#endif
     ome_destroy();
 
     // Engine session & persistence flush completed cleanly; restore signal handlers before SDL/GL/audio teardown

@@ -17,8 +17,14 @@ targets:
       - path: build/Fonts
         type: folder
         buildPhase: resources
+      - path: build/Catalog
+        type: folder
+        buildPhase: resources
     dependencies:
       - framework: build/${EUSHULLY_SDK}/stage/Frameworks/OpenMaidEngine.framework
+        embed: true
+        codeSign: true
+      - framework: build/${EUSHULLY_SDK}/stage/Frameworks/OmeMovieFFmpeg.framework
         embed: true
         codeSign: true
     settings:
@@ -28,7 +34,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/RuntimeBridge.h
         CLANG_ENABLE_OBJC_ARC: YES
         GCC_C_LANGUAGE_STANDARD: c11
-        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) EUSHULLY_IOS=1 SDL_MAIN_HANDLED=1
+        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) EUSHULLY_IOS=1 EUSHULLY_HAVE_FFMPEG=1 SDL_MAIN_HANDLED=1
         HEADER_SEARCH_PATHS:
           - $(inherited)
           - $(SRCROOT)/App
@@ -40,7 +46,7 @@ targets:
           - $(inherited)
           - $(SRCROOT)/build/$(PLATFORM_NAME)/stage/lib
         LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks
-        OTHER_LDFLAGS: $(inherited) -lSDL2 -lfreetype $(HVF_LDFLAGS) -lvorbisfile -lvorbis -logg -larchive -lz -liconv -lc++ -framework UIKit -framework OpenGLES -framework QuartzCore -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMotion -framework CoreHaptics -framework GameController -framework Metal -framework CoreBluetooth -framework CoreGraphics -framework CoreVideo -framework CoreFoundation -framework Foundation
+        OTHER_LDFLAGS: $(inherited) -lSDL2 -lfreetype $(HVF_LDFLAGS) -lvorbisfile -lvorbis -logg -larchive -llzma -lz -liconv -lc++ -framework UIKit -framework OpenGLES -framework QuartzCore -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMotion -framework CoreHaptics -framework GameController -framework Metal -framework CoreBluetooth -framework CoreGraphics -framework CoreVideo -framework CoreFoundation -framework Foundation
         TARGETED_DEVICE_FAMILY: '1,2'
         SUPPORTS_MACCATALYST: NO
         CURRENT_PROJECT_VERSION: '1'

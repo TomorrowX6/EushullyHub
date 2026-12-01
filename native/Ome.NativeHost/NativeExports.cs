@@ -106,6 +106,19 @@ public static unsafe class NativeExports
     [UnmanagedCallersOnly(EntryPoint = "ome_version")]
     public static int Version() => 2;
 
+#if !EUSHULLY_SWITCH
+    [UnmanagedCallersOnly(EntryPoint = "ome_movie_backend_version")]
+    public static uint MovieBackendVersion()
+    {
+        try { return FfmpegMovieDecoderFactory.NativeAbiVersion; }
+        catch (Exception ex)
+        {
+            _lastError = EngineSession.FormatBoundedError(ex.ToString());
+            return 0;
+        }
+    }
+#endif
+
     [UnmanagedCallersOnly(EntryPoint = "ome_probe_game")]
     public static int ProbeGame(byte* gameRoot, byte* outJson, int outCap)
     {
@@ -131,6 +144,17 @@ public static unsafe class NativeExports
 
     [UnmanagedCallersOnly(EntryPoint = "ome_create")]
     public static int Create(OmeCreateConfig* cfg, OmeHostCallbacks* cbs, byte* outErr, int outErrCap)
+        => CreateSession(cfg, cbs, null, outErr, outErrCap);
+
+#if !EUSHULLY_SWITCH
+    [UnmanagedCallersOnly(EntryPoint = "ome_create_with_movies")]
+    public static int CreateWithMovies(OmeCreateConfig* cfg, OmeHostCallbacks* cbs,
+                                       OmeMovieAudioCallbacks* audio, byte* outErr, int outErrCap)
+        => CreateSession(cfg, cbs, audio, outErr, outErrCap);
+#endif
+
+    private static int CreateSession(OmeCreateConfig* cfg, OmeHostCallbacks* cbs,
+                                     OmeMovieAudioCallbacks* audio, byte* outErr, int outErrCap)
     {
         if (cfg == null || cbs == null)
         {
@@ -144,7 +168,7 @@ public static unsafe class NativeExports
             try
             {
                 _lastError = "";
-                var created = new EngineSession(*cfg, *cbs);
+                var created = new EngineSession(*cfg, *cbs, audio == null ? null : new CallbackMovieAudio(*audio));
                 lock (StateGate)
                 {
                     _session = created;
@@ -389,6 +413,15 @@ public static unsafe class NativeExports
         EngineSession? s = TryAcquireSession();
         if (s == null) return 0;
         try { return s.IsWaiting ? 1 : 0; } catch { return 0; }
+        finally { ReleaseSession(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_is_modal_movie_playing")]
+    public static int IsModalMoviePlaying()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return 0;
+        try { return s.IsModalMoviePlaying ? 1 : 0; } catch { return 0; }
         finally { ReleaseSession(); }
     }
 

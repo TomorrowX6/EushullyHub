@@ -1,7 +1,10 @@
 import ctypes
+import io
+import json
 from pathlib import Path
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -19,9 +22,23 @@ class ZipImportTests(unittest.TestCase):
              str(source), "-o", str(library), "-larchive"],
             check=True,
         )
-        cls.extract = ctypes.CDLL(str(library)).eushully_extract_zip
+        lib = ctypes.CDLL(str(library))
+        cls.extract = lib.eushully_extract_zip
         cls.extract.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
         cls.extract.restype = ctypes.c_int
+        cls.extract_archive = lib.eushully_extract_archive
+        cls.extract_archive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                                        ctypes.c_char_p, ctypes.c_int]
+        cls.extract_archive.restype = ctypes.c_int
+        cls.zip_open = lib.eushully_zip_open
+        cls.zip_open.argtypes = [ctypes.c_char_p]
+        cls.zip_open.restype = ctypes.c_void_p
+        cls.zip_add = lib.eushully_zip_add
+        cls.zip_add.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        cls.zip_add.restype = ctypes.c_int
+        cls.zip_close = lib.eushully_zip_close
+        cls.zip_close.argtypes = [ctypes.c_void_p]
+        cls.zip_close.restype = ctypes.c_int
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -53,6 +70,32 @@ class ZipImportTests(unittest.TestCase):
         self.assertIn("unsafe path", message)
         self.assertFalse((self.base / "outside").exists())
 
+    def test_extracts_xz_compressed_tar_only_in_archive_mode(self):
+        self.archive = self.base / "game.tar.xz"
+        payload = b"game catalog"
+        with tarfile.open(self.archive, "w:xz") as archive:
+            item = tarfile.TarInfo("Game/SYS4INI.BIN")
+            item.size = len(payload)
+            archive.addfile(item, io.BytesIO(payload))
+        message = ctypes.create_string_buffer(512)
+        self.assertNotEqual(self.extract_to(self.stage)[0], 0)
+        status = self.extract_archive(bytes(self.archive), bytes(self.stage), None, message, len(message))
+        self.assertEqual((status, message.value), (0, b""))
+        self.assertEqual((self.stage / "Game" / "SYS4INI.BIN").read_bytes(), payload)
+
+    def test_save_zip_keeps_relative_names_and_round_trips(self):
+        source = self.base / "save.bin"
+        source.write_bytes(b"saved game" * 20_000)
+        writer = self.zip_open(bytes(self.archive))
+        self.assertIsNotNone(writer)
+        self.assertEqual(self.zip_add(writer, bytes(source), b"SAVE/slot1.bin"), 0)
+        self.assertEqual(self.zip_close(writer), 0)
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertEqual(archive.namelist(), ["SAVE/slot1.bin"])
+            self.assertEqual(archive.read("SAVE/slot1.bin"), source.read_bytes())
+        self.assertEqual(self.extract_to(self.stage), (0, ""))
+        self.assertEqual((self.stage / "SAVE" / "slot1.bin").read_bytes(), source.read_bytes())
+
     def test_rejects_symlink_entry(self):
         with zipfile.ZipFile(self.archive, "w") as archive:
             link = zipfile.ZipInfo("link")
@@ -63,6 +106,28 @@ class ZipImportTests(unittest.TestCase):
         self.assertNotEqual(result, 0)
         self.assertIn("unsupported entry", message)
         self.assertFalse((self.stage / "link").is_symlink())
+
+
+class BundledCatalogTests(unittest.TestCase):
+    def test_generator_packages_android_catalog_and_artwork(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            generator = Path(__file__).resolve().parents[1] / "generate-catalog.py"
+            subprocess.run(["python3", str(generator), str(output)], check=True)
+            catalog = json.loads((output / "catalog.json").read_text(encoding="utf-8"))
+            self.assertEqual(catalog[0]["id"], "bg0")
+            self.assertTrue(catalog[0]["supportsOnlineBaseInstall"])
+            self.assertTrue(all((output / entry["artwork"]).is_file() for entry in catalog))
+            self.assertTrue(all(entry["titleZh"] and entry["titleJa"] and entry["titleEn"] for entry in catalog))
+            gold = catalog[0]["modifierPresets"][0]
+            self.assertEqual(gold["labelEn"], "Gold")
+            self.assertEqual(gold["address"], 0x8B159)
+            self.assertEqual(gold["quickValues"], [100000, 1000000, 9999999])
+            terms = json.loads((output / "online-terms.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(terms), {"en", "ja", "zh-Hans"})
+            for translation in terms.values():
+                self.assertTrue(translation["title"] and translation["agree"])
+                self.assertGreater(len(translation["msg"].splitlines()), 4)
 
 
 if __name__ == "__main__":

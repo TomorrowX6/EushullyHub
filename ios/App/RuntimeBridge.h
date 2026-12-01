@@ -3,9 +3,19 @@
 #include "ome_abi.h"
 #include "ZipImport.h"
 
+#ifdef __OBJC__
+@class UIViewController;
+typedef void (^EushullyRuntimeSetup)(UIViewController * _Nonnull);
+typedef void (^EushullyRuntimeTick)(void);
 int eushully_ios_play(const char *root, const char *saves, const char *profile,
-                     const char *fonts, int codepage, double speed);
+                     const char *fonts, int codepage, double speed, EushullyRuntimeSetup _Nonnull setup,
+                     EushullyRuntimeTick _Nonnull tick);
+#endif
 int eushully_ios_selftest(const char *shot);
+void eushully_ios_exit_game(void);
+void eushully_ios_tick(void);
+void eushully_ios_canvas_size(int *width, int *height);
+int eushully_ios_screenshot(const char *path);
 
 struct SDL_Window;
 void eushully_ios_show_window(struct SDL_Window *window);

@@ -55,6 +55,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />
+    <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Frontend\Ome.Engine.Frontend.csproj"
+                      Condition="'$(EushullySwitch)' != 'true'" />
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine\Ome.Engine.csproj" />
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Vm\Ome.Engine.Vm.csproj" />
   </ItemGroup>

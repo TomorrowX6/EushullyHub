@@ -8,6 +8,7 @@ case "${1:-sim}" in
 esac
 
 bash "$ios/build-native.sh" "$sdk"
+python3 "$ios/generate-catalog.py" "$ios/build/Catalog"
 fonts="$ios/build/Fonts"
 mkdir -p "$fonts"
 font_url=https://raw.githubusercontent.com/notofonts/noto-cjk/Sans2.004
@@ -45,6 +46,11 @@ fi
 linked_libraries="$(xcrun otool -L "$link_image")"
 if ! grep -F '@rpath/OpenMaidEngine.framework/OpenMaidEngine' <<< "$linked_libraries"; then
     printf 'Missing OpenMaid engine link in %s:\n%s\n' "$link_image" "$linked_libraries" >&2
+    exit 1
+fi
+test -x "$app/Frameworks/OmeMovieFFmpeg.framework/OmeMovieFFmpeg"
+if ! grep -F '@rpath/OmeMovieFFmpeg.framework/OmeMovieFFmpeg' <<< "$linked_libraries"; then
+    printf 'Missing FFmpeg link in %s:\n%s\n' "$link_image" "$linked_libraries" >&2
     exit 1
 fi
 if [[ "$sdk" == iphoneos ]]; then
