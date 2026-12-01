@@ -33,6 +33,9 @@ jobs:
           xcode-version: '^26.0'
       - name: Install build tools
         run: brew install cmake ninja xcodegen
+      - name: Install .NET mobile library workload
+        working-directory: ios
+        run: dotnet workload install mobile-librarybuilder --skip-manifest-update
       - name: Build and verify unsigned IPA
         run: |
           bash ios/build-app.sh ipa

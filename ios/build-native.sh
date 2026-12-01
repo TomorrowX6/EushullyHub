@@ -14,10 +14,10 @@ framework="$build/stage/Frameworks/OpenMaidEngine.framework"
 xcrun --sdk "$sdk" --show-sdk-version
 
 (cd "$root/openmaid" && python3 -X utf8 tools/opcodes_build.py --build)
-dotnet publish "$root/native/Ome.NativeHost/Ome.NativeHost.csproj" \
+(cd "$ios" && dotnet publish "$root/native/Ome.NativeHost/Ome.NativeHost.csproj" \
     -c Release -r "$rid" -p:NativeLib=Shared -p:AppleMinOSVersion="$min_os" \
     -p:SharedLibraryInstallName=@rpath/OpenMaidEngine.framework/OpenMaidEngine \
-    -o "$build/ome_native"
+    -o "$build/ome_native")
 
 mkdir -p "$framework"
 cp "$build/ome_native/libome_engine.dylib" "$framework/OpenMaidEngine"

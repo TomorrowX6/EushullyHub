@@ -11,6 +11,7 @@ Use an Apple Silicon Mac with Xcode 26, the iOS SDK, Python 3.11+, and the .NET
 
 ```bash
 brew install cmake ninja xcodegen
+(cd ios && dotnet workload install mobile-librarybuilder --skip-manifest-update)
 bash ios/build-app.sh ipa
 bash ios/build-app.sh sim
 bash ios/Tests/run-simulator-smoke.sh
