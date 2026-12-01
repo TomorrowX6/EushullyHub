@@ -48,12 +48,13 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src \
     (cd openmaid && python3 -X utf8 tools/opcodes_build.py --build)
     aarch64-none-elf-cmake -G Ninja -S native/switch -B build/switch/native \
         -DCMAKE_BUILD_TYPE=Release \
+        -DEUSHULLY_BUILD_COMMIT="$2" \
         -DMONO_NX_SOURCE=/src/build/switch/inputs/mono-src \
         -DMONO_NX_SDK=/src/build/switch/inputs/mono-sdk \
         -DSWITCH_ICON=/src/build/switch/inputs/icon.jpg \
         -Dffmpeg_source="/src/build/switch/downloads/$1"
     cmake --build build/switch/native
-' -- "$ffmpeg_archive"
+' -- "$ffmpeg_archive" "$(git rev-parse HEAD)"
 
 dotnet publish native/Ome.NativeHost/Ome.NativeHost.csproj -c Release \
     -p:EushullySwitch=true -o "$build/publish" --nologo
@@ -66,6 +67,8 @@ licenses="$app/licenses"
 sdk="$inputs/mono-sdk"
 assemblies="$sdk/dotnet_runtime/artifacts/bin"
 mkdir -p "$app/"{games,saves,fonts,licenses} "$runtime/"{corelib,framework,engine,etc}
+mkdir -p "$app/artwork"
+install -m 644 project/app/src/main/res/drawable-nodpi/ic_game_*.webp "$app/artwork/"
 install -m 644 "$build/native/EushullyHub.nro" "$app/EushullyHub.nro"
 install -m 644 native/switch/config.ini "$runtime/config.ini"
 install -m 644 "$assemblies/mono/libnx.arm64.Debug/System.Private.CoreLib.dll" "$runtime/corelib/"
@@ -83,7 +86,7 @@ printf 'EushullyHub sources: https://github.com/TomorrowX6/EushullyHub/tree/%s\n
 
 test "$(dd if="$app/EushullyHub.nro" bs=1 skip=16 count=4 status=none)" = NRO0
 for file in "$runtime/engine/"{libome_engine,Ome.Engine,Ome.Engine.Devices,Ome.Engine.Vm}.dll \
-            "$runtime/framework/"{System.Runtime,System.Text.Encoding.CodePages}.dll; do
+            "$runtime/framework/"{System.Runtime,System.Text.Encoding.CodePages}.dll "$app/artwork/ic_game_bg0.webp"; do
     test -s "$file"
 done
 (cd "$stage" && zip -qr "$stage/EushullyHub-Switch.zip" switch)

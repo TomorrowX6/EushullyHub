@@ -24,6 +24,10 @@
     <DefineConstants>$(DefineConstants);EUSHULLY_SWITCH</DefineConstants>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(EushullySwitch)' == 'true'">
+    <InternalsVisibleTo Include="StorageTests" />
+  </ItemGroup>
+
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>

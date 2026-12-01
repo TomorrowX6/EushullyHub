@@ -114,6 +114,50 @@ internal sealed unsafe class EngineSession : IDisposable
         return JsonSerializer.Serialize(dto, NativeHostJsonContext.Default.ProbeResultDto);
     }
 
+#if EUSHULLY_SWITCH
+    public static void ValidateSwitchInstall(string gameRoot)
+    {
+        string ini = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(ini);
+        var profile = ResolveProfileWithFallback(null, detected, ini).Profile;
+        var catalog = Sys4AssetCatalog.Load(ini);
+        string boot = profile.NaturalBootScript;
+        var entry = catalog.ResolveName(boot);
+        if (entry == null || entry.IsPlaceholder)
+            throw SwitchZip.UserError(new FileNotFoundException("No runnable AGE game was found.", boot), "No runnable AGE game was found.");
+        var roots = FindScriptRoots(gameRoot, out _);
+        using var store = new Sys4AssetStore(catalog, gameRoot, roots);
+        var table = OpcodeTableJson.LoadEmbedded(EngineBuilds.ForProfile(profile).AbiId);
+        try
+        {
+            _ = new Sys4ScriptProvider(table, catalog, store).RequireByName(boot);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            throw SwitchZip.UserError(ex, "No runnable AGE game was found.");
+        }
+    }
+
+    public static string SwitchInstalledProfileId(string gameRoot)
+    {
+        string sys4Ini = FindSys4Ini(gameRoot);
+        GameCatalogIdentity detected = GameCatalogIdentity.ReadSys4IniHeader(sys4Ini);
+        SelectedGameProfile selected = ResolveProfileWithFallback(null, detected, sys4Ini);
+        return selected.IdentityMatched ? selected.Profile.Id : "";
+    }
+
+    public static int DetectSwitchCodePage(string gameRoot)
+    {
+        string ini = FindSys4Ini(gameRoot);
+        var profile = ResolveProfileWithFallback(null, GameCatalogIdentity.ReadSys4IniHeader(ini), ini).Profile;
+        var catalog = Sys4AssetCatalog.Load(ini);
+        var roots = FindScriptRoots(gameRoot, out _);
+        using var store = new Sys4AssetStore(catalog, gameRoot, roots);
+        var table = OpcodeTableJson.LoadEmbedded(EngineBuilds.ForProfile(profile).AbiId);
+        return ScriptCodePageDetector.Detect(catalog, store, table, roots, profile.NaturalBootScript, ini).CodePage;
+    }
+#endif
+
     private static string ResolveSaveSubdirectory(Sys4StartupSettings startupSettings)
     {
         try
@@ -272,16 +316,10 @@ internal sealed unsafe class EngineSession : IDisposable
         Sys4AssetCatalog catalog = Sys4AssetCatalog.Load(sys4IniPath);
 
         // Auto-detect open-file mai/ Chinese translation patch (mai/word.mai + mai/sc/ + mai/img/).
-        var looseRoots = new List<string>();
+        var looseRoots = FindScriptRoots(gameRoot, out string? maiDir);
         bool wordMaiLoaded = false;
-        string? maiDir = FindDirectoryCaseInsensitive(gameRoot, "mai");
         if (maiDir != null)
         {
-            string? maiScDir = FindDirectoryCaseInsensitive(maiDir, "sc");
-            string? maiImgDir = FindDirectoryCaseInsensitive(maiDir, "img");
-            if (maiScDir != null) looseRoots.Add(maiScDir);
-            if (maiImgDir != null) looseRoots.Add(maiImgDir);
-
             string? wordMaiPath = FindFileCaseInsensitive(maiDir, "word.mai");
             if (wordMaiPath != null)
             {
@@ -300,7 +338,7 @@ internal sealed unsafe class EngineSession : IDisposable
                         int mapped = Sys4TextEncoding.SetWordMaiTable(wordMaiBytes, slotFloor);
                         codePage = 932;
                         wordMaiLoaded = true;
-                        Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; slotFloor=0x{slotFloor:X4}; loose roots={looseRoots.Count})");
+                        Log(0, $"[eushully] loaded mai/word.mai Chinese mapping table ({mapped} chars; slotFloor=0x{slotFloor:X4}; loose roots={looseRoots.Length - 1})");
                     }
                     else
                     {
@@ -308,14 +346,11 @@ internal sealed unsafe class EngineSession : IDisposable
                     }
                 }
             }
-            else if (looseRoots.Count > 0)
+            else if (looseRoots.Length > 1)
             {
-                Log(0, $"[eushully] mounted mai/ loose roots ({looseRoots.Count}) without word.mai");
+                Log(0, $"[eushully] mounted mai/ loose roots ({looseRoots.Length - 1}) without word.mai");
             }
         }
-        // Also mount gameRoot as lowest-priority loose root so official Eushully loose .BIN/.AGF updates
-        // take precedence over .ALF archives while staying below mai/ overrides.
-        looseRoots.Add(gameRoot);
 
         GameTitle = selectedProfile.Profile.DisplayTitle;
         ProfileId = selectedProfile.Profile.Id;
@@ -341,7 +376,7 @@ internal sealed unsafe class EngineSession : IDisposable
             _pixelBufferHandle = GCHandle.Alloc(_renderer.Pixels, GCHandleType.Pinned);
         }
 
-        var rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots.ToArray());
+        var rawAssetStore = new Sys4AssetStore(catalog, gameRoot, looseRoots);
         _assetStore = rawAssetStore;
         string bootName = selectedProfile.Profile.NaturalBootScript;
 
@@ -783,6 +818,18 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             _cbs.LogMsg(level, p);
         }
+    }
+
+    private static string[] FindScriptRoots(string gameRoot, out string? maiDir)
+    {
+        var roots = new List<string>();
+        maiDir = FindDirectoryCaseInsensitive(gameRoot, "mai");
+        if (maiDir != null)
+            foreach (string folder in new[] { "sc", "img" })
+                if (FindDirectoryCaseInsensitive(maiDir, folder) is { } loose)
+                    roots.Add(loose);
+        roots.Add(gameRoot);
+        return roots.ToArray();
     }
 
     private static string FindSys4Ini(string gameRoot)

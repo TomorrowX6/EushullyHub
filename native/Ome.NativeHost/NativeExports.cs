@@ -515,4 +515,259 @@ public static unsafe class NativeExports
             DestroyCurrentSessionLocked();
         }
     }
+
+#if EUSHULLY_SWITCH
+    private static void WriteSwitchError(Exception error, byte* output, int cap)
+    {
+        Trace.WriteLine(error);
+        WriteUtf8Safe(SwitchZip.ErrorKey(error), output, cap);
+    }
+
+    public static int SwitchRememberSaveFolder(byte* root, byte* game, byte* id, byte* output, int cap)
+    {
+        try
+        {
+            SwitchOnline.RememberSaveFolder(new string((sbyte*)root), new string((sbyte*)game), new string((sbyte*)id));
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteSwitchError(ex, output, cap);
+            return -1;
+        }
+    }
+
+    public static int SwitchDetectCodePage(byte* path)
+    {
+        try { return EngineSession.DetectSwitchCodePage(new string((sbyte*)path)); }
+        catch { return 0; }
+    }
+
+    public static int SwitchModifierProfile(byte* path, byte* output, int cap)
+    {
+        try { return WriteUtf8Safe(EngineSession.SwitchInstalledProfileId(new string((sbyte*)path)), output, cap); }
+        catch { return WriteUtf8Safe("", output, cap); }
+    }
+
+    public static int SwitchPatchAction(int action, byte* root, byte* game, byte* output, int cap)
+    {
+        lock (LifecycleGate)
+        {
+            try
+            {
+                lock (StateGate)
+                    if (_session != null || _destroying)
+                        throw SwitchZip.UserError(new InvalidOperationException("Exit the game before managing patches."));
+                var patches = new SwitchPatches(new string((sbyte*)root), new string((sbyte*)game));
+                switch (action)
+                {
+                    case 0: return (patches.HasArchive ? 1 : 0) | (patches.HasBackup ? 2 : 0);
+                    case 1: patches.Apply(); break;
+                    case 2: patches.Restore(); break;
+                    default: throw new ArgumentOutOfRangeException(nameof(action));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteSwitchError(ex, output, cap);
+                return -1;
+            }
+        }
+    }
+
+    public static int SwitchUpdateCheck(int consent, byte* commit, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<byte*, byte*, int, int*, nint, int> fetch,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        if (consent != SwitchOnline.TermsVersion)
+            return -1;
+        try
+        {
+            var (status, runId) = SwitchUpdates.Check(new string((sbyte*)commit), url =>
+            {
+                var buffer = new byte[2 * 1024 * 1024];
+                int length = 0;
+                fixed (byte* remote = Encoding.UTF8.GetBytes(url + '\0'), data = buffer)
+                {
+                    int code = fetch(remote, data, buffer.Length, &length, (nint)progress);
+                    return (code, buffer[..length]);
+                }
+            });
+            WriteUtf8Safe(runId, output, cap);
+            return status;
+        }
+        catch (Exception ex)
+        {
+            WriteSwitchError(ex, output, cap);
+            return -1;
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchDownload
+    {
+        public byte* Url, Path;
+        public long Offset, Limit;
+        public int Retry;
+    }
+
+    public static int SwitchOnlineAction(int action, int consent, int concurrency, byte* root, byte* id, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<SwitchDownload*, int, long, long, nint, byte*, int, int> fetch,
+        delegate* unmanaged[Cdecl]<byte*, byte*, nint, int> hash,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        if (consent != SwitchOnline.TermsVersion)
+            return -1;
+        lock (LifecycleGate)
+        {
+            try
+            {
+                lock (StateGate)
+                    if (_session != null || _destroying)
+                        throw SwitchZip.UserError(new InvalidOperationException("Exit the game before installing downloads."));
+                string result = SwitchOnline.Run(new string((sbyte*)root), new string((sbyte*)id), action, concurrency,
+                    (downloads, done, total) =>
+                    {
+                        byte[] urls = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Url)) + '\0');
+                        byte[] paths = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Path)) + '\0');
+                        var error = new byte[512];
+                        var batch = stackalloc SwitchDownload[downloads.Length];
+                        fixed (byte* err = error, remote = urls, local = paths)
+                        {
+                            int urlOffset = 0, pathOffset = 0;
+                            for (int i = 0; i < downloads.Length; ++i)
+                            {
+                                var item = downloads[i];
+                                batch[i] = new() { Url = remote + urlOffset, Path = local + pathOffset,
+                                    Offset = item.Offset, Limit = item.Limit };
+                                urlOffset += Encoding.UTF8.GetByteCount(item.Url) + 1;
+                                pathOffset += Encoding.UTF8.GetByteCount(item.Path) + 1;
+                            }
+                            CheckDownloadResult(fetch(batch, downloads.Length, done, total, (nint)progress, err, error.Length), err);
+                            int retries = 0;
+                            for (int i = 0; i < downloads.Length; ++i)
+                            {
+                                if (batch[i].Retry == 0)
+                                {
+                                    done += batch[i].Limit;
+                                    continue;
+                                }
+                                File.Delete(downloads[i].Path);
+                                batch[i].Offset = 0;
+                                batch[retries++] = batch[i];
+                            }
+                            if (retries > 0)
+                                CheckDownloadResult(fetch(batch, retries, done, total, (nint)progress, err, error.Length), err);
+                        }
+                    },
+                    (path, expected) =>
+                    {
+                        fixed (byte* local = Encoding.UTF8.GetBytes(path + '\0'), digest = expected)
+                            return hash(local, digest, (nint)progress);
+                    },
+                    (phase, percent) =>
+                    {
+                        if (progress(phase, percent) != 0)
+                            throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
+                    }, EngineSession.ValidateSwitchInstall, EngineSession.SwitchInstalledProfileId);
+                WriteUtf8Safe(result, output, cap);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteSwitchError(ex, output, cap);
+                return -1;
+            }
+        }
+    }
+
+    private static void CheckDownloadResult(int status, byte* error)
+    {
+        if (status == -2)
+            throw SwitchZip.UserError(new OperationCanceledException("Download paused. Select the same game to resume."));
+        if (status < 0)
+            throw SwitchZip.UserError(new IOException(new string((sbyte*)error)));
+    }
+
+    public static int SwitchImportAction(byte* root, byte* source, byte* output, int cap,
+        delegate* unmanaged[Cdecl]<int, int, int> progress)
+    {
+        lock (LifecycleGate)
+        {
+            try
+            {
+                string basePath = new((sbyte*)root);
+                if (source == null)
+                {
+                    string list = string.Join('\n', SwitchImport.Sources(basePath));
+                    int size = Encoding.UTF8.GetByteCount(list);
+                    if (size < cap)
+                        WriteUtf8Safe(list, output, cap);
+                    return size;
+                }
+                long lastUpdate = 0;
+                int lastPhase = -1, lastPercent = -1;
+                string game = SwitchImport.Install(basePath, new string((sbyte*)source),
+                    EngineSession.ValidateSwitchInstall,
+                    (phase, done, total) =>
+                    {
+                        int percent = total > 0 ? (int)(100 * done / total) : 0;
+                        long now = Environment.TickCount64;
+                        if (phase == lastPhase && percent == lastPercent && now - lastUpdate < 100)
+                            return;
+                        (lastPhase, lastPercent, lastUpdate) = (phase, percent, now);
+                        if (progress != null && progress(phase, percent) != 0)
+                            throw SwitchZip.UserError(new OperationCanceledException("Import cancelled."));
+                    });
+                WriteUtf8Safe(game, output, cap);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteSwitchError(ex, output, cap);
+                return -1;
+            }
+        }
+    }
+
+    public static int SwitchSaveAction(int action, byte* root, byte* game, byte* name, byte* output, int cap)
+    {
+        lock (LifecycleGate)
+        {
+            lock (StateGate)
+            {
+                if (_session != null || _destroying)
+                {
+                    WriteUtf8Safe("Exit the game before managing saves.", output, cap);
+                    return -1;
+                }
+            }
+            try
+            {
+                var saves = new SwitchSaves(new string((sbyte*)root), new string((sbyte*)game));
+                switch (action)
+                {
+                    case 0:
+                        string files = string.Join('\n', saves.List());
+                        int size = Encoding.UTF8.GetByteCount(files);
+                        if (size < cap)
+                            WriteUtf8Safe(files, output, cap);
+                        return size;
+                    case 1: saves.Delete(new string((sbyte*)name)); break;
+                    case 2: saves.Export(); break;
+                    case 3: saves.Import(restore: false); break;
+                    case 4: saves.Import(restore: true); break;
+                    default: throw new ArgumentOutOfRangeException(nameof(action));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                WriteSwitchError(ex, output, cap);
+                return -1;
+            }
+        }
+    }
+#endif
 }
