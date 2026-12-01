@@ -60,12 +60,16 @@ file(READ "${movie_source}/ffmpeg-source.json" ffmpeg_pin)
 string(JSON ffmpeg_url GET "${ffmpeg_pin}" url)
 string(JSON ffmpeg_sha GET "${ffmpeg_pin}" sha256)
 find_program(FFMPEG_MAKE make REQUIRED)
-execute_process(COMMAND xcrun --sdk "${CMAKE_OSX_SYSROOT}" --show-sdk-path
-    OUTPUT_VARIABLE ffmpeg_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+string(TOLOWER "${CMAKE_OSX_SYSROOT}" ffmpeg_sdk_path)
 set(ffmpeg_target arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET})
-if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+if(ffmpeg_sdk_path MATCHES "iphonesimulator")
+    set(ffmpeg_sdk iphonesimulator)
     string(APPEND ffmpeg_target "-simulator")
+else()
+    set(ffmpeg_sdk iphoneos)
 endif()
+execute_process(COMMAND xcrun --sdk "${ffmpeg_sdk}" --show-sdk-path
+    OUTPUT_VARIABLE ffmpeg_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 ExternalProject_Add(ffmpeg
     URL "${ffmpeg_url}" URL_HASH "SHA256=${ffmpeg_sha}"
     CONFIGURE_COMMAND <SOURCE_DIR>/configure
