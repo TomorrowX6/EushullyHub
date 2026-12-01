@@ -58,7 +58,7 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c rename_replace.c
+    main.c mono_bridge.c picker.c library.c preferences.c rename_replace.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"

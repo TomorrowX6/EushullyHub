@@ -1,22 +1,41 @@
 #include "library.h"
+#include "preferences.h"
 #include "switch_host.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 
-enum { ROW_Y = 160, ROW_H = 56, ROWS = 8 };
-static const int codepages[] = {0, 932, 936};
+enum { COLUMNS = 4, ROWS = 5 };
+typedef enum { LIBRARY, DETAILS, SETTINGS } Screen;
+typedef enum { PLAY, ENCODING, GAME_FOLDER, SAVE_FOLDER, GAME_ACTIONS } GameAction;
+typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, SETTINGS_ACTIONS } SettingsAction;
+typedef struct {
+    SDL_Renderer *renderer;
+    TTF_Font *large, *normal, *small;
+} View;
+typedef struct {
+    SwitchGame *games;
+    size_t count, selected, focus;
+    Screen screen;
+    int read_error, encoding, default_encoding;
+} Hub;
+
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
+static const unsigned ink = 0xf0f1f8, muted = 0xafb7cf, primary = 0xacc4ff;
+static const unsigned surface_color = 0x181d2b, outline = 0x373f55, chip = 0x263558;
 static Framebuffer framebuffer;
+static char query[65], returned_game[NAME_MAX + 1];
 
 static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
-                 int x, int y, int max_width, SDL_Color color)
+                 int x, int y, int max_width, unsigned color)
 {
-    SDL_Surface *surface = TTF_RenderUTF8_Blended(font, label, color);
+    SDL_Color rgba = {color >> 16, color >> 8, color, 255};
+    SDL_Surface *surface = TTF_RenderUTF8_Blended(font, label, rgba);
     if (!surface)
         return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
@@ -30,40 +49,165 @@ static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
     SDL_FreeSurface(surface);
 }
 
-static void draw_list(SDL_Renderer *renderer, TTF_Font *font, const SwitchGame *games,
-                      size_t count, size_t selected, size_t first, int encoding, int read_error,
-                      SwitchPickerNotice notice)
+static void panel(View *v, int x, int y, int w, int h, int radius, unsigned color)
 {
-    const SDL_Color foreground = {240, 241, 248, 255};
-    const SDL_Color dim = {175, 183, 207, 255};
-    const SDL_Color accent = {153, 181, 255, 255};
-    SDL_SetRenderDrawColor(renderer, 20, 24, 39, 255);
-    SDL_RenderClear(renderer);
-    text(renderer, font, "EushullyHub  /  Nintendo Switch", 56, 31, 1168, foreground);
-    text(renderer, font, notice.title ? notice.title : "AGE SYS3 & SYS4  /  SD card library",
-         56, 79, 1168, accent);
-    if (notice.detail)
-        text(renderer, font, notice.detail, 56, 115, 1168, dim);
-    if (!count) {
-        text(renderer, font, read_error ? "Could not read the library." : "No installed games found.",
-             56, ROW_Y, 1168, foreground);
-        text(renderer, font, "Copy an extracted game folder to " EUSHULLY_GAMES, 56, ROW_Y + ROW_H, 1168, dim);
-        text(renderer, font, "The folder must contain SYS3INI.BIN or SYS4INI.BIN.", 56, ROW_Y + 2 * ROW_H, 1168, dim);
+    SDL_SetRenderDrawColor(v->renderer, color >> 16, color >> 8, color, 255);
+    SDL_Rect body = {x, y + radius, w, h - 2 * radius};
+    SDL_RenderFillRect(v->renderer, &body);
+    for (int yy = 0; yy < radius; ++yy) {
+        int dy = radius - yy - 1, dx = radius;
+        while (dx * dx + dy * dy > radius * radius)
+            --dx;
+        int inset = radius - dx;
+        SDL_RenderDrawLine(v->renderer, x + inset, y + yy, x + w - inset - 1, y + yy);
+        SDL_RenderDrawLine(v->renderer, x + inset, y + h - yy - 1, x + w - inset - 1, y + h - yy - 1);
     }
-    for (size_t row = 0; row < ROWS && row + first < count; row++) {
-        size_t i = row + first;
-        int y = ROW_Y + (int)row * ROW_H;
-        SDL_Rect box = {48, y, 1184, ROW_H - 4};
-        SDL_SetRenderDrawColor(renderer, i == selected ? 59 : 32, i == selected ? 77 : 39,
-                               i == selected ? 133 : 59, 255);
-        SDL_RenderFillRect(renderer, &box);
-        text(renderer, font, games[i].name, 70, y + 5, 1010, foreground);
-        text(renderer, font, games[i].system == 4 ? "SYS4" : "SYS3", 1130, y + 5, 90, accent);
+}
+
+static void label(View *v, TTF_Font *font, const char *value, int x, int y, int width, unsigned color)
+{
+    text(v->renderer, font, value, x, y, width, color);
+}
+
+static void hint(View *v, const char *button, const char *action, int x, int width)
+{
+    panel(v, x, 651, 38, 38, 19, chip);
+    label(v, v->small, button, x + 12, 655, 27, primary);
+    label(v, v->small, action, x + 49, 655, width, ink);
+}
+
+static void heading(View *v, const char *title, const char *subtitle)
+{
+    label(v, v->small, subtitle, 64, 125, 1152, primary);
+    label(v, v->large, title, 64, 153, 1152, ink);
+}
+
+static const char *system_name(const SwitchGame *game)
+{
+    return game->system == 4 ? "AGE SYS4" : "AGE SYS3";
+}
+
+static const char *encoding_name(int codepage)
+{
+    return codepage_names[codepage == 932 ? 1 : codepage == 936 ? 2 : 0];
+}
+
+static bool change_encoding(const char *game, int *current)
+{
+    int codepage = *current == 0 ? 932 : *current == 932 ? 936 : 0;
+    if (!switch_set_encoding(EUSHULLY_SD_ROOT, game, codepage))
+        return false;
+    *current = codepage;
+    return true;
+}
+
+static void draw_library(View *v, const Hub *hub)
+{
+    char subtitle[128];
+    if (*query)
+        snprintf(subtitle, sizeof(subtitle), "SEARCH: %s  /  SORT: NAME", query);
+    else
+        strcpy(subtitle, "AGE SYS3 & SYS4  /  SORT: NAME");
+    heading(v, "Your games", subtitle);
+    if (!hub->count) {
+        panel(v, 64, 242, 1152, 334, 22, surface_color);
+        label(v, v->large, hub->read_error ? "Could not read the library." :
+              *query ? "No matching games" : "No games to show", 322, 320, 830, ink);
+        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." :
+              "Copy an extracted game folder to " EUSHULLY_GAMES, 322, 397, 830, muted);
+        return;
     }
-    char options[256];
-    snprintf(options, sizeof(options), "A  Play     X  Encoding: %s     Y  Self-test     B  Exit", codepage_names[encoding]);
-    text(renderer, font, options, 56, 650, 1168, dim);
-    SDL_RenderPresent(renderer);
+    char position[64];
+    snprintf(position, sizeof(position), "%zu of %zu", hub->selected + 1, hub->count);
+    label(v, v->small, position, 1070, 196, 146, muted);
+    size_t first = hub->selected / COLUMNS * COLUMNS;
+    for (size_t i = first; i < hub->count && i < first + COLUMNS; ++i) {
+        const SwitchGame *game = &hub->games[i];
+        int x = 64 + (int)(i - first) * 292;
+        bool active = i == hub->selected;
+        panel(v, x, 242, 276, 334, 22, active ? primary : outline);
+        panel(v, x + 3, 245, 270, 328, 19, active ? chip : surface_color);
+        panel(v, x + 12, 254, 252, 216, 16, game->system == 4 ? 0x35456b : 0x444065);
+        label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, primary);
+        label(v, v->normal, game->name, x + 17, 484, 242, ink);
+        label(v, v->small, system_name(game), x + 17, 537, 242, muted);
+    }
+}
+
+static void row(View *v, size_t index, size_t focus, const char *title, const char *value)
+{
+    if (index / ROWS != focus / ROWS)
+        return;
+    int y = 239 + (int)(index % ROWS) * 70;
+    panel(v, 64, y, 1152, 60, 14, index == focus ? chip : surface_color);
+    label(v, v->normal, title, 88, y + 11, 760, ink);
+    if (value)
+        label(v, v->small, value, 870, y + 15, 316, muted);
+}
+
+static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
+{
+    for (int y = 0; y < SWITCH_VIDEO_HEIGHT; ++y) {
+        unsigned fade = (unsigned)y * 9 / SWITCH_VIDEO_HEIGHT;
+        panel(v, 0, y, SWITCH_VIDEO_WIDTH, 1, 0, 0x171c2e - fade * 0x010103);
+    }
+    panel(v, 0, 0, SWITCH_VIDEO_WIDTH, 106, 0, surface_color);
+    panel(v, 64, 24, 58, 58, 16, chip);
+    label(v, v->normal, "E", 82, 33, 40, primary);
+    label(v, v->large, "EushullyHub", 141, 20, 800, ink);
+    panel(v, 1028, 32, 188, 42, 21, chip);
+    label(v, v->small, "Nintendo Switch", 1048, 37, 150, primary);
+    panel(v, 0, 628, SWITCH_VIDEO_WIDTH, 1, 0, outline);
+    panel(v, 0, 629, SWITCH_VIDEO_WIDTH, 91, 0, surface_color);
+    switch (hub->screen) {
+    case LIBRARY:
+        draw_library(v, hub);
+        if (hub->count > COLUMNS) {
+            hint(v, "L", "Previous page", 64, 173);
+            hint(v, "R", "Next page", 296, 150);
+        }
+        hint(v, "Y", "Settings", 506, 130);
+        hint(v, "X", "Search", 692, 145);
+        if (hub->count) hint(v, "A", "Details", 900, 142);
+        hint(v, "B", *query ? "Clear" : "Exit", 1094, 116);
+        break;
+    case DETAILS: {
+        const SwitchGame *game = &hub->games[hub->selected];
+        heading(v, game->name, game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
+        row(v, PLAY, hub->focus, "Start game", NULL);
+        row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));
+        row(v, GAME_FOLDER, hub->focus, "Game folder", "SD card");
+        row(v, SAVE_FOLDER, hub->focus, "Save folder", "SD card");
+        hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
+    case SETTINGS:
+        heading(v, "Settings", "GLOBAL  /  EUSHULLYHUB");
+        row(v, RESCAN, hub->focus, "Rescan game folders", "SD card");
+        row(v, DEFAULT_ENCODING, hub->focus, "Default text encoding", encoding_name(hub->default_encoding));
+        row(v, STORAGE, hub->focus, "Storage", "SD card");
+        row(v, SELF_TEST, hub->focus, "Engine self-test", "Diagnostics");
+        row(v, ABOUT, hub->focus, "About EushullyHub", NULL);
+        hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
+    if (notice.title) {
+        SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(v->renderer, 0, 0, 0, 130);
+        SDL_Rect shade = {0, 106, SWITCH_VIDEO_WIDTH, 522};
+        SDL_RenderFillRect(v->renderer, &shade);
+        SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_NONE);
+        panel(v, 222, 242, 836, 240, 22, outline);
+        panel(v, 224, 244, 832, 236, 20, chip);
+        label(v, v->normal, notice.title, 260, 270, 760, ink);
+        if (notice.detail)
+            label(v, v->small, notice.detail, 260, 328, 760, muted);
+        panel(v, 260, 401, 164, 45, 16, primary);
+        label(v, v->small, "A   Dismiss", 278, 407, 145, surface_color);
+    }
+    SDL_RenderPresent(v->renderer);
 }
 
 SDL_Surface *eushully_switch_video_surface(void)
@@ -97,24 +241,66 @@ void eushully_switch_video_present(const SDL_Surface *surface)
     framebufferEnd(&framebuffer);
 }
 
+static void refresh(Hub *hub)
+{
+    free(hub->games);
+    hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->games, &hub->count);
+    hub->count = switch_filter_library(hub->games, hub->count, query);
+    hub->selected = 0;
+    if (*returned_game)
+        for (size_t i = 0; i < hub->count; ++i)
+            if (!strcmp(hub->games[i].name, returned_game)) {
+                hub->selected = i;
+                break;
+            }
+}
+
+static void search(Hub *hub, PadState *pad)
+{
+    SwkbdConfig keyboard;
+    if (R_FAILED(swkbdCreate(&keyboard, 0)))
+        return;
+    swkbdConfigMakePresetDefault(&keyboard);
+    swkbdConfigSetHeaderText(&keyboard, "Search your games");
+    swkbdConfigSetInitialText(&keyboard, query);
+    swkbdConfigSetStringLenMax(&keyboard, sizeof(query) - 1);
+    char value[sizeof(query)] = {0};
+    Result result = swkbdShow(&keyboard, value, sizeof(value));
+    swkbdClose(&keyboard);
+    padUpdate(pad);
+    if (R_SUCCEEDED(result)) {
+        snprintf(query, sizeof(query), "%s", value);
+        *returned_game = 0;
+        refresh(hub);
+    }
+}
+
+static void move_selection(size_t *focus, size_t count, size_t step, bool forward)
+{
+    if (count)
+        *focus = forward ? SDL_min(*focus + step, count - 1) : (*focus < step ? 0 : *focus - step);
+}
+
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
 {
-    SwitchGame *games = NULL;
-    size_t count = 0;
-    int read_error = switch_read_library(EUSHULLY_GAMES, &games, &count);
-    size_t selected = 0, first = 0;
-    static int encoding;
+    Hub hub = {0};
     int result = -1;
-
+    char detail[PATH_MAX];
+    hub.default_encoding = switch_get_encoding(EUSHULLY_SD_ROOT, NULL);
+    refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
         goto done;
     if (TTF_Init() < 0)
         goto quit_sdl;
-    TTF_Font *font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26);
     SDL_Surface *surface = eushully_switch_video_surface();
-    SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
-    if (!font || !renderer)
+    View view = {
+        .renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL,
+        .large = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 40),
+        .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26),
+        .small = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 20),
+    };
+    if (!view.renderer || !view.large || !view.normal || !view.small)
         goto quit_ui;
     result = 0;
 
@@ -126,46 +312,97 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     while (eushully_switch_main_loop()) {
         padUpdate(&pad);
         u64 pressed = padGetButtonsDown(&pad);
-        if (pressed & HidNpadButton_B)
-            break;
-        if (pressed & HidNpadButton_Y) {
-            result = 2;
-            break;
-        }
-        if (pressed & HidNpadButton_X) {
-            encoding = (encoding + 1) % SDL_arraysize(codepages);
+        if (pressed) {
             redraw = 1;
+            if (notice.title) {
+                if (pressed & (HidNpadButton_A | HidNpadButton_B))
+                    notice = (SwitchPickerNotice){0};
+            } else if (pressed & HidNpadButton_B) {
+                if (hub.screen != LIBRARY)
+                    hub.screen = LIBRARY;
+                else if (*query) {
+                    *query = 0;
+                    refresh(&hub);
+                } else
+                    break;
+            } else if (hub.screen == LIBRARY) {
+                if (pressed & HidNpadButton_Y) {
+                    hub.screen = SETTINGS;
+                    hub.focus = 0;
+                } else if (pressed & HidNpadButton_X) {
+                    search(&hub, &pad);
+                } else if ((pressed & HidNpadButton_A) && hub.count) {
+                    hub.screen = DETAILS;
+                    hub.focus = 0;
+                    snprintf(returned_game, sizeof(returned_game), "%s", hub.games[hub.selected].name);
+                    hub.encoding = switch_get_encoding(EUSHULLY_SD_ROOT, returned_game);
+                } else if (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight)) {
+                    move_selection(&hub.selected, hub.count, 1, pressed & HidNpadButton_AnyRight);
+                } else if (pressed & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_AnyUp | HidNpadButton_AnyDown)) {
+                    move_selection(&hub.selected, hub.count, COLUMNS, pressed & (HidNpadButton_R | HidNpadButton_AnyDown));
+                }
+            } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
+                size_t count = hub.screen == DETAILS ? GAME_ACTIONS : SETTINGS_ACTIONS;
+                size_t step = pressed & (HidNpadButton_L | HidNpadButton_R) ? ROWS : 1;
+                move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
+            } else if (pressed & HidNpadButton_A) {
+                if (hub.screen == DETAILS) {
+                    const SwitchGame *game = &hub.games[hub.selected];
+                    if (hub.focus == PLAY && strlen(game->name) < (size_t)name_cap) {
+                        strcpy(name, game->name);
+                        *codepage = hub.encoding;
+                        result = 1;
+                        break;
+                    } else if (hub.focus == ENCODING) {
+                        if (!change_encoding(game->name, &hub.encoding))
+                            notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
+                    } else if (hub.focus == GAME_FOLDER || hub.focus == SAVE_FOLDER) {
+                        bool save = hub.focus == SAVE_FOLDER;
+                        snprintf(detail, sizeof(detail), "sdmc:%s/%s", save ? EUSHULLY_SAVES : EUSHULLY_GAMES, game->name);
+                        notice = (SwitchPickerNotice){save ? "Save folder" : "Game folder", detail};
+                    }
+                } else {
+                    switch (hub.focus) {
+                    case RESCAN:
+                        refresh(&hub);
+                        notice = (SwitchPickerNotice){hub.read_error ? "Could not scan the library" : "Game library refreshed", NULL};
+                        break;
+                    case DEFAULT_ENCODING:
+                        if (!change_encoding(NULL, &hub.default_encoding))
+                            notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
+                        break;
+                    case STORAGE:
+                        notice = (SwitchPickerNotice){"SD card storage", "sdmc:" EUSHULLY_SD_ROOT};
+                        break;
+                    case SELF_TEST:
+                        result = 2;
+                        break;
+                    case ABOUT:
+                        notice = (SwitchPickerNotice){"EushullyHub for Nintendo Switch", "AGE SYS3 & SYS4  /  github.com/TomorrowX6/EushullyHub"};
+                        break;
+                    }
+                    if (result)
+                        break;
+                }
+            }
         }
-        size_t prior = selected;
-        if ((pressed & (HidNpadButton_AnyUp)) && selected > 0)
-            selected--;
-        if ((pressed & (HidNpadButton_AnyDown)) && selected + 1 < count)
-            selected++;
-        if (selected < first)
-            first = selected;
-        if (selected >= first + ROWS)
-            first = selected - ROWS + 1;
-        if ((pressed & HidNpadButton_A) && count && strlen(games[selected].name) < (size_t)name_cap) {
-            strcpy(name, games[selected].name);
-            *codepage = codepages[encoding];
-            result = 1;
-            break;
-        }
-        if (redraw || prior != selected) {
-            draw_list(renderer, font, games, count, selected, first, encoding, read_error, notice);
+        if (redraw) {
+            draw_hub(&view, &hub, notice);
             redraw = 0;
         }
         eushully_switch_video_present(surface);
         SDL_Delay(16);
     }
 quit_ui:
-    if (renderer) SDL_DestroyRenderer(renderer);
+    if (view.renderer) SDL_DestroyRenderer(view.renderer);
     if (surface) SDL_FreeSurface(surface);
-    if (font) TTF_CloseFont(font);
+    if (view.large) TTF_CloseFont(view.large);
+    if (view.normal) TTF_CloseFont(view.normal);
+    if (view.small) TTF_CloseFont(view.small);
     TTF_Quit();
 quit_sdl:
     SDL_Quit();
 done:
-    free(games);
+    free(hub.games);
     return result;
 }

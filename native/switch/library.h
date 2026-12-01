@@ -11,5 +11,6 @@ typedef struct {
 
 // Caller owns the returned array. Returns -1 if directory enumeration fails.
 int switch_read_library(const char *root, SwitchGame **games, size_t *count);
+size_t switch_filter_library(SwitchGame *games, size_t count, const char *query);
 
 #endif

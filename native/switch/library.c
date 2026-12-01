@@ -38,6 +38,25 @@ static int compare_games(const void *a, const void *b)
     return strcmp(left->name, right->name);
 }
 
+size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
+{
+    const size_t length = strlen(query);
+    if (!length)
+        return count;
+    size_t matches = 0;
+    for (size_t i = 0; i < count; ++i) {
+        for (const char *p = games[i].name; *p; ++p) {
+            if (!strncasecmp(p, query, length)) {
+                if (matches != i)
+                    games[matches] = games[i];
+                ++matches;
+                break;
+            }
+        }
+    }
+    return matches;
+}
+
 int switch_read_library(const char *root, SwitchGame **games, size_t *count)
 {
     *games = NULL;

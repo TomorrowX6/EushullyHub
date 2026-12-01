@@ -50,9 +50,9 @@
 2. 将已解包的游戏目录复制到 `/switch/eushullyhub/games/`，让每款游戏的目录顶层直接包含 `SYS3INI.BIN` 或 `SYS4INI.BIN`。存档按游戏保存在 `/switch/eushullyhub/saves/`。
 3. 从 HOME 菜单按住 **R** 启动任意已安装的游戏进入完整应用模式的 Homebrew Menu（不能从相册启动），选择 **EushullyHub**。
 
-列表用方向键或左摇杆选择，**A** 启动，**X** 切换编码（自动 / 日文 CP932 / 简中 CP936），**B** 退出。局内用触屏或左摇杆 / 方向键移动指针，**A/B** 为左 / 右键，**L/R** 滚轮，**ZR** 快进，**+** 返回列表。
+列表用方向键或左摇杆选择，**A** 打开详情（启动、查看路径或设置单款游戏的编码），**X** 搜索，**Y** 打开设置，**B** 返回或退出。局内用触屏或左摇杆 / 方向键移动指针，**A/B** 为左 / 右键，**L/R** 滚轮，**ZR** 快进，**+** 返回列表。
 
-Switch 版使用软件渲染，不包含 Android 的下载、压缩包导入或修改器界面。列表按 **Y** 可运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
+Switch 版使用软件渲染，不包含 Android 的下载、压缩包导入或修改器界面。在设置中可调整默认编码（自动 / 日文 CP932 / 简中 CP936），或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。
 
 <details>
 <summary><strong>支持游戏（23 款：17 款 SYS4 + 6 款 SYS3）</strong></summary>

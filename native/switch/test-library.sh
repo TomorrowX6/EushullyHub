@@ -8,9 +8,10 @@ mkdir -p "$tmp/games/"{Zeta,Alpha,Mixed,Invalid/SYS4INI.BIN} "$tmp/empty"
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
 
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. library.c -x c - \
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. library.c preferences.c -x c - \
     -o "$tmp/test" <<'EOF'
 #include "library.h"
+#include "preferences.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,9 +25,25 @@ int main(int argc, char **argv)
     assert(!strcmp(games[0].name, "Alpha") && games[0].system == 4);
     assert(!strcmp(games[1].name, "Mixed") && games[1].system == 4);
     assert(!strcmp(games[2].name, "Zeta") && games[2].system == 3);
+    assert(switch_filter_library(games, count, "") == 3);
+    assert(switch_filter_library(games, count, "missing") == 0);
+    assert(switch_filter_library(games, count, "e") == 2);
+    assert(!strcmp(games[0].name, "Mixed") && games[0].system == 4);
+    assert(!strcmp(games[1].name, "Zeta") && games[1].system == 3);
+    assert(switch_filter_library(games, 2, "IXeD") == 1 && !strcmp(games[0].name, "Mixed"));
     free(games);
     assert(switch_read_library(argv[2], &games, &count) == 0 && !games && !count);
     assert(switch_read_library(argv[3], &games, &count) == -1 && !games && !count);
+    assert(switch_get_encoding(argv[2], NULL) == 0);
+    assert(switch_set_encoding(argv[2], NULL, 932));
+    assert(switch_get_encoding(argv[2], "Mixed") == 932);
+    assert(switch_set_encoding(argv[2], "Mixed", 936));
+    assert(switch_get_encoding(argv[2], "Mixed") == 936);
+    assert(switch_get_encoding(argv[2], "Alpha") == 932);
+    assert(switch_set_encoding(argv[2], "Mixed", 0));
+    assert(!switch_set_encoding(argv[2], "Mixed", 1252));
+    assert(!switch_set_encoding(argv[2], "../invalid", 932));
+    assert(switch_get_encoding(argv[2], "Mixed") == 0);
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"
