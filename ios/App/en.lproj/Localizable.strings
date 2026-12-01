@@ -8,6 +8,9 @@
 "Export ZIP backup" = "Export ZIP backup";
 "Restore ZIP backup" = "Restore ZIP backup";
 "Save folder" = "Save folder";
+"Claim these saves for this game" = "Claim these saves for this game";
+"These saves have no recorded owner. Claim them only if they belong to this game." = "These saves have no recorded owner. Claim them only if they belong to this game.";
+"These saves have no recorded owner. Open Save files to recover them." = "These saves have no recorded owner. Open Save files to recover them.";
 "Save file" = "Save file";
 "Clear saves" = "Clear saves";
 "Export save file" = "Export save file";

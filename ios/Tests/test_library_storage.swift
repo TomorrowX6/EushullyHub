@@ -120,6 +120,51 @@ struct LibraryStorageTests {
         try storage.prepareLaunch(for: reclaimed)
         precondition(!files.fileExists(atPath: saved.path))
 
+        let suffixed = try storage.installed().first(where: { $0.id == "Game (2)" })!
+        try storage.prepareLaunch(for: suffixed)
+        let suffixedSave = storage.saveFolder(for: suffixed).appendingPathComponent("suffix.dat")
+        try Data([10]).write(to: suffixedSave)
+        try storage.remove(suffixed)
+        try storage.remove(reclaimed)
+        try files.removeItem(at: storage.saveFolder(for: reclaimed))
+        try storage.importGame(second)
+        let recoveredSuffix = try storage.installed().first(where: { $0.profile.ProfileId == "second" })!
+        precondition(recoveredSuffix.id == "Game (2)")
+        try storage.prepareLaunch(for: recoveredSuffix)
+        precondition(files.fileExists(atPath: suffixedSave.path))
+
+        let legacyGame = storage.games.appendingPathComponent("Legacy")
+        let legacySaves = storage.saves.appendingPathComponent("Legacy")
+        let legacySave = legacySaves.appendingPathComponent("legacy.dat")
+        let legacyMarker = storage.saves.appendingPathComponent(".owners/Legacy")
+        try files.createDirectory(at: legacySaves, withIntermediateDirectories: false)
+        try Data([11]).write(to: legacySave)
+        try files.copyItem(at: second, to: legacyGame)
+        let replacement = try storage.installed().first(where: { $0.id == "Legacy" })!
+        do {
+            try storage.prepareLaunch(for: replacement)
+            preconditionFailure("Legacy saves must be claimed explicitly")
+        } catch LibraryError.unclaimedSaves {}
+        try storage.remove(replacement)
+        precondition(!files.fileExists(atPath: legacyMarker.path))
+        try files.copyItem(at: first, to: legacyGame)
+        let original = try storage.installed().first(where: { $0.id == "Legacy" })!
+        do {
+            try storage.claimLegacySaves(for: replacement)
+            preconditionFailure("A stale game entry cannot claim legacy saves for a replacement")
+        } catch LibraryError.missingGame {}
+        try storage.claimLegacySaves(for: original)
+        try storage.prepareLaunch(for: original)
+        let legacyContents = try Data(contentsOf: legacySave)
+        precondition(legacyContents == Data([11]))
+        let claimedMarker = try Data(contentsOf: legacyMarker)
+        do {
+            try storage.claimLegacySaves(for: original)
+            preconditionFailure("A recorded owner cannot be replaced by legacy recovery")
+        } catch LibraryError.saveOwnerConflict {}
+        let preservedMarker = try Data(contentsOf: legacyMarker)
+        precondition(claimedMarker == preservedMarker)
+
         let online = try source("online")
         let legacy = storage.saves.appendingPathComponent("online")
         try files.createDirectory(at: legacy, withIntermediateDirectories: false)

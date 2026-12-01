@@ -49,6 +49,7 @@ struct GamepadProfile: Codable {
     var bindings = GamepadProfile.defaultBindings
 
     static let slots = ["A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Menu", "Options", "↑", "↓", "←", "→"]
+    private static let arrowKeys: [String: Int32] = ["↑": 38, "↓": 40, "←": 37, "→": 39]
     static let defaultBindings: [String: PadAction] = [
         "A": .click(1), "B": .click(2), "X": .key(32), "Y": .key(13),
         "L1": PadAction(kind: .wheel, code: 1), "R1": PadAction(kind: .wheel, code: -1),
@@ -56,6 +57,12 @@ struct GamepadProfile: Codable {
         "L3": .key(16), "R3": PadAction(kind: .screenshot),
         "Menu": PadAction(kind: .menu), "Options": PadAction(kind: .toggleCursor)
     ]
+
+    func binding(for slot: String) -> PadAction {
+        if let action = bindings[slot] { return action }
+        if dpad == .arrows, let key = Self.arrowKeys[slot] { return .key(key) }
+        return PadAction()
+    }
 
     static var visualNovel: [PadControl] {
         [
@@ -185,7 +192,7 @@ struct GamepadSettingsView: View {
                     NavigationLink(slot) {
                         Form {
                             ActionEditor(action: Binding(
-                                get: { profile.bindings[slot] ?? PadAction() },
+                                get: { profile.binding(for: slot) },
                                 set: { profile.bindings[slot] = $0 }
                             ))
                         }.navigationTitle(slot)

@@ -509,6 +509,8 @@ private struct SaveFilesView: View {
     let game: InstalledGame
     @State private var items: [SaveFileItem] = []
     @State private var canAccessSaves = false
+    @State private var canClaimSaves = false
+    @State private var confirmingClaim = false
     @State private var importing = false
     @State private var restoring = false
     @State private var clearing = false
@@ -521,6 +523,13 @@ private struct SaveFilesView: View {
 
     var body: some View {
         List {
+            if canClaimSaves {
+                Section {
+                    Button("Claim these saves for this game") { confirmingClaim = true }
+                } footer: {
+                    Text("These saves have no recorded owner. Claim them only if they belong to this game.")
+                }
+            }
             Section("Backup") {
                 Button {
                     let archive = archive
@@ -529,7 +538,7 @@ private struct SaveFilesView: View {
                 .disabled(items.isEmpty)
                 Button { restoring = true; importing = true } label: {
                     Label("Restore ZIP backup", systemImage: "square.and.arrow.down")
-                }
+                }.disabled(!canAccessSaves)
                 Button { showPath = true } label: { Label("Save folder", systemImage: "folder") }
                     .disabled(!canAccessSaves)
                 Button(role: .destructive) { clearing = true } label: {
@@ -537,7 +546,7 @@ private struct SaveFilesView: View {
                 }.disabled(items.isEmpty)
             }
             Section {
-                if items.isEmpty { Text("No save files yet.").foregroundStyle(.secondary) }
+                if items.isEmpty && canAccessSaves { Text("No save files yet.").foregroundStyle(.secondary) }
                 ForEach(items) { item in
                     Button {
                         selected = item
@@ -555,7 +564,7 @@ private struct SaveFilesView: View {
         .toolbar {
             Button { restoring = false; importing = true } label: {
                 Image(systemName: "square.and.arrow.down").accessibilityLabel("Import save file")
-            }.disabled(busy)
+            }.disabled(busy || !canAccessSaves)
         }
         .task { await refresh() }
         .fileImporter(isPresented: $importing, allowedContentTypes: restoring ? [.zip] : [.data]) { result in
@@ -575,6 +584,16 @@ private struct SaveFilesView: View {
                 operate { try archive.clear(); return nil }
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Claim these saves for this game", isPresented: $confirmingClaim, titleVisibility: .visible) {
+            Button("Claim these saves for this game") {
+                let storage = storage
+                let game = game
+                operate { try storage.claimLegacySaves(for: game); return nil }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("These saves have no recorded owner. Claim them only if they belong to this game.")
         }
         .confirmationDialog("Save file", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Export save file") { if let selected { export(selected.url) } }
@@ -658,9 +677,15 @@ private struct SaveFilesView: View {
                 return found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
             }.value
             canAccessSaves = true
+            canClaimSaves = false
+        } catch LibraryError.unclaimedSaves {
+            items = []
+            canAccessSaves = false
+            canClaimSaves = true
         } catch {
             items = []
             canAccessSaves = false
+            canClaimSaves = false
             self.error = error.localizedDescription
         }
     }

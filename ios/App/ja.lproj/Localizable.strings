@@ -8,6 +8,9 @@
 "Export ZIP backup" = "ZIP バックアップを書き出す";
 "Restore ZIP backup" = "ZIP バックアップを復元";
 "Save folder" = "セーブフォルダー";
+"Claim these saves for this game" = "このセーブデータをこのゲームに関連付ける";
+"These saves have no recorded owner. Claim them only if they belong to this game." = "このセーブデータには所有ゲームの記録がありません。このゲームのデータである場合にのみ関連付けてください。";
+"These saves have no recorded owner. Open Save files to recover them." = "このセーブデータには所有ゲームの記録がありません。「セーブファイル」を開いて復元してください。";
 "Save file" = "セーブファイル";
 "Clear saves" = "セーブをすべて削除";
 "Export save file" = "セーブファイルを書き出す";

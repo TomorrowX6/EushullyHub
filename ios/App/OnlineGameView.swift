@@ -58,6 +58,7 @@ final class OnlineInstallModel: ObservableObject {
     nonisolated static let enabledKey = "hub.onlineInstall"
     nonisolated static let concurrencyKey = "hub.downloadConcurrency"
     private static let pendingKey = "hub.pendingInstall"
+    private static let staleKey = "hub.staleDownloads"
     @Published private(set) var pendingID = UserDefaults.standard.string(forKey: OnlineInstallModel.pendingKey)
     @Published private(set) var progress: Double?
     @Published private(set) var running = false
@@ -66,10 +67,14 @@ final class OnlineInstallModel: ObservableObject {
     private var operation: Task<Void, Never>?
     private var shouldDiscard = false
     private var counts: [Int: Int64] = [:]
+    private var staleIDs = Set(UserDefaults.standard.stringArray(forKey: OnlineInstallModel.staleKey) ?? []) {
+        didSet { UserDefaults.standard.set(staleIDs.sorted(), forKey: Self.staleKey) }
+    }
 
     func start(_ game: HubCatalogGame, storage: LibraryStorage, concurrency: Int, reload: @escaping () -> Void) {
-        guard !running, pendingID == nil || pendingID == game.id else { return }
+        guard !running, !finishing, pendingID == nil || pendingID == game.id else { return }
         setPending(game.id)
+        staleIDs.remove(game.id)
         running = true
         finishing = false
         progress = nil
@@ -142,14 +147,27 @@ final class OnlineInstallModel: ObservableObject {
     }
 
     func reconcile(_ games: [InstalledGame], storage: LibraryStorage) async throws {
-        guard let pendingID, !running, !finishing,
-              let game = games.compactMap(\.catalog).first(where: { $0.id == pendingID }) else { return }
+        guard !running, !finishing else { return }
+        if let pendingID, games.contains(where: { $0.catalog?.id == pendingID }) {
+            staleIDs.insert(pendingID)
+            setPending(nil)
+        }
+        let staleGames = staleIDs.sorted().filter { $0 != pendingID }.compactMap { HubCatalogGame.byID[$0] }
+        guard !staleGames.isEmpty else { return }
         finishing = true
         defer { finishing = false }
-        try await Task.detached(priority: .utility) {
-            try OnlineGameInstaller(storage: storage).discard(game)
-        }.value
-        setPending(nil)
+        var firstError: Error?
+        for game in staleGames {
+            do {
+                try await Task.detached(priority: .utility) {
+                    try OnlineGameInstaller(storage: storage).discard(game)
+                }.value
+                staleIDs.remove(game.id)
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
     }
 }
 

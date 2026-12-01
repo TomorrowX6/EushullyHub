@@ -8,6 +8,9 @@
 "Export ZIP backup" = "导出 ZIP 备份";
 "Restore ZIP backup" = "恢复 ZIP 备份";
 "Save folder" = "存档文件夹";
+"Claim these saves for this game" = "将这些存档关联到此游戏";
+"These saves have no recorded owner. Claim them only if they belong to this game." = "这些存档没有归属记录。请确认它们属于此游戏后再关联。";
+"These saves have no recorded owner. Open Save files to recover them." = "这些存档没有归属记录。请打开“存档文件”进行恢复。";
 "Save file" = "存档文件";
 "Clear saves" = "清空存档";
 "Export save file" = "导出存档文件";

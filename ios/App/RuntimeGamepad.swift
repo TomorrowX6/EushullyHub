@@ -292,24 +292,24 @@ final class RuntimeGamepad: UIView {
         }
         for (name, button) in buttons {
             if controllerNeedsNeutral { return }
-            setAction("physical:" + name, profile.bindings[name] ?? PadAction(), down: button?.isPressed == true)
+            setAction("physical:" + name, profile.binding(for: name), down: button?.isPressed == true)
         }
         if profile.dpad == .joystick {
             let directions = [pad.dpad.up, pad.dpad.down, pad.dpad.left, pad.dpad.right]
             for (name, button) in zip(["↑", "↓", "←", "→"], directions) {
                 if controllerNeedsNeutral { return }
-                setAction("physical:" + name, profile.bindings[name] ?? PadAction(), down: button.isPressed)
+                setAction("physical:" + name, profile.binding(for: name), down: button.isPressed)
             }
         } else if profile.dpad == .arrows {
             let direction = point(pad.dpad)
             let threshold = profile.deadZone
-            let directions: [(String, Int32, CGFloat)] = [
-                ("↑", 38, -direction.y), ("↓", 40, direction.y),
-                ("←", 37, -direction.x), ("→", 39, direction.x)
+            let directions: [(String, CGFloat)] = [
+                ("↑", -direction.y), ("↓", direction.y),
+                ("←", -direction.x), ("→", direction.x)
             ]
-            for (name, key, value) in directions {
+            for (name, value) in directions {
                 if controllerNeedsNeutral { return }
-                setAction("physical:" + name, profile.bindings[name] ?? .key(key),
+                setAction("physical:" + name, profile.binding(for: name),
                           down: value > 0.4 && value >= threshold)
             }
         } else {
