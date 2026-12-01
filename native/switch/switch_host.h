@@ -39,6 +39,7 @@ int switch_http_fetch(SwitchDownload *downloads, int count, int64_t base, int64_
                       SwitchProgress update, char *error, int cap);
 int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress update);
 int switch_modifier_profile(const char *path, char *out, int cap);
+int switch_remember_save_folder(const char *game, const char *id, char *out, int cap);
 typedef struct {
     const char *title;
     const char *detail;

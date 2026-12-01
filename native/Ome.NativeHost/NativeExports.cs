@@ -490,6 +490,20 @@ public static unsafe class NativeExports
         WriteUtf8Safe(SwitchZip.ErrorKey(error), output, cap);
     }
 
+    public static int SwitchRememberSaveFolder(byte* root, byte* game, byte* id, byte* output, int cap)
+    {
+        try
+        {
+            SwitchOnline.RememberSaveFolder(new string((sbyte*)root), new string((sbyte*)game), new string((sbyte*)id));
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteSwitchError(ex, output, cap);
+            return -1;
+        }
+    }
+
     public static int SwitchModifierProfile(byte* path, byte* output, int cap)
     {
         try { return WriteUtf8Safe(EngineSession.SwitchInstalledProfileId(new string((sbyte*)path)), output, cap); }

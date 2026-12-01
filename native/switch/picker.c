@@ -945,12 +945,18 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         measure_usage(&hub);
                         notice = (SwitchPickerNotice){cleared ? "Download cache cleared" : "Could not clear download cache", NULL};
                     } else if (hub.pending_action == CONFIRM_UNINSTALL && confirm) {
-                        bool removed = switch_remove_game(EUSHULLY_GAMES, hub.games[hub.selected].name);
-                        if (removed)
-                            *returned_game = 0;
-                        refresh(&hub);
-                        hub.screen = LIBRARY;
-                        notice = (SwitchPickerNotice){removed ? "Base game deleted" : "Could not delete the base game", NULL};
+                        const SwitchGame *game = &hub.games[hub.selected];
+                        *detail = 0;
+                        if (game->catalog_id && switch_remember_save_folder(game->name, game->catalog_id, detail, sizeof(detail)) < 0)
+                            notice = (SwitchPickerNotice){"Could not delete the base game", detail};
+                        else {
+                            bool removed = switch_remove_game(EUSHULLY_GAMES, game->name);
+                            if (removed)
+                                *returned_game = 0;
+                            refresh(&hub);
+                            hub.screen = LIBRARY;
+                            notice = (SwitchPickerNotice){removed ? "Base game deleted" : "Could not delete the base game", NULL};
+                        }
                     } else if (hub.pending_action == CONFIRM_UPDATE && confirm) {
                         notice = run_update(detail, sizeof(detail));
                     } else if (hub.pending_action && confirm)

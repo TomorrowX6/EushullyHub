@@ -295,6 +295,7 @@ static const char *const translations[][3] = {
     {"No downloadable files for this action.", "この操作でダウンロードできるファイルはありません。", "此操作没有可下载的文件。"},
     {"This translation is not distributed as a single patch ZIP.", "この翻訳は単一のパッチZIPでは配布されていません。", "此翻译并非以单个补丁 ZIP 发布。"},
     {"Download is incomplete. Select the same game to resume.", "ダウンロードが未完了です。同じゲームを選ぶと再開できます。", "下载未完成。选择同一游戏即可继续。"},
+    {"Multiple save folders match this game; resolve them on the SD card before reinstalling.", "このゲームに対応するセーブフォルダーが複数あります。再インストール前にSDカードで整理してください。", "有多个存档文件夹与此游戏匹配，请先在 SD 卡上整理再重新安装。"},
     {"Download paused. Select the same game to resume.", "ダウンロードを一時停止しました。同じゲームを選ぶと再開できます。", "下载已暂停。选择同一游戏即可继续。"},
     {"A file failed SHA-256 verification.", "SHA-256検証に失敗したファイルがあります。", "有文件未通过 SHA-256 校验。"},
     {"The selected import no longer exists.", "選択したインポート元はもう存在しません。", "所选导入源已不存在。"},

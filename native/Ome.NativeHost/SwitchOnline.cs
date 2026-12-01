@@ -5,6 +5,7 @@ namespace Ome.NativeHost;
 internal static class SwitchOnline
 {
     internal const int TermsVersion = 1;
+    private const string ReinstallId = "reinstall-id";
     private const long MaxInstall = 64L * 1024 * 1024 * 1024;
     internal record Entry(string Path, string Key, long Size, string Hash, bool Extract)
     {
@@ -59,6 +60,7 @@ internal static class SwitchOnline
             throw SwitchZip.UserError(new IOException("This game is already installed."));
         if (action == 2 && installed == null)
             throw SwitchZip.UserError(new IOException("Install the base game before downloading its translation."));
+        string target = action == 1 ? ReinstallFolder(root, id) : id;
         string cdn = "https://eushully.000.moe/" + id;
         string cache = Directory.CreateDirectory(Path.Combine(root, "downloads", id)).FullName;
         string manifest = Path.Combine(cache, "manifest.json");
@@ -150,7 +152,7 @@ internal static class SwitchOnline
                     progress(3, 0);
                 }
             }
-            string game = SwitchImport.InstallStaged(root, stage, id, validate,
+            string game = SwitchImport.InstallStaged(root, stage, target, validate,
                 (_, bytes, size) => progress(3, size > 0 ? (int)(100 * bytes / size) : 0), keepName: true);
             foreach (string part in downloads.Select(item => item.Path).Distinct(StringComparer.Ordinal))
                 File.Delete(part);
@@ -168,6 +170,41 @@ internal static class SwitchOnline
             if (Directory.Exists(stage))
                 Directory.Delete(stage, recursive: true);
         }
+    }
+
+    internal static void RememberSaveFolder(string root, string game, string id)
+    {
+        SwitchZip.SafeRelativePath(game);
+        if (game.Contains('/') || game.StartsWith('.'))
+            throw SwitchZip.UserError(new InvalidDataException("Invalid game name."));
+        if (!HasSaveFolder(root, game))
+            return;
+        string folder = Directory.CreateDirectory(Path.Combine(root, "preferences", "games", game)).FullName;
+        File.WriteAllText(Path.Combine(folder, ReinstallId), id);
+    }
+
+    private static bool HasSaveFolder(string root, string game) =>
+        Directory.Exists(Path.Combine(root, "saves", game)) || Directory.Exists(Path.Combine(root, "save-zips", game));
+
+    private static string ReinstallFolder(string root, string id)
+    {
+        string preferences = Path.Combine(root, "preferences", "games");
+        if (!Directory.Exists(preferences))
+            return id;
+        string? match = HasSaveFolder(root, id) ? id : null;
+        foreach (DirectoryInfo folder in new DirectoryInfo(preferences).EnumerateDirectories())
+        {
+            string name = folder.Name;
+            string marker = Path.Combine(folder.FullName, ReinstallId);
+            if (name.StartsWith('.') || name.Equals(id, StringComparison.OrdinalIgnoreCase) ||
+                folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || !HasSaveFolder(root, name) ||
+                !File.Exists(marker) || new FileInfo(marker).Length != id.Length || File.ReadAllText(marker) != id)
+                continue;
+            if (match is not null)
+                throw SwitchZip.UserError(new IOException("Multiple save folders match this game; resolve them on the SD card before reinstalling."));
+            match = name;
+        }
+        return match ?? id;
     }
 
     private static string? FindInstallation(string root, string id, Func<string, string> identify)

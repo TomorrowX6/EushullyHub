@@ -48,6 +48,7 @@ static MonoMethod *managed_patch_action;
 static MonoMethod *managed_online_action;
 static MonoMethod *managed_update_check;
 static MonoMethod *managed_modifier_profile;
+static MonoMethod *managed_remember_save_folder;
 
 static MonoObject *call(MonoMethod *method, void **args)
 {
@@ -143,6 +144,7 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(online_action, SwitchOnlineAction, 10)
     BIND(update_check, SwitchUpdateCheck, 6)
     BIND(modifier_profile, SwitchModifierProfile, 3)
+    BIND(remember_save_folder, SwitchRememberSaveFolder, 5)
     return ome_version() == 2;
 }
 
@@ -150,4 +152,10 @@ int switch_modifier_profile(const char *path, char *out, int cap)
 {
     MonoObject *result = call(managed_modifier_profile, ARGS(PTR(path), out, &cap));
     return result ? *(const int *)mono_object_unbox(result) : 0;
+}
+
+int switch_remember_save_folder(const char *game, const char *id, char *out, int cap)
+{
+    MonoObject *result = call(managed_remember_save_folder, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(id), out, &cap));
+    return result ? *(const int *)mono_object_unbox(result) : -1;
 }

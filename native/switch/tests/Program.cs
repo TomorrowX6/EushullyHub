@@ -231,6 +231,16 @@ Check(cancelledAfterMove && File.ReadAllBytes(onlinePart).SequenceEqual(onlineFi
 Check(OnlineRun("online-fixture", 1) == "online-fixture" && resumed, "Resumed download did not install");
 Check(File.ReadAllBytes(Path.Combine(root, "games", "online-fixture", "SYSTEM4.BIN")).SequenceEqual(onlineFiles["SYSTEM4.BIN"]),
     "Verified file did not install");
+const string renamed = "Renamed local game";
+string renamedGame = Path.Combine(root, "games", renamed);
+Directory.Move(Path.Combine(root, "games", "online-fixture"), renamedGame);
+string renamedSave = Directory.CreateDirectory(Path.Combine(root, "saves", renamed)).FullName;
+File.WriteAllText(Path.Combine(renamedSave, "SAVE.DAT"), "saved progress");
+SwitchOnline.RememberSaveFolder(root, renamed, "online-fixture");
+Directory.Delete(renamedGame, recursive: true);
+Check(OnlineRun("online-fixture", 1) == renamed && Directory.Exists(renamedGame) &&
+    File.ReadAllText(Path.Combine(root, "saves", renamed, "SAVE.DAT")) == "saved progress",
+    "Online reinstall must use the saved folder name without moving the save");
 corruptDownload = true;
 peakBatch = 0;
 try
