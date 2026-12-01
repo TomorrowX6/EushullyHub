@@ -7,7 +7,7 @@
 typedef struct {
     char name[NAME_MAX + 1];
     int system;
-    int catalog_order, release_year, translated;
+    int catalog_order, release_year, translated, duplicate_title;
     const char *catalog_id, *titles[3], *display_title;
 } SwitchGame;
 
@@ -17,5 +17,6 @@ typedef enum { SWITCH_SORT_NAME, SWITCH_SORT_CATALOG, SWITCH_SORT_RELEASE, SWITC
 int switch_read_library(const char *root, SwitchGame **games, size_t *count);
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query);
 void switch_sort_library(SwitchGame *games, size_t count, SwitchSort sort);
+void switch_mark_duplicate_titles(SwitchGame *games, size_t count);
 
 #endif

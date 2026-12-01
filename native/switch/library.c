@@ -44,6 +44,19 @@ static int compare_games(const void *a, const void *b)
     return title ? title : strcmp(left->name, right->name);
 }
 
+void switch_mark_duplicate_titles(SwitchGame *games, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        games[i].duplicate_title = 0;
+    for (size_t i = 0; i < count; ++i)
+        for (size_t j = i + 1; j < count; ++j) {
+            const char *left = games[i].display_title ? games[i].display_title : games[i].name;
+            const char *right = games[j].display_title ? games[j].display_title : games[j].name;
+            if (!strcasecmp(left, right))
+                games[i].duplicate_title = games[j].duplicate_title = 1;
+        }
+}
+
 static int compare_catalog(const void *a, const void *b)
 {
     const SwitchGame *left = a, *right = b;

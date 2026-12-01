@@ -86,6 +86,11 @@ int main(int argc, char **argv)
     assert(switch_filter_library(localized, 1, "　") == 1);
     assert(switch_filter_library(localized, 1, "战女神") == 1);
     assert(switch_filter_library(localized, 1, "BG0") == 1);
+    SwitchGame copies[] = {{.name = "Folder A", .display_title = "戦女神ZERO"},
+        {.name = "Folder B", .display_title = "戦女神ZERO"}, {.name = "Other"}};
+    switch_mark_duplicate_titles(copies, 3);
+    assert(copies[0].duplicate_title && copies[1].duplicate_title && !copies[2].duplicate_title);
+    assert(switch_filter_library(copies, 3, "Folder B") == 1 && copies[0].duplicate_title);
     assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_SYSTEM);
     assert(switch_download_concurrency(argv[2]) == 8);
     assert(switch_pref_write(argv[2], NULL, "download-concurrency", 4));

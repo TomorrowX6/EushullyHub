@@ -253,6 +253,8 @@ static void draw_library(View *v, const Hub *hub)
         }
         text(v->renderer, v->normal, game->display_title ? game->display_title : game->name,
              x + 17, 484, 242, v->colors.ink);
+        if (game->duplicate_title)
+            text(v->renderer, v->small, game->name, x + 17, 511, 242, v->colors.muted);
         char status[80];
         snprintf(status, sizeof(status), "%s  /  %s", system_name(game), switch_tr(v->language, "Installed"));
         text(v->renderer, v->small, status, x + 17, 537, 242, v->colors.muted);
@@ -304,6 +306,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
     case DETAILS: {
         const SwitchGame *game = &hub->games[hub->selected];
         heading(v, game->display_title ? game->display_title : game->name,
+                game->duplicate_title ? game->name :
                 game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
         row(v, PLAY, hub->focus, "Start game", NULL);
         row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));
@@ -592,6 +595,7 @@ static void refresh(Hub *hub)
                 break;
             }
     }
+    switch_mark_duplicate_titles(hub->games, hub->count);
     hub->count = switch_filter_library(hub->games, hub->count, query);
     switch_sort_library(hub->games, hub->count, hub->sort);
     hub->selected = 0;
