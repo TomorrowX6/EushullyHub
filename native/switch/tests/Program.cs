@@ -238,9 +238,21 @@ string renamedSave = Directory.CreateDirectory(Path.Combine(root, "saves", renam
 File.WriteAllText(Path.Combine(renamedSave, "SAVE.DAT"), "saved progress");
 SwitchOnline.RememberSaveFolder(root, renamed, "online-fixture");
 Directory.Delete(renamedGame, recursive: true);
+string canonicalSave = Directory.CreateDirectory(Path.Combine(root, "saves", "online-fixture")).FullName;
+File.WriteAllText(Path.Combine(canonicalSave, "run.log"), "no saved progress");
+string canonicalExchange = Directory.CreateDirectory(Path.Combine(root, "save-zips", "online-fixture")).FullName;
+Zip(Path.Combine(canonicalExchange, "export.zip"), ("run.log", "no saved progress"));
 Check(OnlineRun("online-fixture", 1) == renamed && Directory.Exists(renamedGame) &&
     File.ReadAllText(Path.Combine(root, "saves", renamed, "SAVE.DAT")) == "saved progress",
     "Online reinstall must use the saved folder name without moving the save");
+Directory.Delete(renamedGame, recursive: true);
+Zip(Path.Combine(canonicalExchange, "export.zip"), ("SAVE.DAT", "different saved progress"));
+try
+{
+    OnlineRun("online-fixture", 1);
+    throw new Exception("Reinstall silently chose between two distinct sets of saves");
+}
+catch (IOException ex) when (ex.Message.Contains("Multiple save folders")) { }
 corruptDownload = true;
 peakBatch = 0;
 try

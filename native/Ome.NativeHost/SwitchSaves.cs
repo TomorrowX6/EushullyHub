@@ -32,6 +32,26 @@ internal sealed class SwitchSaves
 
     internal string[] List() => Files(_live);
 
+    internal bool HasData() => List().Length != 0 ||
+        new[] { _backup, Path.Combine(_exchange, "export.zip"), Path.Combine(_exchange, "import.zip") }
+            .Any(HasArchivedSaves);
+
+    private static bool HasArchivedSaves(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            return zip.Entries.Any(entry => entry.Name.Length != 0 &&
+                !entry.Name.EndsWith(".log", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     private static void Snapshot(string source, string output, string[] names)
     {
         if (names.Length > MaxEntries || names.Sum(name => new FileInfo(Path.Combine(source, name)).Length) > MaxBytes)

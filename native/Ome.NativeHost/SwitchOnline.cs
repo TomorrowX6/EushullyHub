@@ -178,28 +178,26 @@ internal static class SwitchOnline
         SwitchZip.SafeRelativePath(game);
         if (game.Contains('/') || game.StartsWith('.'))
             throw SwitchZip.UserError(new InvalidDataException("Invalid game name."));
-        if (!HasSaveFolder(root, game))
+        if (game.Equals(id, StringComparison.Ordinal) || !new SwitchSaves(root, game).HasData())
             return;
         string folder = Directory.CreateDirectory(Path.Combine(root, "preferences", "games", game)).FullName;
         File.WriteAllText(Path.Combine(folder, ReinstallId), id);
     }
-
-    private static bool HasSaveFolder(string root, string game) =>
-        Directory.Exists(Path.Combine(root, "saves", game)) || Directory.Exists(Path.Combine(root, "save-zips", game));
 
     private static string ReinstallFolder(string root, string id)
     {
         string preferences = Path.Combine(root, "preferences", "games");
         if (!Directory.Exists(preferences))
             return id;
-        string? match = HasSaveFolder(root, id) ? id : null;
+        string? match = new SwitchSaves(root, id).HasData() ? id : null;
         foreach (DirectoryInfo folder in new DirectoryInfo(preferences).EnumerateDirectories())
         {
             string name = folder.Name;
             string marker = Path.Combine(folder.FullName, ReinstallId);
             if (name.StartsWith('.') || name.Equals(id, StringComparison.OrdinalIgnoreCase) ||
-                folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || !HasSaveFolder(root, name) ||
-                !File.Exists(marker) || new FileInfo(marker).Length != id.Length || File.ReadAllText(marker) != id)
+                folder.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                !File.Exists(marker) || new FileInfo(marker).Length != id.Length || File.ReadAllText(marker) != id ||
+                !new SwitchSaves(root, name).HasData())
                 continue;
             if (match is not null)
                 throw SwitchZip.UserError(new IOException("Multiple save folders match this game; resolve them on the SD card before reinstalling."));
