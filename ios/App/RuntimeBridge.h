@@ -15,6 +15,7 @@ int eushully_ios_selftest(const char *shot);
 void eushully_ios_exit_game(void);
 void eushully_ios_tick(void);
 void eushully_ios_canvas_size(int *width, int *height);
+int eushully_ios_screenshot(const char *path);
 
 struct SDL_Window;
 void eushully_ios_show_window(struct SDL_Window *window);

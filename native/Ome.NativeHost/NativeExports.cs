@@ -408,6 +408,15 @@ public static unsafe class NativeExports
         finally { ReleaseSession(); }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "ome_is_modal_movie_playing")]
+    public static int IsModalMoviePlaying()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return 0;
+        try { return s.IsModalMoviePlaying ? 1 : 0; } catch { return 0; }
+        finally { ReleaseSession(); }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ome_get_step_count")]
     public static int GetStepCount(long* outSteps)
     {

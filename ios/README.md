@@ -41,6 +41,10 @@ first run the build script for the SDK you intend to use, then open
 - Configure global or per-game touch and controller mappings under **Gamepad
   and touch controls**. In a running game, use the top-center game menu to
   edit the profile, change speed, or read and write engine variables.
+  The menu and the default controller R3 shortcut save a game screenshot in
+  **Files → On My iPhone/iPad → EushullyHub → Screenshots**. Compatible
+  controllers can optionally vibrate for mapped button presses. Touch controls
+  and the floating menu hide during full-screen movies.
 
 Game assets are not included. Use the catalog or Settings to enable online
 installation after reading the terms. Downloads support pause, resume and

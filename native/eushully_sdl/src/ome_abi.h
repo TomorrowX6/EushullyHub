@@ -180,6 +180,7 @@ void  ome_request_return_to_title(void);
 void  ome_request_redraw(void);
 void  ome_gpu_reset_textures(void);
 int   ome_is_waiting(void);
+int   ome_is_modal_movie_playing(void);
 int   ome_get_step_count(int64_t* out_steps);
 int   ome_get_last_error(char* out_buf, int out_cap);
 

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct PadAction: Codable, Hashable {
     enum Kind: String, Codable, CaseIterable {
-        case none, key, combination, mouse, wheel, joyButton, skip, menu, toggleTouch, toggleCursor
+        case none, key, combination, mouse, wheel, joyButton, skip, menu, toggleTouch, toggleCursor, screenshot
     }
     var kind: Kind = .none
     var code: Int32 = 0
@@ -44,6 +44,7 @@ struct GamepadProfile: Codable {
     var rightStick = PadAxisMode.wheel
     var dpad = PadAxisMode.arrows
     var swapFaceButtons = false
+    var rumbleEnabled: Bool?
     var controls = GamepadProfile.visualNovel
     var bindings = GamepadProfile.defaultBindings
 
@@ -52,7 +53,8 @@ struct GamepadProfile: Codable {
         "A": .click(1), "B": .click(2), "X": .key(32), "Y": .key(13),
         "L1": PadAction(kind: .wheel, code: 1), "R1": PadAction(kind: .wheel, code: -1),
         "L2": .key(27), "R2": PadAction(kind: .skip, toggle: true),
-        "L3": .key(16), "Menu": PadAction(kind: .menu), "Options": PadAction(kind: .toggleCursor)
+        "L3": .key(16), "R3": PadAction(kind: .screenshot),
+        "Menu": PadAction(kind: .menu), "Options": PadAction(kind: .toggleCursor)
     ]
 
     static var visualNovel: [PadControl] {
@@ -164,6 +166,10 @@ struct GamepadSettingsView: View {
             Section("Physical controller") {
                 Toggle("Enable controller", isOn: $profile.controllerEnabled)
                 Toggle("Swap A/B and X/Y", isOn: $profile.swapFaceButtons)
+                Toggle("Controller rumble", isOn: Binding(
+                    get: { profile.rumbleEnabled ?? false },
+                    set: { profile.rumbleEnabled = $0 }
+                ))
                 Picker("Left stick", selection: $profile.stick) {
                     ForEach(PadAxisMode.allCases, id: \.self) { Text(axisTitle($0)).tag($0) }
                 }
@@ -272,6 +278,7 @@ private struct ActionEditor: View {
             Text("Game menu").tag(PadAction.Kind.menu)
             Text("Toggle touch controls").tag(PadAction.Kind.toggleTouch)
             Text("Toggle cursor").tag(PadAction.Kind.toggleCursor)
+            Text("Screenshot").tag(PadAction.Kind.screenshot)
         }
         switch action.kind {
         case .key, .combination, .joyButton:
@@ -289,7 +296,7 @@ private struct ActionEditor: View {
                 Text("Up").tag(Int32(1))
                 Text("Down").tag(Int32(-1))
             }
-        case .none, .skip, .menu, .toggleTouch, .toggleCursor: EmptyView()
+        case .none, .skip, .menu, .toggleTouch, .toggleCursor, .screenshot: EmptyView()
         }
         if [.key, .combination, .mouse, .joyButton, .skip].contains(action.kind) {
             Toggle("Latch on press", isOn: $action.toggle)

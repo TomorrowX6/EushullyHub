@@ -810,21 +810,38 @@ static void map_window_to_canvas(int wx, int wy, int* cx, int* cy) {
     *cy = y;
 }
 
-static void save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
-    if (!path || !rgba || w <= 0 || h <= 0) return;
+static int save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
+    if (!path || !rgba || w <= 0 || h <= 0) return -1;
     SDL_Surface* surf = SDL_CreateRGBSurfaceWithFormatFrom(
         (void*)rgba, w, h, 32, w * 4, SDL_PIXELFORMAT_ABGR8888);
     if (!surf) {
         LOGE("[shot] surface create failed: %s", SDL_GetError());
-        return;
+        return -1;
     }
-    if (SDL_SaveBMP(surf, path) == 0) {
+    int status = SDL_SaveBMP(surf, path);
+    if (status == 0) {
         LOGI("[shot] saved %dx%d BMP -> %s", w, h, path);
     } else {
         LOGE("[shot] SDL_SaveBMP failed: %s", SDL_GetError());
     }
     SDL_FreeSurface(surf);
+    return status;
 }
+
+#ifdef EUSHULLY_IOS
+static const uint8_t* last_software_frame;
+
+int eushully_ios_screenshot(const char* path) {
+    if (!g_window || g_canvas_w <= 0 || g_canvas_h <= 0) return -1;
+    if (!g_use_gpu) return save_rgba_bmp(path, last_software_frame, g_canvas_w, g_canvas_h);
+    uint8_t* pixels = malloc((size_t)g_canvas_w * (size_t)g_canvas_h * 4);
+    if (!pixels) return -1;
+    int status = gpu_gl_read_canvas(pixels, g_canvas_w, g_canvas_h);
+    if (status == 0) status = save_rgba_bmp(path, pixels, g_canvas_w, g_canvas_h);
+    free(pixels);
+    return status;
+}
+#endif
 
 static void ensure_dir_exists(const char* dir) {
     if (!dir || !dir[0]) return;
@@ -1277,6 +1294,7 @@ int eushully_sdl_main(int argc, char** argv) {
     g_headless = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
+    last_software_frame = NULL;
 #else
 int main(int argc, char** argv) {
 #endif
@@ -1614,6 +1632,9 @@ int main(int argc, char** argv) {
 
             if (!g_headless && !g_use_gpu && g_renderer && g_texture && pixels) {
                 SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
+#ifdef EUSHULLY_IOS
+                last_software_frame = pixels;
+#endif
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
         } else if (rc < 0) {
@@ -1757,6 +1778,9 @@ int main(int argc, char** argv) {
     }
 
     // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly
+#ifdef EUSHULLY_IOS
+    last_software_frame = NULL;
+#endif
     ome_destroy();
 
     // Engine session & persistence flush completed cleanly; restore signal handlers before SDL/GL/audio teardown

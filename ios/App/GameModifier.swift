@@ -170,6 +170,7 @@ struct RuntimeGameMenu: View {
                         runtime.dismissMenu { runtime.toggleTouchControls() }
                     }
                     Button("Right click") { runtime.dismissMenu { runtime.rightClick() } }
+                    Button("Screenshot") { runtime.dismissMenu { runtime.screenshot() } }
                     Button("Return to title") { runtime.dismissMenu { ome_request_return_to_title() } }
                     Button("Exit game", role: .destructive) { runtime.dismissMenu { eushully_ios_exit_game() } }
                 }

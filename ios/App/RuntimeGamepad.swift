@@ -1,3 +1,4 @@
+import CoreHaptics
 import GameController
 import SwiftUI
 import UIKit
@@ -18,12 +19,14 @@ final class RuntimeGamepad: UIView {
     private var latched: [String: PadAction] = [:]
     private var controller: GCController?
     private var controllerNeedsNeutral = true
+    private var haptics: CHHapticEngine?
     private var sticks: [String: (PadAxisMode, CGPoint, Int32)] = [:]
     private var joy: [Int32: Float] = [:]
     private var lastTick = CACurrentMediaTime()
     private var lastScroll = 0.0
     private var running = true
     private var skipEnabled = false
+    private var inMovie = false
 
     private enum Input: Hashable {
         case key(Int32), mouse(Int32), joystick(Int32)
@@ -95,6 +98,7 @@ final class RuntimeGamepad: UIView {
             insertSubview(control, belowSubview: menu)
             return control
         } : []
+        controls.forEach { $0.isHidden = inMovie }
         setNeedsLayout()
     }
 
@@ -110,7 +114,7 @@ final class RuntimeGamepad: UIView {
         let fit = min(bounds.width / size.width, bounds.height / size.height)
         cursor.center = CGPoint(x: bounds.midX + (cursorPoint.x - 0.5) * size.width * fit,
                                 y: bounds.midY + (cursorPoint.y - 0.5) * size.height * fit)
-        cursor.isHidden = !cursorVisible
+        cursor.isHidden = !cursorVisible || inMovie
     }
 
     private func cursorPixels() -> (Int32, Int32) {
@@ -145,15 +149,17 @@ final class RuntimeGamepad: UIView {
     private func setAction(_ source: String, _ action: PadAction, down: Bool) {
         if down {
             guard pressed.insert(source).inserted else { return }
+            if source.hasPrefix("physical:"), action.kind != .none { rumble() }
         } else {
             guard pressed.remove(source) != nil else { return }
         }
-        if [.menu, .toggleTouch, .toggleCursor].contains(action.kind) {
+        if [.menu, .toggleTouch, .toggleCursor, .screenshot].contains(action.kind) {
             guard down else { return }
             switch action.kind {
             case .menu: openMenu()
             case .toggleTouch: toggleTouchControls()
             case .toggleCursor: cursorVisible.toggle(); layoutCursor()
+            case .screenshot: screenshot()
             default: break
             }
             return
@@ -179,7 +185,7 @@ final class RuntimeGamepad: UIView {
             guard action.code == 1 || action.code == 2 else { return }
             update(source, [.mouse(action.code - 1)])
         case .wheel: ome_input_mouse_wheel(action.code < 0 ? -120 : 120)
-        case .menu, .toggleTouch, .toggleCursor: break
+        case .menu, .toggleTouch, .toggleCursor, .screenshot: break
         }
     }
 
@@ -202,9 +208,17 @@ final class RuntimeGamepad: UIView {
         let now = CACurrentMediaTime()
         let dt = min(0.05, now - lastTick)
         lastTick = now
-        guard running, host?.presentedViewController == nil,
-              UIApplication.shared.applicationState == .active else { return }
-        restoreSkip()
+        guard running, UIApplication.shared.applicationState == .active else { return }
+        let playingMovie = ome_is_modal_movie_playing() != 0
+        if inMovie != playingMovie {
+            inMovie = playingMovie
+            release()
+            controls.forEach { $0.isHidden = playingMovie }
+            menu.isHidden = playingMovie
+            if playingMovie { host?.dismiss(animated: false) }
+        }
+        guard host?.presentedViewController == nil else { return }
+        if !inMovie { restoreSkip() }
         if profile.controllerEnabled { pollController() }
         guard host?.presentedViewController == nil else { return }
         let size = canvasSize()
@@ -230,7 +244,7 @@ final class RuntimeGamepad: UIView {
             if joy[axis] ?? 0 != value { ome_input_joy_axis(axis, value) }
         }
         joy = axes.mapValues { max(-1, min(1, $0)) }
-        if motion != .zero {
+        if motion != .zero && !inMovie {
             let speed = 480 * profile.cursorSpeed * dt
             cursorPoint.x = max(0, min(1, cursorPoint.x + motion.x * speed / size.width))
             cursorPoint.y = max(0, min(1, cursorPoint.y + motion.y * speed / size.height))
@@ -250,6 +264,7 @@ final class RuntimeGamepad: UIView {
         let active = GCController.controllers().first { $0.extendedGamepad != nil }
         if active !== controller {
             release(prefix: "physical:")
+            stopRumble()
             controller = active
             controllerNeedsNeutral = true
         }
@@ -296,6 +311,7 @@ final class RuntimeGamepad: UIView {
 
     @objc private func release() {
         controllerNeedsNeutral = true
+        stopRumble()
         release(prefix: "")
         for axis in joy.keys { ome_input_joy_axis(axis, 0) }
         joy.removeAll()
@@ -311,7 +327,7 @@ final class RuntimeGamepad: UIView {
     }
 
     @objc private func openMenu() {
-        guard let host, host.presentedViewController == nil else { return }
+        guard !inMovie, let host, host.presentedViewController == nil else { return }
         release()
         ome_input_cancel_touch()
         let view = RuntimeGameMenu(game: game, runtime: self, skipEnabled: skipEnabled, touchEnabled: profile.touchEnabled)
@@ -335,6 +351,47 @@ final class RuntimeGamepad: UIView {
     func rightClick() {
         send(.mouse(1), down: true)
         send(.mouse(1), down: false)
+    }
+
+    func screenshot() {
+        let saved = (try? saveScreenshot()) ?? false
+        UIAccessibility.post(notification: .announcement, argument: HubLanguage.text(
+            saved ? "Screenshot saved in Files" : "Could not save screenshot"
+        ))
+    }
+
+    private func saveScreenshot() throws -> Bool {
+        let files = FileManager.default
+        guard let location = files.urls(for: .documentDirectory, in: .userDomainMask).first else { return false }
+        let documents = location.resolvingSymlinksInPath()
+        let folder = try LibraryStorage.checkedDirectory(
+            documents.appendingPathComponent("Screenshots", isDirectory: true), under: documents
+        )
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let output = folder.appendingPathComponent("EushullyHub-\(UUID().uuidString).bmp")
+        return eushully_ios_screenshot(output.path) == 0
+    }
+
+    private func rumble() {
+        guard profile.rumbleEnabled == true, let device = controller?.haptics else { return }
+        do {
+            if haptics == nil { haptics = device.createEngine(withLocality: .default) }
+            guard let haptics else { return }
+            let event = CHHapticEvent(eventType: .hapticTransient, parameters: [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.4),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.4)
+            ], relativeTime: 0)
+            let pattern = try CHHapticPattern(events: [event], parameters: [])
+            try haptics.start()
+            try haptics.makePlayer(with: pattern).start(atTime: CHHapticTimeImmediate)
+        } catch {
+            stopRumble()
+        }
+    }
+
+    private func stopRumble() {
+        haptics?.stop(completionHandler: nil)
+        haptics = nil
     }
 
     func toggleSkip() {

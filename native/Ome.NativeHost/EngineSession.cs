@@ -695,6 +695,7 @@ internal sealed unsafe class EngineSession : IDisposable
     }
 
     public bool IsWaiting => _waits.IsWaiting;
+    public bool IsModalMoviePlaying => _waits.IsModalMovieWaiting;
     public long Steps => _vm.Steps;
     public string LastError => _lastError;
 
