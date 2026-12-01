@@ -195,14 +195,16 @@ struct LibraryStorage {
         guard installed.root.path == game.root.path, installed.profile.ProfileId == game.profile.ProfileId,
               installed.profile.IdentityMatched == game.profile.IdentityMatched else { throw LibraryError.missingGame }
         if let sourceSlot, sourceSlot != game.id {
-            guard try detachedLegacySaveSlots(for: game, target: target).contains(sourceSlot) else {
+            guard try detachedLegacySaveSlots(for: game, target: target).contains(sourceSlot),
+                  let emptyDirectories = try emptySaveDirectories(at: target) else {
                 throw LibraryError.saveOwnerConflict
             }
             let source = saves.appendingPathComponent(sourceSlot, isDirectory: true)
-            let targetExists = files.fileExists(atPath: target.path)
-            try prepareSaveOwnership(for: installed, retainingSaves: targetExists)
-            if targetExists, rmdir(target.path) != 0 {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            try prepareSaveOwnership(for: installed, retainingSaves: !emptyDirectories.isEmpty)
+            for directory in emptyDirectories {
+                if rmdir(directory.path) != 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
             }
             try files.moveItem(at: source, to: target)
             return
@@ -219,12 +221,10 @@ struct LibraryStorage {
     }
 
     private func detachedLegacySaveSlots(for game: InstalledGame, target: URL) throws -> [String] {
-        if files.fileExists(atPath: target.path), !(try files.contentsOfDirectory(atPath: target.path)).isEmpty {
-            return []
-        }
         guard let suffix = game.id.range(of: " (", options: .backwards) else { return [] }
         let name = String(game.id[..<suffix.lowerBound])
-        guard (Self.saveSlotIndex(game.id, named: name) ?? 0) > 1 else { return [] }
+        guard (Self.saveSlotIndex(game.id, named: name) ?? 0) > 1,
+              try emptySaveDirectories(at: target) != nil else { return [] }
         return try files.contentsOfDirectory(atPath: saves.path).compactMap { key -> (Int, String)? in
             guard let index = Self.saveSlotIndex(key, named: name), key.caseInsensitiveCompare(game.id) != .orderedSame,
                   let slot = try? Self.checkedDirectory(saves.appendingPathComponent(key), under: saves),
@@ -236,6 +236,26 @@ struct LibraryStorage {
                   !files.fileExists(atPath: owner.path) else { return nil }
             return (index, key)
         }.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
+    private func emptySaveDirectories(at target: URL) throws -> [URL]? {
+        guard files.fileExists(atPath: target.path) else { return [] }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let root = try target.resourceValues(forKeys: keys)
+        guard root.isDirectory == true, root.isSymbolicLink != true else { return nil }
+        var failure: Error?
+        guard let entries = files.enumerator(at: target, includingPropertiesForKeys: Array(keys), options: [],
+                                             errorHandler: { _, error in failure = error; return false }) else {
+            return nil
+        }
+        var directories = [target]
+        for case let entry as URL in entries {
+            let info = try entry.resourceValues(forKeys: keys)
+            guard info.isDirectory == true, info.isSymbolicLink != true else { return nil }
+            directories.append(entry)
+        }
+        if let failure { throw failure }
+        return Array(directories.reversed())
     }
 
     func prepareLaunch(for game: InstalledGame) throws {

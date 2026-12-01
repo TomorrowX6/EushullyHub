@@ -179,7 +179,9 @@ struct LibraryStorageTests {
         precondition(recoverySlots == ["online"])
         precondition(files.fileExists(atPath: detachedSave.path))
         let destination = storage.saveFolder(for: reinstalledOnline)
-        let newSave = destination.appendingPathComponent("new.dat")
+        let subfolder = destination.appendingPathComponent("Save")
+        try files.createDirectory(at: subfolder, withIntermediateDirectories: false)
+        let newSave = subfolder.appendingPathComponent("new.dat")
         try Data([13]).write(to: newSave)
         do {
             try storage.claimLegacySaves(for: reinstalledOnline, from: "online")
@@ -187,11 +189,32 @@ struct LibraryStorageTests {
         } catch LibraryError.saveOwnerConflict {}
         precondition(files.fileExists(atPath: detachedSave.path) && files.fileExists(atPath: newSave.path))
         try files.removeItem(at: newSave)
+        let nestedRecoverySlots = try storage.detachedLegacySaveSlots(for: reinstalledOnline)
+        precondition(nestedRecoverySlots == ["online"])
         try storage.claimLegacySaves(for: reinstalledOnline, from: "online")
         try storage.prepareLaunch(for: reinstalledOnline)
         let detachedContents = try Data(contentsOf: destination.appendingPathComponent("detached.dat"))
         precondition(detachedContents == Data([12]))
         precondition(!files.fileExists(atPath: legacy.path))
+
+        let localSource = base.appendingPathComponent("LocalLegacy")
+        try files.copyItem(at: first, to: localSource)
+        let localFolder = storage.games.appendingPathComponent("LocalLegacy")
+        try files.copyItem(at: localSource, to: localFolder)
+        let localOriginal = try storage.installed().first(where: { $0.id == "LocalLegacy" })!
+        let localSaveFolder = storage.saveFolder(for: localOriginal)
+        try files.createDirectory(at: localSaveFolder, withIntermediateDirectories: false)
+        try Data([14]).write(to: localSaveFolder.appendingPathComponent("prior.dat"))
+        try storage.remove(localOriginal)
+        try storage.importGame(localSource)
+        let localReinstall = try storage.installed().first(where: { $0.id == "LocalLegacy (2)" })!
+        let localSlots = try storage.detachedLegacySaveSlots(for: localReinstall)
+        precondition(localSlots == ["LocalLegacy"])
+        try storage.claimLegacySaves(for: localReinstall, from: "LocalLegacy")
+        try storage.prepareLaunch(for: localReinstall)
+        let localSave = storage.saveFolder(for: localReinstall).appendingPathComponent("prior.dat")
+        let localContents = try Data(contentsOf: localSave)
+        precondition(localContents == Data([14]))
         print("Library storage regressions passed")
     }
 }

@@ -13,6 +13,13 @@ struct PadAction: Codable, Hashable {
     static func key(_ code: Int32) -> Self { Self(kind: .key, code: code) }
     static func click(_ code: Int32) -> Self { Self(kind: .mouse, code: code) }
     static let skip = Self(kind: .skip)
+
+    func selecting(_ kind: Kind) -> Self {
+        var action = self
+        action.kind = kind
+        if kind == .joyButton, !(0...31).contains(action.code) { action.code = 0 }
+        return action
+    }
 }
 
 enum PadAxisMode: String, Codable, CaseIterable {
@@ -94,7 +101,14 @@ enum GamepadProfiles {
 
     static func load(_ game: String?) -> GamepadProfile {
         if let data = UserDefaults.standard.data(forKey: key(game)),
-           let profile = try? JSONDecoder().decode(GamepadProfile.self, from: data) { return profile }
+           var profile = try? JSONDecoder().decode(GamepadProfile.self, from: data) {
+            profile.bindings = profile.bindings.mapValues { $0.selecting($0.kind) }
+            for index in profile.controls.indices {
+                let action = profile.controls[index].action
+                profile.controls[index].action = action.selecting(action.kind)
+            }
+            return profile
+        }
         return game == nil ? GamepadProfile() : load(nil)
     }
 
@@ -274,12 +288,7 @@ private struct ActionEditor: View {
     @Binding var action: PadAction
 
     private var actionKind: Binding<PadAction.Kind> {
-        Binding(get: { action.kind }, set: { kind in
-            var updated = action
-            updated.kind = kind
-            if kind == .joyButton, !(0...31).contains(updated.code) { updated.code = 0 }
-            action = updated
-        })
+        Binding(get: { action.kind }, set: { action = action.selecting($0) })
     }
 
     var body: some View {
