@@ -60,7 +60,9 @@ jobs:
       - name: Install native deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang zlib1g-dev cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev fonts-noto-cjk
+          sudo apt-get install -y clang zlib1g-dev cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev libarchive-dev fonts-noto-cjk
+      - name: Check iOS ZIP importer on the host
+        run: python3 ios/Tests/test_zip_import.py
       - name: Generate opcodes & publish NativeAOT engine
         run: |
           (cd openmaid && python3 -X utf8 tools/opcodes_build.py --build)

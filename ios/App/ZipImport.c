@@ -1,9 +1,11 @@
+#define _XOPEN_SOURCE 700
 #include "ZipImport.h"
 
 #include <archive.h>
 #include <archive_entry.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int safe_path(const char *path)
@@ -20,6 +22,12 @@ static int safe_path(const char *path)
 
 int eushully_extract_zip(const char *source, const char *destination, char *error, int error_capacity)
 {
+    char resolved[PATH_MAX];
+    if (!realpath(destination, resolved)) {
+        if (error_capacity > 0)
+            snprintf(error, (size_t)error_capacity, "Could not resolve the extraction directory");
+        return -1;
+    }
     struct archive *reader = archive_read_new();
     struct archive *writer = archive_write_disk_new();
     const char *message = "Could not allocate archive reader";
@@ -49,7 +57,7 @@ int eushully_extract_zip(const char *source, const char *destination, char *erro
             goto done;
         }
         char path[PATH_MAX];
-        int length = snprintf(path, sizeof(path), "%s/%s", destination, name);
+        int length = snprintf(path, sizeof(path), "%s/%s", resolved, name);
         if (length < 0 || length >= (int)sizeof(path)) {
             message = "ZIP entry path is too long";
             goto done;
