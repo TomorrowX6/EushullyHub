@@ -1,3 +1,4 @@
+using System.Text;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
 using Ome.Engine.Text;
@@ -11,10 +12,13 @@ namespace Ome.Engine.Vm;
 /// </summary>
 public sealed partial class VirtualMachine
 {
-    private const int D2DSurfacePoolStart = 900;
-    private const int D2DSurfacePoolCount = 96;
+    // Dedicated internal surface slot pool outside AGE's 0..999 script slots (and outside 1000..1999 snapshot/DirectDraw
+    // sentinel range) so D2D/DWrite surfaces never collide with script-managed textures.
+    internal const int D2DSurfacePoolStart = 2048;
+    internal const int D2DSurfacePoolCount = 96;
 
     private enum D2DBrushKind { Solid, Radial, Bitmap }
+    private enum D2DResourceKind { Brush, Format, Layout }
 
     private sealed record D2DGradientStop(float Pos, byte Alpha, int Rgb);
 
@@ -50,15 +54,107 @@ public sealed partial class VirtualMachine
         public readonly Dictionary<int, D2DBrush> Brushes = new();
         public readonly Dictionary<int, DWriteFormat> Formats = new();
         public readonly Dictionary<int, DWriteLayout> Layouts = new();
+        public readonly Dictionary<int, List<D2DResourceKind>> ResourceOrder = new();
         public readonly Dictionary<long, int> ObjectSurfaceSlots = new();
+        public readonly Dictionary<int, long> SlotOwners = new();
         public int NextPoolIndex;
+        public bool SweptOrphanPoolOnInit;
 
-        public int AllocateSurfaceSlot(long gfxObj)
+        public void TrackResource(int id, D2DResourceKind kind)
         {
-            if (ObjectSurfaceSlots.TryGetValue(gfxObj, out int existing))
+            if (!ResourceOrder.TryGetValue(id, out var order))
+            {
+                order = new List<D2DResourceKind>(2);
+                ResourceOrder[id] = order;
+            }
+            order.Remove(kind);
+            order.Add(kind);
+        }
+
+        public void ReleaseResource(int id)
+        {
+            if (ResourceOrder.TryGetValue(id, out var order) && order.Count > 0)
+            {
+                D2DResourceKind kind = order[^1];
+                order.RemoveAt(order.Count - 1);
+                if (order.Count == 0) ResourceOrder.Remove(id);
+                switch (kind)
+                {
+                    case D2DResourceKind.Brush: Brushes.Remove(id); break;
+                    case D2DResourceKind.Format: Formats.Remove(id); break;
+                    case D2DResourceKind.Layout: Layouts.Remove(id); break;
+                }
+                return;
+            }
+            Brushes.Remove(id);
+            Formats.Remove(id);
+            Layouts.Remove(id);
+        }
+
+        /// <summary>Reclaims D2D pool surfaces whose owning retained object has been erased or rebound elsewhere,
+        /// as well as any orphaned surfaces left over from a previous scene reset (op 0x9).</summary>
+        public void SweepDeadSurfaceSlots(GfxState gfx, Graphics graphics)
+        {
+            if (!SweptOrphanPoolOnInit)
+            {
+                SweptOrphanPoolOnInit = true;
+                int poolEnd = D2DSurfacePoolStart + D2DSurfacePoolCount;
+                foreach (int liveSlot in graphics.LiveSurfaceSlots())
+                {
+                    if (liveSlot >= D2DSurfacePoolStart && liveSlot < poolEnd && !SlotOwners.ContainsKey(liveSlot))
+                        graphics.ReleaseSurface(liveSlot);
+                }
+            }
+            if (SlotOwners.Count == 0) return;
+
+            List<int>? deadSlots = null;
+            foreach (var pair in SlotOwners)
+            {
+                if (!gfx.TryGetSourceSlot(pair.Value, out int boundSlot) || boundSlot != pair.Key)
+                    (deadSlots ??= new List<int>()).Add(pair.Key);
+            }
+            if (deadSlots == null) return;
+            foreach (int slot in deadSlots)
+            {
+                long oldOwner = SlotOwners[slot];
+                SlotOwners.Remove(slot);
+                if (ObjectSurfaceSlots.TryGetValue(oldOwner, out int recordedSlot) && recordedSlot == slot)
+                    ObjectSurfaceSlots.Remove(oldOwner);
+                graphics.ReleaseSurface(slot);
+            }
+        }
+
+        public int AllocateSurfaceSlot(long gfxObj, GfxState gfx, Graphics graphics)
+        {
+            SweepDeadSurfaceSlots(gfx, graphics);
+
+            if (ObjectSurfaceSlots.TryGetValue(gfxObj, out int existing)
+                && SlotOwners.TryGetValue(existing, out long owner)
+                && owner == gfxObj)
                 return existing;
+
+            for (int probe = 0; probe < D2DSurfacePoolCount; probe++)
+            {
+                int idx = (NextPoolIndex + probe) % D2DSurfacePoolCount;
+                int candidate = D2DSurfacePoolStart + idx;
+                if (!SlotOwners.ContainsKey(candidate))
+                {
+                    NextPoolIndex = (idx + 1) % D2DSurfacePoolCount;
+                    ObjectSurfaceSlots[gfxObj] = candidate;
+                    SlotOwners[candidate] = gfxObj;
+                    return candidate;
+                }
+            }
+
+            // All slots are live: wrap round-robin and evict the previous owner from ObjectSurfaceSlots so the
+            // evicted handle does not retain a stale alias to the overwritten surface.
             int slot = D2DSurfacePoolStart + (NextPoolIndex++ % D2DSurfacePoolCount);
+            if (SlotOwners.TryGetValue(slot, out long evictedOwner)
+                && ObjectSurfaceSlots.TryGetValue(evictedOwner, out int evictedSlot)
+                && evictedSlot == slot)
+                ObjectSurfaceSlots.Remove(evictedOwner);
             ObjectSurfaceSlots[gfxObj] = slot;
+            SlotOwners[slot] = gfxObj;
             return slot;
         }
     }
@@ -160,6 +256,7 @@ public sealed partial class VirtualMachine
             Alpha = (byte)alpha,
             Rgb = rgb,
         };
+        _scene.D2D.TrackResource(id, D2DResourceKind.Brush);
         return StepResult.Next;
     }
 
@@ -196,6 +293,7 @@ public sealed partial class VirtualMachine
             Rx = ReadFloat(a[9]),
             Ry = ReadFloat(a[10]),
         };
+        _scene.D2D.TrackResource(id, D2DResourceKind.Brush);
         return StepResult.Next;
     }
 
@@ -212,6 +310,7 @@ public sealed partial class VirtualMachine
             Rgb = 0x00ff_ffff,
             BitmapSurfaceSlot = texSlot,
         };
+        _scene.D2D.TrackResource(id, D2DResourceKind.Brush);
         return StepResult.Next;
     }
 
@@ -229,6 +328,7 @@ public sealed partial class VirtualMachine
             FontSize = size > 1f ? size : 18f,
             Weight = weight,
         };
+        _scene.D2D.TrackResource(id, D2DResourceKind.Format);
         return StepResult.Next;
     }
 
@@ -257,6 +357,7 @@ public sealed partial class VirtualMachine
             MaxH = ReadFloat(a[3]),
             Text = ReadStr(a[4]),
         };
+        _scene.D2D.TrackResource(id, D2DResourceKind.Layout);
         return StepResult.Next;
     }
 
@@ -278,22 +379,22 @@ public sealed partial class VirtualMachine
 
         int fontSize = Math.Clamp((int)MathF.Round(fmt?.FontSize ?? 20f), 8, 128);
         int w = Math.Clamp((int)MathF.Ceiling(layout.MaxW > 0f ? layout.MaxW : layout.Text.Length * fontSize), 16, 2048);
-        int h = Math.Clamp((int)MathF.Ceiling(layout.MaxH > 0f ? layout.MaxH : fontSize * 1.5f), fontSize + 4, 1024);
+        List<string> lines = WrapDWriteLines(layout.Text, w, fontSize, _memory.Encoding);
+        int lineStep = Math.Max(fontSize + 2, (int)MathF.Ceiling(fontSize * 1.2f));
+        int totalTextH = lines.Count <= 1 ? fontSize : (lines.Count - 1) * lineStep + fontSize;
+        int h = Math.Clamp(
+            (int)MathF.Ceiling(layout.MaxH > 0f ? layout.MaxH : MathF.Max(fontSize * 1.5f, totalTextH + 4)),
+            fontSize + 4, 1024);
 
-        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj);
+        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
         _graphics.CreateSurface(slot, w, h);
 
-        int drawX = 0;
-        if (fmt != null && fmt.TextAlign == 2) // DWRITE_TEXT_ALIGNMENT_CENTER
+        int startY = (fmt?.ParagraphAlign ?? 0) switch
         {
-            int estWidth = Math.Min(w, (int)(_memory.Encoding.GetByteCount(layout.Text) * (fontSize * 0.5f)));
-            drawX = Math.Max(0, (w - estWidth) / 2);
-        }
-        int drawY = 0;
-        if (fmt != null && fmt.ParagraphAlign == 2) // DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-        {
-            drawY = Math.Max(0, (h - fontSize) / 2);
-        }
+            1 => Math.Max(0, h - totalTextH),       // DWRITE_PARAGRAPH_ALIGNMENT_FAR (bottom)
+            2 => Math.Max(0, (h - totalTextH) / 2), // DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+            _ => 0,                                 // DWRITE_PARAGRAPH_ALIGNMENT_NEAR (top)
+        };
 
         var style = AdvTextStyle.Default with
         {
@@ -303,10 +404,79 @@ public sealed partial class VirtualMachine
             FontFace = fmt?.FontFamily ?? ImmediateSurfaceTextRenderer.DefaultFontFace,
             Bold = (fmt?.Weight ?? 400) >= 600,
         };
-        _text.DrawStringToSurface(slot, drawX, drawY, layout.Text, style);
+
+        int textAlign = fmt?.TextAlign ?? 0;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            int drawY = startY + i * lineStep;
+            if (drawY >= h) break;
+            string line = lines[i];
+            if (line.Length == 0) continue;
+            int estWidth = Math.Min(w, EstimateDWriteLineWidth(line, fontSize, _memory.Encoding));
+            int drawX = textAlign switch
+            {
+                1 => Math.Max(0, w - estWidth),       // DWRITE_TEXT_ALIGNMENT_TRAILING (right)
+                2 => Math.Max(0, (w - estWidth) / 2), // DWRITE_TEXT_ALIGNMENT_CENTER
+                _ => 0,                               // DWRITE_TEXT_ALIGNMENT_LEADING (left)
+            };
+            _text.DrawStringToSurface(slot, drawX, drawY, line, style);
+        }
+
+        if (brush != null && (brush.Alpha < 255 || brush.Kind == D2DBrushKind.Bitmap))
+        {
+            _graphics.ApplyD2DBrushToSurface(
+                slot,
+                brush.Alpha,
+                brush.Kind == D2DBrushKind.Bitmap ? brush.BitmapSurfaceSlot : -1);
+        }
+
         Gfx.BindDraw(gfxObj, slot, 0, 0, w, h, x, y);
         return StepResult.Next;
     }
+
+    private static int EstimateDWriteLineWidth(string line, int fontSize, Encoding encoding)
+        => (int)MathF.Ceiling(encoding.GetByteCount(line) * (fontSize * 0.5f));
+
+    private static List<string> WrapDWriteLines(string text, int maxWidth, int fontSize, Encoding encoding)
+    {
+        var result = new List<string>();
+        float halfChar = fontSize * 0.5f;
+        int start = 0;
+        while (start <= text.Length)
+        {
+            int nl = text.IndexOfAny(['\r', '\n'], start);
+            string paragraph = nl < 0 ? text[start..] : text[start..nl];
+            if (paragraph.Length == 0)
+            {
+                result.Add("");
+            }
+            else
+            {
+                int pos = 0;
+                while (pos < paragraph.Length)
+                {
+                    float width = 0f;
+                    int end = pos;
+                    while (end < paragraph.Length)
+                    {
+                        int charLen = char.IsHighSurrogate(paragraph[end]) && end + 1 < paragraph.Length
+                            ? 2 : 1;
+                        float cw = Math.Max(1, encoding.GetByteCount(paragraph.AsSpan(end, charLen))) * halfChar;
+                        if (end > pos && width + cw > maxWidth) break;
+                        width += cw;
+                        end += charLen;
+                    }
+                    result.Add(paragraph[pos..end]);
+                    pos = end;
+                }
+            }
+            if (nl < 0) break;
+            start = (text[nl] == '\r' && nl + 1 < text.Length && text[nl + 1] == '\n') ? nl + 2 : nl + 1;
+        }
+        return result;
+    }
+
+    private readonly record struct BitmapBrushData(int Width, int Height, byte[] Pixels);
 
     // 0x390 (AGE 4.82J+): d2d-queue-fill-ellipse (gfxObj, brushId, cx, cy, rx, ry, strokeW)
     private StepResult OpD2DQueueFillEllipse(Instruction ins, int pc)
@@ -318,32 +488,53 @@ public sealed partial class VirtualMachine
         float cy = ReadFloat(a[3]);
         float rx = MathF.Max(1f, ReadFloat(a[4]));
         float ry = MathF.Max(1f, ReadFloat(a[5]));
+        float strokeW = a.Length > 6 ? ReadFloat(a[6]) : 0f;
 
         if (!_scene.D2D.Brushes.TryGetValue(brushId, out var brush))
             return StepResult.Next;
 
-        int left = (int)MathF.Floor(cx - rx);
-        int top = (int)MathF.Floor(cy - ry);
-        int w = Math.Clamp((int)MathF.Ceiling(rx * 2f) + 2, 2, 2048);
-        int h = Math.Clamp((int)MathF.Ceiling(ry * 2f) + 2, 2, 2048);
+        BitmapBrushData? bitmap = ResolveBitmapBrush(brush);
+        bool stroked = strokeW > 0f;
+        float halfStroke = stroked ? strokeW * 0.5f : 0f;
+        float outerRx = rx + halfStroke;
+        float outerRy = ry + halfStroke;
+        float innerRx = stroked ? MathF.Max(0f, rx - halfStroke) : 0f;
+        float innerRy = stroked ? MathF.Max(0f, ry - halfStroke) : 0f;
+        bool hasHole = stroked && innerRx > 0f && innerRy > 0f;
+
+        int left = (int)MathF.Floor(cx - outerRx);
+        int top = (int)MathF.Floor(cy - outerRy);
+        int w = Math.Clamp((int)MathF.Ceiling(outerRx * 2f) + 2, 2, 2048);
+        int h = Math.Clamp((int)MathF.Ceiling(outerRy * 2f) + 2, 2, 2048);
 
         byte[] rgba = new byte[w * h * 4];
-        float invRx = 1f / rx;
-        float invRy = 1f / ry;
+        float invOuterRx = 1f / outerRx;
+        float invOuterRy = 1f / outerRy;
+        float invInnerRx = hasHole ? 1f / innerRx : 0f;
+        float invInnerRy = hasHole ? 1f / innerRy : 0f;
         float lcx = cx - left;
         float lcy = cy - top;
         for (int py = 0; py < h; py++)
         {
-            float ny = (py + 0.5f - lcy) * invRy;
+            float dy = py + 0.5f - lcy;
+            float ny = dy * invOuterRy;
             float ny2 = ny * ny;
             if (ny2 > 1f) continue;
+            float iny2 = hasHole ? (dy * invInnerRy) * (dy * invInnerRy) : 2f;
             int row = py * w * 4;
             for (int px = 0; px < w; px++)
             {
-                float nx = (px + 0.5f - lcx) * invRx;
+                float dx = px + 0.5f - lcx;
+                float nx = dx * invOuterRx;
                 float d2 = nx * nx + ny2;
                 if (d2 > 1f) continue;
-                SampleBrush(brush, MathF.Sqrt(d2), out byte r, out byte g, out byte b, out byte al);
+                if (hasHole)
+                {
+                    float inx = dx * invInnerRx;
+                    if (inx * inx + iny2 < 1f) continue;
+                }
+                SampleBrush(brush, MathF.Sqrt(d2), left + px, top + py, bitmap,
+                            out byte r, out byte g, out byte b, out byte al);
                 int idx = row + px * 4;
                 rgba[idx] = r;
                 rgba[idx + 1] = g;
@@ -352,15 +543,42 @@ public sealed partial class VirtualMachine
             }
         }
 
-        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj);
+        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
         _graphics.CreateSurface(slot, w, h);
         _graphics.ReplaceSurfacePixels(slot, w, h, rgba);
         Gfx.BindDraw(gfxObj, slot, 0, 0, w, h, left, top);
         return StepResult.Next;
     }
 
-    private static void SampleBrush(D2DBrush brush, float t, out byte r, out byte g, out byte b, out byte a)
+    private BitmapBrushData? ResolveBitmapBrush(D2DBrush brush)
+        => brush.Kind == D2DBrushKind.Bitmap && brush.BitmapSurfaceSlot >= 0
+           && _graphics.TryGetSurfaceRgba(brush.BitmapSurfaceSlot, out int bw, out int bh, out byte[] pixels)
+            ? new BitmapBrushData(bw, bh, pixels)
+            : null;
+
+    private static void SampleBitmapPixel(BitmapBrushData bitmap, int wx, int wy, out byte r, out byte g, out byte b, out byte a)
     {
+        int bw = bitmap.Width;
+        int bh = bitmap.Height;
+        int bx = ((wx % bw) + bw) % bw;
+        int by = ((wy % bh) + bh) % bh;
+        int bi = (by * bw + bx) * 4;
+        byte[] pixels = bitmap.Pixels;
+        r = pixels[bi];
+        g = pixels[bi + 1];
+        b = pixels[bi + 2];
+        a = pixels[bi + 3];
+    }
+
+    private static void SampleBrush(D2DBrush brush, float t, int wx, int wy, BitmapBrushData? bitmap,
+                                    out byte r, out byte g, out byte b, out byte a)
+    {
+        if (brush.Kind == D2DBrushKind.Bitmap && bitmap is { Width: > 0, Height: > 0 } bmp)
+        {
+            SampleBitmapPixel(bmp, wx, wy, out r, out g, out b, out byte ba);
+            a = (byte)(ba * brush.Alpha / 255);
+            return;
+        }
         if (brush.Kind == D2DBrushKind.Radial && brush.Stops.Length >= 2)
         {
             t = Math.Clamp(t, 0f, 1f);
@@ -393,9 +611,8 @@ public sealed partial class VirtualMachine
     private StepResult OpD2DReleaseResource(Instruction ins, int pc)
     {
         int id = unchecked((int)Read(ins.ArgArray[0]));
-        _scene.D2D.Brushes.Remove(id);
-        _scene.D2D.Formats.Remove(id);
-        _scene.D2D.Layouts.Remove(id);
+        _scene.D2D.ReleaseResource(id);
+        _scene.D2D.SweepDeadSurfaceSlots(Gfx, _graphics);
         return StepResult.Next;
     }
 
@@ -431,10 +648,7 @@ public sealed partial class VirtualMachine
         int w = Math.Clamp((int)MathF.Ceiling(maxX - minX) + pad * 2, 2, 2048);
         int h = Math.Clamp((int)MathF.Ceiling(maxY - minY) + pad * 2, 2, 2048);
         byte[] rgba = new byte[w * h * 4];
-        byte r = (byte)((brush.Rgb >> 16) & 0xff);
-        byte g = (byte)((brush.Rgb >> 8) & 0xff);
-        byte b = (byte)(brush.Rgb & 0xff);
-        byte al = brush.Alpha;
+        BitmapBrushData? bitmap = ResolveBitmapBrush(brush);
         int halfThick = Math.Max(0, (int)MathF.Round(strokeW * 0.5f));
 
         for (int i = 0; i < count - 1; i++)
@@ -455,6 +669,8 @@ public sealed partial class VirtualMachine
                     {
                         int px = cx + dx;
                         if ((uint)px >= (uint)w) continue;
+                        SampleBrush(brush, t, left + px, top + py, bitmap,
+                                    out byte r, out byte g, out byte b, out byte al);
                         int idx = (py * w + px) * 4;
                         rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = al;
                     }
@@ -462,7 +678,7 @@ public sealed partial class VirtualMachine
             }
         }
 
-        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj);
+        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
         _graphics.CreateSurface(slot, w, h);
         _graphics.ReplaceSurfacePixels(slot, w, h, rgba);
         Gfx.BindDraw(gfxObj, slot, 0, 0, w, h, left, top);

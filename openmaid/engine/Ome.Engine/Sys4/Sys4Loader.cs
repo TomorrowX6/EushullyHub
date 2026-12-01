@@ -77,6 +77,10 @@ public static class Sys4Loader
         int i = 0;
         int lastOp = -1;
         bool hasAppendedStrings = false;
+        bool checkCp932Fallback = Sys4TextEncoding.ActiveCodePage == 936 && !Sys4TextEncoding.IsWordMaiActive;
+        Dictionary<int, byte[]>? rawStrings = checkCp932Fallback ? new Dictionary<int, byte[]>() : null;
+        var scriptAcc = default(ScriptCodePageDetector.ScoreAccumulator);
+
         while (i < codeEnd)
         {
             int op = (int)dw[i];
@@ -112,7 +116,20 @@ public static class Sys4Loader
                 {
                     if (aval < codeEnd) codeEnd = (int)aval;
                     else if (aval >= fields[8]) hasAppendedStrings = true;
-                    if (!strings.ContainsKey((int)aval))
+                    if (rawStrings != null)
+                    {
+                        if (!rawStrings.ContainsKey((int)aval))
+                        {
+                            var (raw, _) = Sys4StringCodec.DecodeRaw(dw, (int)aval);
+                            if (raw != null)
+                            {
+                                rawStrings[(int)aval] = raw;
+                                if (raw.Length > 0)
+                                    ScriptCodePageDetector.ScoreRawString(raw, ref scriptAcc);
+                            }
+                        }
+                    }
+                    else if (!strings.ContainsKey((int)aval))
                     {
                         var (text, _) = Sys4StringCodec.Decode(dw, (int)aval);
                         if (text != null) strings[(int)aval] = text;
@@ -128,6 +145,202 @@ public static class Sys4Loader
             lastOp = op;
             i = baseI + 2 * argc;
         }
+        if (rawStrings != null)
+        {
+            // Rescue untranslated Shift-JIS archive scripts (e.g. DATA1.ALF scripts not covered by a CP936 patch)
+            // without corrupting GBK extension characters (such as Traditional Chinese `僅僅` = 83 48 83 48) that
+            // happen to overlap Shift-JIS kana byte ranges.
+            bool scriptIsSjis = IsScriptUntranslatedShiftJis(rawStrings, in scriptAcc);
+            foreach (var (offset, raw) in rawStrings)
+            {
+                if (raw.Length == 0)
+                {
+                    strings[offset] = "";
+                    continue;
+                }
+                var strAcc = default(ScriptCodePageDetector.ScoreAccumulator);
+                ScriptCodePageDetector.ScoreRawString(raw, ref strAcc);
+                bool useCp932 = scriptIsSjis;
+                if (useCp932)
+                {
+                    // Even in a predominantly Shift-JIS script, keep CP936 for any individual string that shows
+                    // concrete GBK evidence (partially translated mixed scripts).
+                    if ((strAcc.GbkCommonCount > 0 && strAcc.GbkScore > strAcc.SjisScore)
+                        || (strAcc.SjisInvalidCount > 0 && strAcc.GbkInvalidCount == 0))
+                    {
+                        useCp932 = false;
+                    }
+                }
+                else
+                {
+                    // In a GBK-majority script, only rescue unmistakably clean Shift-JIS UI labels
+                    // (e.g. `セーブ` = 83 5A 81 5B 83 75): reject any half-width katakana bytes (0xA1..0xDF, which
+                    // collide with GBK/4 lead bytes such as `設` = D4 4F) and any JIS L2/non-standard pairs (such as
+                    // `測` = 9C 79), so Traditional Chinese GBK strings like `偵測設備` and `僅僅` stay in CP936.
+                    if (strAcc.GbkCommonCount == 0
+                        && strAcc.SjisInvalidCount == 0
+                        && IsCleanShiftJisUiLabel(raw))
+                    {
+                        useCp932 = true;
+                    }
+                }
+                strings[offset] = useCp932
+                    ? Sys4TextEncoding.DecodeCp932Bytes(raw)
+                    : Sys4TextEncoding.Strict.GetString(raw);
+            }
+        }
         return (instrs.ToArray(), idx, strings);
+    }
+
+    private static bool IsScriptUntranslatedShiftJis(
+        Dictionary<int, byte[]> rawStrings,
+        in ScriptCodePageDetector.ScoreAccumulator scriptAcc)
+    {
+        if (scriptAcc.SjisKanaCount < 2) return false;
+        if (scriptAcc.SjisScore <= Math.Max(0L, scriptAcc.GbkScore) * 3 / 2) return false;
+        if (scriptAcc.SjisKanaCount <= scriptAcc.GbkCommonCount * 2) return false;
+        if (scriptAcc.GbkCommonCount > 0 && scriptAcc.SjisKanaCount < 4) return false;
+
+        int hiraganaCount = 0;
+        int regularKatakanaCount = 0;
+        int prolongedMarkCount = 0;
+        var distinctKana = new HashSet<ushort>();
+        foreach (byte[] raw in rawStrings.Values)
+            AccumulateShiftJisKanaEvidence(raw, ref hiraganaCount, ref regularKatakanaCount, ref prolongedMarkCount, distinctKana);
+        return MeetsStrongShiftJisKanaThreshold(hiraganaCount, regularKatakanaCount, prolongedMarkCount, distinctKana.Count);
+    }
+
+    private static bool IsCleanShiftJisUiLabel(ReadOnlySpan<byte> raw)
+    {
+        int hiraganaCount = 0;
+        int regularKatakanaCount = 0;
+        int smallKatakanaCount = 0;
+        int prolongedMarkCount = 0;
+        int nonAsciiUnits = 0;
+        var distinctKana = new HashSet<ushort>();
+        for (int i = 0; i < raw.Length;)
+        {
+            byte b = raw[i];
+            if (b < 0x80)
+            {
+                i++;
+                continue;
+            }
+            // Reject single-byte half-width katakana (0xA1..0xDF), which frequently arise from GBK/4 lead bytes
+            // (e.g. `設` = D4 4F -> `ﾔO` in Shift-JIS).
+            if (b is >= 0xA1 and <= 0xDF)
+                return false;
+            if ((b is >= 0x81 and <= 0x9F or >= 0xE0 and <= 0xFC) && i + 1 < raw.Length)
+            {
+                byte b2 = raw[i + 1];
+                if (b2 is >= 0x40 and <= 0x7E or >= 0x80 and <= 0xFC)
+                {
+                    nonAsciiUnits++;
+                    if (b == 0x82 && b2 is >= 0x9F and <= 0xF1)
+                    {
+                        hiraganaCount++;
+                        distinctKana.Add((ushort)((b << 8) | b2));
+                    }
+                    else if (b == 0x83 && b2 is >= 0x40 and <= 0x96 && b2 != 0x7F)
+                    {
+                        bool isSmallKatakana = b2 is 0x40 or 0x42 or 0x44 or 0x46 or 0x48
+                            or 0x62 or 0x83 or 0x85 or 0x87 or 0x8E or 0x95 or 0x96;
+                        if (isSmallKatakana)
+                        {
+                            smallKatakanaCount++;
+                        }
+                        else
+                        {
+                            regularKatakanaCount++;
+                            distinctKana.Add((ushort)((b << 8) | b2));
+                        }
+                    }
+                    else if (b == 0x81 && b2 == 0x5B)
+                    {
+                        prolongedMarkCount++;
+                    }
+                    else if (b == 0x81 && b2 is >= 0x40 and <= 0xAC && b2 != 0x7F)
+                    {
+                        // Standard JIS punctuation & symbols.
+                    }
+                    else if (b == 0x82 && (b2 is >= 0x4F and <= 0x58 or >= 0x60 and <= 0x79 or >= 0x81 and <= 0x9A))
+                    {
+                        // Full-width digits and Latin.
+                    }
+                    else if ((b == 0x88 && b2 >= 0x9F) || (b is >= 0x89 and <= 0x97) || (b == 0x98 && b2 <= 0x72))
+                    {
+                        // JIS X 0208 Level-1 Kanji only; JIS L2 / GBK/3-4 pairs (such as `測` = 9C 79) fall through.
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            return false;
+        }
+        int totalKanaAndProlonged = hiraganaCount + regularKatakanaCount + smallKatakanaCount + prolongedMarkCount;
+        return nonAsciiUnits > 0
+            && totalKanaAndProlonged * 2 >= nonAsciiUnits
+            && MeetsStrongShiftJisKanaThreshold(hiraganaCount, regularKatakanaCount, prolongedMarkCount, distinctKana.Count);
+    }
+
+    private static bool MeetsStrongShiftJisKanaThreshold(
+        int hiraganaCount, int regularKatakanaCount, int prolongedMarkCount, int distinctKanaCount)
+        => (hiraganaCount >= 2 && distinctKanaCount >= 2)
+           || (regularKatakanaCount >= 3 && distinctKanaCount >= 3)
+           || (regularKatakanaCount >= 2 && prolongedMarkCount >= 1 && distinctKanaCount >= 2);
+
+    private static void AccumulateShiftJisKanaEvidence(
+        ReadOnlySpan<byte> raw,
+        ref int hiraganaCount,
+        ref int regularKatakanaCount,
+        ref int prolongedMarkCount,
+        HashSet<ushort> distinctKana)
+    {
+        // Distinguish genuine Shift-JIS Japanese text from GBK/3 extension strings (e.g. `僅僅` = 83 48 83 48 -> small
+        // katakana `ォォ`) by requiring Japanese Hiragana or multiple distinct regular Katakana / prolonged-mark pairs.
+        for (int i = 0; i < raw.Length;)
+        {
+            byte b = raw[i];
+            if (b < 0x80 || b is >= 0xA1 and <= 0xDF)
+            {
+                i++;
+                continue;
+            }
+            if ((b is >= 0x81 and <= 0x9F or >= 0xE0 and <= 0xFC) && i + 1 < raw.Length)
+            {
+                byte b2 = raw[i + 1];
+                if (b2 is >= 0x40 and <= 0x7E or >= 0x80 and <= 0xFC)
+                {
+                    if (b == 0x82 && b2 is >= 0x9F and <= 0xF1)
+                    {
+                        hiraganaCount++;
+                        distinctKana.Add((ushort)((b << 8) | b2));
+                    }
+                    else if (b == 0x83 && b2 is >= 0x40 and <= 0x96 && b2 != 0x7F)
+                    {
+                        // Exclude small katakana (ァィゥェォッャュョヮヵヶ) from standalone katakana evidence.
+                        bool isSmallKatakana = b2 is 0x40 or 0x42 or 0x44 or 0x46 or 0x48
+                            or 0x62 or 0x83 or 0x85 or 0x87 or 0x8E or 0x95 or 0x96;
+                        if (!isSmallKatakana)
+                        {
+                            regularKatakanaCount++;
+                            distinctKana.Add((ushort)((b << 8) | b2));
+                        }
+                    }
+                    else if (b == 0x81 && b2 == 0x5B)
+                    {
+                        // Japanese katakana prolonged sound mark `ー`.
+                        prolongedMarkCount++;
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            i++;
+        }
     }
 }

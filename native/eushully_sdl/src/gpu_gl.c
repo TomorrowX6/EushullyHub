@@ -8,13 +8,30 @@
 #include <string.h>
 
 #ifdef __ANDROID__
+#include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #define GPU_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "EushullyGPU", __VA_ARGS__)
 #define GPU_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "EushullyGPU", __VA_ARGS__)
 #define GL(fn) gl##fn
 #define SHADER_VS_HDR "#version 300 es\nprecision highp float;\n"
 #define SHADER_FS_HDR "#version 300 es\nprecision highp float;\n"
+
+typedef EGLint (*PFN_eglGetError)(void);
+static PFN_eglGetError g_eglGetError = NULL;
+static int g_egl_probed = 0;
+
+static EGLint try_egl_get_error(void) {
+    if (!g_egl_probed) {
+        g_egl_probed = 1;
+        g_eglGetError = (PFN_eglGetError)dlsym(RTLD_DEFAULT, "eglGetError");
+        if (!g_eglGetError) {
+            g_eglGetError = (PFN_eglGetError)SDL_GL_GetProcAddress("eglGetError");
+        }
+    }
+    return g_eglGetError ? g_eglGetError() : EGL_SUCCESS;
+}
 #else
 #include <SDL_opengl.h>
 #include <SDL_opengl_glext.h>
@@ -119,6 +136,7 @@ static PFNGLLINKPROGRAMPROC          g_glLinkProgram;
 static PFNGLGETPROGRAMIVPROC         g_glGetProgramiv;
 static PFNGLGETPROGRAMINFOLOGPROC    g_glGetProgramInfoLog;
 static PFNGLDELETEPROGRAMPROC        g_glDeleteProgram;
+static PFNGLISPROGRAMPROC            g_glIsProgram;
 static PFNGLUSEPROGRAMPROC           g_glUseProgram;
 static PFNGLGETUNIFORMLOCATIONPROC   g_glGetUniformLocation;
 static PFNGLUNIFORM1IPROC            g_glUniform1i;
@@ -194,6 +212,7 @@ static int load_gl_procs(void) {
     LOAD_GL(GetProgramiv, PFNGLGETPROGRAMIVPROC);
     LOAD_GL(GetProgramInfoLog, PFNGLGETPROGRAMINFOLOGPROC);
     LOAD_GL(DeleteProgram, PFNGLDELETEPROGRAMPROC);
+    LOAD_GL(IsProgram, PFNGLISPROGRAMPROC);
     LOAD_GL(UseProgram, PFNGLUSEPROGRAMPROC);
     LOAD_GL(GetUniformLocation, PFNGLGETUNIFORMLOCATIONPROC);
     LOAD_GL(Uniform1i, PFNGLUNIFORM1IPROC);
@@ -438,6 +457,7 @@ static const char* BLIT_FS_SRC =
 #define VBO_POLY_INIT_CAP ((GLsizeiptr)16384)
 
 static int    g_initialized = 0;
+static int    g_context_lost = 0;
 
 static GLuint g_prog_quad = 0;
 static GLint  g_u_quad_canvas = -1;
@@ -781,12 +801,13 @@ int gpu_gl_init(void) {
     GL(Disable)(GL_SCISSOR_TEST);
 
     reset_uniform_caches();
+    g_context_lost = 0;
     g_initialized = 1;
     return 0;
 }
 
-void gpu_gl_shutdown(void) {
-    int has_ctx = (SDL_GL_GetCurrentContext() != NULL);
+static void gpu_gl_reset_state_internal(int delete_gl_objects) {
+    int has_ctx = delete_gl_objects && (SDL_GL_GetCurrentContext() != NULL);
 
     if (g_tex_map) {
         if (has_ctx) {
@@ -852,7 +873,43 @@ void gpu_gl_shutdown(void) {
     g_prog_blit = 0;
 
     reset_uniform_caches();
+    g_context_lost = 0;
     g_initialized = 0;
+}
+
+void gpu_gl_shutdown(void) {
+    gpu_gl_reset_state_internal(/*delete_gl_objects=*/1);
+}
+
+void gpu_gl_handle_context_lost(void) {
+    gpu_gl_reset_state_internal(/*delete_gl_objects=*/0);
+}
+
+void gpu_gl_mark_context_lost(void) {
+    g_context_lost = 1;
+}
+
+int gpu_gl_check_context_lost(void) {
+    if (g_context_lost) return 1;
+    if (!g_initialized) {
+        g_context_lost = 1;
+        return 1;
+    }
+    if (SDL_GL_GetCurrentContext() == NULL) {
+        g_context_lost = 1;
+        return 1;
+    }
+#ifdef __ANDROID__
+    if (try_egl_get_error() == EGL_CONTEXT_LOST) {
+        g_context_lost = 1;
+        return 1;
+    }
+#endif
+    if (g_prog_quad == 0 || GL(IsProgram)(g_prog_quad) == GL_FALSE) {
+        g_context_lost = 1;
+        return 1;
+    }
+    return 0;
 }
 
 void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
@@ -1242,8 +1299,9 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
     g_has_canvas_frame = 1;
 }
 
-void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h) {
-    if (!g_initialized || win_w <= 0 || win_h <= 0 || SDL_GL_GetCurrentContext() == NULL) return;
+int gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h) {
+    if (!g_initialized || win_w <= 0 || win_h <= 0) return !g_initialized ? -1 : 0;
+    if (gpu_gl_check_context_lost()) return -1;
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, 0);
     GL(Disable)(GL_SCISSOR_TEST);
@@ -1254,7 +1312,7 @@ void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h
     GL(ClearColor)(0.0f, 0.0f, 0.0f, 1.0f);
     GL(Clear)(GL_COLOR_BUFFER_BIT);
 
-    if (!g_has_canvas_frame || g_tex_canvas == 0 || vp_w <= 0 || vp_h <= 0) return;
+    if (!g_has_canvas_frame || g_tex_canvas == 0 || vp_w <= 0 || vp_h <= 0) return 0;
 
     // Default framebuffer has Y=0 at bottom; convert top-down SDL viewport to OpenGL bottom-up
     int gl_vp_y = win_h - (vp_y + vp_h);
@@ -1262,6 +1320,7 @@ void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h
 
     GLuint sampler = (vp_w == g_canvas_w && vp_h == g_canvas_h) ? g_sampler_nearest : g_sampler_linear;
     blit_fullscreen(g_tex_canvas, sampler, /*flip_y=*/1, g_canvas_w, g_canvas_h, 0.0f, /*force_opaque=*/1);
+    return 0;
 }
 
 int gpu_gl_read_canvas(uint8_t* out_rgba, int w, int h) {

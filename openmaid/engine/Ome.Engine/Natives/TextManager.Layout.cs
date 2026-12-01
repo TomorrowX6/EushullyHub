@@ -548,6 +548,15 @@ public sealed partial class TextManager
             reveal.TickCount = presentation.PublicationTicks(0, end);
             reveal.Ticks = 0;
         }
+        else if (presentation.PublishableGlyphCount > 0 && (_messageGlyphDelayMilliseconds > 0 || slot == 9))
+        {
+            // CONFIG.BIN (all 4.48I+ builds) emits sample preview text onto layout 9 and then calls op 0x301 after
+            // ShowText's reveal has already completed (_scene.Reveal == null) or when delay is 0. Re-publish the
+            // layout's glyphs immediately (carrying TimedPublication's MessageFade animation when delay > 0) so the
+            // sample preview stays visible instead of blank.
+            presentation.PublishThrough(gfx, presentation.PublishableGlyphCount, TimedPublication);
+            BindLineImages(gfx, presentation, animate: true);
+        }
         _graphics.RequestPresentation();
         _timeline?.Event("adv-text-layout-rewound", new() { ["layout"] = slot });
     }

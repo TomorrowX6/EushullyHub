@@ -1,7 +1,10 @@
+using System.Globalization;
 using System.Text;
 using Ome.Engine.Devices;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
+using Ome.Engine.Profiles;
+using Ome.Engine.Sys4;
 
 namespace Ome.NativeHost;
 
@@ -10,13 +13,21 @@ namespace Ome.NativeHost;
 /// </summary>
 internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDevice, IShellDialogs
 {
+    private const int HostDialogMaxUtf16Chars = 255;
+
     private readonly OmeHostCallbacks _cbs;
     private readonly Action<int, string> _log;
+    private GameTextEntry _textEntryRule = GameTextEntry.NameEntry;
 
     public CallbackFrontEndDevices(OmeHostCallbacks cbs, Action<int, string> log)
     {
         _cbs = cbs;
         _log = log;
+    }
+
+    public void SetTextEntryRule(GameTextEntry? rule)
+    {
+        _textEntryRule = rule ?? GameTextEntry.NameEntry;
     }
 
     public void SetCursor(RgbaImage image, int hotspotX, int hotspotY)
@@ -79,30 +90,84 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
     public void ShowTextEntry(TextEntry entry)
     {
         string initialText = entry.Request.CurrentText ?? "";
+        GameTextEntry rule = _textEntryRule.WithMaxCharacters(entry.Request.MaxCharacters);
         if (_cbs.DialogTextEntry == null)
         {
-            entry.Answer(true, initialText);
+            TextEntryCheck fallbackCheck = rule.Check(initialText);
+            entry.Answer(true, fallbackCheck.Error == FullwidthTextValidationError.None ? fallbackCheck.Text : initialText);
             return;
         }
-        byte[] prompt = Encoding.UTF8.GetBytes("Name\0");
-        byte[] initial = Encoding.UTF8.GetBytes(initialText + "\0");
-        byte[] outBuf = new byte[512];
-        int accepted;
-        fixed (byte* pPrompt = prompt)
-        fixed (byte* pInit = initial)
-        fixed (byte* pOut = outBuf)
+
+        string basePrompt = BuildTextEntryPrompt(rule);
+        string currentPrompt = basePrompt;
+        string currentText = initialText;
+        byte[] outBuf = new byte[1024];
+
+        while (entry.IsOpen)
         {
-            accepted = _cbs.DialogTextEntry(pPrompt, pInit, Ome.Engine.Sys4.Cp932Text.NativeNameByteLimit, pOut, outBuf.Length);
-        }
-        if (accepted != 0)
-        {
+            byte[] promptBytes = Encoding.UTF8.GetBytes(currentPrompt + "\0");
+            byte[] initialBytes = Encoding.UTF8.GetBytes(currentText + "\0");
+            Array.Clear(outBuf, 0, outBuf.Length);
+
+            int accepted;
+            fixed (byte* pPrompt = promptBytes)
+            fixed (byte* pInit = initialBytes)
+            fixed (byte* pOut = outBuf)
+            {
+                accepted = _cbs.DialogTextEntry(pPrompt, pInit, HostDialogMaxUtf16Chars, pOut, outBuf.Length);
+            }
+            if (!entry.IsOpen) return;
+            if (accepted == 0)
+            {
+                entry.Answer(false, initialText);
+                return;
+            }
+
             int nul = Array.IndexOf(outBuf, (byte)0);
-            string text = Encoding.UTF8.GetString(outBuf, 0, nul >= 0 ? nul : outBuf.Length);
-            entry.Answer(true, text);
+            string entered = Encoding.UTF8.GetString(outBuf, 0, nul >= 0 ? nul : outBuf.Length);
+            TextEntryCheck check = rule.Check(entered);
+            if (check.Error == FullwidthTextValidationError.None)
+            {
+                entry.Answer(true, check.Text);
+                return;
+            }
+
+            currentText = entered;
+            string errorMsg = BuildValidationErrorMessage(rule, check.Error);
+            currentPrompt = string.IsNullOrEmpty(basePrompt)
+                ? errorMsg
+                : $"{errorMsg}\n{basePrompt}";
         }
-        else
+    }
+
+    private static string BuildTextEntryPrompt(GameTextEntry rule)
+    {
+        if (rule.Text.TryGetValue("ja", out var ja) && ja.TryGetValue("name-entry.prompt", out string? rawPrompt)
+            && !string.IsNullOrWhiteSpace(rawPrompt))
         {
-            entry.Answer(false, initialText);
+            return rule.Prompt(rawPrompt);
         }
+        return rule.Limit switch
+        {
+            TextEntryLimit.FullwidthBytes =>
+                $"Full-width only / 仅限全角字符 (≤ {rule.MaxBytes / 2} chars / {rule.MaxBytes} bytes)",
+            TextEntryLimit.Bytes =>
+                $"≤ {rule.MaxBytes} bytes (CP{Sys4TextEncoding.ActiveCodePage})",
+            TextEntryLimit.Width =>
+                $"≤ {Math.Max(1, rule.MaxCharacters)} full-width chars",
+            _ => "Enter text",
+        };
+    }
+
+    private static string BuildValidationErrorMessage(GameTextEntry rule, FullwidthTextValidationError error)
+    {
+        if (error == FullwidthTextValidationError.TooLong)
+        {
+            int maxFullwidth = Math.Max(1, rule.MaxBytes / 2);
+            return rule.Limit == TextEntryLimit.FullwidthBytes
+                ? $"字数超出限制（最多 {maxFullwidth} 个全角字符 / {rule.MaxBytes} 字节）"
+                : $"字数超出限制（最多 {rule.MaxBytes} 字节）";
+        }
+        return "仅允许输入全角字符（不可包含半角英文/数字/空格）";
     }
 }

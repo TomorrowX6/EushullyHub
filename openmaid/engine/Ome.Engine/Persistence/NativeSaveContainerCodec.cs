@@ -80,10 +80,12 @@ public static class NativeSaveContainerCodec
     private const ushort MultiplierIncrement = 0x0b02;
     private const uint MsbPolynomial = 0x04c11db7;
     private const uint ReflectedPolynomial = 0xedb88320;
+    private const int ArrayPoolMaxBufferBytes = 256 * 1024;
     private static readonly uint[] Crc32MsbTable = BuildMsbTable();
     private static readonly uint[] Crc32ReflectedTable = BuildReflectedTable();
     private static readonly Encoding ShiftJis = CreateShiftJis();
     private static readonly Encoding ShiftJisReplacing = CreateShiftJisReplacing();
+    private static readonly Encoding GbkStrict = CreateGbkStrict();
 
     public static byte[] Encode(
         ReadOnlySpan<byte> payload,
@@ -99,47 +101,109 @@ public static class NativeSaveContainerCodec
         ValidateMultiplier(options.Multiplier);
 
         int checkedLogicalLength = checked(payload.Length + 8);
-        byte[] checkedLogicalPool = ArrayPool<byte>.Shared.Rent(checkedLogicalLength);
-        byte[]? wrapperPool = null;
-        try
+        uint logicalMsb = Crc32Msb(payload);
+        uint logicalReflected = Crc32Reflected(payload);
+
+        if (!Compresses(metadata))
         {
-            Span<byte> checkedLogical = checkedLogicalPool.AsSpan(0, checkedLogicalLength);
-            payload.CopyTo(checkedLogical[8..]);
-            WriteLogicalChecksums(checkedLogical);
-
-            ReadOnlySpan<byte> transformInput;
-            if (Compresses(metadata))
-            {
-                int wrapperLength = BuildCompressedWrapper(checkedLogical, out wrapperPool);
-                transformInput = wrapperPool.AsSpan(0, wrapperLength);
-            }
-            else
-            {
-                transformInput = checkedLogical;
-            }
-
-            int encodedLength = checked(transformInput.Length * 2);
-            byte[] result = new byte[checked(HeaderSize + CodecFrameSize + encodedLength)];
+            // Stream directly into the final container with zero intermediate copies or ArrayPool rentals.
+            int encodedLength = checked(checkedLogicalLength * 2);
+            byte[] result = new byte[checked(FixedPrefixSize + encodedLength)];
             WriteHeader(result.AsSpan(0, HeaderSize), metadata);
             BinaryPrimitives.WriteUInt32LittleEndian(
                 result.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogicalLength));
 
             Span<byte> encoded = result.AsSpan(FixedPrefixSize, encodedLength);
-            ExpandTransformInto(transformInput, encoded, options.XorSeed, options.Multiplier);
+            uint seed = options.XorSeed;
+            ushort multiplier = options.Multiplier;
+            int outOffset = 0;
+            ExpandDword(logicalMsb, encoded, ref outOffset, ref seed, ref multiplier);
+            ExpandDword(logicalReflected, encoded, ref outOffset, ref seed, ref multiplier);
+            for (int input = 0; input < payload.Length; input += 4)
+                ExpandDword(BinaryPrimitives.ReadUInt32LittleEndian(payload[input..]), encoded, ref outOffset, ref seed, ref multiplier);
 
-            Span<byte> frame = result.AsSpan(HeaderSize, CodecFrameSize);
-            BinaryPrimitives.WriteUInt32LittleEndian(frame, checked((uint)(encodedLength / 4)));
-            BinaryPrimitives.WriteUInt32LittleEndian(frame[4..], Crc32Msb(encoded));
-            BinaryPrimitives.WriteUInt32LittleEndian(frame[8..], Crc32Reflected(encoded));
-            BinaryPrimitives.WriteUInt32LittleEndian(frame[12..], options.XorSeed);
-            BinaryPrimitives.WriteUInt32LittleEndian(frame[16..], options.Multiplier);
+            WriteCodecFrame(result.AsSpan(HeaderSize, CodecFrameSize), encoded, options);
             return result;
+        }
+
+        // Compressed path: build checkedLogical, LZSS-encode into `stored`, and release `checkedLogical` BEFORE
+        // allocating the final container. Never rent giant (>256 KiB) arrays from ArrayPool<byte>.Shared, which would
+        // pin 16+ MiB power-of-two buckets in process memory across auto-saves on 512 MiB Android devices.
+        byte[] stored;
+        byte[]? rentedCheckedLogical = null;
+        try
+        {
+            byte[] checkedLogicalBuffer = checkedLogicalLength <= ArrayPoolMaxBufferBytes
+                ? (rentedCheckedLogical = ArrayPool<byte>.Shared.Rent(checkedLogicalLength))
+                : new byte[checkedLogicalLength];
+            Span<byte> checkedLogical = checkedLogicalBuffer.AsSpan(0, checkedLogicalLength);
+            BinaryPrimitives.WriteUInt32LittleEndian(checkedLogical, logicalMsb);
+            BinaryPrimitives.WriteUInt32LittleEndian(checkedLogical[4..], logicalReflected);
+            payload.CopyTo(checkedLogical[8..]);
+            stored = LzssEncoder.EncodeOrVerbatim(checkedLogical);
         }
         finally
         {
-            if (wrapperPool != null) ArrayPool<byte>.Shared.Return(wrapperPool);
-            ArrayPool<byte>.Shared.Return(checkedLogicalPool);
+            if (rentedCheckedLogical != null)
+                ArrayPool<byte>.Shared.Return(rentedCheckedLogical);
         }
+
+        // Stream the native 3-DWORD LZSS wrapper header + `stored` + zero-padded tail directly into `result`
+        // without allocating or pooling an intermediate wrapper buffer.
+        int nativeDwordCount = checked(stored.Length / 4 + 0x0d);
+        int encodedCompressedLength = checked(nativeDwordCount * 8);
+        byte[] compressedResult = new byte[checked(FixedPrefixSize + encodedCompressedLength)];
+        WriteHeader(compressedResult.AsSpan(0, HeaderSize), metadata);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            compressedResult.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogicalLength));
+
+        Span<byte> compressedEncoded = compressedResult.AsSpan(FixedPrefixSize, encodedCompressedLength);
+        uint cSeed = options.XorSeed;
+        ushort cMultiplier = options.Multiplier;
+        int cOut = 0;
+        ExpandDword(checked((uint)checkedLogicalLength), compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+        ExpandDword(checked((uint)checkedLogicalLength), compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+        ExpandDword(checked((uint)stored.Length), compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+
+        int fullDwords = stored.Length / 4;
+        for (int i = 0; i < fullDwords; i++)
+            ExpandDword(BinaryPrimitives.ReadUInt32LittleEndian(stored.AsSpan(i * 4, 4)), compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+
+        int writtenDwords = 3 + fullDwords;
+        int tailBytes = stored.Length & 3;
+        if (tailBytes != 0)
+        {
+            uint tail = 0;
+            int tailOffset = fullDwords * 4;
+            for (int b = 0; b < tailBytes; b++)
+                tail |= (uint)stored[tailOffset + b] << (b * 8);
+            ExpandDword(tail, compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+            writtenDwords++;
+        }
+        for (int d = writtenDwords; d < nativeDwordCount; d++)
+            ExpandDword(0u, compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
+
+        WriteCodecFrame(compressedResult.AsSpan(HeaderSize, CodecFrameSize), compressedEncoded, options);
+        return compressedResult;
+    }
+
+    private static void WriteCodecFrame(Span<byte> frame, ReadOnlySpan<byte> encoded, NativeSaveEncodingOptions options)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, checked((uint)(encoded.Length / 4)));
+        BinaryPrimitives.WriteUInt32LittleEndian(frame[4..], Crc32Msb(encoded));
+        BinaryPrimitives.WriteUInt32LittleEndian(frame[8..], Crc32Reflected(encoded));
+        BinaryPrimitives.WriteUInt32LittleEndian(frame[12..], options.XorSeed);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame[16..], options.Multiplier);
+    }
+
+    private static void ExpandDword(uint value, Span<byte> encoded, ref int output, ref uint seed, ref ushort multiplier)
+    {
+        uint mixed = value ^ seed;
+        BinaryPrimitives.WriteUInt32LittleEndian(encoded[output..], (mixed >> 16) * multiplier);
+        BinaryPrimitives.WriteUInt32LittleEndian(encoded[(output + 4)..], (mixed & 0xffff) * multiplier);
+        output += 8;
+        seed = unchecked(seed + SeedIncrement);
+        multiplier = unchecked((ushort)(multiplier + MultiplierIncrement));
     }
 
     public static NativeSaveDocument Decode(ReadOnlySpan<byte> source)
@@ -262,14 +326,23 @@ public static class NativeSaveContainerCodec
         int terminator = gameIdBytes.IndexOf((byte)0);
         if (terminator < 0)
             throw new InvalidDataException("Native save game id is not NUL-terminated.");
+        ReadOnlySpan<byte> rawGameId = gameIdBytes[..terminator];
         string gameId;
         try
         {
-            gameId = ShiftJis.GetString(gameIdBytes[..terminator]);
+            gameId = ShiftJis.GetString(rawGameId);
         }
-        catch (DecoderFallbackException error)
+        catch (DecoderFallbackException shiftJisError)
         {
-            throw new InvalidDataException("Native save game id is not valid Shift-JIS.", error);
+            // Chinese-patched PC installs write GBK (CP936) titles into the save header.
+            try
+            {
+                gameId = GbkStrict.GetString(rawGameId);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new InvalidDataException("Native save game id is not valid Shift-JIS.", shiftJisError);
+            }
         }
 
         ReadOnlySpan<byte> systemTime = header[0x108..0x118];
@@ -293,24 +366,6 @@ public static class NativeSaveContainerCodec
             BinaryPrimitives.ReadInt32LittleEndian(header[0x120..]));
     }
 
-    private static int BuildCompressedWrapper(ReadOnlySpan<byte> checkedLogical, out byte[] pooled)
-    {
-        byte[] stored = LzssEncoder.EncodeOrVerbatim(checkedLogical);
-        int nativeDwordCount = checked(stored.Length / 4 + 0x0d);
-        int wrapperLength = checked(nativeDwordCount * 4);
-        pooled = ArrayPool<byte>.Shared.Rent(wrapperLength);
-        Span<byte> wrapper = pooled.AsSpan(0, wrapperLength);
-        BinaryPrimitives.WriteUInt32LittleEndian(wrapper, checked((uint)checkedLogical.Length));
-        BinaryPrimitives.WriteUInt32LittleEndian(wrapper[4..], checked((uint)checkedLogical.Length));
-        BinaryPrimitives.WriteUInt32LittleEndian(wrapper[8..], checked((uint)stored.Length));
-        stored.CopyTo(wrapper[12..]);
-        // ArrayPool buffers are not zero-initialized; clear trailing padding bytes explicitly.
-        int tailStart = 12 + stored.Length;
-        if (tailStart < wrapperLength)
-            wrapper[tailStart..].Clear();
-        return wrapperLength;
-    }
-
     private static byte[] DecodeCompressedWrapper(ReadOnlySpan<byte> wrapper)
     {
         if (wrapper.Length < 12)
@@ -328,20 +383,6 @@ public static class NativeSaveContainerCodec
         return storedLength == originalLength
             ? stored.ToArray()
             : LzssDecoder.Decode(stored, (int)originalLength, "native save LZSS");
-    }
-
-    private static void ExpandTransformInto(ReadOnlySpan<byte> source, Span<byte> encoded, uint seed, ushort multiplier)
-    {
-        if ((source.Length & 3) != 0)
-            throw new InvalidDataException("Native save transform input is not DWORD-aligned.");
-        for (int input = 0, output = 0; input < source.Length; input += 4, output += 8)
-        {
-            uint mixed = BinaryPrimitives.ReadUInt32LittleEndian(source[input..]) ^ seed;
-            BinaryPrimitives.WriteUInt32LittleEndian(encoded[output..], (mixed >> 16) * multiplier);
-            BinaryPrimitives.WriteUInt32LittleEndian(encoded[(output + 4)..], (mixed & 0xffff) * multiplier);
-            seed = unchecked(seed + SeedIncrement);
-            multiplier = unchecked((ushort)(multiplier + MultiplierIncrement));
-        }
     }
 
     private static byte[] InverseTransform(ReadOnlySpan<byte> encoded, uint seed, ushort multiplier)
@@ -366,13 +407,6 @@ public static class NativeSaveContainerCodec
             multiplier = unchecked((ushort)(multiplier + MultiplierIncrement));
         }
         return source;
-    }
-
-    private static void WriteLogicalChecksums(Span<byte> checkedLogical)
-    {
-        ReadOnlySpan<byte> payload = checkedLogical[8..];
-        BinaryPrimitives.WriteUInt32LittleEndian(checkedLogical, Crc32Msb(payload));
-        BinaryPrimitives.WriteUInt32LittleEndian(checkedLogical[4..], Crc32Reflected(payload));
     }
 
     private static void WriteMagic(Span<byte> destination, NativeSaveMagic magic)
@@ -411,6 +445,12 @@ public static class NativeSaveContainerCodec
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         return Encoding.GetEncoding(932, EncoderFallback.ReplacementFallback, DecoderFallback.ExceptionFallback);
+    }
+
+    private static Encoding CreateGbkStrict()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
     }
 
     private static uint[] BuildMsbTable()

@@ -37,8 +37,12 @@ public sealed class GlyphRoom
     public DashStripRows DashStrip { get; }
 
     public (int Advance, int Width) Of(GlyphRasterRequest request)
-        => RetainedGlyphLayoutEngine.Measure(request, _aspectReference == null ? _rasterizer.Rasterize(request) : null,
-                                             _aspectReference);
+        => RetainedGlyphLayoutEngine.Measure(
+            request,
+            _aspectReference == null || RetainedGlyphLayoutEngine.NeedsAspectMaskMeasurement(request)
+                ? _rasterizer.Rasterize(request)
+                : null,
+            _aspectReference);
 }
 
 public sealed record GlyphTextLayoutResult(
@@ -105,13 +109,29 @@ public sealed class RetainedGlyphLayoutEngine
             "激", style with { FontFace = AspectFontRealization.ReferenceFace }, policy, antialias,
             fontSizes: _fontSizes)[0];
 
+    internal static bool NeedsAspectMaskMeasurement(GlyphRasterRequest request)
+        => request.Policy == GlyphRasterPolicy.PortableUnicode
+           && request.UnicodeScalar is > 0x20 and < 0x80
+           && CharacterCells.HalfCells(request) == 1;
+
     /// <summary>A glyph's advance and the width of its record's cell (<see cref="Room"/>); <paramref name="mask"/> is
-    /// needed only outside aspect mode.</summary>
+    /// needed outside aspect mode and for proportional ASCII overflow guards under PortableUnicode.</summary>
     internal static (int Advance, int Width) Measure(GlyphRasterRequest request, GlyphMask? mask, GlyphMask? aspectReference)
     {
         if (aspectReference == null) return (mask!.CellAdvanceX, mask.CellWidth);
+        int halfCells = CharacterCells.HalfCells(request);
         int cell = GlyphMaskNarrowing.Scale(
-            aspectReference.CellAdvanceX / (CharacterCells.HalfCells(request) == 2 ? 1 : 2), request.WidthPercent);
+            aspectReference.CellAdvanceX / (halfCells == 2 ? 1 : 2), request.WidthPercent);
+        if (mask != null && NeedsAspectMaskMeasurement(request))
+        {
+            int inkExtent = Math.Max(mask.OriginX + mask.Width, mask.Width);
+            if (inkExtent > cell)
+            {
+                int fullCell = GlyphMaskNarrowing.Scale(aspectReference.CellAdvanceX, request.WidthPercent);
+                int widened = Math.Min(fullCell, Math.Max(mask.CellAdvanceX, inkExtent));
+                if (widened > cell) return (widened, widened);
+            }
+        }
         return (cell, cell);
     }
 
@@ -199,7 +219,7 @@ public sealed class RetainedGlyphLayoutEngine
 
             if (overflow.HasFlag(AdvTextOverflowFlags.Horizontal)
                 && options.WrapHorizontally
-                && (request.Cp932Code == null || !_lineEnd.Contains(request.Cp932Code.Value)))
+                && !_lineEnd.Contains(request))
             {
                 cursorX = checked(options.LineOriginX + Shift(++row));
                 cursorY = checked(cursorY + LineAdvance(request.PixelHeight));

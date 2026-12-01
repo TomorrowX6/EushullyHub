@@ -43,8 +43,15 @@ public sealed partial class VirtualMachine
     private StepResult OpRegisterTimedCatchUpCallback(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
-        _scene.TimedCatchUpOnTimeTarget = unchecked((int)Read(a[1]));
-        _scene.TimedCatchUpLateTarget = unchecked((int)Read(a[2]));
+        int onTimeTarget = unchecked((int)Read(a[1]));
+        int lateTarget = unchecked((int)Read(a[2]));
+        if ((onTimeTarget < 0
+             || onTimeTarget != _scene.TimedCatchUpOnTimeTarget
+             || !ReferenceEquals(_scene.TimedCatchUpOwner, _cur.Script))
+            && (_scene.TouchMenuUsesCatchUp || !ReferenceEquals(_scene.TouchMenuOwnerFrame, _cur)))
+            CancelTouchMenuTap();
+        _scene.TimedCatchUpOnTimeTarget = onTimeTarget;
+        _scene.TimedCatchUpLateTarget = lateTarget;
         _scene.TimedCatchUpOwner = _cur.Script;
         int interval = unchecked((int)Read(a[0]));
         _timedCatchUpIntervalMs = interval == 0 ? 1 : interval;
@@ -84,7 +91,9 @@ public sealed partial class VirtualMachine
             }
             if (!IsSameScript(owner, _cur.Script))
                 return StepResult.Jump(RaiseInstructionScriptError(DepthIdError(owner), pc));
-            return TryTimedCatchUpTarget(onTime, out int target) ? StepResult.Jump(target) : StepResult.Halt;
+            if (!TryTimedCatchUpTarget(onTime, out int target)) return StepResult.Halt;
+            if (_scene.TouchMenuUsesCatchUp) AdvanceTouchMenuPhaseBeforeDispatch();
+            return StepResult.Jump(target);
         }
         if (!IsSameScript(owner, _cur.Script))
             return StepResult.Jump(RaiseInstructionScriptError(DepthError(owner), pc));
@@ -96,6 +105,7 @@ public sealed partial class VirtualMachine
         if (!TryTimedCatchUpTarget(_scene.TimedCatchUpOnTimeTarget, out int onTimeReturn)
             || !TryTimedCatchUpTarget(late, out int catchUp))
             return StepResult.Halt;
+        if (_scene.TouchMenuUsesCatchUp) AdvanceTouchMenuPhaseBeforeDispatch();
         _cur.CallStack.Add(onTimeReturn);
         for (int run = 0; run < queued; run++) _cur.CallStack.Add(catchUp);
         return StepResult.Jump(catchUp);

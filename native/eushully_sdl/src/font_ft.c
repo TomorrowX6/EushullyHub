@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "font_ft.h"
 
 #include <ft2build.h>
@@ -9,11 +13,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
+
 #define MAX_FONT_SLOTS 32
 
 typedef struct {
     FT_Face face;
     uint8_t* mem_copy;
+    int mem_len;
+    char face_name[128];
     int active;
     int last_pixel_size;
     int cached_ascent;
@@ -28,6 +38,27 @@ static SDL_mutex* g_font_mtx = NULL;
 static FontSlot g_slots[MAX_FONT_SLOTS];
 // 0 = sans JP, 1 = serif JP, 2 = sans SC, 3 = serif SC, >=4 = game/fallback fonts
 static int g_slot_count = 4;
+static int g_base_slot_count = 4;
+static int g_prefer_sc = 0;
+
+void eushully_font_set_prefer_sc(int prefer_sc) {
+    __atomic_store_n(&g_prefer_sc, prefer_sc ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+void eushully_font_reset_memory_slots(void) {
+    if (!g_ft || !g_font_mtx) return;
+    SDL_LockMutex(g_font_mtx);
+    int start = (g_base_slot_count >= 4 && g_base_slot_count <= MAX_FONT_SLOTS) ? g_base_slot_count : 4;
+    for (int i = start; i < MAX_FONT_SLOTS; i++) {
+        if (g_slots[i].active) {
+            if (g_slots[i].face) FT_Done_Face(g_slots[i].face);
+            if (g_slots[i].mem_copy) free(g_slots[i].mem_copy);
+            memset(&g_slots[i], 0, sizeof(g_slots[i]));
+        }
+    }
+    g_slot_count = start;
+    SDL_UnlockMutex(g_font_mtx);
+}
 
 static void init_slot_face(int slot, FT_Face face, uint8_t* mem_copy) {
     FontSlot* fs = &g_slots[slot];
@@ -56,7 +87,55 @@ static int face_name_is_sc(const char* name) {
         || strstr(name, "Hans") != NULL
         || strstr(name, "SimHei") != NULL
         || strstr(name, "SimSun") != NULL
-        || strstr(name, "WenQuanYi") != NULL;
+        || strstr(name, "WenQuanYi") != NULL
+        || strstr(name, "MiSans") != NULL
+        || strstr(name, "HarmonyOS") != NULL;
+}
+
+static char ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int ascii_starts_with_ci(const char* s, const char* prefix) {
+    if (!s || !prefix) return 0;
+    while (*prefix) {
+        if (!*s || ascii_lower(*s) != ascii_lower(*prefix)) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+static int ascii_ends_with_ci(const char* s, const char* suffix) {
+    if (!s || !suffix) return 0;
+    size_t slen = strlen(s);
+    size_t suflen = strlen(suffix);
+    if (slen < suflen) return 0;
+    const char* tail = s + (slen - suflen);
+    for (size_t i = 0; i < suflen; i++) {
+        if (ascii_lower(tail[i]) != ascii_lower(suffix[i])) return 0;
+    }
+    return 1;
+}
+
+static int ascii_contains_ci(const char* s, const char* needle) {
+    if (!s || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (size_t i = 0; s[i]; i++) {
+        size_t j = 0;
+        while (j < nlen && s[i + j] && ascii_lower(s[i + j]) == ascii_lower(needle[j])) {
+            j++;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static int is_font_file_ext(const char* name) {
+    return ascii_ends_with_ci(name, ".ttf")
+        || ascii_ends_with_ci(name, ".otf")
+        || ascii_ends_with_ci(name, ".ttc")
+        || ascii_ends_with_ci(name, ".otc");
 }
 
 static int try_load_file_into_slot(int slot, const char* path, int prefer_sc) {
@@ -145,8 +224,76 @@ static void probe_candidates_in_dir(const char* dir) {
     }
 }
 
+static void probe_oem_cjk_dir_into_slot(int slot, const char* dir, int prefer_sc, int want_serif) {
+#if !defined(_WIN32)
+    if (!dir || !dir[0] || slot < 0 || slot >= MAX_FONT_SLOTS || g_slots[slot].active) return;
+
+    static const char* const sans_prefixes[] = {
+        "NotoSansCJK", "NotoSansSC", "NotoSansJP",
+        "MiSans", "HarmonyOS_Sans", "SEC_CJK", "SECCJK",
+        "SourceHanSans", "OPPOSans", "OPlusSans", "SysSans",
+        "HwChinese", "MiLanPro", "DroidSansFallback",
+        NULL
+    };
+    static const char* const serif_prefixes[] = {
+        "NotoSerifCJK", "NotoSerifSC", "NotoSerifJP",
+        "SourceHanSerif", "HarmonyOS_Serif", "SEC_Serif",
+        NULL
+    };
+    const char* const* prefixes = want_serif ? serif_prefixes : sans_prefixes;
+
+    DIR* dp = opendir(dir);
+    if (!dp) return;
+
+    char best_name[256] = { 0 };
+    int best_score = -100000;
+    struct dirent* ent;
+    while ((ent = readdir(dp)) != NULL) {
+        const char* name = ent->d_name;
+        if (!name || name[0] == '.' || !is_font_file_ext(name)) continue;
+
+        int matched_idx = -1;
+        for (int p = 0; prefixes[p]; p++) {
+            if (ascii_starts_with_ci(name, prefixes[p])) {
+                matched_idx = p;
+                break;
+            }
+        }
+        if (matched_idx < 0) continue;
+
+        // Higher score wins: prefer earlier family priority, Regular/VF upright non-Mono faces.
+        int score = 1000 - matched_idx * 40;
+        if (ascii_contains_ci(name, "Regular") || ascii_contains_ci(name, "VF")) score += 30;
+        if (prefer_sc && (ascii_contains_ci(name, "SC") || ascii_contains_ci(name, "Hans"))) score += 25;
+        if (!prefer_sc && ascii_contains_ci(name, "JP")) score += 20;
+        if (ascii_contains_ci(name, "Bold")) score -= 60;
+        if (ascii_contains_ci(name, "Italic") || ascii_contains_ci(name, "Oblique")) score -= 60;
+        if (ascii_contains_ci(name, "Thin") || ascii_contains_ci(name, "Light") || ascii_contains_ci(name, "Heavy")) score -= 40;
+        if (ascii_contains_ci(name, "Mono")) score -= 80;
+        if (ascii_contains_ci(name, "Condensed")) score -= 30;
+
+        if (score > best_score && strlen(name) < sizeof(best_name)) {
+            best_score = score;
+            snprintf(best_name, sizeof(best_name), "%s", name);
+        }
+    }
+    closedir(dp);
+
+    if (best_name[0]) {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, best_name);
+        try_load_file_into_slot(slot, path, prefer_sc);
+    }
+#else
+    (void)slot; (void)dir; (void)prefer_sc; (void)want_serif;
+#endif
+}
+
 int eushully_font_init(const char* font_dirs_colon) {
-    if (g_ft) return 0;
+    if (g_ft) {
+        eushully_font_reset_memory_slots();
+        return 0;
+    }
     if (FT_Init_FreeType(&g_ft) != 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[font_ft] FT_Init_FreeType failed");
         return -1;
@@ -154,6 +301,7 @@ int eushully_font_init(const char* font_dirs_colon) {
     g_font_mtx = SDL_CreateMutex();
     memset(g_slots, 0, sizeof(g_slots));
     g_slot_count = 4;
+    g_base_slot_count = 4;
 
     // 1. User/app-supplied colon-separated font dirs (bundled CJK/JP fonts first)
     if (font_dirs_colon && font_dirs_colon[0]) {
@@ -167,51 +315,76 @@ int eushully_font_init(const char* font_dirs_colon) {
         }
     }
 
-    // 2. Android & Linux system CJK font fallbacks
-    static const char* sys_sans[] = {
+    // 2. Android (AOSP + OEM Chinese ROMs: MIUI/HyperOS, HarmonyOS, OneUI) & Linux system CJK font fallbacks
+    static const char* sys_sans_cjk[] = {
         "/system/fonts/NotoSansCJK-Regular.ttc",
         "/system/fonts/NotoSansSC-Regular.otf",
         "/system/fonts/NotoSansJP-Regular.otf",
+        "/system/fonts/MiSans-Regular.ttf",
+        "/system/fonts/MiSans-Regular.otf",
+        "/system/fonts/MiSansVF.ttf",
+        "/system/fonts/HarmonyOS_Sans_SC.ttf",
+        "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+        "/system/fonts/HarmonyOS_Sans_Regular.ttf",
+        "/system/fonts/HarmonyOS_Sans.ttf",
+        "/system/fonts/SEC_CJK_Regular.ttf",
+        "/system/fonts/SEC_CJK_Regular.otf",
+        "/system/fonts/SECCJK-Regular.ttc",
         "/system/fonts/DroidSansFallback.ttf",
-        "/system/fonts/Roboto-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        NULL
+    };
+    static const char* sys_serif_cjk[] = {
+        "/system/fonts/NotoSerifCJK-Regular.ttc",
+        "/system/fonts/NotoSerifSC-Regular.otf",
+        "/system/fonts/NotoSerifJP-Regular.otf",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+        NULL
+    };
+    static const char* sys_sans_latin[] = {
+        "/system/fonts/Roboto-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         NULL
     };
-    static const char* sys_serif[] = {
-        "/system/fonts/NotoSerifCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+    static const char* sys_serif_latin[] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         NULL
     };
 
-    for (int i = 0; sys_sans[i] && !g_slots[0].active; i++)
-        try_load_file_into_slot(0, sys_sans[i], 0);
-    for (int i = 0; sys_serif[i] && !g_slots[1].active; i++)
-        try_load_file_into_slot(1, sys_serif[i], 0);
-    for (int i = 0; sys_sans[i] && !g_slots[2].active; i++)
-        try_load_file_into_slot(2, sys_sans[i], 1);
-    for (int i = 0; sys_serif[i] && !g_slots[3].active; i++)
-        try_load_file_into_slot(3, sys_serif[i], 1);
+    for (int i = 0; sys_sans_cjk[i] && !g_slots[0].active; i++)
+        try_load_file_into_slot(0, sys_sans_cjk[i], 0);
+    for (int i = 0; sys_serif_cjk[i] && !g_slots[1].active; i++)
+        try_load_file_into_slot(1, sys_serif_cjk[i], 0);
+    for (int i = 0; sys_sans_cjk[i] && !g_slots[2].active; i++)
+        try_load_file_into_slot(2, sys_sans_cjk[i], 1);
+    for (int i = 0; sys_serif_cjk[i] && !g_slots[3].active; i++)
+        try_load_file_into_slot(3, sys_serif_cjk[i], 1);
 
-    // Also register system CJK as an extra fallback slot only when slot 0 was NOT already loaded
-    if (!g_slots[0].active) {
-        for (int i = 0; sys_sans[i] && g_slot_count < MAX_FONT_SLOTS; i++) {
-            if (try_load_file_into_slot(g_slot_count, sys_sans[i], 0)) {
-                g_slot_count++;
-                break;
-            }
-        }
-    }
+    // 3. Wildcard probe in /system/fonts for OEM-named CJK fonts (MiSans*.ttf/otf, HarmonyOS_Sans*.ttf/otf, SEC_CJK*.ttf/otf)
+    if (!g_slots[0].active) probe_oem_cjk_dir_into_slot(0, "/system/fonts", 0, 0);
+    if (!g_slots[1].active) probe_oem_cjk_dir_into_slot(1, "/system/fonts", 0, 1);
+    if (!g_slots[2].active) probe_oem_cjk_dir_into_slot(2, "/system/fonts", 1, 0);
+    if (!g_slots[3].active) probe_oem_cjk_dir_into_slot(3, "/system/fonts", 1, 1);
+
+    // 4. Last-resort Latin fallbacks only if no CJK font was found at all
+    for (int i = 0; sys_sans_latin[i] && !g_slots[0].active; i++)
+        try_load_file_into_slot(0, sys_sans_latin[i], 0);
+    for (int i = 0; sys_serif_latin[i] && !g_slots[1].active; i++)
+        try_load_file_into_slot(1, sys_serif_latin[i], 0);
+    for (int i = 0; sys_sans_latin[i] && !g_slots[2].active; i++)
+        try_load_file_into_slot(2, sys_sans_latin[i], 1);
+    for (int i = 0; sys_serif_latin[i] && !g_slots[3].active; i++)
+        try_load_file_into_slot(3, sys_serif_latin[i], 1);
 
     if (!g_slots[0].active && g_slots[1].active) {
         g_slots[0] = g_slots[1];
         g_slots[1].active = 0;
     }
+    g_base_slot_count = g_slot_count;
     return 0;
 }
 
@@ -224,6 +397,9 @@ void eushully_font_shutdown(void) {
             memset(&g_slots[i], 0, sizeof(g_slots[i]));
         }
     }
+    g_slot_count = 4;
+    g_base_slot_count = 4;
+    __atomic_store_n(&g_prefer_sc, 0, __ATOMIC_RELEASE);
     if (g_ft) {
         FT_Done_FreeType(g_ft);
         g_ft = NULL;
@@ -238,10 +414,29 @@ void eushully_font_shutdown(void) {
 int eushully_font_register_memory(const char* face_name, const uint8_t* data, int len) {
     if (!g_ft || !data || len <= 0) return -1;
     SDL_LockMutex(g_font_mtx);
-    if (g_slot_count >= MAX_FONT_SLOTS) {
+
+    int reuse_slot = -1;
+    int start = (g_base_slot_count >= 4 && g_base_slot_count <= MAX_FONT_SLOTS) ? g_base_slot_count : 4;
+    if (face_name && face_name[0]) {
+        for (int i = start; i < g_slot_count; i++) {
+            if (g_slots[i].active && g_slots[i].face_name[0] &&
+                strcmp(g_slots[i].face_name, face_name) == 0) {
+                if (g_slots[i].mem_copy && g_slots[i].mem_len == len &&
+                    memcmp(g_slots[i].mem_copy, data, (size_t)len) == 0) {
+                    SDL_UnlockMutex(g_font_mtx);
+                    return i;
+                }
+                reuse_slot = i;
+                break;
+            }
+        }
+    }
+
+    if (reuse_slot < 0 && g_slot_count >= MAX_FONT_SLOTS) {
         SDL_UnlockMutex(g_font_mtx);
         return -1;
     }
+
     uint8_t* copy = (uint8_t*)malloc((size_t)len);
     if (!copy) {
         SDL_UnlockMutex(g_font_mtx);
@@ -256,14 +451,28 @@ int eushully_font_register_memory(const char* face_name, const uint8_t* data, in
         return -1;
     }
     FT_Select_Charmap(face, FT_ENCODING_UNICODE);
-    int id = g_slot_count++;
+
+    int id;
+    if (reuse_slot >= 0) {
+        if (g_slots[reuse_slot].face) FT_Done_Face(g_slots[reuse_slot].face);
+        if (g_slots[reuse_slot].mem_copy) free(g_slots[reuse_slot].mem_copy);
+        memset(&g_slots[reuse_slot], 0, sizeof(g_slots[reuse_slot]));
+        id = reuse_slot;
+    } else {
+        id = g_slot_count++;
+    }
+
     init_slot_face(id, face, copy);
+    g_slots[id].mem_len = len;
+    if (face_name && face_name[0]) {
+        snprintf(g_slots[id].face_name, sizeof(g_slots[id].face_name), "%s", face_name);
+    }
     SDL_Log("[font_ft] registered memory font slot %d: %s (%d bytes)", id, face_name ? face_name : "?", len);
     SDL_UnlockMutex(g_font_mtx);
     return id;
 }
 
-static int select_slot_with_glyph(int preferred_slot, int unicode_scalar, FT_UInt* out_glyph_index) {
+static int select_slot_with_glyph(int preferred_slot, int prefer_sc, int unicode_scalar, FT_UInt* out_glyph_index) {
     int fallback_slot = -1;
 
     // Fast path: check preferred_slot directly without constructing a fallback array.
@@ -277,7 +486,7 @@ static int select_slot_with_glyph(int preferred_slot, int unicode_scalar, FT_UIn
     }
 
     int base_order[4];
-    if (preferred_slot == 2 || preferred_slot == 3) {
+    if (preferred_slot == 2 || preferred_slot == 3 || (preferred_slot >= 4 && prefer_sc)) {
         base_order[0] = 2; base_order[1] = 3; base_order[2] = 0; base_order[3] = 1;
     } else {
         base_order[0] = 0; base_order[1] = 1; base_order[2] = 2; base_order[3] = 3;
@@ -328,9 +537,14 @@ int eushully_font_rasterize(
     (void)weight;
     if (!g_ft || pixel_height <= 0 || !out_cov || out_cov_cap <= 0) return 0;
 
+    int aa = (antialias & 1) != 0;
+    int prefer_sc = (antialias & 4)
+        ? ((antialias & 2) != 0)
+        : (__atomic_load_n(&g_prefer_sc, __ATOMIC_ACQUIRE) != 0);
+
     SDL_LockMutex(g_font_mtx);
     FT_UInt glyph_index = 0;
-    int slot_idx = select_slot_with_glyph(font_id, unicode_scalar, &glyph_index);
+    int slot_idx = select_slot_with_glyph(font_id, prefer_sc, unicode_scalar, &glyph_index);
     if (slot_idx < 0) {
         SDL_UnlockMutex(g_font_mtx);
         return 0;
@@ -376,7 +590,7 @@ int eushully_font_rasterize(
         fs->cached_descent = desc;
     }
 
-    FT_Int32 load_flags = antialias
+    FT_Int32 load_flags = aa
         ? (FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL)
         : (FT_LOAD_RENDER | FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME);
 

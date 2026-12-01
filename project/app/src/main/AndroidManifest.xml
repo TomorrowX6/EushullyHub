@@ -73,6 +73,7 @@
             android:name="io.github.eushullyhub.SaveManagerActivity"
             android:label="@string/action_save_manager"
             android:parentActivityName="io.github.eushullyhub.GameHubActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false" />
 
         <activity
@@ -85,6 +86,7 @@
             android:name="io.github.eushullyhub.ModManagerActivity"
             android:label="@string/mod_mgr_activity_title"
             android:parentActivityName="io.github.eushullyhub.GameHubActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false" />
 
         <activity

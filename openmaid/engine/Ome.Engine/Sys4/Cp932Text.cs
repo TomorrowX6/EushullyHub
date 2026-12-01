@@ -13,21 +13,20 @@ public enum FullwidthTextValidationError
 public static class Cp932Text
 {
     public const int NativeNameByteLimit = 16;
-    private static readonly Encoding NativeEncoding;
 
-    static Cp932Text()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        NativeEncoding = Encoding.GetEncoding(932);
-    }
+    // Active script encoding (CP932, CP932 + mai/word.mai remapping table, or CP936) with '?' fallback.
+    private static Encoding ActiveEncoding => Sys4TextEncoding.Replacing;
 
-    private static bool IsLeadByte(byte value)
-        => Sys4TextEncoding.ActiveCodePage == 936
+    private static bool UsesGbkByteRules(Encoding encoding)
+        => encoding is Sys4TextEncoding ? Sys4TextEncoding.ActiveCodePage == 936 : encoding.CodePage == 936;
+
+    private static bool IsLeadByte(byte value, bool gbk)
+        => gbk
             ? value is >= 0x81 and <= 0xfe
             : value is >= 0x81 and <= 0x9f or >= 0xe0 and <= 0xfc;
 
-    private static bool IsTrailByte(byte value)
-        => Sys4TextEncoding.ActiveCodePage == 936
+    private static bool IsTrailByte(byte value, bool gbk)
+        => gbk
             ? value is >= 0x40 and <= 0xfe
             : value is >= 0x40 and <= 0x7e or >= 0x80 and <= 0xfc;
 
@@ -39,12 +38,13 @@ public static class Cp932Text
 
     public static int CharacterLength(string value, Encoding encoding)
     {
+        bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         int count = 0;
         for (int offset = 0; offset < bytes.Length; count++)
         {
-            if (IsLeadByte(bytes[offset]) && offset + 1 < bytes.Length
-                                          && IsTrailByte(bytes[offset + 1]))
+            if (IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
+                                               && IsTrailByte(bytes[offset + 1], gbk))
                 offset += 2;
             else
                 offset++;
@@ -55,12 +55,13 @@ public static class Cp932Text
     public static string Substring(
         string value, int start, int count, Encoding encoding)
     {
+        bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         var characters = new List<(int Offset, int Length)>();
         for (int offset = 0; offset < bytes.Length;)
         {
-            int length = IsLeadByte(bytes[offset]) && offset + 1 < bytes.Length
-                                                  && IsTrailByte(bytes[offset + 1])
+            int length = IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
+                                                        && IsTrailByte(bytes[offset + 1], gbk)
                 ? 2
                 : 1;
             characters.Add((offset, length));
@@ -140,14 +141,15 @@ public static class Cp932Text
     public static FullwidthTextValidationError ValidateFullwidthName(
         string value, Encoding encoding, int byteLimit = NativeNameByteLimit)
     {
+        bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         if (bytes.Length > byteLimit) return FullwidthTextValidationError.TooLong;
 
         for (int offset = 0; offset < bytes.Length; offset += 2)
         {
             if (offset + 1 >= bytes.Length
-                || !IsLeadByte(bytes[offset])
-                || !IsTrailByte(bytes[offset + 1]))
+                || !IsLeadByte(bytes[offset], gbk)
+                || !IsTrailByte(bytes[offset + 1], gbk))
                 return FullwidthTextValidationError.NonDoubleByteCharacter;
         }
         return FullwidthTextValidationError.None;
@@ -155,12 +157,12 @@ public static class Cp932Text
 
     public static FullwidthTextValidationError ValidateFullwidthName(
         string value, int byteLimit = NativeNameByteLimit)
-        => ValidateFullwidthName(value, NativeEncoding, byteLimit);
+        => ValidateFullwidthName(value, ActiveEncoding, byteLimit);
 
-    /// <summary>A result of more than <paramref name="byteLimit"/> CP932 bytes is too long, whatever its characters:
+    /// <summary>A result of more than <paramref name="byteLimit"/> encoded bytes is too long, whatever its characters:
     /// 創刻のアテリアル's dialog 10 (AGERC.DLL <c>+0x1760</c>, 字数オーバーです over 24).</summary>
     public static FullwidthTextValidationError ValidateByteLength(string value, int byteLimit)
-        => EncodeCString(value, NativeEncoding).Length > byteLimit
+        => EncodeCString(value, ActiveEncoding).Length > byteLimit
             ? FullwidthTextValidationError.TooLong
             : FullwidthTextValidationError.None;
 
@@ -168,19 +170,34 @@ public static class Cp932Text
     /// The longest prefix of <paramref name="value"/> whose width fits <paramref name="maxWidth"/>, a double-byte
     /// character counting <paramref name="doubleByteWidth"/> and any other byte <paramref name="singleByteWidth"/>: 魔導巧殻's
     /// dialog 10 (AGERC.DLL <c>+0x17c0</c>, 15, 8 and 564), which shows no error and keeps the prefix. A character is
-    /// double-byte when its first byte is a lead byte and its second a trail byte (the CRT's <c>_mbbtype</c>).
+    /// double-byte when its encoded bytes start with a lead byte and follow with a trail byte under the active script
+    /// encoding (CP932, CP932 + <c>word.mai</c>, or CP936). Slices the original Unicode input so kept characters never
+    /// degrade to fallback placeholders.
     /// </summary>
     public static string WidthPrefix(string value, int doubleByteWidth, int singleByteWidth, int maxWidth)
     {
-        byte[] bytes = EncodeCString(value, NativeEncoding);
-        int width = 0, length = 0;
-        while (length < bytes.Length)
+        int nul = value.IndexOf('\0');
+        int limit = nul < 0 ? value.Length : nul;
+        Encoding encoding = ActiveEncoding;
+        bool gbk = UsesGbkByteRules(encoding);
+        Span<byte> encoded = stackalloc byte[8];
+        int width = 0;
+        int charEnd = 0;
+        while (charEnd < limit)
         {
-            bool doubleByte = length + 1 < bytes.Length && IsLeadByte(bytes[length]) && IsTrailByte(bytes[length + 1]);
-            width += doubleByte ? doubleByteWidth : singleByteWidth;
-            if (width > maxWidth) break;
-            length += doubleByte ? 2 : 1;
+            int charStep = charEnd + 1 < limit && char.IsSurrogatePair(value[charEnd], value[charEnd + 1]) ? 2 : 1;
+            int byteCount = encoding.GetBytes(value.AsSpan(charEnd, charStep), encoded);
+            int unitWidth = 0;
+            for (int off = 0; off < byteCount;)
+            {
+                bool doubleByte = off + 1 < byteCount && IsLeadByte(encoded[off], gbk) && IsTrailByte(encoded[off + 1], gbk);
+                unitWidth += doubleByte ? doubleByteWidth : singleByteWidth;
+                off += doubleByte ? 2 : 1;
+            }
+            if (width + unitWidth > maxWidth) break;
+            width += unitWidth;
+            charEnd += charStep;
         }
-        return length == bytes.Length ? value : NativeEncoding.GetString(bytes, 0, length);
+        return charEnd == value.Length ? value : value[..charEnd];
     }
 }

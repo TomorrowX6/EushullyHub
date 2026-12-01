@@ -2,10 +2,12 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
+import android.os.StatFs
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MenuItem
@@ -18,6 +20,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +41,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         private const val STATE_RUNNING = 0
         private const val STATE_CANCELLED = 1
         private const val STATE_APPLYING = 2
+        private const val PATCH_SPACE_MARGIN_BYTES = 64L * 1024L * 1024L
+        private const val APPLY_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
         private val PAYLOAD_DIR_NAMES = setOf("mai", "bgm", "voice", "se", "movie", "data", "script", "cg")
     }
 
@@ -230,14 +235,57 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
     }
 
+    private fun isThisGameRunning(): Boolean =
+        GameCatalog.isGameProcessRunning(this) && AppSettings.getRunningGameId(this) == gameId
+
+    private fun blockIfGameRunning(): Boolean {
+        if (!isThisGameRunning()) return false
+        val name = descriptor.localizedTitle(this)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.mod_mgr_activity_title)
+            .setMessage(
+                GamepadBridge.tr(
+                    this,
+                    "《$name》正在后台运行，请先退出游戏后再安装或卸载补丁。",
+                    "「$name」が実行中です。パッチのインストール・アンインストール前にゲームを終了してください。",
+                    "\"$name\" is currently running. Please exit the game before installing or uninstalling patches."
+                )
+            )
+            .setPositiveButton(R.string.ok, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+        return true
+    }
+
+    private fun ensureSpaceAvailable(dir: File, neededBytes: Long) {
+        val target = if (dir.exists()) dir else (dir.parentFile ?: dir)
+        val avail = StatFs(target.absolutePath).availableBytes
+        if (avail < neededBytes) {
+            throw IOException(
+                GamepadBridge.tr(
+                    this,
+                    "存储空间不足：需要约 ${OnlineInstaller.formatSize(neededBytes)}，当前可用 ${OnlineInstaller.formatSize(avail)}",
+                    "空き容量が不足しています：約 ${OnlineInstaller.formatSize(neededBytes)} 必要（空き ${OnlineInstaller.formatSize(avail)}）",
+                    "Insufficient storage: need ~${OnlineInstaller.formatSize(neededBytes)}, available ${OnlineInstaller.formatSize(avail)}"
+                )
+            )
+        }
+    }
+
     private fun pickPatchArchive() {
         if (activeCancelFlag != null) return
+        if (blockIfGameRunning()) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(intent, REQ_PICK_PATCH)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_PATCH)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -262,6 +310,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun onOnlineCnPatchClicked(cdnBase: String) {
         val root = gameRoot ?: return
+        if (blockIfGameRunning()) return
         if (isLegacyBundledNonMaiCn(root)) {
             showLegacyBundledCnDialog()
             return
@@ -290,6 +339,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     private fun installOnlineCnPatch(cdnBase: String) {
         val root = gameRoot ?: return
         if (activeCancelFlag != null) return
+        if (blockIfGameRunning()) return
         val cancelled = AtomicBoolean(false)
         val opState = AtomicInteger(STATE_RUNNING)
         activeCancelFlag = cancelled
@@ -328,7 +378,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         var lastUiUpdateMs = 0L
 
         ioExecutor.execute {
-            val stage = File(AppStorage.cacheDir(this), "online_patch_${System.currentTimeMillis()}")
+            val cacheDir = AppStorage.cacheDir(this)
+            val stage = File(cacheDir, "online_patch_${System.currentTimeMillis()}")
             try {
                 val manifest = OnlineInstaller.fetchManifest(cdnBase)
                 if (cancelled.get()) throw InstallCancelledException()
@@ -342,6 +393,11 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     return@execute
                 }
+                val archiveTotalBytes = cnEntries.sumOf { it.size.coerceAtLeast(0L) }
+                val preflightNeeded = archiveTotalBytes * 2L + PATCH_SPACE_MARGIN_BYTES
+                ensureSpaceAvailable(cacheDir, preflightNeeded)
+                ensureSpaceAvailable(root, preflightNeeded)
+
                 val zipDir = File(stage, ".zips").apply { mkdirs() }
                 val extractDir = File(stage, "payload").apply { mkdirs() }
                 for (entry in cnEntries) {
@@ -413,7 +469,12 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             } catch (_: InstallCancelledException) {
                 stage.deleteRecursively()
-                runOnUiThread { safeDismissActiveProgress(dlg) }
+                runOnUiThread {
+                    safeDismissActiveProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this, R.string.install_cancelled_toast, Toast.LENGTH_SHORT).show()
+                    }
+                }
             } catch (e: Exception) {
                 stage.deleteRecursively()
                 runOnUiThread {
@@ -433,17 +494,61 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun installPatchArchive(uri: Uri) {
         val root = gameRoot ?: return
-        val progress = InstallManager.showIndefiniteDialog(
-            this,
-            getString(R.string.mod_mgr_activity_title),
-            getString(R.string.import_extracting),
-            descriptor.accentColor
-        )
+        if (activeCancelFlag != null) return
+        if (blockIfGameRunning()) return
+        val cancelled = AtomicBoolean(false)
+        val opState = AtomicInteger(STATE_RUNNING)
+        activeCancelFlag = cancelled
+
+        val onColor = UiKit.accentOnSurface(this, descriptor.accentColor)
+        val progress = Dialog(this).apply {
+            setContentView(R.layout.progress_dialog)
+            setTitle(R.string.mod_mgr_activity_title)
+            setCancelable(false)
+            setCanceledOnTouchOutside(false)
+            findViewById<TextView>(R.id.text)?.text = getString(R.string.import_extracting)
+            findViewById<ProgressBar>(R.id.progress_bar)?.apply {
+                visibility = View.VISIBLE
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(onColor)
+                progressTintList = ColorStateList.valueOf(onColor)
+            }
+            findViewById<View>(R.id.btn_bg_install)?.visibility = View.GONE
+            findViewById<View>(R.id.btn_pause_install)?.visibility = View.GONE
+            findViewById<Button>(R.id.btn_cancel_install)?.apply {
+                visibility = View.VISIBLE
+                setOnClickListener {
+                    if (opState.compareAndSet(STATE_RUNNING, STATE_CANCELLED)) {
+                        cancelled.set(true)
+                        isEnabled = false
+                    }
+                }
+            }
+        }
+        val textView = progress.findViewById<TextView>(R.id.text)
+        val cancelBtn = progress.findViewById<Button>(R.id.btn_cancel_install)
         activeProgressDialog = progress
+        if (!isFinishing && !isDestroyed) progress.show()
+
         ioExecutor.execute {
-            val stage = File(AppStorage.cacheDir(this), "patch_${System.currentTimeMillis()}")
+            val cacheDir = AppStorage.cacheDir(this)
+            val stage = File(cacheDir, "patch_${System.currentTimeMillis()}")
             try {
-                val res = ArchiveExtractor.extractUriToDirectory(this, uri, stage)
+                val archiveSize = ArchiveExtractor.querySafSizeBytes(this, uri).coerceAtLeast(0L)
+                val preflightNeeded = if (archiveSize > 0L) {
+                    archiveSize * 2L + PATCH_SPACE_MARGIN_BYTES
+                } else {
+                    PATCH_SPACE_MARGIN_BYTES
+                }
+                ensureSpaceAvailable(cacheDir, preflightNeeded)
+                ensureSpaceAvailable(root, preflightNeeded)
+
+                val res = ArchiveExtractor.extractUriToDirectory(
+                    context = this,
+                    uri = uri,
+                    destDir = stage,
+                    isCancelled = { cancelled.get() }
+                )
                 if (res.passwordProtected) {
                     stage.deleteRecursively()
                     runOnUiThread {
@@ -453,6 +558,15 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                     return@execute
+                }
+                if (cancelled.get() || !opState.compareAndSet(STATE_RUNNING, STATE_APPLYING)) {
+                    throw InstallCancelledException()
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && progress.isShowing) {
+                        cancelBtn?.isEnabled = false
+                        textView?.text = getString(R.string.mod_mgr_online_applying)
+                    }
                 }
                 val applyResult = applyStagedPatchDir(stage, root)
                 stage.deleteRecursively()
@@ -477,6 +591,14 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                 }
+            } catch (_: InstallCancelledException) {
+                stage.deleteRecursively()
+                runOnUiThread {
+                    safeDismissActiveProgress(progress)
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this, R.string.install_cancelled_toast, Toast.LENGTH_SHORT).show()
+                    }
+                }
             } catch (e: Exception) {
                 stage.deleteRecursively()
                 runOnUiThread {
@@ -485,6 +607,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         refresh()
                         Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
                     }
+                }
+            } finally {
+                if (activeCancelFlag === cancelled) {
+                    activeCancelFlag = null
                 }
             }
         }
@@ -517,30 +643,74 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         }
         val bdir = File(root, BACKUP_DIR_NAME)
         if (bdir.exists() && !bdir.isDirectory) {
-            throw java.io.IOException("Backup path is not a directory: ${bdir.absolutePath}")
+            throw IOException("Backup path is not a directory: ${bdir.absolutePath}")
         }
         if (!bdir.isDirectory && !bdir.mkdirs()) {
-            throw java.io.IOException("Cannot create backup directory: ${bdir.absolutePath}")
+            throw IOException("Cannot create backup directory: ${bdir.absolutePath}")
         }
         val canonRoot = root.canonicalFile
         val canonPrefix = canonRoot.path + File.separator
+        val rootResolver = ArchiveExtractor.CaseInsensitivePathResolver(canonRoot)
+        val backupResolver = ArchiveExtractor.CaseInsensitivePathResolver(bdir)
         val addedSet = readAddedManifest(bdir).toMutableSet()
+        val addedLowerSet = addedSet.map { it.lowercase(Locale.ROOT) }.toMutableSet()
 
-        val plannedOps = ArrayList<Triple<File, String, File>>(patchFiles.size)
+        data class PlannedPatchOp(
+            val src: File,
+            val actualRel: String,
+            val dst: File,
+            val existingVariants: List<File>
+        )
+        val plannedByDst = LinkedHashMap<String, PlannedPatchOp>(patchFiles.size)
         for (src in patchFiles) {
             val low = src.name.lowercase(Locale.ROOT)
             if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) continue
-            val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
-            val dst = File(canonRoot, rel).canonicalFile
+            val rawRel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
+            val variants = rootResolver.findCaseVariants(rawRel)
+            // Select destination using CaseInsensitivePathResolver (matching native EngineSession's lowercase
+            // directory precedence such as `mai/img` over `mai/IMG`), while keeping `variants` strictly for
+            // backing up and cleaning up all case-colliding copies across sibling directories.
+            val resolvedDst = rootResolver.resolveFile(rawRelPath = rawRel, createParentDirs = false) ?: continue
+            val dst = resolvedDst.canonicalFile
             if (!dst.path.startsWith(canonPrefix)) continue
-            if (!dst.exists() && !File(bdir, rel).exists()) {
-                addedSet.add(rel)
+            val actualRel = dst.relativeTo(canonRoot).path.replace('\\', '/')
+            val actualRelLow = actualRel.lowercase(Locale.ROOT)
+            val exactBak = File(bdir, actualRel)
+            if (!dst.exists() && !exactBak.exists() && actualRel !in addedSet &&
+                (variants.isNotEmpty() || (backupResolver.findExistingFile(actualRel) == null && actualRelLow !in addedLowerSet))
+            ) {
+                addedSet.add(actualRel)
+                addedLowerSet.add(actualRelLow)
             }
-            plannedOps.add(Triple(src, rel, dst))
+            plannedByDst[dst.path] = PlannedPatchOp(src, actualRel, dst, variants)
         }
-        if (patchLooksGbk && !File(root, CN_MARKER).exists()) {
+        val plannedOps = plannedByDst.values.toList()
+        if (patchLooksGbk && !File(root, CN_MARKER).exists() && CN_MARKER !in addedLowerSet) {
             addedSet.add(CN_MARKER)
+            addedLowerSet.add(CN_MARKER)
         }
+
+        // Exact pre-flight disk space check for ALL existing case-variant backups + copied patch payload.
+        var backupBytes = 0L
+        var copyBytes = 0L
+        val countedBackupPaths = HashSet<String>()
+        for (op in plannedOps) {
+            copyBytes += op.src.length()
+            for (variant in op.existingVariants) {
+                val variantRel = variant.relativeTo(canonRoot).path.replace('\\', '/')
+                val variantLow = variant.name.lowercase(Locale.ROOT)
+                val exactBak = File(bdir, variantRel)
+                if (variant.isFile &&
+                    !exactBak.exists() &&
+                    variantRel !in addedSet &&
+                    variantLow != CN_MARKER &&
+                    countedBackupPaths.add(variant.path)
+                ) {
+                    backupBytes += variant.length()
+                }
+            }
+        }
+        ensureSpaceAvailable(root, backupBytes + copyBytes + APPLY_SPACE_MARGIN_BYTES)
 
         // Write-ahead metadata: atomically persist added-files manifest (and legacy marker flag)
         // before mutating any game file so uninstall/restore can recover even after a mid-copy failure.
@@ -551,15 +721,20 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             writeFileAtomically(File(bdir, ADDED_MANIFEST), addedSet.sorted().joinToString("\n") + "\n")
         }
 
-        for ((src, rel, dst) in plannedOps) {
-            val low = src.name.lowercase(Locale.ROOT)
+        for (op in plannedOps) {
+            val src = op.src
+            val dst = op.dst
             val existedBefore = dst.exists()
-            if (existedBefore) {
-                val bak = File(bdir, rel)
-                if (!bak.exists() && rel !in addedSet && low != CN_MARKER) {
+            // Back up EVERY existing case variant under its exact original spelling BEFORE deleting siblings.
+            for (variant in op.existingVariants) {
+                if (!variant.isFile) continue
+                val variantRel = variant.relativeTo(canonRoot).path.replace('\\', '/')
+                val variantLow = variant.name.lowercase(Locale.ROOT)
+                val bak = File(bdir, variantRel)
+                if (!bak.exists() && variantRel !in addedSet && variantLow != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
-                        dst.copyTo(bak, overwrite = false)
+                        variant.copyTo(bak, overwrite = false)
                     } catch (e: Throwable) {
                         runCatching { bak.delete() }
                         throw e
@@ -567,6 +742,12 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             }
             dst.parentFile?.mkdirs()
+            // Remove case-colliding siblings only AFTER every variant has been safely backed up above.
+            for (variant in op.existingVariants) {
+                if (variant.path != dst.path && variant.isFile) {
+                    variant.delete()
+                }
+            }
             if (existedBefore || !src.renameTo(dst)) {
                 src.copyTo(dst, overwrite = true)
                 src.delete()
@@ -638,6 +819,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun confirmRestore() {
         if (activeCancelFlag != null) return
+        if (blockIfGameRunning()) return
         val root = gameRoot ?: return
         val bdir = backupDir() ?: return
         val currentBackups = listBackedUpFiles(bdir)
@@ -662,60 +844,92 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             .setTitle(R.string.mod_mgr_restore_backup)
             .setMessage(R.string.mod_mgr_restore_confirm)
             .setPositiveButton(R.string.confirm) { _, _ ->
-                try {
-                    val canonRoot = root.canonicalFile
-                    val canonPrefix = canonRoot.path + File.separator
-                    val backupsToRestore = listBackedUpFiles(bdir)
-                    val addedToRemove = readAddedManifest(bdir)
-                    val hasMaiNow = GameList.detectMaiPatch(root)
-                    val restoredPaths = HashSet<String>()
-                    backupsToRestore.forEach { bak ->
-                        val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
-                        val dst = File(canonRoot, rel).canonicalFile
-                        if (!dst.path.startsWith(canonPrefix)) return@forEach
-                        dst.parentFile?.mkdirs()
-                        bak.copyTo(dst, overwrite = true)
-                        restoredPaths.add(dst.path)
-                    }
-                    addedToRemove.forEach { rawRel ->
-                        val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
-                        val target = File(canonRoot, rel).canonicalFile
-                        if (target.path.startsWith(canonPrefix) &&
-                            target.path !in restoredPaths &&
-                            target.isFile
-                        ) {
-                            target.delete()
-                            var p = target.parentFile
-                            while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {
-                                if (p.list()?.isEmpty() == true) {
-                                    p.delete()
-                                    p = p.parentFile
-                                } else {
-                                    break
+                if (activeCancelFlag != null || blockIfGameRunning()) return@setPositiveButton
+                val opLock = AtomicBoolean(false)
+                activeCancelFlag = opLock
+                val progress = InstallManager.showIndefiniteDialog(
+                    this,
+                    getString(R.string.mod_mgr_restore_backup),
+                    GamepadBridge.tr(this, "正在还原原始文件…", "元のファイルを復元中…", "Restoring original files..."),
+                    descriptor.accentColor
+                )
+                activeProgressDialog = progress
+                ioExecutor.execute {
+                    try {
+                        val canonRoot = root.canonicalFile
+                        val canonPrefix = canonRoot.path + File.separator
+                        val rootResolver = ArchiveExtractor.CaseInsensitivePathResolver(canonRoot)
+                        val backupsToRestore = listBackedUpFiles(bdir)
+                        val addedToRemove = readAddedManifest(bdir)
+                        val hasMaiNow = GameList.detectMaiPatch(root)
+                        val restoredPaths = HashSet<String>()
+                        val restoredPathsLower = HashSet<String>()
+                        backupsToRestore.forEach { bak ->
+                            val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
+                            val dst = File(canonRoot, rel).canonicalFile
+                            if (!dst.path.startsWith(canonPrefix)) return@forEach
+                            dst.parentFile?.mkdirs()
+                            bak.copyTo(dst, overwrite = true)
+                            restoredPaths.add(dst.path)
+                            restoredPathsLower.add(dst.path.lowercase(Locale.ROOT))
+                        }
+                        addedToRemove.forEach { rawRel ->
+                            val rel = ArchiveExtractor.sanitizeRelPath(rawRel) ?: return@forEach
+                            val exact = File(canonRoot, rel).canonicalFile
+                            val target = if (exact.isFile) exact else (rootResolver.findExistingFile(rel)?.canonicalFile ?: exact)
+                            val protectedByRestore = target.path in restoredPaths ||
+                                (!exact.isFile && target.path.lowercase(Locale.ROOT) in restoredPathsLower)
+                            if (target.path.startsWith(canonPrefix) &&
+                                !protectedByRestore &&
+                                target.isFile
+                            ) {
+                                target.delete()
+                                var p = target.parentFile
+                                while (p != null && p != canonRoot && p.path.startsWith(canonPrefix)) {
+                                    if (p.list()?.isEmpty() == true) {
+                                        p.delete()
+                                        p = p.parentFile
+                                    } else {
+                                        break
+                                    }
                                 }
                             }
                         }
-                    }
-                    val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
-                    if (maiDir != null) {
-                        maiDir.walkBottomUp().forEach { f ->
-                            if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
+                        val maiDir = root.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
+                        if (maiDir != null) {
+                            maiDir.walkBottomUp().forEach { f ->
+                                if (f.isDirectory && (f.list()?.isEmpty() == true)) f.delete()
+                            }
+                            if (backupsToRestore.isEmpty() && addedToRemove.isEmpty() && hasMaiNow) {
+                                maiDir.deleteRecursively()
+                            }
                         }
-                        if (backupsToRestore.isEmpty() && addedToRemove.isEmpty() && hasMaiNow) {
-                            maiDir.deleteRecursively()
+                        val preserveLegacyMarker = File(bdir, PRESERVE_CN_MARKER).isFile
+                        bdir.deleteRecursively()
+                        if (!preserveLegacyMarker) {
+                            File(root, CN_MARKER).delete()
+                        }
+                        AppSettings.setGameCodePage(this, gameId, 0)
+                        runOnUiThread {
+                            safeDismissActiveProgress(progress)
+                            if (!isFinishing && !isDestroyed) {
+                                refresh()
+                                Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            safeDismissActiveProgress(progress)
+                            if (!isFinishing && !isDestroyed) {
+                                refresh()
+                                Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    } finally {
+                        if (activeCancelFlag === opLock) {
+                            activeCancelFlag = null
                         }
                     }
-                    val preserveLegacyMarker = File(bdir, PRESERVE_CN_MARKER).isFile
-                    bdir.deleteRecursively()
-                    if (!preserveLegacyMarker) {
-                        File(root, CN_MARKER).delete()
-                    }
-                    AppSettings.setGameCodePage(this, gameId, 0)
-                    refresh()
-                    Toast.makeText(this, R.string.mod_mgr_restored_toast, Toast.LENGTH_SHORT).show()
-                } catch (e: Exception) {
-                    refresh()
-                    Toast.makeText(this, getString(R.string.import_failed, e.message ?: "unknown"), Toast.LENGTH_LONG).show()
                 }
             }
             .setNegativeButton(R.string.cancel, null)

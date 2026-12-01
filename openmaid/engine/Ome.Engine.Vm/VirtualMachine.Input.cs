@@ -162,7 +162,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
                 int cached = _scene.MouseCallbackTargetIndex;
                 if (cached >= 0)
                 {
-                    AdvanceTouchMenuPhaseBeforeDispatch();
+                    if (!_scene.TouchMenuUsesCatchUp) AdvanceTouchMenuPhaseBeforeDispatch();
                     return StepResult.Jump(cached);
                 }
                 _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
@@ -173,16 +173,17 @@ public sealed partial class VirtualMachine : IInterpreterInput
         }
         if (_cur.Script.IndexByOffset.TryGetValue(_scene.MouseCallbackTarget, out int target))
         {
-            AdvanceTouchMenuPhaseBeforeDispatch();
+            if (!_scene.TouchMenuUsesCatchUp) AdvanceTouchMenuPhaseBeforeDispatch();
             return StepResult.Jump(target);
         }
         _cur.CallStack.RemoveAt(_cur.CallStack.Count - 1);
         return StepResult.Next;
     }
 
-    /// <summary>Touchscreen button routing for <c>IInterpreterInput</c>. On active <c>0x0cc</c> raw mouse-callback
-    /// menus (outside ADV text waits), synthesizes a 3-dispatch hover -> LMB press -> LMB release sequence so menus
-    /// that hit-test on hover before latching clicks activate the tapped item rather than the previous selection.</summary>
+    /// <summary>Touchscreen button routing for <c>IInterpreterInput</c>. On active <c>0x0cc</c> or <c>0x0ce</c>/<c>0x0cf</c>
+    /// raw mouse-callback menus (outside ADV text waits), synthesizes a 3-dispatch hover -> LMB press -> LMB release
+    /// sequence so menus that hit-test on hover before latching clicks activate the tapped item rather than the
+    /// previous selection.</summary>
     public bool TryRouteTouchButton(int physicalButton, bool pressed, int x, int y)
     {
         if (physicalButton != 0)
@@ -190,11 +191,17 @@ public sealed partial class VirtualMachine : IInterpreterInput
             CancelTouchMenuTap();
             return false;
         }
-        bool rawMouseMenuActive = IsRawInputCallbackActive
+        bool mouseCallbackActive = IsRawInputCallbackActive
             && !_advTextWaitPolling
             && _scene.MouseCallbackTarget >= 0
             && _scene.MouseCallbackOwner != null
             && ReferenceEquals(_scene.MouseCallbackOwner, _cur?.Script);
+        bool catchUpMenuActive = !mouseCallbackActive
+            && !_advTextWaitPolling
+            && _scene.TimedCatchUpOnTimeTarget >= 0
+            && _scene.TimedCatchUpOwner != null
+            && ReferenceEquals(_scene.TimedCatchUpOwner, _cur?.Script);
+        bool rawMouseMenuActive = mouseCallbackActive || catchUpMenuActive;
         if (pressed)
         {
             if (!rawMouseMenuActive)
@@ -208,6 +215,8 @@ public sealed partial class VirtualMachine : IInterpreterInput
             _scene.TouchMenuX = x;
             _scene.TouchMenuY = y;
             _scene.TouchMenuReleasePending = false;
+            _scene.TouchMenuUsesCatchUp = catchUpMenuActive;
+            _scene.TouchMenuOwnerFrame = _cur;
             _scene.TouchMenuPhase = TouchMenuPhase.HoverBeforePress;
             _touchMenuPhysicalButtonDown = true;
             _waits.WakeInputCallbackService();
@@ -217,7 +226,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         _touchMenuPhysicalButtonDown = false;
         if (_scene.TouchMenuPhase == TouchMenuPhase.Idle)
             return wasClaimed;
-        if (!rawMouseMenuActive)
+        if (!rawMouseMenuActive && _scene.TouchMenuOwnerFrame == null)
         {
             CancelTouchMenuTap();
             return true;
@@ -242,6 +251,8 @@ public sealed partial class VirtualMachine : IInterpreterInput
     public void CancelTouchMenuTap()
     {
         TouchMenuPhase phase = _scene.TouchMenuPhase;
+        _scene.TouchMenuOwnerFrame = null;
+        _scene.TouchMenuUsesCatchUp = false;
         if (phase == TouchMenuPhase.Idle) return;
         _scene.TouchMenuPhase = TouchMenuPhase.Idle;
         _scene.TouchMenuReleasePending = false;
@@ -250,6 +261,18 @@ public sealed partial class VirtualMachine : IInterpreterInput
             UpdateMouseButtonState(0x1, false);
             UpdatePhysicalMouseButtonState(0, false);
         }
+    }
+
+    /// <summary>Cancel any in-flight touchscreen press or synthesized touch-menu tap and release held primary
+    /// and synthetic secondary mouse-button state without routing a <c>CLICKONUP=1</c> click.</summary>
+    public void CancelTouchInput()
+    {
+        _touchMenuPhysicalButtonDown = false;
+        CancelTouchMenuTap();
+        UpdateMouseButtonState(0x1, false);
+        UpdatePhysicalMouseButtonState(0, false);
+        UpdateMouseButtonState(0x2, false);
+        UpdatePhysicalMouseButtonState(1, false);
     }
 
     private void AdvanceTouchMenuPhaseBeforeDispatch()
@@ -274,6 +297,8 @@ public sealed partial class VirtualMachine : IInterpreterInput
                 UpdatePhysicalMouseButtonState(0, false);
                 _scene.TouchMenuPhase = TouchMenuPhase.Idle;
                 _scene.TouchMenuReleasePending = false;
+                _scene.TouchMenuOwnerFrame = null;
+                _scene.TouchMenuUsesCatchUp = false;
                 break;
         }
     }

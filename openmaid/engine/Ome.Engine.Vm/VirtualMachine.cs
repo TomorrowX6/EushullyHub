@@ -157,9 +157,11 @@ public sealed partial class VirtualMachine
         public long? HostedScenePackedId;            // set once the coordinator returned, until the scene enters
         public ExecFrame? InteractiveFrame;
         public ExecFrame? RawInputFrame;
-        // Phased touchscreen tap synthesis for active 0x0cc raw mouse-callback menus.
+        // Phased touchscreen tap synthesis for active 0x0cc / 0x0ce-0x0cf raw mouse-callback menus.
         public TouchMenuPhase TouchMenuPhase;
         public bool TouchMenuReleasePending;
+        public bool TouchMenuUsesCatchUp;
+        public ExecFrame? TouchMenuOwnerFrame;
         public int TouchMenuX;
         public int TouchMenuY;
         public int MouseWheelDelta;
@@ -1441,7 +1443,6 @@ public sealed partial class VirtualMachine
         ExecFrame? previousRawInputFrame;
         previousInteractiveFrame = _scene.InteractiveFrame;
         previousRawInputFrame = _scene.RawInputFrame;
-        if (previousRawInputFrame != null && cause != FrameCause.ModCall) CancelTouchMenuTap();
         var prev = _cur; _cur = frame; _depth++;
         ExecFrame? previousDebugActiveFrame;
         long previousDebugActiveFrameId;
@@ -1530,6 +1531,8 @@ public sealed partial class VirtualMachine
             else if (cause == FrameCause.ModCall) _scene.InteractiveFrame = previousInteractiveFrame;
             else if (ReferenceEquals(_scene.InteractiveFrame, frame))
                 _scene.InteractiveFrame = null;
+            if (ReferenceEquals(_scene.TouchMenuOwnerFrame, frame))
+                CancelTouchMenuTap();
             if (ReferenceEquals(_scene.RawInputFrame, frame))
             {
                 CancelTouchMenuTap();

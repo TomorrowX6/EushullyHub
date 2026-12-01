@@ -48,6 +48,7 @@ object AppSettings {
     private const val LANG_FILE_NAME = ".app_lang"
     private const val THEME_FILE_NAME = ".app_theme"
     private const val PALETTE_FILE_NAME = ".app_palette"
+    private const val RUNNING_GAME_FILE_NAME = ".running_game_id"
 
     const val THEME_AUTO = 0
     const val THEME_LIGHT = 1
@@ -426,13 +427,42 @@ object AppSettings {
     }
 
     fun setRunningGameId(context: Context, gameId: String?) {
+        val clean = gameId?.trim().orEmpty()
         val ed = prefs(context).edit()
-        if (gameId.isNullOrBlank()) ed.remove(KEY_RUNNING_GAME_ID) else ed.putString(KEY_RUNNING_GAME_ID, gameId)
+        if (clean.isEmpty()) ed.remove(KEY_RUNNING_GAME_ID) else ed.putString(KEY_RUNNING_GAME_ID, clean)
         ed.apply()
+        writeRunningGameFile(context, clean)
+    }
+
+    fun setRunningGameIdSync(context: Context, gameId: String?) {
+        val clean = gameId?.trim().orEmpty()
+        val ed = prefs(context).edit()
+        if (clean.isEmpty()) ed.remove(KEY_RUNNING_GAME_ID) else ed.putString(KEY_RUNNING_GAME_ID, clean)
+        ed.commit()
+        writeRunningGameFile(context, clean)
+    }
+
+    fun clearRunningGameIdSync(context: Context) {
+        setRunningGameIdSync(context, null)
+    }
+
+    private fun writeRunningGameFile(context: Context, value: String) {
+        try {
+            val f = File(context.applicationContext.filesDir, RUNNING_GAME_FILE_NAME)
+            f.writeText(value, Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
     }
 
     fun getRunningGameId(context: Context): String? {
         if (!GameCatalog.isGameProcessRunning(context)) return null
+        try {
+            val f = File(context.applicationContext.filesDir, RUNNING_GAME_FILE_NAME)
+            if (f.isFile) {
+                return f.readText(Charsets.UTF_8).trim().takeIf { it.isNotBlank() }
+            }
+        } catch (_: Throwable) {
+        }
         return prefs(context).getString(KEY_RUNNING_GAME_ID, null)?.takeIf { it.isNotBlank() }
     }
 }

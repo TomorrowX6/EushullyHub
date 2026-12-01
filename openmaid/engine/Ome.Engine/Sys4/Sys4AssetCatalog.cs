@@ -36,6 +36,10 @@ public sealed class Sys4AssetCatalog
 
     public string Magic { get; }
     public string Title { get; }
+    /// <summary>Raw NUL-trimmed title bytes from catalog header offset +8 (up to 256 bytes).</summary>
+    public ReadOnlyMemory<byte> RawTitleBytes { get; }
+    /// <summary>The header title decoded strictly as CP936 (GBK) when valid, or null.</summary>
+    public string? GbkTitle { get; }
     public int PackId { get; }
     public IReadOnlyList<string> Archives { get; }
     public IReadOnlyList<AssetEntry> RawSlots { get; }
@@ -51,12 +55,14 @@ public sealed class Sys4AssetCatalog
     public IReadOnlyList<Sys4CatalogFont> Fonts { get; }
     public Sys4LogicalCanvas LogicalCanvas { get; }
 
-    private Sys4AssetCatalog(string magic, string title, int packId,
+    private Sys4AssetCatalog(string magic, string title, byte[] rawTitleBytes, string? gbkTitle, int packId,
                              List<string> archives, List<AssetEntry> rawSlots,
                              Sys4StartupSettings startupSettings, IReadOnlyList<Sys4CatalogFont> fonts)
     {
         Magic = magic;
         Title = title;
+        RawTitleBytes = rawTitleBytes;
+        GbkTitle = gbkTitle;
         PackId = packId;
         Archives = archives;
         RawSlots = rawSlots;
@@ -178,25 +184,43 @@ public sealed class Sys4AssetCatalog
         }
 
         string magic = ReadCString(data.AsSpan(0, Math.Min(8, data.Length)));
-        string title = ReadCString(data.AsSpan(8, Math.Min(256, data.Length - 8)));
+        byte[] rawTitleBytes = ReadRawCStringBytes(data.AsSpan(8, Math.Min(256, data.Length - 8)));
+        string title = ReadCString(rawTitleBytes);
+        string? gbkTitle = TryDecodeStrictGbk(rawTitleBytes);
         IReadOnlyList<Sys4CatalogFont> fonts = [];
         Sys4StartupSettings startupSettings = !isBase ? Sys4StartupSettings.Empty
             : lenient ? Sys4StartupSettings.ParseTrailerLeniently(
                 blob, ref p, name, out fonts, out unreadTrailer, out trailerProblem)
             : Sys4StartupSettings.ParseTrailer(blob, ref p, name, out fonts);
-        return new Sys4AssetCatalog(magic, title, packId, archives, slots, startupSettings, fonts);
+        return new Sys4AssetCatalog(magic, title, rawTitleBytes, gbkTitle, packId, archives, slots, startupSettings, fonts);
     }
 
     /// <summary>Mount an append catalog by its native header selector. A later mount of the same
-    /// selector replaces the earlier one, matching AGE's FindNextFile/store loop.</summary>
-    public void MountAppend(Sys4AssetCatalog append)
+    /// selector replaces the earlier one, matching AGE's FindNextFile/store loop.
+    /// Chinese-patched installs frequently translate <c>SYS4INI.BIN</c>'s header title to GBK while official
+    /// <c>APPEND*.AAI</c> packs retain the original Japanese Shift-JIS title; when the archive family matches and
+    /// the raw header title bytes establish that one catalog carries a translated title, mounting succeeds unless
+    /// <paramref name="strictTitle"/> is set.</summary>
+    public void MountAppend(Sys4AssetCatalog append, bool strictTitle = false)
     {
         if (PackId != 0) throw new InvalidOperationException("append catalogs cannot own append mounts");
+        bool isS4Family = Magic.StartsWith("S4IC", StringComparison.Ordinal)
+                          && append.Magic.StartsWith("S4AC", StringComparison.Ordinal);
+        bool isS3Family = Magic.StartsWith("S3IC", StringComparison.Ordinal)
+                          && append.Magic.StartsWith("S3AC", StringComparison.Ordinal);
         if (!(append.Magic.StartsWith("S4AC", StringComparison.Ordinal)
               || append.Magic.StartsWith("S3AC", StringComparison.Ordinal)) || append.PackId == 0)
             throw new InvalidDataException("mounted catalog is not an S4AC/S3AC append pack");
         if (!string.Equals(Title, append.Title, StringComparison.Ordinal))
-            throw new InvalidDataException($"append title mismatch: {append.Title}");
+        {
+            bool baseTranslated = IsLikelyTranslatedTitle(RawTitleBytes.Span);
+            bool appendTranslated = IsLikelyTranslatedTitle(append.RawTitleBytes.Span);
+            bool compatibleTranslatedMount = !strictTitle
+                && (isS4Family || isS3Family)
+                && (baseTranslated || appendTranslated);
+            if (!compatibleTranslatedMount)
+                throw new InvalidDataException($"append title mismatch: {append.Title}");
+        }
         _appendPacks[append.PackId] = append;
     }
 
@@ -316,12 +340,85 @@ public sealed class Sys4AssetCatalog
         return ranges;
     }
 
+    private static byte[] ReadRawCStringBytes(ReadOnlySpan<byte> bytes)
+    {
+        int zero = bytes.IndexOf((byte)0);
+        if (zero >= 0) bytes = bytes[..zero];
+        return bytes.ToArray();
+    }
+
     private static string ReadCString(ReadOnlySpan<byte> bytes)
     {
         int zero = bytes.IndexOf((byte)0);
         if (zero >= 0) bytes = bytes[..zero];
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         return Encoding.GetEncoding(932).GetString(bytes);
+    }
+
+    private static string? TryDecodeStrictGbk(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return "";
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        try
+        {
+            return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
+                .GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Detects whether raw catalog header title bytes represent a Chinese-translated (GBK/UTF-8) title rather
+    /// than a native Japanese Shift-JIS title. Returns true when strict CP932 decoding fails, OR when strict CP936
+    /// decodes cleanly with CJK ideographs and byte scoring favors GBK over Shift-JIS (or CP932 produces half-width
+    /// katakana/PUA gibberish with no Japanese Hiragana/Katakana).</summary>
+    internal static bool IsLikelyTranslatedTitle(ReadOnlySpan<byte> rawBytes)
+    {
+        if (rawBytes.IsEmpty) return false;
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Encoding strictCp932 = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        string cp932Text;
+        try
+        {
+            cp932Text = strictCp932.GetString(rawBytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return true;
+        }
+
+        string? gbk = TryDecodeStrictGbk(rawBytes);
+        bool gbkHasCjk = false;
+        if (!string.IsNullOrEmpty(gbk))
+        {
+            foreach (char c in gbk)
+            {
+                if (c is (>= '\u4e00' and <= '\u9fff') or (>= '\u3400' and <= '\u4dbf'))
+                {
+                    gbkHasCjk = true;
+                    break;
+                }
+            }
+        }
+        if (!gbkHasCjk) return false;
+
+        var acc = default(ScriptCodePageDetector.ScoreAccumulator);
+        ScriptCodePageDetector.ScoreRawString(rawBytes, ref acc);
+        if (acc.GbkCommonCount > 0 && acc.GbkScore > acc.SjisScore)
+            return true;
+
+        bool hasHalfWidthOrPua = false;
+        bool hasJapaneseKana = false;
+        foreach (char c in cp932Text)
+        {
+            if (c is (>= '\uff61' and <= '\uff9f') or (>= '\ue000' and <= '\uf8ff'))
+                hasHalfWidthOrPua = true;
+            else if (c is >= '\u3041' and <= '\u30ff')
+                hasJapaneseKana = true;
+        }
+        return hasHalfWidthOrPua && !hasJapaneseKana;
     }
 
 }

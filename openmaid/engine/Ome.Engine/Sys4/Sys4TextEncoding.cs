@@ -308,6 +308,57 @@ public sealed class Sys4TextEncoding : Encoding
 
     // ---- decoding: every unit to one scalar ----
 
+    /// <summary>Decode raw script bytes explicitly through standard CP932 (Shift-JIS) without changing
+    /// <see cref="ActiveCodePage"/> (used to rescue untranslated Shift-JIS archive scripts when CP936 is active).</summary>
+    public static string DecodeCp932Bytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return "";
+        int charCount = 0;
+        for (int i = 0; i < bytes.Length;)
+        {
+            byte b = bytes[i];
+            int scalar;
+            if (IsSingleByteUnitFor(932, b) || i + 1 >= bytes.Length)
+            {
+                i++;
+                scalar = IsSingleByteUnitFor(932, b) ? SingleByteUnits[b] : RawBase + b;
+            }
+            else
+            {
+                scalar = DoubleByteUnits[(b - 0x80) << 8 | bytes[i + 1]];
+                i += 2;
+            }
+            charCount += scalar > 0xFFFF ? 2 : 1;
+        }
+        char[] chars = new char[charCount];
+        int at = 0;
+        for (int i = 0; i < bytes.Length;)
+        {
+            byte b = bytes[i];
+            int scalar;
+            if (IsSingleByteUnitFor(932, b) || i + 1 >= bytes.Length)
+            {
+                i++;
+                scalar = IsSingleByteUnitFor(932, b) ? SingleByteUnits[b] : RawBase + b;
+            }
+            else
+            {
+                scalar = DoubleByteUnits[(b - 0x80) << 8 | bytes[i + 1]];
+                i += 2;
+            }
+            if (scalar > 0xFFFF)
+            {
+                new Rune(scalar).EncodeToUtf16(chars.AsSpan(at));
+                at += 2;
+            }
+            else
+            {
+                chars[at++] = (char)scalar;
+            }
+        }
+        return new string(chars);
+    }
+
     private static int NextUnit(ReadOnlySpan<byte> bytes, ref int i)
     {
         byte b = bytes[i];

@@ -37,7 +37,6 @@ public sealed partial class Audio : IFastForwardListener
     /// <summary>The most voices a build has: AGE 4.45D's three (docs/engine-re.md, "魔導巧殻 against 天秤のLa DEA。,
     /// triaged").</summary>
     public const int MaxVoices = 3;
-    private const int MaxChannelCount = VoiceChannel + MaxVoices;
 
     private readonly IAudioDevice _device;
     private readonly IAudioAssets _assets;
@@ -48,8 +47,11 @@ public sealed partial class Audio : IFastForwardListener
     private readonly TimelineLog? _timeline;
     private readonly bool _settleFadesAtOnce;
 
-    private readonly bool[] _playing = new bool[MaxChannelCount];
-    private readonly int[] _playIds = new int[MaxChannelCount];
+    private readonly int _sfxChannels;
+    private readonly int _bgmChannel;
+    private readonly int _voiceBase;
+    private readonly bool[] _playing;
+    private readonly int[] _playIds;
     private readonly int _voices;
     private int _playingCount;
     private int _lastPlayId;
@@ -58,10 +60,10 @@ public sealed partial class Audio : IFastForwardListener
     private bool _timedWork;
 
     // Scene-lifetime state: op 0x9's reset rebuilds it (engine layering spec §5.1, rule 5).
-    private sealed class Scene
+    private sealed class Scene(int sfxChannels)
     {
         public int DuckControl;                // op 0x1cf: bit 0 suppresses the duck and its release; 0x10000 one-shot
-        public readonly DelayedStart?[] DelayedStarts = new DelayedStart?[SoundEffectChannelCount];
+        public readonly DelayedStart?[] DelayedStarts = new DelayedStart?[sfxChannels];
         public readonly int[] VoiceMuteFlags = new int[MaxVoices];
         // AGE 4.48I's per-voice volume (ctx+0x14cb8[N] and +0x14cc4[N]): op 0x2ff arms the voice's next play at a scale
         // (bit 0), which the play promotes as it promotes a mute request; op 0x302 sets 0x10000 and applies its scale to
@@ -87,7 +89,7 @@ public sealed partial class Audio : IFastForwardListener
         public int BgmLoopCount = -1;
     }
 
-    private Scene _scene = new();
+    private Scene _scene;
 
     /// <param name="device">The sound output.</param>
     /// <param name="assets">Where sounds are found.</param>
@@ -102,8 +104,8 @@ public sealed partial class Audio : IFastForwardListener
     /// <param name="settleFadesAtOnce">For a run whose clock nothing advances (a headless VM or tool): an op 0xc2 fade
     /// applies its endpoint at once, as under fast-forward, since on a standing clock it would never end.</param>
     /// <param name="rules">The engine build's audio rules, for its voices (<see cref="Voices"/>,
-    /// <see cref="BackgroundVoices"/>); none is a build with one voice. The VM refuses a native whose voices are not its
-    /// build's.</param>
+    /// <see cref="BackgroundVoices"/>) and SFX channels (<see cref="SfxChannelCount"/>); none is a legacy build with
+    /// one voice and ten SFX channels. The VM refuses a native whose voices are not its build's.</param>
     public Audio(IAudioDevice device, IAudioAssets assets, FrameClock clock, SkipAndAuto skip,
                  AudioMixerSettings mixer, Sys4RegIniStore? settings = null, TimelineLog? timeline = null,
                  bool settleFadesAtOnce = false, AudioRules? rules = null)
@@ -111,7 +113,18 @@ public sealed partial class Audio : IFastForwardListener
         int voices = rules?.Voices ?? 1;
         ArgumentOutOfRangeException.ThrowIfLessThan(voices, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(voices, MaxVoices);
+        int sfxChannels = rules?.SfxChannels ?? SoundEffectChannelCount;
+        ArgumentOutOfRangeException.ThrowIfLessThan(sfxChannels, SoundEffectChannelCount);
         _voices = voices;
+        _sfxChannels = sfxChannels;
+        _bgmChannel = sfxChannels + 1;
+        _voiceBase = sfxChannels + 2;
+        int maxChannels = _voiceBase + MaxVoices;
+        _playing = new bool[maxChannels];
+        _playIds = new int[maxChannels];
+        _soundEffectNames = new string?[sfxChannels];
+        _soundEffectResourceIds = new long[sfxChannels];
+        _scene = new(sfxChannels);
         BackgroundVoices = rules?.BackgroundVoices ?? false;
         _device = device ?? throw new ArgumentNullException(nameof(device));
         _assets = assets ?? throw new ArgumentNullException(nameof(assets));
@@ -132,11 +145,23 @@ public sealed partial class Audio : IFastForwardListener
                mixer ?? new AudioMixerSettings(), settleFadesAtOnce: true, rules: rules);
 
     /// <summary>The engine build's <see cref="AudioRules.Voices"/>: how many voices it plays, each on its own channel
-    /// from 12. AGE 4.45D has three; the builds before it one.</summary>
+    /// from <see cref="VoiceChannelBase"/>. AGE 4.45D has three; the builds before it one.</summary>
     public int Voices
     {
         get { return _voices; }
     }
+
+    /// <summary>The engine build's <see cref="AudioRules.SfxChannels"/>: 10 on legacy DirectSound builds, 64 on
+    /// AGE 4.72+ XAudio2 builds.</summary>
+    public int SfxChannelCount => _sfxChannels;
+
+    /// <summary>The device channel index used for BGM (<c>SfxChannelCount + 1</c>: 11 on legacy builds, 65 on 64-SFX
+    /// XAudio2 builds).</summary>
+    public int BgmChannelIndex => _bgmChannel;
+
+    /// <summary>The first device channel index used for voices (<c>SfxChannelCount + 2</c>: 12 on legacy builds, 66 on
+    /// 64-SFX XAudio2 builds).</summary>
+    public int VoiceChannelBase => _voiceBase;
 
     /// <summary>The engine build's <see cref="AudioRules.BackgroundVoices"/>: whether a delayed voice whose playback
     /// variant has bits 0 and 1 set is a background voice. AGE 4.45D's tick (<c>0x4a9dc0</c>) loops it, pauses it
@@ -144,22 +169,24 @@ public sealed partial class Audio : IFastForwardListener
     /// (<c>voice_any_playing@0x404c70</c>).</summary>
     public bool BackgroundVoices { get; }
 
-    /// <summary>The sound manager's channels: 13, or 15 with three voices.</summary>
-    public int ChannelCount => VoiceChannel + _voices;
+    /// <summary>The sound manager's channels: 13/15 on legacy DirectSound builds, or <c>SfxChannelCount + 2 + Voices</c>
+    /// (69) on AGE 4.72+ XAudio2 builds.</summary>
+    public int ChannelCount => _voiceBase + _voices;
 
-    /// <summary>Op 0x1be: whether a channel plays (0..9 sound effects, 11 BGM, 12 on voice channels; any other channel
-    /// is silent).</summary>
+    /// <summary>Op 0x1be: whether a channel plays (0..SfxChannelCount-1 sound effects, BGM, voice channels; any other
+    /// channel is silent).</summary>
     public bool IsChannelPlaying(int channel)
-        => (uint)channel < ChannelCount && _playing[channel];
+        => (uint)channel < (uint)ChannelCount && _playing[channel];
 
     /// <summary>Whether a voice plays (op 0x1c4; ADV Auto waits for it, and the BGM duck's release for its end): the
-    /// voice on channel 12, or with three voices any of them but a background voice (voice_any_playing@0x404c70).</summary>
+    /// voice on channel <see cref="VoiceChannelBase"/>, or with three voices any of them but a background voice
+    /// (voice_any_playing@0x404c70).</summary>
     public bool IsVoicePlaying
     {
         get
         {
             for (int voice = 0; voice < _voices; voice++)
-                if (_playing[VoiceChannel + voice] && !IsBackgroundVoice(voice)) return true;
+                if (_playing[_voiceBase + voice] && !IsBackgroundVoice(voice)) return true;
             return false;
         }
     }
@@ -191,7 +218,7 @@ public sealed partial class Audio : IFastForwardListener
 
     private void ChannelEnded(AudioChannelEnded ended)
     {
-        if ((uint)ended.Channel >= MaxChannelCount || _playIds[ended.Channel] != ended.PlayId) return;   // an older play
+        if ((uint)ended.Channel >= (uint)_playing.Length || _playIds[ended.Channel] != ended.PlayId) return;   // an older play
         if (_playing[ended.Channel])
         {
             _playing[ended.Channel] = false;
@@ -244,7 +271,7 @@ public sealed partial class Audio : IFastForwardListener
     /// stopping what plays or unloading a channel.</summary>
     public void ResetScene()
     {
-        _scene = new();
+        _scene = new(_sfxChannels);
         UpdateTimedWork();
     }
 }

@@ -12,6 +12,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.Locale
 
 object ArchiveExtractor {
     private const val TAG = "ArchiveExtractor"
@@ -71,7 +72,165 @@ object ArchiveExtractor {
         return parts.joinToString("/")
     }
 
-    private fun querySafSizeBytes(context: Context, uri: Uri): Long {
+    /**
+     * Resolves relative paths case-insensitively beneath [rootDir] on case-sensitive Android
+     * filesystems (ext4/F2FS), reusing existing directory/file casing without mutating or deleting
+     * existing files. Callers that replace case-colliding siblings use [findCaseVariants] to back up
+     * every existing variant first.
+     */
+    class CaseInsensitivePathResolver(rootDir: File) {
+        val canonRoot: File = rootDir.canonicalFile
+        private val canonPrefix: String = canonRoot.path + File.separator
+        private val dirIndex = HashMap<String, MutableMap<String, File>>()
+
+        private fun indexDir(dir: File): MutableMap<String, File> {
+            val key = dir.canonicalPath
+            return dirIndex.getOrPut(key) {
+                val map = HashMap<String, File>()
+                if (dir.isDirectory) {
+                    dir.listFiles()?.forEach { child ->
+                        val low = child.name.lowercase(Locale.ROOT)
+                        val prev = map[low]
+                        val preferChild = when {
+                            prev == null -> true
+                            !prev.isDirectory && child.isDirectory -> true
+                            prev.isDirectory && !child.isDirectory -> false
+                            child.name == low && prev.name != low -> true
+                            prev.name == low && child.name != low -> false
+                            else -> child.name < prev.name
+                        }
+                        if (preferChild) {
+                            map[low] = child
+                        }
+                    }
+                }
+                map
+            }
+        }
+
+        private fun resolveDirSegments(segments: List<String>, createDirs: Boolean): File? {
+            var cur = canonRoot
+            for (seg in segments) {
+                val map = indexDir(cur)
+                val low = seg.lowercase(Locale.ROOT)
+                val match = map[low]
+                cur = when {
+                    match != null && (match.isDirectory || !match.exists()) -> {
+                        if (createDirs && !match.isDirectory) match.mkdirs()
+                        match
+                    }
+                    match != null -> return null
+                    else -> {
+                        val next = File(cur, seg)
+                        if (createDirs) next.mkdirs()
+                        map[low] = next
+                        next
+                    }
+                }
+            }
+            val canonCur = cur.canonicalFile
+            if (canonCur != canonRoot && !canonCur.path.startsWith(canonPrefix)) return null
+            return cur
+        }
+
+        fun resolveDir(rawRelPath: String, createDirs: Boolean = true): File? {
+            val norm = rawRelPath.replace('\\', '/').trim('/')
+            if (norm.isEmpty()) return canonRoot
+            val parts = norm.split('/').filter { it.isNotEmpty() && it != "." }
+            if (parts.isEmpty() || parts.any { it == ".." }) return null
+            return resolveDirSegments(parts, createDirs)
+        }
+
+        fun resolveFile(
+            rawRelPath: String,
+            createParentDirs: Boolean = true
+        ): File? {
+            val sanitized = sanitizeRelPath(rawRelPath) ?: return null
+            val parts = sanitized.split('/')
+            val parent = resolveDirSegments(parts.dropLast(1), createParentDirs) ?: return null
+            val leaf = parts.last()
+            val lowLeaf = leaf.lowercase(Locale.ROOT)
+            val map = indexDir(parent)
+            val existing = map[lowLeaf]
+
+            val target = when {
+                existing != null && existing.isDirectory -> return null
+                existing != null -> existing
+                else -> {
+                    val created = File(parent, leaf)
+                    map[lowLeaf] = created
+                    created
+                }
+            }
+
+            val canonTarget = target.canonicalFile
+            if (!canonTarget.path.startsWith(canonPrefix)) return null
+            return target
+        }
+
+        fun findCaseVariants(rawRelPath: String): List<File> {
+            val sanitized = sanitizeRelPath(rawRelPath) ?: return emptyList()
+            val parts = sanitized.split('/')
+            var currentDirs = listOf(canonRoot)
+            for (seg in parts.dropLast(1)) {
+                val nextDirs = ArrayList<File>()
+                val seenDirPaths = HashSet<String>()
+                for (dir in currentDirs) {
+                    val children = dir.listFiles() ?: continue
+                    for (child in children) {
+                        if (child.isDirectory && child.name.equals(seg, ignoreCase = true)) {
+                            val canon = child.canonicalFile
+                            if (canon.path.startsWith(canonPrefix) && seenDirPaths.add(canon.path)) {
+                                nextDirs.add(canon)
+                            }
+                        }
+                    }
+                }
+                if (nextDirs.isEmpty()) return emptyList()
+                currentDirs = nextDirs
+            }
+            val leaf = parts.last()
+            val matches = ArrayList<File>()
+            val seenFilePaths = HashSet<String>()
+            for (dir in currentDirs) {
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isFile && child.name.equals(leaf, ignoreCase = true)) {
+                        val canon = child.canonicalFile
+                        if (canon.path.startsWith(canonPrefix) && seenFilePaths.add(canon.path)) {
+                            matches.add(canon)
+                        }
+                    }
+                }
+            }
+            matches.sortWith(
+                compareBy<File> {
+                    val rel = it.relativeTo(canonRoot).path.replace('\\', '/')
+                    if (rel == sanitized) 0 else if (it.name == leaf) 1 else 2
+                }.thenBy { it.path }
+            )
+            return matches
+        }
+
+        fun findExistingFile(rawRelPath: String): File? {
+            val sanitized = sanitizeRelPath(rawRelPath) ?: return null
+            val parts = sanitized.split('/')
+            var cur = canonRoot
+            for (seg in parts.dropLast(1)) {
+                val match = indexDir(cur)[seg.lowercase(Locale.ROOT)] ?: return null
+                if (!match.isDirectory) return null
+                cur = match
+            }
+            val leaf = parts.last().lowercase(Locale.ROOT)
+            val match = indexDir(cur)[leaf] ?: return null
+            if (!match.isFile) return null
+            val canonMatch = match.canonicalFile
+            if (!canonMatch.path.startsWith(canonPrefix)) return null
+            return match
+        }
+    }
+
+    fun querySafSizeBytes(context: Context, uri: Uri): Long {
         return runCatching {
             context.contentResolver.query(
                 uri,
@@ -100,6 +259,7 @@ object ArchiveExtractor {
         ensureLoaded()
         if (isCancelled()) throw InstallCancelledException()
         destDir.mkdirs()
+        val lctx = AppSettings.wrapThemeContext(context)
 
         // Stage seekable copy if the content FD isn't seekable (required by RAR5/7z/ZIP)
         var tempFile: File? = null
@@ -107,16 +267,20 @@ object ArchiveExtractor {
             ?: throw IOException("Cannot open selected archive")
         try {
             val fd = pfd.fd
+            val safSize = querySafSizeBytes(context, uri).takeIf { it > 0L }
+                ?: pfd.statSize.takeIf { it > 0L }
+                ?: -1L
             val useFd: Int
             var stagedPfd: android.os.ParcelFileDescriptor? = null
             if (nativeIsFdSeekable(fd)) {
+                // Pre-flight disk space check on extraction destination for seekable SAF FDs too.
+                val requiredDest = if (safSize > 0L) safSize + STAGE_SPACE_MARGIN_BYTES else STAGE_SPACE_MARGIN_BYTES
+                if (StatFs(destDir.absolutePath).availableBytes < requiredDest) {
+                    throw IOException(lctx.getString(R.string.import_no_space))
+                }
                 useFd = fd
             } else {
-                val lctx = AppSettings.wrapThemeContext(context)
                 val cacheDir = AppStorage.cacheDir(context)
-                val safSize = querySafSizeBytes(context, uri).takeIf { it > 0L }
-                    ?: pfd.statSize.takeIf { it > 0L }
-                    ?: -1L
                 val availBefore = StatFs(cacheDir.absolutePath).availableBytes
                 val requiredBefore = if (safSize > 0L) safSize + STAGE_SPACE_MARGIN_BYTES else STAGE_SPACE_MARGIN_BYTES
                 if (availBefore < requiredBefore) {
@@ -145,12 +309,16 @@ object ArchiveExtractor {
                     }
                 }
                 if (isCancelled()) throw InstallCancelledException()
+                val requiredDest = stagedBytes + STAGE_SPACE_MARGIN_BYTES
+                if (StatFs(destDir.absolutePath).availableBytes < requiredDest) {
+                    throw IOException(lctx.getString(R.string.import_no_space))
+                }
                 stagedPfd = android.os.ParcelFileDescriptor.open(stagedFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
                 useFd = stagedPfd.fd
             }
             try {
                 if (isCancelled()) throw InstallCancelledException()
-                return extractSeekableFd(useFd, destDir, onProgress, isCancelled)
+                return extractSeekableFd(lctx, useFd, destDir, onProgress, isCancelled)
             } finally {
                 stagedPfd?.close()
             }
@@ -161,6 +329,7 @@ object ArchiveExtractor {
     }
 
     private fun extractSeekableFd(
+        lctx: Context,
         fd: Int,
         destDir: File,
         onProgress: ((Long, Int) -> Unit)?,
@@ -168,15 +337,18 @@ object ArchiveExtractor {
     ): ExtractResult {
         var count = 0
         var written = 0L
-        val canonDest = destDir.canonicalPath + File.separator
+        var lastSpaceCheck = 0L
+        val resolver = CaseInsensitivePathResolver(destDir)
         val rc = try {
             nativeExtractFd(fd, object : NativeCallback {
                 override fun onEntry(rawPath: ByteArray, entrySize: Long): String? {
                     if (isCancelled()) throw InstallCancelledException()
                     val decoded = decodePath(rawPath)
                     val rel = sanitizeRelPath(decoded) ?: return null
-                    val outFile = File(destDir, rel)
-                    if (!outFile.canonicalPath.startsWith(canonDest)) return null
+                    val outFile = resolver.resolveFile(
+                        rawRelPath = rel,
+                        createParentDirs = true
+                    ) ?: return null
                     outFile.parentFile?.mkdirs()
                     count++
                     return outFile.absolutePath
@@ -185,6 +357,12 @@ object ArchiveExtractor {
                 override fun onProgress(totalBytesWritten: Long) {
                     if (isCancelled()) throw InstallCancelledException()
                     written = totalBytesWritten
+                    if (totalBytesWritten - lastSpaceCheck >= STAGE_SPACE_CHECK_INTERVAL_BYTES) {
+                        lastSpaceCheck = totalBytesWritten
+                        if (StatFs(destDir.absolutePath).availableBytes < STAGE_SPACE_MARGIN_BYTES) {
+                            throw IOException(lctx.getString(R.string.import_no_space))
+                        }
+                    }
                     onProgress?.invoke(totalBytesWritten, count)
                 }
             })

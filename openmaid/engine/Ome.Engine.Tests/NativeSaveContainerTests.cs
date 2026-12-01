@@ -372,6 +372,144 @@ public class NativeSaveContainerTests
         }
     }
 
+    [Fact]
+    public void StreamingEncodeRoundTripsLargeCompressedIncompressibleAndUncompressedPayloads()
+    {
+        var metadataCompressed = new NativeSaveMetadata(
+            NativeSaveMagic.S4SD, 0x49383434, "sankai-large", Timestamp, 1234, 3, 10);
+        var metadataUncompressed = new NativeSaveMetadata(
+            NativeSaveMagic.S4SD, 0x49383434, "sankai-legacy", Timestamp, 1234, 1, 10);
+        var options = new NativeSaveEncodingOptions(0x5a5a1234, 0x1111);
+
+        // > 256 KiB compressible payload (exercises non-pooled allocation path and LZSS wrapper streaming).
+        byte[] largeCompressible = new byte[320 * 1024];
+        for (int i = 0; i < largeCompressible.Length; i++)
+            largeCompressible[i] = (byte)((i & 0x1f) ^ ((i >> 10) & 0x7));
+        byte[] encodedComp = NativeSaveContainerCodec.Encode(largeCompressible, metadataCompressed, options);
+        Assert.True(encodedComp.Length < largeCompressible.Length);
+        NativeSaveDocument decodedComp = NativeSaveContainerCodec.Decode(encodedComp);
+        Assert.Equal(metadataCompressed, decodedComp.Metadata);
+        Assert.Equal(largeCompressible, decodedComp.Payload);
+        Assert.Equal(encodedComp.Length, decodedComp.BytesConsumed);
+
+        // > 256 KiB incompressible payload (falls back to verbatim inside LZSS wrapper).
+        byte[] largeIncompressible = new byte[300 * 1024];
+        new Random(42).NextBytes(largeIncompressible);
+        byte[] encodedVerb = NativeSaveContainerCodec.Encode(largeIncompressible, metadataCompressed, options);
+        NativeSaveDocument decodedVerb = NativeSaveContainerCodec.Decode(encodedVerb);
+        Assert.Equal(largeIncompressible, decodedVerb.Payload);
+
+        // Payload whose LZSS-compressed byte length is not a multiple of 4 (exercises tail zero-padding in streaming Encode).
+        byte[] oddTailPayload = new byte[128];
+        for (int i = 0; i < oddTailPayload.Length; i++) oddTailPayload[i] = (byte)(i < 16 ? i : 0xAA);
+        byte[] encodedOdd = NativeSaveContainerCodec.Encode(oddTailPayload, metadataCompressed, options);
+        Assert.Equal(oddTailPayload, NativeSaveContainerCodec.Decode(encodedOdd).Payload);
+
+        // > 256 KiB uncompressed container (v1 < 2 streams directly into result).
+        byte[] encodedRaw = NativeSaveContainerCodec.Encode(largeIncompressible, metadataUncompressed, options);
+        NativeSaveDocument decodedRaw = NativeSaveContainerCodec.Decode(encodedRaw);
+        Assert.Equal(metadataUncompressed, decodedRaw.Metadata);
+        Assert.Equal(largeIncompressible, decodedRaw.Payload);
+    }
+
+    [Theory]
+    [InlineData("天结城堡大师")]
+    [InlineData("天结迷宫大师")]
+    public void SaveContainerAndReadTextCodecAcceptGbkChinesePatchedGameIds(string gbkTitle)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Encoding cp932Strict = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        Encoding cp936Strict = Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+
+        byte[] gbkBytes = cp936Strict.GetBytes(gbkTitle);
+        Assert.Throws<DecoderFallbackException>(() => cp932Strict.GetString(gbkBytes));
+
+        // 1. S4SD save container (SAVE.DAT / SAVE##.DAT) with GBK bytes in header +0x08..+0x107.
+        byte[] payload = Enumerable.Range(0, 64).Select(i => (byte)(i * 13)).ToArray();
+        var placeholder = new NativeSaveMetadata(NativeSaveMagic.S4SD, 0x49383434, "placeholder", Timestamp, 77, 3, 10);
+        byte[] encodedSave = NativeSaveContainerCodec.Encode(payload, placeholder, new NativeSaveEncodingOptions(0x13572468, 7));
+        Array.Clear(encodedSave, 8, 256);
+        gbkBytes.CopyTo(encodedSave, 8);
+
+        NativeSaveMetadata meta = NativeSaveContainerCodec.ReadMetadata(encodedSave);
+        Assert.Equal(gbkTitle, meta.GameId);
+        NativeSaveDocument doc = NativeSaveContainerCodec.Decode(encodedSave);
+        Assert.Equal(gbkTitle, doc.Metadata.GameId);
+        Assert.Equal(payload, doc.Payload);
+
+        // 2. S3RT read-text database (RT.DAT) with GBK bytes in header +0x08..+0x107.
+        var canonical = new NativeSaveIdentity(NativeSaveMagic.S4SD, 0x49383434, "天結いキャッスルマイスター", 3, 10);
+        var accepting = canonical.WithCatalogTitleBytes(gbkBytes);
+        var snapshot = new ReadTextDatabaseSnapshot([new ReadTextScriptRecord(0x42, new uint[] { 1, 0, 1 })]);
+        byte[] encodedRt = ReadTextDatabaseCodec.Encode(snapshot, canonical);
+        Array.Clear(encodedRt, 8, 256);
+        gbkBytes.CopyTo(encodedRt, 8);
+
+        Assert.Throws<InvalidDataException>(() => ReadTextDatabaseCodec.Decode(encodedRt, canonical));
+        ReadTextDatabaseSnapshot decodedRt = ReadTextDatabaseCodec.Decode(encodedRt, accepting);
+        Assert.Equal(new uint[] { 1, 0, 1 }, decodedRt.Records[0x42]);
+
+        // 3. Bytes invalid in BOTH CP932 and CP936 (lead byte 0x81 followed by invalid trail 0x20) are still rejected.
+        byte[] invalidSave = encodedSave.ToArray();
+        Array.Clear(invalidSave, 8, 256);
+        invalidSave[8] = 0x81;
+        invalidSave[9] = 0x20;
+        Assert.Throws<InvalidDataException>(() => NativeSaveContainerCodec.ReadMetadata(invalidSave));
+
+        byte[] invalidRt = encodedRt.ToArray();
+        Array.Clear(invalidRt, 8, 256);
+        invalidRt[8] = 0x81;
+        invalidRt[9] = 0x20;
+        Assert.Throws<InvalidDataException>(() => ReadTextDatabaseCodec.Decode(invalidRt, accepting));
+    }
+
+    [Fact]
+    public void IdentityWithCatalogTitleBytesImportsGbkPcSavesWithoutChangingCanonicalWrittenGameId()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Encoding cp936Strict = Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        string root = Path.Combine(Path.GetTempPath(), "ome-gbk-import-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            byte[] gbkTitleBytes = cp936Strict.GetBytes("天结城堡大师");
+            byte[] collidingGbkBytes = cp936Strict.GetBytes("魔导巧壳");
+            var canonical = new NativeSaveIdentity(NativeSaveMagic.S4SD, 0x49383434, "天結いキャッスルマイスター", 3, 10);
+            NativeSaveIdentity withAlternates = canonical
+                .WithCatalogTitleBytes(gbkTitleBytes)
+                .WithCatalogTitleBytes(collidingGbkBytes);
+
+            Assert.True(withAlternates.AcceptsGameId("天結いキャッスルマイスター"));
+            Assert.True(withAlternates.AcceptsGameId("天结城堡大师"));
+            Assert.True(withAlternates.AcceptsGameId("魔导巧壳"));
+            Assert.False(withAlternates.AcceptsGameId("other-game"));
+            Assert.Equal("天結いキャッスルマイスター", withAlternates.CreateMetadata(Timestamp, 0).GameId);
+
+            // Simulate a PC save written by a Chinese-patched exe whose header +0x08 holds GBK bytes.
+            byte[] payload = Enumerable.Repeat((byte)0x55, 64).ToArray();
+            byte[] pcSave = NativeSaveContainerCodec.Encode(
+                payload,
+                new NativeSaveMetadata(NativeSaveMagic.S4SD, 0x49383434, "placeholder", Timestamp, 99, 3, 10),
+                new NativeSaveEncodingOptions(0x22334455, 5));
+            Array.Clear(pcSave, 8, 256);
+            gbkTitleBytes.CopyTo(pcSave, 8);
+            Directory.CreateDirectory(root);
+            File.WriteAllBytes(Path.Combine(root, "SAVE02.DAT"), pcSave);
+
+            var store = new DirectoryNativeDatStore(root, withAlternates);
+            NativeSaveDocument loaded = store.LoadNumbered(2)!;
+            Assert.Equal("天结城堡大师", loaded.Metadata.GameId);
+            Assert.Equal(payload, loaded.Payload);
+
+            // Saving writes back with the canonical Shift-JIS GameId.
+            store.SaveNumbered(2, payload, Timestamp, 100);
+            Assert.Equal("天結いキャッスルマイスター", store.QueryNumberedMetadata(2)!.GameId);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class ThrowingDatStore(Func<Exception> createFailure) : INativeDatStore
     {
         public NativeSaveIdentity Identity { get; } = new(

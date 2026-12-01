@@ -13,7 +13,7 @@ namespace Ome.Engine.Natives;
 // (IInterpreterInput). While no engine thread runs, an event is routed at once.
 public sealed partial class InputAndWaits
 {
-    private enum InputKind { Pointer, Wheel, HorizontalWheel, Button, TouchButton, Key, JoystickButton, JoystickAxis, JoystickPov, HoldKey, Advance }
+    private enum InputKind { Pointer, Wheel, HorizontalWheel, Button, TouchButton, CancelTouch, Key, JoystickButton, JoystickAxis, JoystickPov, HoldKey, Advance }
 
     private readonly record struct InputEvent(InputKind Kind, int A, int B = 0, int C = 0, bool Pressed = false,
                                               double Value = 0);
@@ -97,9 +97,14 @@ public sealed partial class InputAndWaits
 
     /// <summary>A touchscreen tap button (<paramref name="physicalButton"/> 0 is primary tap, 1 is two-finger right-click)
     /// changed at native client pixel (<paramref name="x"/>, <paramref name="y"/>). Synthesizes hover-before-press on
-    /// active <c>0x0cc</c> raw mouse-callback menus and falls through with zero latency everywhere else.</summary>
+    /// active <c>0x0cc</c>/<c>0x0ce</c> raw mouse-callback menus and falls through with zero latency everywhere else.</summary>
     public void TouchButton(int physicalButton, bool pressed, int x, int y)
         => Queue(new(InputKind.TouchButton, physicalButton, x, y, pressed));
+
+    /// <summary>Cancel any in-flight touchscreen press or synthesized touch-menu tap without routing a button-up
+    /// click (used on touch cancellation, backgrounding, or multi-touch gesture transition so <c>CLICKONUP=1</c>
+    /// never fires a spurious click).</summary>
+    public void CancelTouchInput() => Queue(new(InputKind.CancelTouch, 0));
 
     /// <summary>A key, as its Win32 virtual key (WM_KEYDOWN and WM_KEYUP), through the script's bindings.</summary>
     public void Key(int virtualKey, bool pressed) => Queue(new(InputKind.Key, virtualKey, Pressed: pressed));
@@ -188,6 +193,7 @@ public sealed partial class InputAndWaits
             case InputKind.HorizontalWheel: _interpreter.ApplyMouseHorizontalWheel(input.A); break;
             case InputKind.Button: RouteMouseButton(input.A, input.Pressed, input.B, input.C); break;
             case InputKind.TouchButton: RouteTouchButton(input.A, input.Pressed, input.B, input.C); break;
+            case InputKind.CancelTouch: _interpreter.CancelTouchInput(); break;
             case InputKind.Key: RouteKey(input.A, input.Pressed); break;
             case InputKind.JoystickButton: RouteJoystickButton(input.A, input.Pressed); break;
             case InputKind.JoystickAxis: _interpreter.UpdateJoystickAxisState(input.A, input.Value); break;
@@ -234,6 +240,16 @@ public sealed partial class InputAndWaits
         }
         if (_interpreter.TryRouteTouchButton(physicalButton, pressed, x, y))
             return true;
+        // On CLICKONUP=1 ADV text waits, moving the pointer onto (or off) a hotspot during touch-down queues the
+        // hotspot's Enter/Leave callback. If LMB=1 were held while that hover callback ran, FlushActionTriggers()
+        // would arm the one-shot click suppressor and swallow the touch-up click, forcing every ADV strip button to
+        // be tapped twice. Match desktop hover-then-click by updating only the pointer on touch-down while polling.
+        if (ClickOnUp && _interpreter.IsAdvTextWaitPolling && physicalButton == 0 && pressed)
+        {
+            _interpreter.CancelTouchMenuTap();
+            _interpreter.UpdatePointer(x, y);
+            return false;
+        }
         return RouteMouseButton(physicalButton, pressed, x, y);
     }
 
@@ -435,5 +451,6 @@ public sealed partial class InputAndWaits
         public bool TryRequestAdvWaitCoroutineYield() => false;
         public void HoldTriggers(int actionMask) { }
         public bool TryConsumeClickSuppressor() => false;
+        public void CancelTouchInput() { }
     }
 }

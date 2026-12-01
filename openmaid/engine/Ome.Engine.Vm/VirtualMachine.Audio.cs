@@ -222,7 +222,7 @@ public sealed partial class VirtualMachine
             return StepResult.Jump(RaiseInstructionScriptError(
                 AgeBoxMessage.Keyed(AgeBoxText.WaveLoadFailed, _audio.SoundEffectName(resourceId)), pc));
         }
-        if (IndexRefused(ins, "sound channel", channel, Audio.SoundEffectChannelCount, IndexTest.Unchecked)
+        if (IndexRefused(ins, "sound channel", channel, _audio.SfxChannelCount, IndexTest.Unchecked)
             is { } refused)
             return refused;
         _audio.LoadSoundEffect(resourceId, (int)channel);
@@ -270,21 +270,22 @@ public sealed partial class VirtualMachine
     private StepResult OpSfxRelease(Instruction ins, int pc)
     {
         long channel = Read(ins.ArgArray[0]);
-        if (IndexRefused(ins, "sound channel", channel, Audio.SoundEffectChannelCount, IndexTest.Unchecked)
+        if (IndexRefused(ins, "sound channel", channel, _audio.SfxChannelCount, IndexTest.Unchecked)
             is { } refused)
             return refused;
         _audio.ReleaseSoundEffect((int)channel);
         return StepResult.Next;
     }
 
-    // 0x2bf / native SetDelay(channel, start mode, delay ms). sfx_set_delay@0x482720 traces channels of 10 and up,
+    // 0x2bf / native SetDelay(channel, start mode, delay ms). sfx_set_delay@0x482720 traces channels past the SFX count,
     // and its test is signed: a negative channel writes before its arrays.
     private StepResult OpScheduleSfxStart(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
         long channel = Read(a[0]);
-        if (IndexRefused(ins, "sound channel", channel, Audio.SoundEffectChannelCount,
-                         IndexTest.Traced("関数：SetDelay エラー：不正なSound番号です", Audio.SoundEffectChannelCount,
+        int sfxCount = _audio.SfxChannelCount;
+        if (IndexRefused(ins, "sound channel", channel, sfxCount,
+                         IndexTest.Traced("関数：SetDelay エラー：不正なSound番号です", sfxCount,
                                           signed: true)) is { } refused)
             return refused;
         _audio.ScheduleSoundEffectStart((int)channel, (int)Read(a[1]), Read(a[2]));
@@ -337,7 +338,7 @@ public sealed partial class VirtualMachine
         var a = ins.ArgArray;
         int category = unchecked((int)Read(a[0]));
         if (_audio.TryGetVolume(category, out int basisPoints))
-            Write(a[1], basisPoints);
+            Write(a[1], basisPoints < 0 ? AudioMixerSettings.MaximumVolume : basisPoints);
         else
             ReportSkipped(ins, "volume category", category, "0..4", BadArgumentTrace("GetVolume"));
         return StepResult.Next;

@@ -11,10 +11,12 @@ public sealed partial class Audio
     private const long DuckReleaseMs = 1000;
     private const int DuckReleaseSteps = 100;
 
-    /// <summary>Run-state 0x200: a fade of the BGM envelope. <see cref="Script"/> marks an op 0xc2 fade, which a BGM op
-    /// ends first and whose zero target releases the source and clears the retained track; the duck release is the
-    /// other kind.</summary>
-    private sealed record BgmFade(int From, int Target, int Steps, long StartMs, long DurationMs, bool Script);
+    /// <summary>Run-state 0x200: a fade of the BGM envelope. <see cref="Script"/> marks an op 0xc2/XA2 fade, which a
+    /// BGM op ends first; when <see cref="ReleaseOnZero"/> is true (legacy op 0xc2), a zero target releases the source
+    /// and clears the retained track, whereas XAudio2 <c>AddFadeOut</c> (op 0x360) fades to silence without unloading
+    /// the track. The duck release is the non-script kind.</summary>
+    private sealed record BgmFade(int From, int Target, int Steps, long StartMs, long DurationMs, bool Script,
+                                  bool ReleaseOnZero = true);
 
     // The retained track, pause flag and start mode are the scene's (_scene.BgmTrack, BgmPaused, BgmStartMode).
     private bool _bgmLoaded;                 // a track is live on channel 11
@@ -104,7 +106,7 @@ public sealed partial class Audio
         _timeline?.Event("bgm-pause", new() { ["paused"] = _scene.BgmPaused });
         if (_bgmLoaded && _bgmChannelLoaded)
         {
-            _device.SetPaused(BgmChannel, _scene.BgmPaused);
+            _device.SetPaused(_bgmChannel, _scene.BgmPaused);
             _bgmChannelHeld = _scene.BgmPaused;
         }
         UpdateTimedWork();
@@ -173,7 +175,7 @@ public sealed partial class Audio
     {
         if (category == 1)
         {
-            FadeBgm(0, durationMs, zeroTargetClearsTrack: false, transferMode: 0);
+            FadeBgm(0, durationMs, zeroTargetClearsTrack: false, transferMode: 0, releaseOnZero: false);
             return;
         }
         int mapped = MapXa2Channel(category, channel);
@@ -182,21 +184,23 @@ public sealed partial class Audio
 
     private int MapXa2Channel(int category, int channel) => category switch
     {
-        0 => (uint)channel < SoundEffectChannelCount ? channel : -1,
-        1 => BgmChannel,
-        2 => (uint)channel < _voices ? VoiceChannel + channel : -1,
+        0 => (uint)channel < (uint)_sfxChannels ? channel : -1,
+        1 => _bgmChannel,
+        2 => (uint)channel < (uint)_voices ? _voiceBase + channel : -1,
         _ => -1,
     };
 
     /// <summary>Op 0xc2: fade the BGM envelope to a level in basis points (CONFIG passes the setting × 100) and return.
     /// The tick runs the fade while the script goes on; at its end the level is committed, and a zero target releases
-    /// the source and clears the retained track (bgm_fade_tick@0x464960). Under ADV fast-forward native applies the
-    /// endpoint at once; an advance click sets no fast-forward, so it keeps the authored length. A run on a standing
-    /// clock applies it at once too (settleFadesAtOnce). Where <paramref name="zeroTargetClearsTrack"/> (the build's
-    /// <see cref="AudioRules.ZeroFadeClearsTrack"/>) the arm clears the retained track for a target of exactly zero, and the
-    /// music fades on: op 0xc0 and a numbered save made during the fade read no track. <paramref name="transferMode"/> is
-    /// set:TransferMusicVolume, for a fade still running (<see cref="TransferFadeVolume"/>).</summary>
-    public void FadeBgm(int targetBasisPoints, long durationMs, bool zeroTargetClearsTrack = false, int transferMode = 0)
+    /// the source and clears the retained track (bgm_fade_tick@0x464960) when <paramref name="releaseOnZero"/> is true.
+    /// Under ADV fast-forward native applies the endpoint at once; an advance click sets no fast-forward, so it keeps
+    /// the authored length. A run on a standing clock applies it at once too (settleFadesAtOnce). Where
+    /// <paramref name="zeroTargetClearsTrack"/> (the build's <see cref="AudioRules.ZeroFadeClearsTrack"/>) the arm
+    /// clears the retained track for a target of exactly zero, and the music fades on: op 0xc0 and a numbered save made
+    /// during the fade read no track. <paramref name="transferMode"/> is set:TransferMusicVolume, for a fade still
+    /// running (<see cref="TransferFadeVolume"/>).</summary>
+    public void FadeBgm(int targetBasisPoints, long durationMs, bool zeroTargetClearsTrack = false,
+                        int transferMode = 0, bool releaseOnZero = true)
     {
         if (!_skip.FastForwardActive) TransferFadeVolume(transferMode);
         long ms = _skip.FastForwardActive || _settleFadesAtOnce ? 0 : Math.Clamp(durationMs, 0, 60_000);
@@ -205,7 +209,7 @@ public sealed partial class Audio
         _fade = null;
         RestartRetainedTrackForFade();
         var fade = new BgmFade(_bgmLevel, Math.Clamp(targetBasisPoints, 0, FullLevel),
-            NativeAudioVolume.FadeSteps(ms), _clock.NowMs, ms, Script: true);
+            NativeAudioVolume.FadeSteps(ms), _clock.NowMs, ms, Script: true, ReleaseOnZero: releaseOnZero);
         if (ms == 0) CommitFade(fade, targetBasisPoints);
         else _fade = fade;
         // bgm_fade_arm tests the target it stores, unclamped, after its two restarts of the retained track.
@@ -253,8 +257,8 @@ public sealed partial class Audio
         _bgmChannelName = clip.Name;
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
-        _device.Load(BgmChannel, AudioBus.Music, clip);
-        PlayChannel(BgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(FullLevel));
+        _device.Load(_bgmChannel, AudioBus.Music, clip);
+        PlayChannel(_bgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(FullLevel));
     }
 
     /// <summary>
@@ -269,7 +273,7 @@ public sealed partial class Audio
     {
         if (_scene.BgmTrack == 0) return;
         if (_bgmLevel == 0) StartRetainedTrackSilently();
-        if (_bgmChannelLoaded && _playing[BgmChannel] && !_bgmChannelHeld) return;
+        if (_bgmChannelLoaded && _playing[_bgmChannel] && !_bgmChannelHeld) return;
         StartRetainedTrackSilently();
         _bgmLevel = 0;
     }
@@ -290,8 +294,8 @@ public sealed partial class Audio
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
         _bgmChannelLevel = 0;
-        _device.Load(BgmChannel, AudioBus.Music, clip);
-        PlayChannel(BgmChannel, loop: _scene.BgmStartMode != 0, NativeAudioVolume.ToDecibels(0));
+        _device.Load(_bgmChannel, AudioBus.Music, clip);
+        PlayChannel(_bgmChannel, loop: _scene.BgmStartMode != 0, NativeAudioVolume.ToDecibels(0));
     }
 
     private void StopBgmSource()
@@ -314,7 +318,7 @@ public sealed partial class Audio
         _bgmLoaded = false;
         _bgmChannelLoaded = false;
         _bgmChannelHeld = false;
-        UnloadChannel(BgmChannel);
+        UnloadChannel(_bgmChannel);
         _bgmLevel = FullLevel;
         _bgmChannelLevel = FullLevel;
     }
@@ -330,7 +334,7 @@ public sealed partial class Audio
         else if (enabled) StartBgm(_scene.BgmTrack, _scene.BgmStartMode, forced: true, endsFade: false);
         else
         {
-            StopChannel(BgmChannel);
+            StopChannel(_bgmChannel);
             _scene.BgmPaused = false;
             _bgmLevel = FullLevel;
         }
@@ -390,7 +394,7 @@ public sealed partial class Audio
 
     private void CommitFade(BgmFade fade, int target)
     {
-        if (fade.Script && target <= 0)
+        if (fade.Script && fade.ReleaseOnZero && target <= 0)
         {
             _timeline?.Event("bgm-fade-end", new() { ["target_basis_points"] = target, ["released"] = true });
             ReleaseBgmSource();
@@ -412,12 +416,12 @@ public sealed partial class Audio
     {
         if (basisPoints == _bgmChannelLevel) return;
         _bgmChannelLevel = basisPoints;
-        if (_bgmChannelLoaded) _device.SetVolume(BgmChannel, NativeAudioVolume.ToDecibels(basisPoints));
+        if (_bgmChannelLoaded) _device.SetVolume(_bgmChannel, NativeAudioVolume.ToDecibels(basisPoints));
     }
 
-    // Ops 0xb5/0xba on channel 11 (sound_buffer_start rewinds a buffer that has played): the track the channel holds
-    // plays again from its start, once or looping by the op's start mode, at the channel's level, also after a BGM stop.
-    // The retained start mode, which the Music route restarts the track with, stays.
+    // Ops 0xb5/0xba on the BGM channel (sound_buffer_start rewinds a buffer that has played): the track the channel
+    // holds plays again from its start, once or looping by the op's start mode, at the channel's level, also after a
+    // BGM stop. The retained start mode, which the Music route restarts the track with, stays.
     private void StartBgmChannel(int startMode)
     {
         if (_bgmChannelTrackId == 0) return;
@@ -428,13 +432,13 @@ public sealed partial class Audio
             if (clip == null) return;
             name = clip.Name;
             _bgmChannelName = name;
-            _device.Load(BgmChannel, AudioBus.Music, clip);
+            _device.Load(_bgmChannel, AudioBus.Music, clip);
             _bgmChannelLoaded = true;
         }
-        _timeline?.Event("sfx-start", new() { ["channel"] = BgmChannel, ["start_mode"] = startMode,
+        _timeline?.Event("sfx-start", new() { ["channel"] = _bgmChannel, ["start_mode"] = startMode,
             ["file"] = name });
         _bgmChannelHeld = false;
-        PlayChannel(BgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(_bgmChannelLevel));
+        PlayChannel(_bgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(_bgmChannelLevel));
     }
 
     // voice_bgm_duck_begin@0x406de0 (4.43B 0x406e70 the same): at a voice start, with a retained track and unless a

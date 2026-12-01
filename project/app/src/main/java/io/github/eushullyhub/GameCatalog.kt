@@ -461,8 +461,8 @@ object GameCatalog {
             monogram = "永焰",
             releaseYear = 2010,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
-            hasChinese = false
+            hasOnlineChinesePack = true,
+            hasChinese = true
         ),
         GameDescriptor(
             id = "soukai2",
@@ -759,6 +759,24 @@ object GameCatalog {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
             val target = "${context.packageName}:game"
             am.runningAppProcesses?.any { it.processName == target } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun killGameProcess(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val target = "${context.packageName}:game"
+            val myPid = android.os.Process.myPid()
+            var killed = false
+            am.runningAppProcesses?.forEach { proc ->
+                if (proc.processName == target && proc.pid != myPid) {
+                    android.os.Process.killProcess(proc.pid)
+                    killed = true
+                }
+            }
+            killed
         } catch (_: Throwable) {
             false
         }

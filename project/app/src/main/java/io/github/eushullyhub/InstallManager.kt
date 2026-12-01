@@ -297,6 +297,16 @@ object InstallManager {
                 }
                 val (destId, _) = resolveImportTarget(lctx, found.second.revision, found.second.title, targetGameId)
                 if (cancelled.get()) throw InstallCancelledException()
+                if (GameCatalog.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
+                    throw IOException(
+                        GamepadBridge.tr(
+                            lctx,
+                            "该游戏正在后台运行，请先退出游戏后再重新导入",
+                            "このゲームは実行中です。再インポート前にゲームを終了してください",
+                            "This game is currently running. Please exit the game before re-importing."
+                        )
+                    )
+                }
                 val finalDir = File(gamesDir, destId)
                 replaceDirectoryAtomically(staging, finalDir)
 
@@ -732,6 +742,16 @@ object InstallManager {
                 val stagedFound = GameList.findSys4GameRoot(stageDir, 3)
                 if (stagedFound == null || !hasRunnableGameAssets(stagedFound.first)) {
                     throw IOException(lctx.getString(R.string.directory_no_game))
+                }
+                if (GameCatalog.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
+                    throw IOException(
+                        GamepadBridge.tr(
+                            lctx,
+                            "该游戏正在后台运行，请先退出游戏后再重新导入",
+                            "このゲームは実行中です。再インポート前にゲームを終了してください",
+                            "This game is currently running. Please exit the game before re-importing."
+                        )
+                    )
                 }
 
                 val finalDir = File(gamesDir, destId)

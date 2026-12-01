@@ -19,19 +19,20 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x00a (u00424170): (resId)(slot) — load AGF image into DirectDraw surface slot (colorkey unset)
+    // 0x00a (u00424170): (resId)(slot) — load AGF image into DirectDraw surface slot (default #00FF00 colorkey)
     private StepResult OpSys3LoadSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
         long slot = Read(a[1]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
         long resourceId = Read(a[0]);
-        if (_graphics.LoadSurface((int)slot, resourceId, -1) is { } loadFailure)
+        if (_graphics.LoadSurface((int)slot, resourceId, 0x00ff00) is { } loadFailure)
             return StepResult.Jump(RaiseInstructionScriptError(loadFailure, pc));
         return StepResult.Next;
     }
 
-    // 0x00b (u00418090): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh)(useKey) — DirectDraw scaled blit
+    // 0x00b (u00418090): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh)(opaqueFlag) — DirectDraw scaled blit
+    // arg10 == 0 uses colorkey/alpha transparency; arg10 != 0 performs an opaque copy.
     private StepResult OpSys3ScaleBlitSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -45,7 +46,7 @@ public sealed partial class VirtualMachine
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
             unchecked((int)Read(a[8])), unchecked((int)Read(a[9])),
-            Read(a[10]) != 0);
+            Read(a[10]) == 0);
         return StepResult.Next;
     }
 
@@ -80,7 +81,8 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(useKey) — DirectDraw rect blit
+    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(opaqueFlag) — DirectDraw rect blit
+    // arg8 == 0 uses colorkey/alpha transparency; arg8 != 0 performs an opaque copy.
     private StepResult OpSys3BlitSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -93,7 +95,7 @@ public sealed partial class VirtualMachine
             unchecked((int)Read(a[2])), unchecked((int)Read(a[3])),
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            Read(a[8]) != 0);
+            Read(a[8]) == 0);
         return StepResult.Next;
     }
 
@@ -106,19 +108,24 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x013 (u00418420): (slot)(r)(g)(b) — set DirectDraw surface colorkey by RGB components
+    // 0x013 (u00418420): (slot)(outW)(outH)(outBpp) — query DirectDraw surface dimensions and bit depth (GetSurfaceInfo)
     private StepResult OpSys3SetColorKeyRgb(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
         long slot = Read(a[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
-        long r = Read(a[1]);
-        long g = Read(a[2]);
-        long b = Read(a[3]);
-        if (r < 0 || g < 0 || b < 0)
-            _graphics.ForgetSurfaceColorKey((int)slot);
+        if (_graphics.TryGetSurfaceSize((int)slot, out var size) && size.W > 0 && size.H > 0)
+        {
+            Write(a[1], size.W);
+            Write(a[2], size.H);
+            if (a.Length >= 4) Write(a[3], 32);
+        }
         else
-            _graphics.SetSurfaceColorKey((int)slot, ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff));
+        {
+            Write(a[1], 0);
+            Write(a[2], 0);
+            if (a.Length >= 4) Write(a[3], 0);
+        }
         return StepResult.Next;
     }
 
@@ -394,23 +401,23 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x1c2 (u0041B860): (layoutSlot)(surfaceSlot) — bind ADV text layout to DirectDraw surface slot
+    // 0x1c2 (u0041B860): (layoutSlot)(surfaceSlot) — bind ADV text backup/clean backdrop surface slot
     private StepResult OpSys3BindAdvTextSurface(Instruction ins, int pc)
-    {
-        var a = ins.ArgArray;
-        if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
-        _text.BindDirectLayoutSurface(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
-        return StepResult.Next;
-    }
-
-    // 0x1c3 (u0041B8A0): (layoutSlot)(surfaceSlot) — associate ADV text backup/restore surface slot
-    private StepResult OpSys3BindAdvTextBackupSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
         int layout = unchecked((int)Read(a[0]));
         int surface = unchecked((int)Read(a[1]));
         if ((uint)layout < AdvTextHistory.LayoutCount)
             _text.BindDirectLayoutBackupSurface(layout, surface);
+        return StepResult.Next;
+    }
+
+    // 0x1c3 (u0041B8A0): (layoutSlot)(surfaceSlot) — bind ADV text layout to active DirectDraw draw target surface slot
+    private StepResult OpSys3BindAdvTextBackupSurface(Instruction ins, int pc)
+    {
+        var a = ins.ArgArray;
+        if (LayoutSlotRefused(ins, Read(a[0])) is { } refused) return refused;
+        _text.BindDirectLayoutSurface(unchecked((int)Read(a[0])), unchecked((int)Read(a[1])));
         return StepResult.Next;
     }
 }

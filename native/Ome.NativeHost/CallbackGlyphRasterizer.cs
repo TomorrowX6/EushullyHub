@@ -136,6 +136,9 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         }
 
         byte[] faceUtf8 = GetFaceUtf8(request.FontFace);
+        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage == 936;
+        // Bit 0: antialias, Bit 1: prefer SC fallback when embedded GameFont misses a glyph, Bit 2: explicit flag present
+        int rasterFlags = (request.Antialias ? 1 : 0) | (preferSc ? 2 : 0) | 4;
         int w = 0, h = 0, ox = 0, oy = 0, advX = 0, asc = 0, desc = 0;
         int ok;
         fixed (byte* pFace = faceUtf8)
@@ -143,7 +146,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         {
             ok = _cbs.FontRasterize(
                 fontId, pFace, request.PixelHeight, request.Weight,
-                request.UnicodeScalar, request.Antialias ? 1 : 0,
+                request.UnicodeScalar, rasterFlags,
                 &w, &h, &ox, &oy, &advX, &asc, &desc,
                 pCov, _scratchCov.Length);
         }

@@ -124,10 +124,10 @@ public class TouchMenuSynthesisTests
         VirtualMachine vm = natives.Vm(script, Table);
 
         bool tapped = false;
-        RunOnEngineThread(natives.Waits, clock, vm, tick =>
+        RunOnEngineThread(natives.Waits, clock, vm, _ =>
         {
             // Fast single-frame tap at (400, 360) ("Load Data", y >= 300) with ZERO prior hover!
-            if (!tapped && tick == 2)
+            if (!tapped && vm.IsRawInputCallbackActive)
             {
                 tapped = true;
                 natives.Waits.PointerMoved(400, 360);
@@ -152,18 +152,20 @@ public class TouchMenuSynthesisTests
         VirtualMachine vm = natives.Vm(script, Table);
 
         bool gestured = false;
+        int gesturedTick = -1;
         RunOnEngineThread(natives.Waits, clock, vm, tick =>
         {
-            if (!gestured && tick == 2)
+            if (!gestured && vm.IsRawInputCallbackActive)
             {
                 gestured = true;
+                gesturedTick = tick;
                 // Emulate SDL_FINGERDOWN finger 1 -> immediately finger 2 (two-finger right click).
                 natives.Waits.PointerMoved(400, 360);
                 natives.Waits.TouchButton(0, pressed: true, 400, 360);
                 natives.Waits.TouchButton(0, pressed: false, 400, 360);
                 natives.Waits.MouseButton(1, pressed: true, 400, 360);
             }
-            else if (tick == 5)
+            else if (gestured && tick == gesturedTick + 3)
             {
                 natives.Waits.MouseButton(1, pressed: false, 400, 360);
             }
@@ -239,9 +241,9 @@ public class TouchMenuSynthesisTests
         VirtualMachine vm = natives.Vm(script, Table);
 
         bool tapped = false;
-        RunOnEngineThread(natives.Waits, clock, vm, tick =>
+        RunOnEngineThread(natives.Waits, clock, vm, _ =>
         {
-            if (!tapped && tick == 2)
+            if (!tapped && vm.IsRawInputCallbackActive)
             {
                 tapped = true;
                 // Press WITHOUT release yet (finger held down while menu exits on press).
@@ -317,9 +319,9 @@ public class TouchMenuSynthesisTests
         bool advancedPrematurely = false;
         bool sentFreshTap = false;
 
-        RunOnEngineThread(waits, clock, vm, t =>
+        RunOnEngineThread(waits, clock, vm, _ =>
         {
-            if (!pressed && t == 2)
+            if (!pressed && vm.IsRawInputCallbackActive)
             {
                 pressed = true;
                 waits.TouchButton(0, pressed: true, 400, 360);
@@ -351,5 +353,449 @@ public class TouchMenuSynthesisTests
         Assert.True(sentFreshTap);
         Assert.Equal("exit", vm.HaltReason);
         Assert.Equal(1, vm.Globals.GetValueOrDefault(402));
+    }
+
+    [Fact]
+    public void HoverCallingTooltipHelperScriptDuringDispatch1DoesNotCancelTouchMenuTap()
+    {
+        // Models GAMESTART.BIN calling GSMES.BIN via 0x003 on hover (Dispatch #1) to draw a button tooltip.
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("GAMESTART", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+
+        Script tooltipHelper = ScriptAssembler.Assemble(
+            Table,
+            "GSMES.BIN",
+            [
+                (0x50, [G(501), G(501), I(1)]), // G[501]++ (tooltip draw count)
+                (0x02, []),
+            ],
+            []);
+
+        Script menuScript = AssembleWithLabels("GAMESTART.BIN", lbl =>
+        [
+            (null,        0x55, [G(500), I(-1)]),                      // G[500] = activated item
+            (null,        0x55, [G(501), I(0)]),                       // G[501] = tooltip helper invocations
+            (null,        0x55, [G(502), I(0)]),                       // G[502] = dispatch count
+            (null,        0x55, [L(0), I(0)]),                         // L[0]   = hovered item
+            (null,        0x55, [L(30), I(0)]),                        // L[30]  = press latch
+            (null,        0xcc, [I(10), I(lbl("cb"))]),
+            ("loop",      0xcd, []),
+            (null,        0x5f, [L(5), G(500), I(0)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0x5f, [L(5), G(502), I(30)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0xc8, [I(10)]),
+            (null,        0x8c, [I(lbl("loop"))]),
+            ("done",      0x02, []),
+
+            ("cb",        0x50, [G(502), G(502), I(1)]),
+            (null,        0x109, [L(1), L(2)]),
+            (null,        0x108, [L(3)]),
+            (null,        0x56, [L(4), L(3), I(1)]),
+            (null,        0xa0, [L(30), I(lbl("latched")), I(lbl("not_latched"))]),
+            ("not_latched", 0xa0, [L(4), I(lbl("do_latch")), I(lbl("do_hover"))]),
+            ("do_hover",  0x5f, [L(0), L(2), I(300)]),
+            (null,        0xa0, [L(0), I(lbl("draw_tip")), I(lbl("hover_ret"))]),
+            ("draw_tip",  0x03, [I(200)]),                             // call GSMES.BIN during Dispatch #1 hover!
+            ("hover_ret", 0x05, []),
+            ("do_latch",  0x55, [L(30), I(1)]),
+            (null,        0x05, []),
+            ("latched",   0xa0, [L(4), I(lbl("still_held")), I(lbl("do_activate"))]),
+            ("still_held",0x05, []),
+            ("do_activate", 0x55, [G(500), L(0)]),
+            (null,        0x55, [L(30), I(0)]),
+            (null,        0x05, []),
+        ]);
+
+        var provider = new MapScriptProvider(new Dictionary<long, Script> { [200] = tooltipHelper });
+        var vm = new VirtualMachine(menuScript, Table, natives.Waits, provider: provider, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        bool tapped = false;
+        RunOnEngineThread(natives.Waits, clock, vm, _ =>
+        {
+            if (!tapped && vm.IsRawInputCallbackActive)
+            {
+                tapped = true;
+                natives.Waits.PointerMoved(400, 360);
+                natives.Waits.TouchButton(0, pressed: true, 400, 360);
+                natives.Waits.TouchButton(0, pressed: false, 400, 360);
+            }
+        });
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(500));            // Item 1 activated on FIRST tap!
+        Assert.True(vm.Globals.GetValueOrDefault(501) >= 1);           // GSMES.BIN ran during hover!
+    }
+
+    [Fact]
+    public void AllmapPatternCallingPreloadedHelperEveryDispatchActivatesOnSingleTouchTap()
+    {
+        // Reproduces amayui/ALLMAP.BIN: a 0x0cc callback calls a preloaded helper script (DRAWORN.BIN via 0x006/0x008)
+        // at the end of EVERY SINGLE DISPATCH (both Dispatch #1 Hover and Dispatch #2 Press!), latches LMB on Dispatch #2,
+        // and activates the tapped city on Dispatch #3 release.
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ALLMAP", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+
+        Script drawOrn = ScriptAssembler.Assemble(
+            Table,
+            "DRAWORN.BIN",
+            [
+                (0x50, [G(511), G(511), I(1)]), // G[511]++ (DRAWORN.BIN run count)
+                (0x02, []),
+            ],
+            []);
+
+        Script allMap = AssembleWithLabels("ALLMAP.BIN", lbl =>
+        [
+            (null,        0x55, [G(510), I(-1)]),                      // G[510] = entered city id
+            (null,        0x55, [G(511), I(0)]),                       // G[511] = DRAWORN.BIN calls
+            (null,        0x55, [G(512), I(0)]),                       // G[512] = dispatch count
+            (null,        0x55, [L(0), I(0)]),                         // L[0]   = hovered city (0 = none, 1 = city)
+            (null,        0x55, [L(30), I(0)]),                        // L[30]  = LMB latched
+            (null,        0x06, [I(201), I(0x1c)]),                    // preload DRAWORN.BIN into slot 0x1c
+            (null,        0xcc, [I(16), I(lbl("cb"))]),                // register 16ms mouse callback
+            ("loop",      0xcd, []),
+            (null,        0x5f, [L(5), G(510), I(0)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0x5f, [L(5), G(512), I(30)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0xc8, [I(16)]),
+            (null,        0x8c, [I(lbl("loop"))]),
+            ("done",      0x02, []),
+
+            // Callback runs hover/click logic, then ALWAYS calls preloaded DRAWORN.BIN (0x008 0x1c) before ret!
+            ("cb",        0x50, [G(512), G(512), I(1)]),
+            (null,        0x109, [L(1), L(2)]),
+            (null,        0x108, [L(3)]),
+            (null,        0x56, [L(4), L(3), I(1)]),
+            (null,        0xa0, [L(30), I(lbl("latched")), I(lbl("not_latched"))]),
+
+            ("not_latched", 0xa0, [L(4), I(lbl("do_latch")), I(lbl("do_hover"))]),
+            ("do_hover",  0x5f, [L(0), L(2), I(300)]),                 // hover city 1 if y >= 300
+            (null,        0x8c, [I(lbl("draw_orn"))]),
+            ("do_latch",  0x55, [L(30), I(1)]),                        // latch LMB on hovered city L[0]
+            (null,        0x8c, [I(lbl("draw_orn"))]),
+
+            ("latched",   0xa0, [L(4), I(lbl("draw_orn")), I(lbl("do_activate"))]),
+            ("do_activate", 0x55, [G(510), L(0)]),                     // enter hovered city!
+            (null,        0x55, [L(30), I(0)]),
+
+            ("draw_orn",  0x08, [I(0x1c)]),                            // call preloaded DRAWORN.BIN on EVERY tick!
+            (null,        0x05, []),
+        ]);
+
+        var provider = new MapScriptProvider(new Dictionary<long, Script> { [201] = drawOrn });
+        var vm = new VirtualMachine(allMap, Table, natives.Waits, provider: provider, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        bool tapped = false;
+        RunOnEngineThread(natives.Waits, clock, vm, _ =>
+        {
+            if (!tapped && vm.IsRawInputCallbackActive)
+            {
+                tapped = true;
+                natives.Waits.PointerMoved(420, 360);
+                natives.Waits.TouchButton(0, pressed: true, 420, 360);
+                natives.Waits.TouchButton(0, pressed: false, 420, 360);
+            }
+        });
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(510));            // City 1 entered on FIRST tap!
+        Assert.True(vm.Globals.GetValueOrDefault(511) >= 3);           // DRAWORN.BIN ran on Dispatch #1, #2, and #3!
+    }
+
+    [Fact]
+    public void ClickOnUpAdvHotspotDirectTouchTapActivatesOnFirstTapEvenWhenEnterRunsBeforeRelease()
+    {
+        // On CLICKONUP=1 games, touching down on an ADV hotspot (e.g. SAVE/LOAD/AUTO/SKIP/LOG/HIDE) queues its Enter
+        // callback. Previously LMB=1 was set on touch-down, so when Enter dispatched before touch-up,
+        // FlushActionTriggers() armed _clickSuppressorArmed and swallowed the touch-up click.
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ADV", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+        var waits = new InputAndWaits(natives.Skip, natives.Audio, natives.Tick, natives.Graphics,
+                                      natives.Movies, natives.Shell, natives.Text, clock, locator)
+        {
+            ClickOnUp = true,
+        };
+
+        Script script = AssembleWithLabels("ADV.BIN", lbl =>
+        [
+            (null,       0x55, [G(600), I(0)]),                        // G[600] = Enter callback count
+            (null,       0x55, [G(601), I(0)]),                        // G[601] = Activate callback count
+            (null,       0x55, [G(602), I(0)]),                        // G[602] = Advanced past 0x72 wait
+            // Hotspot rect (600..660, 540..580): enter, leave=-1, activate
+            (null,       0x90, [I(600), I(540), I(60), I(40), I(lbl("on_enter")), I(-1), I(lbl("on_activate"))]),
+            (null,       0x94, []),
+            (null,       0x72, [I(0)]),
+            (null,       0x55, [G(602), I(1)]),
+            (null,       0x02, []),
+
+            ("on_enter", 0x50, [G(600), G(600), I(1)]),
+            (null,       0x05, []),
+
+            ("on_activate", 0x50, [G(601), G(601), I(1)]),
+            (null,       0x05, []),
+        ]);
+
+        var vm = new VirtualMachine(script, Table, waits, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        bool touchedDown = false;
+        bool touchedUp = false;
+        bool finishedWait = false;
+        RunOnEngineThread(waits, clock, vm, _ =>
+        {
+            if (!touchedDown && waits.IsWaiting)
+            {
+                touchedDown = true;
+                // Touch down directly on SAVE hotspot from outside (pointer started elsewhere).
+                waits.TouchButton(0, pressed: true, 630, 560);
+            }
+            else if (touchedDown && !touchedUp && vm.Globals.GetValueOrDefault(600) == 1 && waits.IsWaiting)
+            {
+                // Enter callback HAS ALREADY RUN while finger is still down!
+                // Now lift finger — this MUST activate the hotspot on the FIRST tap!
+                touchedUp = true;
+                waits.TouchButton(0, pressed: false, 630, 560);
+            }
+            else if (touchedUp && !finishedWait && vm.Globals.GetValueOrDefault(601) == 1 && waits.IsWaiting)
+            {
+                // Hotspot activated on first tap! Now tap empty space to exit the 0x72 wait cleanly.
+                finishedWait = true;
+                waits.TouchButton(0, pressed: true, 100, 100);
+                waits.TouchButton(0, pressed: false, 100, 100);
+            }
+        });
+
+        Assert.True(touchedDown);
+        Assert.True(touchedUp);
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(600));            // Enter ran once
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(601));            // Activate ran on FIRST tap!
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(602));            // Empty-space tap advanced wait
+    }
+
+    [Fact]
+    public void CancelTouchInputReleasesHeldPressUnderClickOnUpWithoutFiringClick()
+    {
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ADV", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+        var waits = new InputAndWaits(natives.Skip, natives.Audio, natives.Tick, natives.Graphics,
+                                      natives.Movies, natives.Shell, natives.Text, clock, locator)
+        {
+            ClickOnUp = true,
+        };
+
+        // Test 1: Raw InputAndWaits + ADV wait under ClickOnUp=True.
+        // Hold LMB (as happens on non-ADV touch-down or MouseButton down), then call CancelTouchInput():
+        // MUST release LMB state WITHOUT advancing the CLICKONUP=1 ADV wait!
+        Script advScript = ScriptAssembler.Assemble(
+            Table,
+            "ADV.BIN",
+            [
+                (0x55, [G(700), I(0)]),
+                (0x72, [I(0)]),
+                (0x55, [G(700), I(1)]),
+                (0x108, [G(701)]),
+                (0x02, []),
+            ],
+            []);
+        var vm = new VirtualMachine(advScript, Table, waits, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        int waitTicks = 0;
+        bool advancedOnCancel = false;
+        RunOnEngineThread(waits, clock, vm, _ =>
+        {
+            if (!waits.IsWaiting) return;
+            waitTicks++;
+            if (waitTicks == 1)
+            {
+                // Hold physical LMB down, then cancel touch without releasing via RouteMouseButton.
+                waits.MouseButton(0, pressed: true, 400, 300);
+                waits.CancelTouchInput();
+            }
+            else if (waitTicks == 4)
+            {
+                if (vm.Globals.GetValueOrDefault(700) != 0)
+                    advancedOnCancel = true;
+                // Now send a real click to finish the test.
+                waits.TouchButton(0, pressed: true, 400, 300);
+                waits.TouchButton(0, pressed: false, 400, 300);
+            }
+        });
+
+        Assert.False(advancedOnCancel);
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(700));
+        Assert.Equal(0, vm.Globals.GetValueOrDefault(701));            // LMB is cleanly released (0)
+
+        // Test 2: Active 0x0cc menu — CancelTouchInput() cancels in-flight synthesized tap with ZERO click.
+        var clock2 = new FrameClock();
+        using var locator2 = new PageLocatorState("TITLE", null);
+        HeadlessNativesTests.NativeSet natives2 = HeadlessNativesTests.Natives(locator2, clock2);
+        Script menuScript = BuildRawMenuScript(maxDispatches: 8);
+        VirtualMachine vm2 = natives2.Vm(menuScript, Table);
+
+        bool canceled = false;
+        RunOnEngineThread(natives2.Waits, clock2, vm2, _ =>
+        {
+            if (!canceled && vm2.IsRawInputCallbackActive)
+            {
+                canceled = true;
+                natives2.Waits.TouchButton(0, pressed: true, 400, 360);
+                natives2.Waits.CancelTouchInput();
+            }
+        });
+
+        Assert.Equal("exit", vm2.HaltReason);
+        Assert.Equal(-1, vm2.Globals.GetValueOrDefault(100));          // No item activated
+        Assert.Equal(0, vm2.Globals.GetValueOrDefault(103));           // No synthetic LMB press fired
+    }
+
+    [Fact]
+    public void CancelTouchInputReleasesHeldRightButtonUnderClickOnUpWithoutFiringAction()
+    {
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ADV_RMB", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+        var waits = new InputAndWaits(natives.Skip, natives.Audio, natives.Tick, natives.Graphics,
+                                      natives.Movies, natives.Shell, natives.Text, clock, locator)
+        {
+            ClickOnUp = true,
+        };
+
+        // Map physical mouse button 1 (RMB) to logical action 5 via op 0x101, and bind action 5 to a hotspot callback
+        // via 0x90 + 0x97 + 0x94. Holding RMB and canceling via CancelTouchInput() MUST clear held RMB (0x108 == 0)
+        // WITHOUT dispatching the CLICKONUP=1 right-click callback, whereas a normal RMB click DOES fire it.
+        Script script = AssembleWithLabels("ADV_RMB.BIN", lbl =>
+        [
+            (null,        0x55, [G(750), I(0)]),                       // G[750] = RMB action callback count
+            (null,        0x55, [G(751), I(-1)]),                      // G[751] = raw mouse bitmask after exit
+            (null,        0x10b, [I(1), I(1)]),                        // map button slot 1 (logical action 5) -> physical button 1 (RMB)
+            (null,        0x90, [I(10), I(20), I(20), I(20), I(-1), I(-1), I(lbl("on_rmb"))]),
+            (null,        0x97, [I(10), I(20), I(20), I(20), I(5)]),
+            (null,        0x94, []),
+            (null,        0x72, [I(0)]),                               // ADV wait
+            (null,        0x108, [G(751)]),                            // inspect raw mouse bitmask after wait
+            (null,        0x02, []),
+
+            ("on_rmb",    0x50, [G(750), G(750), I(1)]),
+            (null,        0x05, []),
+        ]);
+
+        var vm = new VirtualMachine(script, Table, waits, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        int ticks = 0;
+        long rmbCountAfterCancel = -1;
+        RunOnEngineThread(waits, clock, vm, _ =>
+        {
+            if (!waits.IsWaiting) return;
+            ticks++;
+            if (ticks == 1)
+            {
+                // Simulate two-finger gesture pressing synthetic RMB, then gesture being canceled (ACTION_CANCEL / background).
+                waits.MouseButton(1, pressed: true, 400, 300);
+                waits.CancelTouchInput();
+            }
+            else if (ticks == 3)
+            {
+                rmbCountAfterCancel = vm.Globals.GetValueOrDefault(750);
+                // Now send a real completed RMB click to verify the action binding itself is live!
+                waits.MouseButton(1, pressed: true, 400, 300);
+                waits.MouseButton(1, pressed: false, 400, 300);
+            }
+            else if (ticks == 6)
+            {
+                // Advance cleanly with LMB click to finish the wait and read 0x108.
+                waits.TouchButton(0, pressed: true, 400, 300);
+                waits.TouchButton(0, pressed: false, 400, 300);
+            }
+        });
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(0, rmbCountAfterCancel);                           // RMB callback MUST NOT have fired on cancel!
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(750));             // Completed RMB click DID fire the action!
+        Assert.Equal(0, vm.Globals.GetValueOrDefault(751));             // Raw RMB bitmask (0x2) MUST be cleared!
+    }
+
+    [Fact]
+    public void TouchTapOn0x0ce0x0cfTimedCatchUpMenuSynthesizesHoverPressReleaseSequence()
+    {
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("CATCHUP_MENU", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+
+        Script script = AssembleWithLabels("CATCHUP_MENU.BIN", lbl =>
+        [
+            (null,        0x55, [G(800), I(-1)]),                      // G[800] = activated item
+            (null,        0x55, [G(801), I(0)]),                       // G[801] = dispatch count
+            (null,        0x55, [G(802), I(0)]),                       // G[802] = LMB ever seen
+            (null,        0x55, [L(0), I(0)]),                         // L[0]   = hovered item
+            (null,        0x55, [L(30), I(0)]),                        // L[30]  = press latch
+            (null,        0xce, [I(10), I(lbl("cb")), I(lbl("cb"))]),  // 10ms timed catch-up callback
+            ("loop",      0xcf, []),
+            (null,        0x5f, [L(5), G(800), I(0)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0x5f, [L(5), G(801), I(30)]),
+            (null,        0xa0, [L(5), I(lbl("done")), I(NoJump)]),
+            (null,        0xc8, [I(10)]),
+            (null,        0x8c, [I(lbl("loop"))]),
+            ("done",      0x02, []),
+
+            ("cb",        0x50, [G(801), G(801), I(1)]),
+            (null,        0x109, [L(1), L(2)]),
+            (null,        0x108, [L(3)]),
+            (null,        0x56, [L(4), L(3), I(1)]),
+            (null,        0xa0, [L(4), I(lbl("mark_lmb")), I(lbl("chk_latch"))]),
+            ("mark_lmb",  0x55, [G(802), I(1)]),
+            ("chk_latch", 0xa0, [L(30), I(lbl("latched")), I(lbl("not_latched"))]),
+            ("not_latched", 0xa0, [L(4), I(lbl("do_latch")), I(lbl("do_hover"))]),
+            ("do_hover",  0x5f, [L(0), L(2), I(300)]),
+            (null,        0x05, []),
+            ("do_latch",  0x55, [L(30), I(1)]),
+            (null,        0x05, []),
+            ("latched",   0xa0, [L(4), I(lbl("still_held")), I(lbl("do_activate"))]),
+            ("still_held",0x05, []),
+            ("do_activate", 0x55, [G(800), L(0)]),
+            (null,        0x55, [L(30), I(0)]),
+            (null,        0x05, []),
+        ]);
+
+        VirtualMachine vm = natives.Vm(script, Table);
+
+        bool tapped = false;
+        RunOnEngineThread(natives.Waits, clock, vm, _ =>
+        {
+            if (!tapped && vm.Globals.GetValueOrDefault(801) >= 1)
+            {
+                tapped = true;
+                natives.Waits.PointerMoved(400, 360);
+                natives.Waits.TouchButton(0, pressed: true, 400, 360);
+                natives.Waits.TouchButton(0, pressed: false, 400, 360);
+            }
+        });
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(800));            // Activated item 1 on FIRST tap!
+        Assert.True(vm.Globals.GetValueOrDefault(801) >= 3);
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(802));
     }
 }

@@ -63,6 +63,16 @@ public interface IInterpreterInput
     /// synthesis before the sequence was canceled (e.g. callback unregistered, frame exited, scene reset, or a
     /// transition started), preventing <c>CLICKONUP=1</c> from treating the lift as a new click.</summary>
     bool TryConsumeTouchMenuRelease(int physicalButton) => false;
+
+    /// <summary>Cancel any in-flight touchscreen press or synthesized touch-menu tap and release held primary
+    /// mouse-button state without routing a <c>CLICKONUP=1</c> click (used on Android <c>ACTION_CANCEL</c>,
+    /// backgrounding, or when a second finger lands for a two-finger right-click).</summary>
+    void CancelTouchInput()
+    {
+        CancelTouchMenuTap();
+        UpdateMouseButtonState(0x1, false);
+        UpdatePhysicalMouseButtonState(0, false);
+    }
 }
 
 /// <summary>Where <see cref="IInterpreterInput.ApplyMouseWheel"/> sent one wheel delta.</summary>

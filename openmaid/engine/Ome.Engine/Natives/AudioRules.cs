@@ -20,5 +20,9 @@ namespace Ome.Engine.Natives;
 /// voice: AGE 4.45D's tick (0x4a9dc0) loops it, pauses it while another voice plays and starts it again its delay
 /// after they end, and voice_any_playing@0x404c70 does not count it. The tick of 4.43B and before (4.43B 0x4a9110,
 /// 4.24J voice_tick_delayed_playback@0x4884d0) starts it as any other (<see cref="Audio.BackgroundVoices"/>).</param>
+/// <param name="SfxChannels">How many sound-effect channels the sound manager exposes: 10 (0..9) on legacy DirectSound
+/// builds through AGE 4.60B, and 64 (0..63) on AGE 4.72+ XAudio2 builds (where BGM sits at <c>SfxChannels + 1</c> and
+/// voices start at <c>SfxChannels + 2</c>).</param>
 public sealed record AudioRules(bool PlayComparesStartMode, bool ZeroFadeClearsTrack = false, int Voices = 1,
-                                bool BackgroundVoices = false);
+                                bool BackgroundVoices = false,
+                                int SfxChannels = Audio.SoundEffectChannelCount);
