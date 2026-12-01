@@ -3,10 +3,13 @@
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int safe_path(const char *path)
 {
@@ -117,4 +120,52 @@ int eushully_extract_archive(const char *source, const char *destination, const 
                             char *error, int error_capacity)
 {
     return extract(source, destination, password, 0, error, error_capacity);
+}
+
+void *eushully_zip_open(const char *destination)
+{
+    struct archive *writer = archive_write_new();
+    if (!writer) return NULL;
+    if (archive_write_set_format_zip(writer) == ARCHIVE_OK &&
+        archive_write_open_filename(writer, destination) == ARCHIVE_OK) return writer;
+    archive_write_free(writer);
+    return NULL;
+}
+
+int eushully_zip_add(void *zip, const char *source, const char *name)
+{
+    if (!safe_path(name)) return -1;
+    int fd = open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -1;
+    int result = -1;
+    struct archive_entry *entry = NULL;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) goto done;
+    entry = archive_entry_new();
+    if (!entry) goto done;
+    archive_entry_set_pathname(entry, name);
+    archive_entry_set_filetype(entry, AE_IFREG);
+    archive_entry_set_perm(entry, 0600);
+    archive_entry_set_size(entry, info.st_size);
+    if (archive_write_header(zip, entry) != ARCHIVE_OK) goto done;
+    char buffer[65536];
+    off_t remaining = info.st_size;
+    while (remaining > 0) {
+        size_t count = remaining > (off_t)sizeof(buffer) ? sizeof(buffer) : (size_t)remaining;
+        ssize_t size = read(fd, buffer, count);
+        if (size <= 0 || archive_write_data(zip, buffer, (size_t)size) != size) goto done;
+        remaining -= size;
+    }
+    result = archive_write_finish_entry(zip) == ARCHIVE_OK ? 0 : -1;
+done:
+    if (entry) archive_entry_free(entry);
+    close(fd);
+    return result;
+}
+
+int eushully_zip_close(void *zip)
+{
+    int status = archive_write_close(zip);
+    int freed = archive_write_free(zip);
+    return status == ARCHIVE_OK && freed == ARCHIVE_OK ? 0 : -1;
 }

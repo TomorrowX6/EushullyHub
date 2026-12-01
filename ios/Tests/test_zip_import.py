@@ -30,6 +30,15 @@ class ZipImportTests(unittest.TestCase):
         cls.extract_archive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
                                         ctypes.c_char_p, ctypes.c_int]
         cls.extract_archive.restype = ctypes.c_int
+        cls.zip_open = lib.eushully_zip_open
+        cls.zip_open.argtypes = [ctypes.c_char_p]
+        cls.zip_open.restype = ctypes.c_void_p
+        cls.zip_add = lib.eushully_zip_add
+        cls.zip_add.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        cls.zip_add.restype = ctypes.c_int
+        cls.zip_close = lib.eushully_zip_close
+        cls.zip_close.argtypes = [ctypes.c_void_p]
+        cls.zip_close.restype = ctypes.c_int
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -73,6 +82,19 @@ class ZipImportTests(unittest.TestCase):
         status = self.extract_archive(bytes(self.archive), bytes(self.stage), None, message, len(message))
         self.assertEqual((status, message.value), (0, b""))
         self.assertEqual((self.stage / "Game" / "SYS4INI.BIN").read_bytes(), payload)
+
+    def test_save_zip_keeps_relative_names_and_round_trips(self):
+        source = self.base / "save.bin"
+        source.write_bytes(b"saved game" * 20_000)
+        writer = self.zip_open(bytes(self.archive))
+        self.assertIsNotNone(writer)
+        self.assertEqual(self.zip_add(writer, bytes(source), b"SAVE/slot1.bin"), 0)
+        self.assertEqual(self.zip_close(writer), 0)
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertEqual(archive.namelist(), ["SAVE/slot1.bin"])
+            self.assertEqual(archive.read("SAVE/slot1.bin"), source.read_bytes())
+        self.assertEqual(self.extract_to(self.stage), (0, ""))
+        self.assertEqual((self.stage / "SAVE" / "slot1.bin").read_bytes(), source.read_bytes())
 
     def test_rejects_symlink_entry(self):
         with zipfile.ZipFile(self.archive, "w") as archive:

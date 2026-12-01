@@ -34,8 +34,10 @@ first run the build script for the SDK you intend to use, then open
 - Search and sort the library by catalog, title, or release year. The game
   detail screen can uninstall the game without touching its saves.
 - Use **Settings** to change language, appearance, text encoding and speed. For saves, use the
-  game's **Save files** screen or copy its folder from **EushullyHub → Saves**
-  in Files. Existing saves are not overwritten by an in-app import.
+  game's **Save files** screen to back up or restore a ZIP, manage individual
+  files, or find the folder in Files. Single-file imports do not overwrite saves.
+- Use **Mods and patches** to apply a local patch or an available online
+  Chinese patch, and restore the original files to uninstall it.
 
 Game assets are not included. Use the catalog or Settings to enable online
 installation after reading the terms. Downloads support pause, resume and

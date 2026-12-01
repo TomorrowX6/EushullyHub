@@ -58,7 +58,7 @@ final class OnlineInstallModel: ObservableObject {
     nonisolated static let enabledKey = "hub.onlineInstall"
     nonisolated static let concurrencyKey = "hub.downloadConcurrency"
     private static let pendingKey = "hub.pendingInstall"
-    @Published private(set) var pendingID = UserDefaults.standard.string(forKey: pendingKey)
+    @Published private(set) var pendingID = UserDefaults.standard.string(forKey: OnlineInstallModel.pendingKey)
     @Published private(set) var progress: Double?
     @Published private(set) var running = false
     @Published private(set) var finishing = false

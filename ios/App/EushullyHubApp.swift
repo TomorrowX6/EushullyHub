@@ -410,6 +410,10 @@ private struct GameDetailView: View {
                                                               storage: storage, game: game)) {
                         Label("Save files", systemImage: "folder").frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    NavigationLink(destination: ModManagerView(storage: storage, game: game)) {
+                        Label("Mods and patches", systemImage: "wrench.and.screwdriver")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Button(role: .destructive) { confirmingRemove = true } label: {
                         Label("Uninstall game", systemImage: "trash")
                     }
@@ -479,30 +483,87 @@ private struct SaveFilesView: View {
     let game: InstalledGame
     @State private var items: [SaveFileItem] = []
     @State private var importing = false
+    @State private var restoring = false
+    @State private var clearing = false
+    @State private var showPath = false
+    @State private var busy = false
+    @State private var selected: SaveFileItem?
+    @State private var confirmingDelete = false
     @State private var error: String?
+    private var archive: SaveArchive { SaveArchive(storage: storage, game: game) }
 
     var body: some View {
         List {
+            Section("Backup") {
+                Button {
+                    let archive = archive
+                    operate { try archive.backup() }
+                } label: { Label("Export ZIP backup", systemImage: "square.and.arrow.up") }
+                .disabled(items.isEmpty)
+                Button { restoring = true; importing = true } label: {
+                    Label("Restore ZIP backup", systemImage: "square.and.arrow.down")
+                }
+                Button { showPath = true } label: { Label("Save folder", systemImage: "folder") }
+                Button(role: .destructive) { clearing = true } label: {
+                    Label("Clear saves", systemImage: "trash")
+                }.disabled(items.isEmpty)
+            }
             Section {
                 if items.isEmpty { Text("No save files yet.").foregroundStyle(.secondary) }
                 ForEach(items) { item in
                     Button {
-                        export(item.url)
+                        selected = item
+                        confirmingDelete = true
                     } label: {
-                        Label(item.relativePath, systemImage: "square.and.arrow.up")
+                        Label(item.relativePath, systemImage: "doc")
                     }
                 }
             }
         }
+        .disabled(busy)
+        .overlay { if busy { ProgressView().padding(22).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
         .navigationTitle("Save files")
+        .navigationBarBackButtonHidden(busy)
         .toolbar {
-            Button { importing = true } label: {
+            Button { restoring = false; importing = true } label: {
                 Image(systemName: "square.and.arrow.down").accessibilityLabel("Import save file")
-            }
+            }.disabled(busy)
         }
         .task { await refresh() }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-            Task { await importFile(result) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: restoring ? [.zip] : [.data]) { result in
+            if restoring {
+                let archive = archive
+                operate {
+                    try archive.restore(result.get())
+                    return nil
+                }
+            } else {
+                Task { await importFile(result) }
+            }
+        }
+        .confirmationDialog("Clear saves", isPresented: $clearing, titleVisibility: .visible) {
+            Button("Clear saves", role: .destructive) {
+                let archive = archive
+                operate { try archive.clear(); return nil }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Save file", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Export save file") { if let selected { export(selected.url) } }
+            Button("Delete save file", role: .destructive) {
+                guard let item = selected else { return }
+                let archive = archive
+                operate { try archive.remove(item.url); return nil }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(selected?.relativePath ?? "")
+        }
+        .alert("Save folder", isPresented: $showPath) {
+            Button("Copy path") { UIPasteboard.general.string = root.path }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("EushullyHub/Saves/" + game.id)
         }
         .alert("Couldn’t access the save file", isPresented: showing($error)) {
             Button("OK", role: .cancel) {}
@@ -511,7 +572,25 @@ private struct SaveFilesView: View {
         }
     }
 
+    private func operate(_ action: @escaping @Sendable () throws -> URL?) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if let output = try await Task.detached(operation: action).value {
+                    export(output, cleanup: true)
+                } else {
+                    await refresh()
+                }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
     @MainActor private func importFile(_ result: Result<URL, Error>) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         do {
             let source = try result.get()
             try await Task.detached(priority: .userInitiated) {
@@ -553,11 +632,16 @@ private struct SaveFilesView: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func export(_ item: URL) {
+    private func export(_ item: URL, cleanup: Bool = false) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let host = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController,
               let view = host.view else { return }
         let controller = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+        if cleanup {
+            controller.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: item.deletingLastPathComponent())
+            }
+        }
         controller.popoverPresentationController?.sourceView = view
         controller.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
         host.present(controller, animated: true)
