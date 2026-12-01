@@ -1090,26 +1090,42 @@ object GamepadBridge {
         applyStickVector(2, lMode, if (phys.enabled) clx else 0f, if (phys.enabled) cly else 0f)
         applyStickVector(3, rMode, if (phys.enabled) crx else 0f, if (phys.enabled) cry else 0f)
 
-        // Triggers
-        if (aggLt != physLtEffective) {
-            physLtEffective = aggLt
-            if (phys.enabled || !aggLt) {
-                val action = phys.bindings[PAD_LT]
-                if (action != null) {
-                    nativeSetVirtualButton(100 + PAD_LT, action.type, action.code, action.code2, action.toggleMode, aggLt)
-                } else if (!aggLt) {
-                    slotActiveSpec.remove(100 + PAD_LT)?.let { dispatchActionSpec("btn:${100 + PAD_LT}", it, false) }
+        // Triggers (gate on phys.enabled so disabling physical input releases held non-toggle triggers)
+        val nextLt = phys.enabled && aggLt
+        if (nextLt != physLtEffective) {
+            physLtEffective = nextLt
+            if (nextLt) {
+                phys.bindings[PAD_LT]?.let { action ->
+                    nativeSetVirtualButton(100 + PAD_LT, action.type, action.code, action.code2, action.toggleMode, true)
+                }
+            } else {
+                val activeSpec = slotActiveSpec[100 + PAD_LT]
+                if (activeSpec != null && !activeSpec.toggleMode) {
+                    slotActiveSpec.remove(100 + PAD_LT)
+                    dispatchActionSpec("btn:${100 + PAD_LT}", activeSpec, false)
+                } else {
+                    phys.bindings[PAD_LT]?.let { action ->
+                        nativeSetVirtualButton(100 + PAD_LT, action.type, action.code, action.code2, action.toggleMode, false)
+                    }
                 }
             }
         }
-        if (aggRt != physRtEffective) {
-            physRtEffective = aggRt
-            if (phys.enabled || !aggRt) {
-                val action = phys.bindings[PAD_RT]
-                if (action != null) {
-                    nativeSetVirtualButton(100 + PAD_RT, action.type, action.code, action.code2, action.toggleMode, aggRt)
-                } else if (!aggRt) {
-                    slotActiveSpec.remove(100 + PAD_RT)?.let { dispatchActionSpec("btn:${100 + PAD_RT}", it, false) }
+        val nextRt = phys.enabled && aggRt
+        if (nextRt != physRtEffective) {
+            physRtEffective = nextRt
+            if (nextRt) {
+                phys.bindings[PAD_RT]?.let { action ->
+                    nativeSetVirtualButton(100 + PAD_RT, action.type, action.code, action.code2, action.toggleMode, true)
+                }
+            } else {
+                val activeSpec = slotActiveSpec[100 + PAD_RT]
+                if (activeSpec != null && !activeSpec.toggleMode) {
+                    slotActiveSpec.remove(100 + PAD_RT)
+                    dispatchActionSpec("btn:${100 + PAD_RT}", activeSpec, false)
+                } else {
+                    phys.bindings[PAD_RT]?.let { action ->
+                        nativeSetVirtualButton(100 + PAD_RT, action.type, action.code, action.code2, action.toggleMode, false)
+                    }
                 }
             }
         }
