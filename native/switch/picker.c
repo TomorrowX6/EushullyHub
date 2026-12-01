@@ -133,6 +133,22 @@ static void label(View *v, TTF_Font *font, const char *value, int x, int y, int 
     text(v->renderer, font, switch_tr(v->language, value), x, y, width, color);
 }
 
+static void dialog_label(View *v, TTF_Font *font, const char *value, SDL_Rect bounds, unsigned color)
+{
+    SDL_Color rgba = {color >> 16, color >> 8, color, 255};
+    SDL_Surface *surface = TTF_RenderUTF8_Blended_Wrapped(font, switch_tr(v->language, value), rgba, bounds.w);
+    if (!surface)
+        return;
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(v->renderer, surface);
+    if (texture) {
+        float scale = SDL_min(1.0f, SDL_min((float)bounds.w / surface->w, (float)bounds.h / surface->h));
+        SDL_Rect dst = {bounds.x, bounds.y, (int)(surface->w * scale), (int)(surface->h * scale)};
+        SDL_RenderCopy(v->renderer, texture, NULL, &dst);
+        SDL_DestroyTexture(texture);
+    }
+    SDL_FreeSurface(surface);
+}
+
 static size_t fit_document_text(const char *text, void *font)
 {
     int width, chars;
@@ -533,9 +549,9 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_NONE);
         panel(v, 222, 242, 836, 240, 22, v->colors.outline);
         panel(v, 224, 244, 832, 236, 20, v->colors.selected);
-        label(v, v->normal, notice.title, 260, 270, 760, v->colors.ink);
+        dialog_label(v, v->normal, notice.title, (SDL_Rect){260, 270, 760, 54}, v->colors.ink);
         if (notice.detail)
-            label(v, v->small, notice.detail, 260, 328, 760, v->colors.muted);
+            dialog_label(v, v->small, notice.detail, (SDL_Rect){260, 328, 760, 65}, v->colors.muted);
         panel(v, 260, 401, 164, 45, 16, v->colors.accent);
         label(v, v->small, (hub->pending_action || hub->pending_online) ? "A   Confirm" : "A   Dismiss", 278, 407, 145, v->colors.surface);
         if (hub->pending_action || hub->pending_online)
