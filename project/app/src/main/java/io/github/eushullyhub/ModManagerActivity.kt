@@ -655,26 +655,33 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val addedSet = readAddedManifest(bdir).toMutableSet()
         val addedLowerSet = addedSet.map { it.lowercase(Locale.ROOT) }.toMutableSet()
 
-        val plannedByDst = LinkedHashMap<String, Triple<File, String, File>>(patchFiles.size)
+        data class PlannedPatchOp(
+            val src: File,
+            val actualRel: String,
+            val dst: File,
+            val existingVariants: List<File>
+        )
+        val plannedByDst = LinkedHashMap<String, PlannedPatchOp>(patchFiles.size)
         for (src in patchFiles) {
             val low = src.name.lowercase(Locale.ROOT)
             if ((hasMaiPatch || hasBinOrAgf) && (low.endsWith(".exe") || low.endsWith(".dll"))) continue
             val rawRel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(payloadRoot).path) ?: continue
-            val resolvedDst = rootResolver.resolveFile(
-                rawRelPath = rawRel,
-                createParentDirs = false,
-                purgeCaseDuplicates = false
-            ) ?: continue
+            val variants = rootResolver.findCaseVariants(rawRel)
+            val resolvedDst = if (variants.isNotEmpty()) {
+                variants[0]
+            } else {
+                rootResolver.resolveFile(rawRelPath = rawRel, createParentDirs = false) ?: continue
+            }
             val dst = resolvedDst.canonicalFile
             if (!dst.path.startsWith(canonPrefix)) continue
             val actualRel = dst.relativeTo(canonRoot).path.replace('\\', '/')
             val actualRelLow = actualRel.lowercase(Locale.ROOT)
             val existingBak = backupResolver.findExistingFile(actualRel)
-            if (!dst.exists() && existingBak == null && actualRelLow !in addedLowerSet) {
+            if (variants.isEmpty() && !dst.exists() && existingBak == null && actualRelLow !in addedLowerSet) {
                 addedSet.add(actualRel)
                 addedLowerSet.add(actualRelLow)
             }
-            plannedByDst[dst.path] = Triple(src, actualRel, dst)
+            plannedByDst[dst.path] = PlannedPatchOp(src, actualRel, dst, variants)
         }
         val plannedOps = plannedByDst.values.toList()
         if (patchLooksGbk && !File(root, CN_MARKER).exists() && CN_MARKER !in addedLowerSet) {
@@ -682,18 +689,24 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             addedLowerSet.add(CN_MARKER)
         }
 
-        // Exact pre-flight disk space check for backups + copied patch payload before mutating game files.
+        // Exact pre-flight disk space check for ALL existing case-variant backups + copied patch payload.
         var backupBytes = 0L
         var copyBytes = 0L
-        for ((src, rel, dst) in plannedOps) {
-            copyBytes += src.length()
-            val low = src.name.lowercase(Locale.ROOT)
-            if (dst.exists() &&
-                backupResolver.findExistingFile(rel) == null &&
-                rel.lowercase(Locale.ROOT) !in addedLowerSet &&
-                low != CN_MARKER
-            ) {
-                backupBytes += dst.length()
+        val countedBackupPaths = HashSet<String>()
+        for (op in plannedOps) {
+            copyBytes += op.src.length()
+            for (variant in op.existingVariants) {
+                val variantRel = variant.relativeTo(canonRoot).path.replace('\\', '/')
+                val variantLow = variant.name.lowercase(Locale.ROOT)
+                val exactBak = File(bdir, variantRel)
+                if (variant.isFile &&
+                    !exactBak.exists() &&
+                    variantRel.lowercase(Locale.ROOT) !in addedLowerSet &&
+                    variantLow != CN_MARKER &&
+                    countedBackupPaths.add(variant.path)
+                ) {
+                    backupBytes += variant.length()
+                }
             }
         }
         ensureSpaceAvailable(root, backupBytes + copyBytes + APPLY_SPACE_MARGIN_BYTES)
@@ -707,16 +720,20 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             writeFileAtomically(File(bdir, ADDED_MANIFEST), addedSet.sorted().joinToString("\n") + "\n")
         }
 
-        for ((src, rel, dst) in plannedOps) {
-            val low = src.name.lowercase(Locale.ROOT)
+        for (op in plannedOps) {
+            val src = op.src
+            val dst = op.dst
             val existedBefore = dst.exists()
-            if (existedBefore) {
-                val existingBak = backupResolver.findExistingFile(rel)
-                val bak = File(bdir, rel)
-                if (existingBak == null && !bak.exists() && rel.lowercase(Locale.ROOT) !in addedLowerSet && low != CN_MARKER) {
+            // Back up EVERY existing case variant under its exact original spelling BEFORE deleting siblings.
+            for (variant in op.existingVariants) {
+                if (!variant.isFile) continue
+                val variantRel = variant.relativeTo(canonRoot).path.replace('\\', '/')
+                val variantLow = variant.name.lowercase(Locale.ROOT)
+                val bak = File(bdir, variantRel)
+                if (!bak.exists() && variantRel.lowercase(Locale.ROOT) !in addedLowerSet && variantLow != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
-                        dst.copyTo(bak, overwrite = false)
+                        variant.copyTo(bak, overwrite = false)
                     } catch (e: Throwable) {
                         runCatching { bak.delete() }
                         throw e
@@ -724,10 +741,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             }
             dst.parentFile?.mkdirs()
-            // Remove any stale case-colliding sibling files differing only in case before writing dst.
-            dst.parentFile?.listFiles()?.forEach { sibling ->
-                if (sibling.isFile && sibling.name.equals(dst.name, ignoreCase = true) && sibling.name != dst.name) {
-                    sibling.delete()
+            // Remove case-colliding siblings only AFTER every variant has been safely backed up above.
+            for (variant in op.existingVariants) {
+                if (variant.path != dst.path && variant.isFile) {
+                    variant.delete()
                 }
             }
             if (existedBefore || !src.renameTo(dst)) {
@@ -848,12 +865,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         val restoredPathsLower = HashSet<String>()
                         backupsToRestore.forEach { bak ->
                             val rel = ArchiveExtractor.sanitizeRelPath(bak.relativeTo(bdir).path) ?: return@forEach
-                            val resolved = rootResolver.resolveFile(
-                                rawRelPath = rel,
-                                createParentDirs = true,
-                                purgeCaseDuplicates = true
-                            ) ?: return@forEach
-                            val dst = resolved.canonicalFile
+                            val dst = File(canonRoot, rel).canonicalFile
                             if (!dst.path.startsWith(canonPrefix)) return@forEach
                             dst.parentFile?.mkdirs()
                             bak.copyTo(dst, overwrite = true)

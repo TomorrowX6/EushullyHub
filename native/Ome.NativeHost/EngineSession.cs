@@ -129,6 +129,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
             GameTitle = $"{profile.DisplayTitle} (SelfTest)";
             ProfileId = profile.Id;
+            _frontEnd.SetTextEntryRule(profile.TextEntry);
             _canvas = new Sys4LogicalCanvas(Sys4LogicalCanvas.DefaultWidth, Sys4LogicalCanvas.DefaultHeight);
             if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
             {
@@ -279,6 +280,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         GameTitle = selectedProfile.Profile.DisplayTitle;
         ProfileId = selectedProfile.Profile.Id;
+        _frontEnd.SetTextEntryRule(selectedProfile.Profile.TextEntry);
         Log(0, $"[profile] id={selectedProfile.Profile.Id} title=\"{GameTitle}\" build={build.Id} abi={build.AbiId} " +
                $"catalog={detectedIdentity.Display} opcodes={opcodeTable.Count}");
 

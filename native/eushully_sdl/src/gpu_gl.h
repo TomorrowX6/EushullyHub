@@ -12,6 +12,9 @@ extern "C" {
 // Returns 0 on success, non-zero on failure (caller falls back to software SDL_Renderer).
 int  gpu_gl_init(void);
 void gpu_gl_shutdown(void);
+void gpu_gl_handle_context_lost(void);
+int  gpu_gl_check_context_lost(void);
+void gpu_gl_mark_context_lost(void);
 
 // OmeHostCallbacks GPU hooks (invoked on the main SDL thread with active GL context).
 void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
@@ -20,7 +23,8 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame);
 
 // Present the persistent canvas FBO onto the default framebuffer (0) with forced alpha=1.0.
 // vp_x/vp_y/vp_w/vp_h are in SDL top-down drawable coordinates; win_w/win_h are drawable dimensions.
-void gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h);
+// Returns 0 on success, -1 if GL/EGL context was lost.
+int  gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h);
 
 // Read back the persistent canvas FBO into a top-down RGBA8 buffer (w * h * 4 bytes) for --shot.
 // Returns 0 on success, non-zero if canvas FBO does not match (w, h) or has no frame yet.

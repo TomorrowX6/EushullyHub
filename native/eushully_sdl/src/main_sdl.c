@@ -28,8 +28,6 @@
 #include <direct.h>
 #endif
 
-extern int  gpu_gl_check_context_lost(void);
-extern void gpu_gl_handle_context_lost(void);
 extern void eushully_font_set_prefer_sc(int prefer_sc);
 
 #ifdef __ANDROID__
@@ -736,7 +734,7 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
 #endif
 }
 
-static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_bytes,
+static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_chars,
                                 char* out_buf, int out_buf_cap) {
 #ifdef __ANDROID__
     if (!g_headless) {
@@ -744,12 +742,12 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
             "",
             prompt ? prompt : "",
             initial_utf8 ? initial_utf8 : "",
-            max_bytes,
+            max_chars,
             out_buf,
             out_buf_cap);
     }
 #endif
-    (void)prompt; (void)max_bytes;
+    (void)prompt; (void)max_chars;
     if (out_buf && out_buf_cap > 0) {
         snprintf(out_buf, (size_t)out_buf_cap, "%s", initial_utf8 ? initial_utf8 : "");
     }
@@ -871,15 +869,16 @@ static void set_gl_attributes(void) {
 }
 
 // Returns 0 if GL context is healthy, 1 if context was lost and successfully recovered, -1 on recovery failure.
-static int recover_gpu_context_if_lost(void) {
+static int recover_gpu_context_if_lost(int force_recover) {
     if (!g_use_gpu || g_headless || !g_window) return 0;
 
-    if (SDL_GL_GetCurrentContext() == NULL && g_gl_ctx != NULL) {
-        (void)SDL_GL_MakeCurrent(g_window, g_gl_ctx);
-    }
-
-    if (!gpu_gl_check_context_lost()) {
-        return 0;
+    if (!force_recover) {
+        if (SDL_GL_GetCurrentContext() == NULL && g_gl_ctx != NULL) {
+            (void)SDL_GL_MakeCurrent(g_window, g_gl_ctx);
+        }
+        if (!gpu_gl_check_context_lost()) {
+            return 0;
+        }
     }
 
     LOGW("[render] GL/EGL context lost or invalidated; rebuilding GL context and resources");
@@ -966,16 +965,12 @@ static int touch_remove_finger(TouchState* touch, SDL_FingerID id) {
 }
 
 static void cancel_touch_state(TouchState* touch) {
-    int had_rmb = touch->two_finger_gesture;
-    int rmb_x = touch->last_touch_x;
-    int rmb_y = touch->last_touch_y;
     touch->finger_count = 0;
     touch->two_finger_gesture = 0;
     touch->dragging = 0;
+    // State-only cancellation clears both held LMB and synthetic RMB in the VM without
+    // routing a CLICKONUP release click.
     ome_input_cancel_touch();
-    if (had_rmb) {
-        ome_input_mouse_button(1, 0, rmb_x, rmb_y);
-    }
 }
 
 static void drain_pending_touch_cancel(TouchState* touch) {
@@ -1012,7 +1007,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             ATOMIC_STORE_REL(g_metrics_dirty, 0);
             refresh_window_metrics();
             if (g_use_gpu) {
-                (void)recover_gpu_context_if_lost();
+                (void)recover_gpu_context_if_lost(/*force_recover=*/0);
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
             ome_request_redraw();
@@ -1045,7 +1040,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 ATOMIC_STORE_REL(g_metrics_dirty, 0);
                 refresh_window_metrics();
                 if (g_use_gpu && ev->window.event == SDL_WINDOWEVENT_RESTORED) {
-                    (void)recover_gpu_context_if_lost();
+                    (void)recover_gpu_context_if_lost(/*force_recover=*/0);
                 }
                 ATOMIC_STORE_REL(g_needs_present, 1);
                 ome_request_redraw();
@@ -1607,13 +1602,29 @@ int main(int argc, char** argv) {
         if (!g_headless && !ATOMIC_LOAD_ACQ(g_app_paused) && ATOMIC_LOAD_ACQ(g_needs_present)) {
             int skip_clear_present = 0;
             if (g_use_gpu) {
-                int rec = recover_gpu_context_if_lost();
+                int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
                 if (rec == 0) {
-                    gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h);
-                    SDL_GL_SwapWindow(g_window);
-                    if (gpu_gl_check_context_lost()) {
-                        if (recover_gpu_context_if_lost() == 1) {
+                    if (gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h) != 0) {
+                        if (recover_gpu_context_if_lost(/*force_recover=*/1) == 1) {
                             skip_clear_present = 1;
+                        }
+                    } else {
+                        SDL_ClearError();
+                        SDL_GL_SwapWindow(g_window);
+                        const char* swap_err = SDL_GetError();
+                        int swap_lost = (swap_err && swap_err[0] != '\0' &&
+                            (strstr(swap_err, "EGL_CONTEXT_LOST") != NULL ||
+                             strstr(swap_err, "0x300e") != NULL ||
+                             strstr(swap_err, "0x300E") != NULL ||
+                             strstr(swap_err, "context") != NULL ||
+                             strstr(swap_err, "eglSwapBuffers") != NULL));
+                        if (swap_lost) {
+                            gpu_gl_mark_context_lost();
+                        }
+                        if (swap_lost || gpu_gl_check_context_lost()) {
+                            if (recover_gpu_context_if_lost(/*force_recover=*/1) == 1) {
+                                skip_clear_present = 1;
+                            }
                         }
                     }
                 } else if (rec == 1) {

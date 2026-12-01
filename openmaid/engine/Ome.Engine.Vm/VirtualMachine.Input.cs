@@ -264,13 +264,15 @@ public sealed partial class VirtualMachine : IInterpreterInput
     }
 
     /// <summary>Cancel any in-flight touchscreen press or synthesized touch-menu tap and release held primary
-    /// mouse-button state without routing a <c>CLICKONUP=1</c> click.</summary>
+    /// and synthetic secondary mouse-button state without routing a <c>CLICKONUP=1</c> click.</summary>
     public void CancelTouchInput()
     {
         _touchMenuPhysicalButtonDown = false;
         CancelTouchMenuTap();
         UpdateMouseButtonState(0x1, false);
         UpdatePhysicalMouseButtonState(0, false);
+        UpdateMouseButtonState(0x2, false);
+        UpdatePhysicalMouseButtonState(1, false);
     }
 
     private void AdvanceTouchMenuPhaseBeforeDispatch()

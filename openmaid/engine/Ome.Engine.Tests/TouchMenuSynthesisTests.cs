@@ -668,6 +668,75 @@ public class TouchMenuSynthesisTests
     }
 
     [Fact]
+    public void CancelTouchInputReleasesHeldRightButtonUnderClickOnUpWithoutFiringAction()
+    {
+        var clock = new FrameClock();
+        using var locator = new PageLocatorState("ADV_RMB", null);
+        HeadlessNativesTests.NativeSet natives = HeadlessNativesTests.Natives(locator, clock);
+        var waits = new InputAndWaits(natives.Skip, natives.Audio, natives.Tick, natives.Graphics,
+                                      natives.Movies, natives.Shell, natives.Text, clock, locator)
+        {
+            ClickOnUp = true,
+        };
+
+        // Map physical mouse button 1 (RMB) to logical action 5 via op 0x101, and bind action 5 to a hotspot callback
+        // via 0x90 + 0x97 + 0x94. Holding RMB and canceling via CancelTouchInput() MUST clear held RMB (0x108 == 0)
+        // WITHOUT dispatching the CLICKONUP=1 right-click callback, whereas a normal RMB click DOES fire it.
+        Script script = AssembleWithLabels("ADV_RMB.BIN", lbl =>
+        [
+            (null,        0x55, [G(750), I(0)]),                       // G[750] = RMB action callback count
+            (null,        0x55, [G(751), I(-1)]),                      // G[751] = raw mouse bitmask after exit
+            (null,        0x10b, [I(1), I(1)]),                        // map button slot 1 (logical action 5) -> physical button 1 (RMB)
+            (null,        0x90, [I(10), I(20), I(20), I(20), I(-1), I(-1), I(lbl("on_rmb"))]),
+            (null,        0x97, [I(10), I(20), I(20), I(20), I(5)]),
+            (null,        0x94, []),
+            (null,        0x72, [I(0)]),                               // ADV wait
+            (null,        0x108, [G(751)]),                            // inspect raw mouse bitmask after wait
+            (null,        0x02, []),
+
+            ("on_rmb",    0x50, [G(750), G(750), I(1)]),
+            (null,        0x05, []),
+        ]);
+
+        var vm = new VirtualMachine(script, Table, waits, skipAndAuto: natives.Skip,
+                                    audio: natives.Audio, tick: natives.Tick, graphics: natives.Graphics,
+                                    movies: natives.Movies, saves: natives.Saves, shell: natives.Shell,
+                                    text: natives.Text);
+
+        int ticks = 0;
+        long rmbCountAfterCancel = -1;
+        RunOnEngineThread(waits, clock, vm, _ =>
+        {
+            if (!waits.IsWaiting) return;
+            ticks++;
+            if (ticks == 1)
+            {
+                // Simulate two-finger gesture pressing synthetic RMB, then gesture being canceled (ACTION_CANCEL / background).
+                waits.MouseButton(1, pressed: true, 400, 300);
+                waits.CancelTouchInput();
+            }
+            else if (ticks == 3)
+            {
+                rmbCountAfterCancel = vm.Globals.GetValueOrDefault(750);
+                // Now send a real completed RMB click to verify the action binding itself is live!
+                waits.MouseButton(1, pressed: true, 400, 300);
+                waits.MouseButton(1, pressed: false, 400, 300);
+            }
+            else if (ticks == 6)
+            {
+                // Advance cleanly with LMB click to finish the wait and read 0x108.
+                waits.TouchButton(0, pressed: true, 400, 300);
+                waits.TouchButton(0, pressed: false, 400, 300);
+            }
+        });
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal(0, rmbCountAfterCancel);                           // RMB callback MUST NOT have fired on cancel!
+        Assert.Equal(1, vm.Globals.GetValueOrDefault(750));             // Completed RMB click DID fire the action!
+        Assert.Equal(0, vm.Globals.GetValueOrDefault(751));             // Raw RMB bitmask (0x2) MUST be cleared!
+    }
+
+    [Fact]
     public void TouchTapOn0x0ce0x0cfTimedCatchUpMenuSynthesizesHoverPressReleaseSequence()
     {
         var clock = new FrameClock();

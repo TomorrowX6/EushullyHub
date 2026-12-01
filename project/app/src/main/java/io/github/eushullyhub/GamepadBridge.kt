@@ -378,6 +378,9 @@ object GamepadBridge {
     private val heldVks = HashSet<Int>()
     private val heldMouseButtons = HashSet<Int>()
     private val heldJoyButtons = HashSet<Int>()
+    private val vkHoldSources = HashMap<Int, MutableSet<String>>()
+    private val mouseBtnHoldSources = HashMap<Int, MutableSet<String>>()
+    private val joyBtnHoldSources = HashMap<Int, MutableSet<String>>()
     private val keyPressTimeMs = HashMap<Int, Long>()
     private val pendingKeyRelease = HashMap<Int, Runnable>()
     private val mousePressTimeMs = HashMap<Int, Long>()
@@ -386,7 +389,10 @@ object GamepadBridge {
     private val pendingJoyRelease = HashMap<Int, Runnable>()
     private val slotToggleStates = HashMap<Int, Boolean>()
     private val slotActiveSpec = HashMap<Int, GamepadActionSpec>()
-    private var dpadState = BooleanArray(4)
+    private var virtualDpadState = BooleanArray(4)
+    private var virtualDpadMode = STICK_ARROWS
+    private var physDpadState = BooleanArray(4)
+    private var physDpadMode = STICK_ARROWS
     private var physDpadDigital = BooleanArray(4)
     private var physDpadHat = BooleanArray(4)
     // Stick sources: 0=virtual L, 1=virtual R, 2=physical L, 3=physical R
@@ -394,6 +400,9 @@ object GamepadBridge {
     private val stickDirModes = IntArray(4) { STICK_NONE }
     private val stickVecX = FloatArray(4)
     private val stickVecY = FloatArray(4)
+    private val stickJoyX = FloatArray(4)
+    private val stickJoyY = FloatArray(4)
+    private val lastEmittedJoyAxis = FloatArray(4)
     private val stickActiveModes = IntArray(4) { STICK_NONE }
     private val stickLastWheelMs = LongArray(4)
     private val joyAxisNonZero = BooleanArray(4)
@@ -512,7 +521,7 @@ object GamepadBridge {
             for (i in 0 until 4) {
                 if (dirs[i]) {
                     dirs[i] = false
-                    injectKeyTracked(keys[i], false)
+                    setKeyHeldBySource("stick:$sourceId:$i", keys[i], false)
                 }
             }
         } else {
@@ -521,13 +530,42 @@ object GamepadBridge {
         stickDirModes[sourceId] = STICK_NONE
     }
 
+    private fun syncJoypadAxisPair(isRight: Boolean) {
+        val virtSrc = if (isRight) 1 else 0
+        val physSrc = if (isRight) 3 else 2
+        val axisX = if (isRight) 2 else 0
+        val axisY = axisX + 1
+        val vx = if (stickActiveModes[virtSrc] == STICK_JOYPAD) stickJoyX[virtSrc] else 0f
+        val vy = if (stickActiveModes[virtSrc] == STICK_JOYPAD) stickJoyY[virtSrc] else 0f
+        val px = if (stickActiveModes[physSrc] == STICK_JOYPAD) stickJoyX[physSrc] else 0f
+        val py = if (stickActiveModes[physSrc] == STICK_JOYPAD) stickJoyY[physSrc] else 0f
+        val outX = (vx + px).coerceIn(-1f, 1f)
+        val outY = (vy + py).coerceIn(-1f, 1f)
+        joyAxisNonZero[axisX] = outX != 0f
+        joyAxisNonZero[axisY] = outY != 0f
+        if (outX != lastEmittedJoyAxis[axisX]) {
+            lastEmittedJoyAxis[axisX] = outX
+            runCatching { EushullyBridge.nativeInjectJoyAxis(axisX, outX) }
+        }
+        if (outY != lastEmittedJoyAxis[axisY]) {
+            lastEmittedJoyAxis[axisY] = outY
+            runCatching { EushullyBridge.nativeInjectJoyAxis(axisY, outY) }
+        }
+    }
+
     private fun applyStickVector(sourceId: Int, mode: Int, x: Float, y: Float) {
+        val prevActiveMode = stickActiveModes[sourceId]
         if (stickDirModes[sourceId] != mode && stickDirModes[sourceId] != STICK_NONE) {
             releaseStickDirections(sourceId)
         }
         stickVecX[sourceId] = x.coerceIn(-1f, 1f)
         stickVecY[sourceId] = y.coerceIn(-1f, 1f)
         stickActiveModes[sourceId] = mode
+        if (prevActiveMode == STICK_JOYPAD && mode != STICK_JOYPAD) {
+            stickJoyX[sourceId] = 0f
+            stickJoyY[sourceId] = 0f
+            syncJoypadAxisPair(isRight = (sourceId == 1 || sourceId == 3))
+        }
 
         val dead = deadzoneFraction()
         when (mode) {
@@ -574,21 +612,16 @@ object GamepadBridge {
                 for (i in 0 until 4) {
                     if (dirs[i] != next[i]) {
                         dirs[i] = next[i]
-                        injectKeyTracked(keys[i], next[i])
+                        setKeyHeldBySource("stick:$sourceId:$i", keys[i], next[i])
                     }
                 }
                 maybeStopStickTicker()
             }
             STICK_JOYPAD -> {
                 val (sx, sy) = rescaleStick(stickVecX[sourceId], stickVecY[sourceId], dead)
-                val axisX = if (sourceId == 0 || sourceId == 2) 0 else 2
-                val axisY = axisX + 1
-                joyAxisNonZero[axisX] = sx != 0f
-                joyAxisNonZero[axisY] = sy != 0f
-                runCatching {
-                    EushullyBridge.nativeInjectJoyAxis(axisX, sx)
-                    EushullyBridge.nativeInjectJoyAxis(axisY, sy)
-                }
+                stickJoyX[sourceId] = sx
+                stickJoyY[sourceId] = sy
+                syncJoypadAxisPair(isRight = (sourceId == 1 || sourceId == 3))
                 maybeStopStickTicker()
             }
             else -> {
@@ -680,19 +713,45 @@ object GamepadBridge {
         }
     }
 
-    fun nativeSetVirtualDPad(stickMode: Int, left: Boolean, right: Boolean, up: Boolean, down: Boolean) {
-        val keys = if (stickMode == STICK_WASD) {
+    private fun dpadKeysForMode(stickMode: Int): IntArray =
+        if (stickMode == STICK_WASD) {
             intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
         } else {
             intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
         }
-        val next = booleanArrayOf(left, right, up, down)
-        for (i in 0 until 4) {
-            if (dpadState[i] != next[i]) {
-                dpadState[i] = next[i]
-                injectKeyTracked(keys[i], next[i])
+
+    private fun applyDpadState(
+        sourcePrefix: String,
+        state: BooleanArray,
+        prevMode: Int,
+        nextMode: Int,
+        left: Boolean,
+        right: Boolean,
+        up: Boolean,
+        down: Boolean
+    ): Int {
+        if (prevMode != nextMode) {
+            val prevKeys = dpadKeysForMode(prevMode)
+            for (i in 0 until 4) {
+                if (state[i]) {
+                    state[i] = false
+                    setKeyHeldBySource("$sourcePrefix:$i", prevKeys[i], false)
+                }
             }
         }
+        val keys = dpadKeysForMode(nextMode)
+        val next = booleanArrayOf(left, right, up, down)
+        for (i in 0 until 4) {
+            if (state[i] != next[i]) {
+                state[i] = next[i]
+                setKeyHeldBySource("$sourcePrefix:$i", keys[i], next[i])
+            }
+        }
+        return nextMode
+    }
+
+    fun nativeSetVirtualDPad(stickMode: Int, left: Boolean, right: Boolean, up: Boolean, down: Boolean) {
+        virtualDpadMode = applyDpadState("vdpad", virtualDpadState, virtualDpadMode, stickMode, left, right, up, down)
     }
 
     fun nativeSetVirtualButton(
@@ -704,6 +763,7 @@ object GamepadBridge {
         pressed: Boolean
     ) {
         val spec = GamepadActionSpec(actionType, code, code2, toggleMode)
+        val sourceKey = "btn:$slotId"
         if (actionType == ACTION_CTRL_TOGGLE) {
             if (pressed) {
                 setCtrlSkipLatched(!ctrlLatched)
@@ -721,23 +781,23 @@ object GamepadBridge {
             val next = !(slotToggleStates[slotId] ?: false)
             slotToggleStates[slotId] = next
             slotActiveSpec[slotId] = spec
-            dispatchActionSpec(spec, next)
+            dispatchActionSpec(sourceKey, spec, next)
             return
         }
         if (pressed) slotActiveSpec[slotId] = spec else slotActiveSpec.remove(slotId)
-        dispatchActionSpec(spec, pressed)
+        dispatchActionSpec(sourceKey, spec, pressed)
     }
 
-    private fun dispatchActionSpec(spec: GamepadActionSpec, pressed: Boolean) {
+    private fun dispatchActionSpec(sourceKey: String, spec: GamepadActionSpec, pressed: Boolean) {
         when (spec.type) {
-            ACTION_VK -> injectKeyTracked(spec.code, pressed)
+            ACTION_VK -> setKeyHeldBySource(sourceKey, spec.code, pressed)
             ACTION_MOUSE_BTN -> {
                 val btn = when (spec.code) {
                     VK_RBUTTON -> 1
                     VK_MBUTTON -> 2
                     else -> 0
                 }
-                injectMouseBtnTracked(btn, pressed)
+                setMouseBtnHeldBySource(sourceKey, btn, pressed)
             }
             ACTION_MOUSE_WHEEL -> {
                 if (pressed) {
@@ -746,68 +806,89 @@ object GamepadBridge {
                 }
             }
             ACTION_JOYPAD_BTN -> {
-                injectJoyBtnTracked(spec.code, pressed)
+                setJoyBtnHeldBySource(sourceKey, spec.code, pressed)
             }
             ACTION_COMBO -> {
                 if (pressed) {
-                    if (spec.code2 != 0) injectKeyTracked(spec.code2, true)
-                    if (spec.code != 0) injectKeyTracked(spec.code, true)
+                    if (spec.code2 != 0) setKeyHeldBySource("$sourceKey:mod", spec.code2, true)
+                    if (spec.code != 0) setKeyHeldBySource(sourceKey, spec.code, true)
                 } else {
-                    if (spec.code != 0) injectKeyTracked(spec.code, false)
-                    if (spec.code2 != 0) injectKeyTracked(spec.code2, false)
+                    if (spec.code != 0) setKeyHeldBySource(sourceKey, spec.code, false)
+                    if (spec.code2 != 0) setKeyHeldBySource("$sourceKey:mod", spec.code2, false)
                 }
             }
         }
     }
 
-    private fun injectKeyTracked(vk: Int, pressed: Boolean) {
+    private fun setKeyHeldBySource(sourceKey: String, vk: Int, pressed: Boolean) {
         if (vk == 0) return
         if (pressed) {
-            pendingKeyRelease.remove(vk)?.let { mainHandler.removeCallbacks(it) }
-            keyPressTimeMs[vk] = SystemClock.uptimeMillis()
-            heldVks.add(vk)
-            runCatching { EushullyBridge.nativeInjectKey(vk, true) }
+            val holders = vkHoldSources.getOrPut(vk) { HashSet() }
+            val wasHeld = holders.isNotEmpty()
+            holders.add(sourceKey)
+            val cancelledPending = pendingKeyRelease.remove(vk)?.let { mainHandler.removeCallbacks(it); true } ?: false
+            if (!wasHeld || cancelledPending || !heldVks.contains(vk)) {
+                keyPressTimeMs[vk] = SystemClock.uptimeMillis()
+                heldVks.add(vk)
+                runCatching { EushullyBridge.nativeInjectKey(vk, true) }
+            }
         } else {
+            val holders = vkHoldSources[vk]
+            holders?.remove(sourceKey)
+            if (holders != null && holders.isNotEmpty()) {
+                return
+            }
+            vkHoldSources.remove(vk)
             pendingKeyRelease.remove(vk)?.let { mainHandler.removeCallbacks(it) }
             val elapsed = SystemClock.uptimeMillis() - (keyPressTimeMs[vk] ?: 0L)
             if (heldVks.contains(vk) && elapsed in 0 until MIN_TAP_HOLD_MS) {
                 val delay = MIN_TAP_HOLD_MS - elapsed
                 val r = Runnable {
                     pendingKeyRelease.remove(vk)
-                    if (heldVks.remove(vk)) {
+                    if (vkHoldSources[vk].isNullOrEmpty() && heldVks.remove(vk)) {
                         runCatching { EushullyBridge.nativeInjectKey(vk, false) }
                     }
                 }
                 pendingKeyRelease[vk] = r
                 mainHandler.postDelayed(r, delay)
-            } else {
-                heldVks.remove(vk)
+            } else if (heldVks.remove(vk)) {
                 runCatching { EushullyBridge.nativeInjectKey(vk, false) }
             }
         }
     }
 
-    private fun injectMouseBtnTracked(btn: Int, pressed: Boolean) {
+    private fun setMouseBtnHeldBySource(sourceKey: String, btn: Int, pressed: Boolean) {
         val (cw, ch) = queryCanvasSize()
         ensureCursorInitialized(cw, ch)
         val cx = cursorX.toInt()
         val cy = cursorY.toInt()
         if (pressed) {
-            pendingMouseRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
-            mousePressTimeMs[btn] = SystemClock.uptimeMillis()
-            heldMouseButtons.add(btn)
-            runCatching {
-                EushullyBridge.nativeInjectPointerMove(cx, cy)
-                EushullyBridge.nativeInjectMouse(btn, true, cx, cy)
+            val holders = mouseBtnHoldSources.getOrPut(btn) { HashSet() }
+            val wasHeld = holders.isNotEmpty()
+            holders.add(sourceKey)
+            val cancelledPending = pendingMouseRelease.remove(btn)?.let { mainHandler.removeCallbacks(it); true } ?: false
+            if (!wasHeld || cancelledPending || !heldMouseButtons.contains(btn)) {
+                mousePressTimeMs[btn] = SystemClock.uptimeMillis()
+                heldMouseButtons.add(btn)
+                runCatching {
+                    EushullyBridge.nativeInjectPointerMove(cx, cy)
+                    EushullyBridge.nativeInjectMouse(btn, true, cx, cy)
+                }
             }
         } else {
+            val holders = mouseBtnHoldSources[btn]
+            holders?.remove(sourceKey)
+            if (holders != null && holders.isNotEmpty()) {
+                return
+            }
+            mouseBtnHoldSources.remove(btn)
             pendingMouseRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
             val elapsed = SystemClock.uptimeMillis() - (mousePressTimeMs[btn] ?: 0L)
             if (heldMouseButtons.contains(btn) && elapsed in 0 until MIN_TAP_HOLD_MS) {
                 val delay = MIN_TAP_HOLD_MS - elapsed
                 val r = Runnable {
                     pendingMouseRelease.remove(btn)
-                    if (heldMouseButtons.remove(btn)) {
+                    if (mouseBtnHoldSources[btn].isNullOrEmpty() && heldMouseButtons.remove(btn)) {
                         val (rw, rh) = queryCanvasSize()
                         ensureCursorInitialized(rw, rh)
                         runCatching { EushullyBridge.nativeInjectMouse(btn, false, cursorX.toInt(), cursorY.toInt()) }
@@ -815,35 +896,44 @@ object GamepadBridge {
                 }
                 pendingMouseRelease[btn] = r
                 mainHandler.postDelayed(r, delay)
-            } else {
-                heldMouseButtons.remove(btn)
+            } else if (heldMouseButtons.remove(btn)) {
                 runCatching { EushullyBridge.nativeInjectMouse(btn, false, cx, cy) }
             }
         }
     }
 
-    private fun injectJoyBtnTracked(btn: Int, pressed: Boolean) {
+    private fun setJoyBtnHeldBySource(sourceKey: String, btn: Int, pressed: Boolean) {
         if (btn < 0) return
         if (pressed) {
-            pendingJoyRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
-            joyPressTimeMs[btn] = SystemClock.uptimeMillis()
-            heldJoyButtons.add(btn)
-            runCatching { EushullyBridge.nativeInjectJoyButton(btn, true) }
+            val holders = joyBtnHoldSources.getOrPut(btn) { HashSet() }
+            val wasHeld = holders.isNotEmpty()
+            holders.add(sourceKey)
+            val cancelledPending = pendingJoyRelease.remove(btn)?.let { mainHandler.removeCallbacks(it); true } ?: false
+            if (!wasHeld || cancelledPending || !heldJoyButtons.contains(btn)) {
+                joyPressTimeMs[btn] = SystemClock.uptimeMillis()
+                heldJoyButtons.add(btn)
+                runCatching { EushullyBridge.nativeInjectJoyButton(btn, true) }
+            }
         } else {
+            val holders = joyBtnHoldSources[btn]
+            holders?.remove(sourceKey)
+            if (holders != null && holders.isNotEmpty()) {
+                return
+            }
+            joyBtnHoldSources.remove(btn)
             pendingJoyRelease.remove(btn)?.let { mainHandler.removeCallbacks(it) }
             val elapsed = SystemClock.uptimeMillis() - (joyPressTimeMs[btn] ?: 0L)
             if (heldJoyButtons.contains(btn) && elapsed in 0 until MIN_TAP_HOLD_MS) {
                 val delay = MIN_TAP_HOLD_MS - elapsed
                 val r = Runnable {
                     pendingJoyRelease.remove(btn)
-                    if (heldJoyButtons.remove(btn)) {
+                    if (joyBtnHoldSources[btn].isNullOrEmpty() && heldJoyButtons.remove(btn)) {
                         runCatching { EushullyBridge.nativeInjectJoyButton(btn, false) }
                     }
                 }
                 pendingJoyRelease[btn] = r
                 mainHandler.postDelayed(r, delay)
-            } else {
-                heldJoyButtons.remove(btn)
+            } else if (heldJoyButtons.remove(btn)) {
                 runCatching { EushullyBridge.nativeInjectJoyButton(btn, false) }
             }
         }
@@ -865,12 +955,18 @@ object GamepadBridge {
         heldVks.clear()
         heldMouseButtons.clear()
         heldJoyButtons.clear()
+        vkHoldSources.clear()
+        mouseBtnHoldSources.clear()
+        joyBtnHoldSources.clear()
         keyPressTimeMs.clear()
         mousePressTimeMs.clear()
         joyPressTimeMs.clear()
         slotToggleStates.clear()
         slotActiveSpec.clear()
-        dpadState = BooleanArray(4)
+        virtualDpadState = BooleanArray(4)
+        virtualDpadMode = STICK_ARROWS
+        physDpadState = BooleanArray(4)
+        physDpadMode = STICK_ARROWS
         physDpadDigital = BooleanArray(4)
         physDpadHat = BooleanArray(4)
         for (i in 0 until 4) {
@@ -878,6 +974,9 @@ object GamepadBridge {
             stickDirModes[i] = STICK_NONE
             stickVecX[i] = 0f
             stickVecY[i] = 0f
+            stickJoyX[i] = 0f
+            stickJoyY[i] = 0f
+            lastEmittedJoyAxis[i] = 0f
             stickActiveModes[i] = STICK_NONE
             stickLastWheelMs[i] = 0L
             joyAxisNonZero[i] = false
@@ -907,7 +1006,7 @@ object GamepadBridge {
             runCatching { EushullyBridge.nativeInjectJoyButton(jbtn, false) }
         }
         for (axis in joyAxisNonZero.indices) {
-            if (joyAxisNonZero[axis]) {
+            if (joyAxisNonZero[axis] || lastEmittedJoyAxis[axis] != 0f) {
                 runCatching { EushullyBridge.nativeInjectJoyAxis(axis, 0f) }
             }
         }
@@ -919,7 +1018,7 @@ object GamepadBridge {
         val r = physDpadDigital[1] || physDpadHat[1]
         val u = physDpadDigital[2] || physDpadHat[2]
         val d = physDpadDigital[3] || physDpadHat[3]
-        nativeSetVirtualDPad(dpadMode, l, r, u, d)
+        physDpadMode = applyDpadState("pdpad", physDpadState, physDpadMode, dpadMode, l, r, u, d)
     }
 
     private fun syncPhysicalTrigger(isRight: Boolean, phys: PhysicalPadConfig) {

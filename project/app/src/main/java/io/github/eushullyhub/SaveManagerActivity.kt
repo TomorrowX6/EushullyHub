@@ -303,7 +303,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun collectFiles(dir: File): List<File> {
         val out = mutableListOf<File>()
-        dir.walkTopDown().forEach { if (it.isFile) out += it }
+        dir.walkTopDown()
+            .onEnter { it == dir || !it.name.startsWith(".") }
+            .forEach { if (it.isFile && !it.name.startsWith(".")) out += it }
         return out.sortedByDescending { it.lastModified() }
     }
 
@@ -374,10 +376,13 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         )
         activeProgressDialog = dlg
         ioExecutor.execute {
-            val cacheDir = AppStorage.cacheDir(this)
+            saveDir.mkdirs()
+            val workParent = saveDir.parentFile?.takeIf { it.isDirectory || it.mkdirs() } ?: AppStorage.cacheDir(this)
             val stamp = System.currentTimeMillis()
-            val stageDir = File(cacheDir, "save_import_$stamp")
-            val rollbackDir = File(cacheDir, "save_rollback_$stamp")
+            val stageDir = File(workParent, ".${saveDir.name}_import_stage_$stamp")
+            val rollbackDir = File(workParent, ".${saveDir.name}_import_rollback_$stamp")
+            var rollbackAttempted = false
+            var rollbackComplete = true
             try {
                 stageDir.mkdirs()
                 val stageResolver = ArchiveExtractor.CaseInsensitivePathResolver(stageDir)
@@ -385,7 +390,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 var stagedBytes = 0L
                 val buf = ByteArray(64 * 1024)
 
-                // Phase 1: Extract entire zip into temporary staging dir and verify integrity first.
+                // Phase 1: Extract entire zip into temporary staging dir on the save filesystem and verify integrity first.
                 val ins = contentResolver.openInputStream(uri)
                     ?: throw IOException("Cannot open selected archive")
                 ins.use { rawIn ->
@@ -406,8 +411,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             }
                             val stagedOut = stageResolver.resolveFile(
                                 rawRelPath = rel,
-                                createParentDirs = true,
-                                purgeCaseDuplicates = true
+                                createParentDirs = true
                             ) ?: throw IOException("Unsafe zip entry: ${entry.name}")
                             stagedOut.parentFile?.mkdirs()
                             FileOutputStream(stagedOut).use { fos ->
@@ -428,65 +432,102 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     throw IOException("Archive contains no valid save files")
                 }
 
-                // Pre-flight disk space check on saveDir before modifying live saves.
-                saveDir.mkdirs()
-                val avail = StatFs(saveDir.absolutePath).availableBytes
-                if (avail < stagedBytes + SAVE_SPACE_MARGIN_BYTES) {
-                    throw IOException(getString(R.string.import_no_space))
-                }
-
-                // Phase 2: Copy validated files into live saveDir with backup/rollback protection.
+                // Plan targets and enumerate ALL existing case variants before modifying live saves.
                 val canonSave = saveDir.canonicalFile
                 val canonSavePrefix = canonSave.path + File.separator
                 val liveResolver = ArchiveExtractor.CaseInsensitivePathResolver(canonSave)
                 val stagedFiles = stageDir.walkTopDown().filter { it.isFile }.toList()
-                val backedUpPairs = ArrayList<Pair<File, File>>() // rollbackFile -> liveTarget
-                val newlyCreatedFiles = ArrayList<File>()
+                val seenVariantPaths = HashSet<String>()
+                var existingBackupBytes = 0L
+                val planned = ArrayList<Triple<File, File, List<File>>>(stagedFiles.size)
+                for (src in stagedFiles) {
+                    val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(stageDir).path) ?: continue
+                    val variants = liveResolver.findCaseVariants(rel)
+                    val dst = if (variants.isNotEmpty()) {
+                        variants[0]
+                    } else {
+                        liveResolver.resolveFile(rawRelPath = rel, createParentDirs = false)?.canonicalFile ?: continue
+                    }
+                    if (!dst.path.startsWith(canonSavePrefix)) continue
+                    for (variant in variants) {
+                        if (seenVariantPaths.add(variant.path)) {
+                            existingBackupBytes += variant.length()
+                        }
+                    }
+                    planned.add(Triple(src, dst, variants))
+                }
+                if (planned.isEmpty()) {
+                    throw IOException("Archive contains no valid save files")
+                }
+
+                // Pre-flight disk space check budgeting both incoming payload and worst-case backup copies.
+                val avail = StatFs(saveDir.absolutePath).availableBytes
+                if (avail < stagedBytes + existingBackupBytes + SAVE_SPACE_MARGIN_BYTES) {
+                    throw IOException(getString(R.string.import_no_space))
+                }
+
+                // Phase 2: Move all existing case-variant originals into same-FS rollbackDir, then move staged files in.
+                val movedToRollback = ArrayList<Pair<File, File>>() // rollbackFile -> originalLiveFile
+                val backedUpOriginalPaths = HashSet<String>()
+                val writtenTargets = LinkedHashSet<File>()
                 var appliedCount = 0
 
+                fun moveFileSameFsFirst(from: File, to: File) {
+                    to.parentFile?.mkdirs()
+                    if (from.renameTo(to)) return
+                    val tmp = File(to.parentFile, ".${to.name}.$stamp.tmp")
+                    try {
+                        from.copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(to)) {
+                            tmp.copyTo(to, overwrite = true)
+                            tmp.delete()
+                        }
+                        from.delete()
+                    } catch (t: Throwable) {
+                        runCatching { tmp.delete() }
+                        throw t
+                    }
+                }
+
                 try {
-                    for (src in stagedFiles) {
-                        val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(stageDir).path) ?: continue
-                        val dst = liveResolver.resolveFile(
-                            rawRelPath = rel,
-                            createParentDirs = true,
-                            purgeCaseDuplicates = true
-                        )?.canonicalFile ?: continue
-                        if (!dst.path.startsWith(canonSavePrefix)) continue
-
-                        val actualRel = dst.relativeTo(canonSave).path.replace('\\', '/')
-                        if (dst.isFile) {
-                            val bak = File(rollbackDir, actualRel)
-                            bak.parentFile?.mkdirs()
-                            dst.copyTo(bak, overwrite = true)
-                            backedUpPairs.add(bak to dst)
-                        } else {
-                            newlyCreatedFiles.add(dst)
-                        }
-
-                        dst.parentFile?.mkdirs()
-                        val tmp = File(dst.parentFile, ".${dst.name}.$stamp.tmp")
-                        try {
-                            src.copyTo(tmp, overwrite = true)
-                            if (!tmp.renameTo(dst)) {
-                                tmp.copyTo(dst, overwrite = true)
-                                tmp.delete()
+                    for ((src, dst, variants) in planned) {
+                        for (variant in variants) {
+                            if (variant.isFile && backedUpOriginalPaths.add(variant.path)) {
+                                val origRel = variant.relativeTo(canonSave).path.replace('\\', '/')
+                                val bak = File(rollbackDir, origRel)
+                                moveFileSameFsFirst(variant, bak)
+                                movedToRollback.add(bak to variant)
                             }
-                        } catch (t: Throwable) {
-                            runCatching { tmp.delete() }
-                            throw t
                         }
+                        writtenTargets.add(dst)
+                        moveFileSameFsFirst(src, dst)
                         appliedCount++
                     }
                 } catch (applyErr: Throwable) {
-                    // Roll back live saveDir to its exact prior state on any mid-swap error.
-                    for (added in newlyCreatedFiles) {
-                        runCatching { added.delete() }
+                    rollbackAttempted = true
+                    rollbackComplete = true
+                    for (written in writtenTargets) {
+                        runCatching { if (written.exists()) written.delete() }
                     }
-                    for ((bak, liveDst) in backedUpPairs) {
-                        runCatching {
-                            liveDst.parentFile?.mkdirs()
-                            bak.copyTo(liveDst, overwrite = true)
+                    for ((bak, origLive) in movedToRollback.asReversed()) {
+                        val restored = runCatching {
+                            if (!bak.isFile) {
+                                false
+                            } else {
+                                origLive.parentFile?.mkdirs()
+                                if (origLive.exists()) origLive.delete()
+                                if (bak.renameTo(origLive)) {
+                                    true
+                                } else {
+                                    bak.copyTo(origLive, overwrite = true)
+                                    val ok = origLive.isFile && origLive.length() == bak.length()
+                                    if (ok) bak.delete()
+                                    ok
+                                }
+                            }
+                        }.getOrDefault(false)
+                        if (!restored) {
+                            rollbackComplete = false
                         }
                     }
                     throw applyErr
@@ -500,16 +541,39 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                 }
             } catch (_: Exception) {
+                val retainedRollbackPath = if (rollbackAttempted && !rollbackComplete && rollbackDir.exists()) {
+                    rollbackDir.absolutePath
+                } else {
+                    null
+                }
                 runOnUiThread {
                     safeDismissProgress(dlg)
                     if (!isFinishing && !isDestroyed) {
                         refresh()
-                        Toast.makeText(this, R.string.save_import_failed_toast, Toast.LENGTH_SHORT).show()
+                        if (retainedRollbackPath != null) {
+                            AlertDialog.Builder(this)
+                                .setTitle(R.string.save_manager_import)
+                                .setMessage(
+                                    GamepadBridge.tr(
+                                        this,
+                                        "存档导入失败且部分原始存档未能自动还原。原始备份已保留在以下目录，请清理存储空间后手动恢复：\n$retainedRollbackPath",
+                                        "セーブのインポートに失敗し、一部の元データを自動復元できませんでした。元のバックアップは次のフォルダに保持されています：\n$retainedRollbackPath",
+                                        "Save import failed and some originals could not be restored automatically. Your original backups were kept intact at:\n$retainedRollbackPath"
+                                    )
+                                )
+                                .setPositiveButton(R.string.ok, null)
+                                .show()
+                                .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+                        } else {
+                            Toast.makeText(this, R.string.save_import_failed_toast, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             } finally {
                 runCatching { stageDir.deleteRecursively() }
-                runCatching { rollbackDir.deleteRecursively() }
+                if (!rollbackAttempted || rollbackComplete) {
+                    runCatching { rollbackDir.deleteRecursively() }
+                }
                 opInProgress.set(false)
             }
         }

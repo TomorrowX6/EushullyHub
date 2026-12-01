@@ -74,15 +74,14 @@ object ArchiveExtractor {
 
     /**
      * Resolves relative paths case-insensitively beneath [rootDir] on case-sensitive Android
-     * filesystems (ext4/F2FS), reusing existing directory/file casing and purging any
-     * case-colliding sibling duplicates so Windows-origin patches never leave two files
-     * differing only in case.
+     * filesystems (ext4/F2FS), reusing existing directory/file casing without mutating or deleting
+     * existing files. Callers that replace case-colliding siblings use [findCaseVariants] to back up
+     * every existing variant first.
      */
     class CaseInsensitivePathResolver(rootDir: File) {
         val canonRoot: File = rootDir.canonicalFile
         private val canonPrefix: String = canonRoot.path + File.separator
         private val dirIndex = HashMap<String, MutableMap<String, File>>()
-        private val dirsWithCaseDupes = HashSet<String>()
 
         private fun indexDir(dir: File): MutableMap<String, File> {
             val key = dir.canonicalPath
@@ -92,13 +91,8 @@ object ArchiveExtractor {
                     dir.listFiles()?.forEach { child ->
                         val low = child.name.lowercase(Locale.ROOT)
                         val prev = map[low]
-                        if (prev == null) {
+                        if (prev == null || (!prev.isDirectory && child.isDirectory)) {
                             map[low] = child
-                        } else {
-                            dirsWithCaseDupes.add(key)
-                            if (!prev.isDirectory && child.isDirectory) {
-                                map[low] = child
-                            }
                         }
                     }
                 }
@@ -141,33 +135,19 @@ object ArchiveExtractor {
 
         fun resolveFile(
             rawRelPath: String,
-            createParentDirs: Boolean = true,
-            purgeCaseDuplicates: Boolean = true
+            createParentDirs: Boolean = true
         ): File? {
             val sanitized = sanitizeRelPath(rawRelPath) ?: return null
             val parts = sanitized.split('/')
             val parent = resolveDirSegments(parts.dropLast(1), createParentDirs) ?: return null
             val leaf = parts.last()
             val lowLeaf = leaf.lowercase(Locale.ROOT)
-            val parentKey = parent.canonicalPath
             val map = indexDir(parent)
             val existing = map[lowLeaf]
 
             val target = when {
                 existing != null && existing.isDirectory -> return null
-                existing != null -> {
-                    if (purgeCaseDuplicates && dirsWithCaseDupes.contains(parentKey) && parent.isDirectory) {
-                        parent.listFiles()?.forEach { sibling ->
-                            if (sibling.isFile &&
-                                sibling.name.equals(leaf, ignoreCase = true) &&
-                                sibling.name != existing.name
-                            ) {
-                                sibling.delete()
-                            }
-                        }
-                    }
-                    existing
-                }
+                existing != null -> existing
                 else -> {
                     val created = File(parent, leaf)
                     map[lowLeaf] = created
@@ -178,6 +158,30 @@ object ArchiveExtractor {
             val canonTarget = target.canonicalFile
             if (!canonTarget.path.startsWith(canonPrefix)) return null
             return target
+        }
+
+        fun findCaseVariants(rawRelPath: String): List<File> {
+            val sanitized = sanitizeRelPath(rawRelPath) ?: return emptyList()
+            val parts = sanitized.split('/')
+            var cur = canonRoot
+            for (seg in parts.dropLast(1)) {
+                val match = indexDir(cur)[seg.lowercase(Locale.ROOT)] ?: return emptyList()
+                if (!match.isDirectory) return emptyList()
+                cur = match
+            }
+            val leaf = parts.last()
+            val children = cur.listFiles() ?: return emptyList()
+            val matches = ArrayList<File>()
+            for (child in children) {
+                if (child.isFile && child.name.equals(leaf, ignoreCase = true)) {
+                    val canon = child.canonicalFile
+                    if (canon.path.startsWith(canonPrefix)) {
+                        matches.add(canon)
+                    }
+                }
+            }
+            matches.sortWith(compareBy<File> { if (it.name == leaf) 0 else 1 }.thenBy { it.name })
+            return matches
         }
 
         fun findExistingFile(rawRelPath: String): File? {
@@ -315,8 +319,7 @@ object ArchiveExtractor {
                     val rel = sanitizeRelPath(decoded) ?: return null
                     val outFile = resolver.resolveFile(
                         rawRelPath = rel,
-                        createParentDirs = true,
-                        purgeCaseDuplicates = true
+                        createParentDirs = true
                     ) ?: return null
                     outFile.parentFile?.mkdirs()
                     count++

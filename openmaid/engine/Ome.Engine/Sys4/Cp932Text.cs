@@ -14,12 +14,17 @@ public static class Cp932Text
 {
     public const int NativeNameByteLimit = 16;
     private static readonly Encoding NativeEncoding;
+    private static readonly Encoding GbkEncoding;
 
     static Cp932Text()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         NativeEncoding = Encoding.GetEncoding(932);
+        GbkEncoding = Encoding.GetEncoding(936);
     }
+
+    private static Encoding ActiveEncoding
+        => Sys4TextEncoding.ActiveCodePage == 936 ? GbkEncoding : NativeEncoding;
 
     private static bool IsLeadByte(byte value)
         => Sys4TextEncoding.ActiveCodePage == 936
@@ -155,12 +160,12 @@ public static class Cp932Text
 
     public static FullwidthTextValidationError ValidateFullwidthName(
         string value, int byteLimit = NativeNameByteLimit)
-        => ValidateFullwidthName(value, NativeEncoding, byteLimit);
+        => ValidateFullwidthName(value, ActiveEncoding, byteLimit);
 
-    /// <summary>A result of more than <paramref name="byteLimit"/> CP932 bytes is too long, whatever its characters:
+    /// <summary>A result of more than <paramref name="byteLimit"/> encoded bytes is too long, whatever its characters:
     /// 創刻のアテリアル's dialog 10 (AGERC.DLL <c>+0x1760</c>, 字数オーバーです over 24).</summary>
     public static FullwidthTextValidationError ValidateByteLength(string value, int byteLimit)
-        => EncodeCString(value, NativeEncoding).Length > byteLimit
+        => EncodeCString(value, ActiveEncoding).Length > byteLimit
             ? FullwidthTextValidationError.TooLong
             : FullwidthTextValidationError.None;
 
@@ -172,7 +177,8 @@ public static class Cp932Text
     /// </summary>
     public static string WidthPrefix(string value, int doubleByteWidth, int singleByteWidth, int maxWidth)
     {
-        byte[] bytes = EncodeCString(value, NativeEncoding);
+        Encoding encoding = ActiveEncoding;
+        byte[] bytes = EncodeCString(value, encoding);
         int width = 0, length = 0;
         while (length < bytes.Length)
         {
@@ -181,6 +187,6 @@ public static class Cp932Text
             if (width > maxWidth) break;
             length += doubleByte ? 2 : 1;
         }
-        return length == bytes.Length ? value : NativeEncoding.GetString(bytes, 0, length);
+        return length == bytes.Length ? value : encoding.GetString(bytes, 0, length);
     }
 }

@@ -630,8 +630,7 @@ object OnlineInstaller {
                 } else {
                     val outFile = resolver.resolveFile(
                         rawRelPath = name,
-                        createParentDirs = true,
-                        purgeCaseDuplicates = true
+                        createParentDirs = true
                     ) ?: throw IOException("Zip slip detected: ${entry.name}")
                     outFile.parentFile?.mkdirs()
                     FileOutputStream(outFile).use { fos ->

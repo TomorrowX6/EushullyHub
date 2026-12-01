@@ -199,7 +199,7 @@ public sealed class Sys4AssetCatalog
     /// selector replaces the earlier one, matching AGE's FindNextFile/store loop.
     /// Chinese-patched installs frequently translate <c>SYS4INI.BIN</c>'s header title to GBK while official
     /// <c>APPEND*.AAI</c> packs retain the original Japanese Shift-JIS title; when the archive family matches and
-    /// either title is detected as translated (or CP936 is active), mounting succeeds unless
+    /// the raw header title bytes establish that one catalog carries a translated title, mounting succeeds unless
     /// <paramref name="strictTitle"/> is set.</summary>
     public void MountAppend(Sys4AssetCatalog append, bool strictTitle = false)
     {
@@ -213,11 +213,11 @@ public sealed class Sys4AssetCatalog
             throw new InvalidDataException("mounted catalog is not an S4AC/S3AC append pack");
         if (!string.Equals(Title, append.Title, StringComparison.Ordinal))
         {
+            bool baseTranslated = IsLikelyTranslatedTitle(RawTitleBytes.Span);
+            bool appendTranslated = IsLikelyTranslatedTitle(append.RawTitleBytes.Span);
             bool compatibleTranslatedMount = !strictTitle
                 && (isS4Family || isS3Family)
-                && (Sys4TextEncoding.ActiveCodePage == 936
-                    || IsLikelyTranslatedTitle(RawTitleBytes.Span)
-                    || IsLikelyTranslatedTitle(append.RawTitleBytes.Span));
+                && (baseTranslated || appendTranslated);
             if (!compatibleTranslatedMount)
                 throw new InvalidDataException($"append title mismatch: {append.Title}");
         }
@@ -371,9 +371,9 @@ public sealed class Sys4AssetCatalog
     }
 
     /// <summary>Detects whether raw catalog header title bytes represent a Chinese-translated (GBK/UTF-8) title rather
-    /// than a native Japanese Shift-JIS title. Returns true when strict CP932 decoding fails, OR when CP932 decodes
-    /// into half-width katakana/PUA gibberish with no Japanese Hiragana/full-width Katakana while strict CP936 decodes
-    /// cleanly with at least one CJK ideograph.</summary>
+    /// than a native Japanese Shift-JIS title. Returns true when strict CP932 decoding fails, OR when strict CP936
+    /// decodes cleanly with CJK ideographs and byte scoring favors GBK over Shift-JIS (or CP932 produces half-width
+    /// katakana/PUA gibberish with no Japanese Hiragana/Katakana).</summary>
     internal static bool IsLikelyTranslatedTitle(ReadOnlySpan<byte> rawBytes)
     {
         if (rawBytes.IsEmpty) return false;
@@ -389,6 +389,26 @@ public sealed class Sys4AssetCatalog
             return true;
         }
 
+        string? gbk = TryDecodeStrictGbk(rawBytes);
+        bool gbkHasCjk = false;
+        if (!string.IsNullOrEmpty(gbk))
+        {
+            foreach (char c in gbk)
+            {
+                if (c is (>= '\u4e00' and <= '\u9fff') or (>= '\u3400' and <= '\u4dbf'))
+                {
+                    gbkHasCjk = true;
+                    break;
+                }
+            }
+        }
+        if (!gbkHasCjk) return false;
+
+        var acc = default(ScriptCodePageDetector.ScoreAccumulator);
+        ScriptCodePageDetector.ScoreRawString(rawBytes, ref acc);
+        if (acc.GbkCommonCount > 0 && acc.GbkScore > acc.SjisScore)
+            return true;
+
         bool hasHalfWidthOrPua = false;
         bool hasJapaneseKana = false;
         foreach (char c in cp932Text)
@@ -398,14 +418,7 @@ public sealed class Sys4AssetCatalog
             else if (c is >= '\u3041' and <= '\u30ff')
                 hasJapaneseKana = true;
         }
-        if (!hasHalfWidthOrPua || hasJapaneseKana) return false;
-
-        string? gbk = TryDecodeStrictGbk(rawBytes);
-        if (string.IsNullOrEmpty(gbk)) return false;
-        foreach (char c in gbk)
-            if (c is (>= '\u4e00' and <= '\u9fff') or (>= '\u3400' and <= '\u4dbf'))
-                return true;
-        return false;
+        return hasHalfWidthOrPua && !hasJapaneseKana;
     }
 
 }

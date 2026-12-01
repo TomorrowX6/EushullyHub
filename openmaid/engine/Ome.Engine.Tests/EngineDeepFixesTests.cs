@@ -4,9 +4,11 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Ome.Engine.Devices;
 using Ome.Engine.Hosting;
+using Ome.Engine.Localization;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
 using Ome.Engine.Persistence;
+using Ome.Engine.Profiles;
 using Ome.Engine.Sys4;
 using Ome.Engine.Text;
 using Ome.Engine.Vm;
@@ -613,6 +615,47 @@ public sealed class EngineDeepFixesTests
         Assert.Equal(10, nativeResult.Records[1].Left - nativeResult.Records[0].Left);
     }
 
+    [Fact]
+    public void GlyphRoomMatchesRenderAdvanceForWideProportionalAspectModePresentedText()
+    {
+        var style = AdvTextStyle.Default with
+        {
+            PrimaryFontSize = 20,
+            AspectMode = 1,
+            FontFace = "Noto Sans",
+        };
+        var engine = new RetainedGlyphLayoutEngine(new WideLatinRasterizer());
+        const string text = "MM MM";
+        IReadOnlyList<GlyphRasterRequest> requests = ImmediateSurfaceTextRenderer.CreateRequests(
+            text, style, GlyphRasterPolicy.PortableUnicode);
+
+        // Room.Of must return the exact same widened advance as Render (not un-widened half-cell 10).
+        GlyphRoom room = engine.Room(style, GlyphRasterPolicy.PortableUnicode, antialias: false);
+        (int roomAdv, int roomWidth) = room.Of(requests[0]);
+        Assert.Equal(17, roomAdv);
+        Assert.Equal(17, roomWidth);
+
+        // With RightBound=40 and 17px-wide 'M' glyphs, two 'M's = 34px fit, but four 'M's = 68px must wrap!
+        // Previously Room.Of reported 10px so the planner kept all 4 on one line and Render overran RightBound=40.
+        bool[] opps = PresentedLineBreaks.Opportunities(text, LineBreakMode.Words);
+        PresentedRunPlacement placement = PresentedTextPlacement.Place(
+            text, opps, requests, room,
+            cursorX: 0, lineOriginX: 0, rightBound: 40,
+            TextAlign.Start, TextFit.None, source: null, sourceRows: 0, minFitScale: 1.0);
+
+        Assert.NotEmpty(placement.Plan.BreaksBefore);
+        var image = new RgbaImage(80, 60, new byte[80 * 60 * 4]);
+        GlyphTextLayoutResult rendered = engine.Render(
+            image,
+            new GlyphTextLayoutOptions(0, 0, 0, RightBound: int.MaxValue, BottomBound: 60,
+                                       WrapHorizontally: false, style,
+                                       LineBreaksBefore: placement.Plan.BreaksBefore,
+                                       RowShiftsX: placement.RowShiftsX),
+            placement.Plan.Glyphs);
+        Assert.All(rendered.Records, rec => Assert.True(rec.Left + rec.Width <= 40,
+            $"Glyph at x={rec.Left} w={rec.Width} overran planned RightBound=40."));
+    }
+
     private sealed class WideLatinRasterizer : IGlyphMaskRasterizer
     {
         public GlyphMask Rasterize(GlyphRasterRequest request)
@@ -837,6 +880,96 @@ public sealed class EngineDeepFixesTests
 
             Assert.Contains("チュートリアルを開始します。", jpScript.Strings.Values.Single());
             Assert.Contains("威斯海德的魔导巧壳部队准备出击，騎士団前进！", cnScript.Strings.Values.Single());
+
+            // 3) GBK extension string `僅僅` (83 48 83 48 -> collides with Shift-JIS `ォォ`) inside a GBK script
+            //    and even as a standalone script MUST stay `僅僅`, never turn into `ォォ`!
+            byte[] gbkExtBytes = cp936.GetBytes("僅僅");
+            Assert.Equal([0x83, 0x48, 0x83, 0x48], gbkExtBytes);
+            byte[] cnWithExt = BuildRawScript(table, cp936.GetBytes("中文对话内容测试"), gbkExtBytes);
+            Script cnExtScript = Sys4Loader.Parse(cnWithExt, table, "SC0001.BIN");
+            Assert.Contains("僅僅", cnExtScript.Strings.Values);
+            Assert.DoesNotContain("ォォ", cnExtScript.Strings.Values);
+
+            byte[] standaloneExt = BuildRawScript(table, gbkExtBytes);
+            Script standaloneExtScript = Sys4Loader.Parse(standaloneExt, table, "SC0002.BIN");
+            Assert.Equal("僅僅", standaloneExtScript.Strings.Values.Single());
+
+            // 4) Mixed script (mostly untranslated Shift-JIS with one translated GBK Chinese string):
+            //    Japanese lines decode as CP932 while the GBK Chinese string preserves CP936!
+            byte[] mixed = BuildRawScript(
+                table,
+                cp932.GetBytes("システムメニューを開きます。"),
+                cp932.GetBytes("設定を保存してもよろしいですか？"),
+                cp936.GetBytes("已保存中文设置"));
+            Script mixedScript = Sys4Loader.Parse(mixed, table, "MIXED.BIN");
+            Assert.Contains("システムメニューを開きます。", mixedScript.Strings.Values);
+            Assert.Contains("設定を保存してもよろしいですか？", mixedScript.Strings.Values);
+            Assert.Contains("已保存中文设置", mixedScript.Strings.Values);
+        }
+        finally
+        {
+            Sys4TextEncoding.SetActiveCodePage(prevCp);
+        }
+    }
+
+    [Fact]
+    public void MountAppendRejectsUnrelatedShiftJisAppendEvenInCp936Mode()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Encoding cp932 = Encoding.GetEncoding(932);
+        byte[] veritaCatalogBytes = BuildCatalogWithRawTitle(
+            "S4IC413 ", cp932.GetBytes("戦女神VERITA"), isAppend: false, packId: 0, ["BASE.BIN"]);
+        byte[] unrelatedAppendBytes = BuildCatalogWithRawTitle(
+            "S4AC413 ", cp932.GetBytes("神採りアルケミーマイスター"), isAppend: true, packId: 1, ["WRONG.BIN"]);
+
+        int prevCp = Sys4TextEncoding.ActiveCodePage;
+        try
+        {
+            Sys4TextEncoding.SetActiveCodePage(936);
+            Sys4AssetCatalog baseCat = Sys4AssetCatalog.Parse(veritaCatalogBytes, "SYS4INI.BIN");
+            Sys4AssetCatalog unrelatedAppend = Sys4AssetCatalog.Parse(unrelatedAppendBytes, "APPEND01.AAI");
+
+            // Neither catalog header title is translated — an unrelated game's append pack MUST be rejected!
+            Assert.Throws<InvalidDataException>(() => baseCat.MountAppend(unrelatedAppend));
+        }
+        finally
+        {
+            Sys4TextEncoding.SetActiveCodePage(prevCp);
+        }
+    }
+
+    [Fact]
+    public void GameTextEntryValidatesByEncodedBytesAndActiveCodePageAcrossProfiles()
+    {
+        int prevCp = Sys4TextEncoding.ActiveCodePage;
+        try
+        {
+            GameTextEntry himegari = GameProfileRegistry.BuiltIn.Find("himegari")!.TextEntry;
+            GameTextEntry arterial = GameProfileRegistry.BuiltIn.Find("arterial")!.TextEntry;
+            GameTextEntry amayui = GameProfileRegistry.BuiltIn.Find("amayui")!.TextEntry;
+
+            // CP932: 8 full-width chars (16 bytes) valid; 9 full-width chars (18 bytes) TooLong; ASCII NonDoubleByte.
+            Sys4TextEncoding.SetActiveCodePage(932);
+            Assert.Equal(FullwidthTextValidationError.None, himegari.Check("あいうえおかきく").Error);
+            Assert.Equal(FullwidthTextValidationError.TooLong, himegari.Check("あいうえおかきくけ").Error);
+            Assert.Equal(FullwidthTextValidationError.NonDoubleByteCharacter, himegari.Check("abc").Error);
+            Assert.Equal(FullwidthTextValidationError.None, arterial.Check("123456789012345678901234").Error);
+            Assert.Equal(FullwidthTextValidationError.TooLong, arterial.Check("1234567890123456789012345").Error);
+
+            // Amayui width rule with MaxCharacters=18 allows 18 full-width chars (must not clip at 16).
+            GameTextEntry amayui18 = amayui.WithMaxCharacters(18);
+            string eighteenFullwidth = new string('あ', 18);
+            Assert.Equal(eighteenFullwidth, amayui18.Check(eighteenFullwidth).Text);
+            Assert.Equal(eighteenFullwidth, amayui18.Check(eighteenFullwidth + "い").Text);
+
+            // CP936: 8 Simplified Chinese chars (16 GBK bytes) valid; 9 Simplified Chinese chars (18 bytes) TooLong!
+            Sys4TextEncoding.SetActiveCodePage(936);
+            Assert.Equal(FullwidthTextValidationError.None, himegari.Check("战女神零汉化测试").Error);
+            Assert.Equal(FullwidthTextValidationError.TooLong, himegari.Check("战女神零汉化测试超").Error);
+            Assert.Equal(FullwidthTextValidationError.NonDoubleByteCharacter, himegari.Check("战女神a").Error);
+            string eighteenCn = "天结神缘存档备注测试十八个全角汉字啦";
+            Assert.Equal(18, eighteenCn.Length);
+            Assert.Equal(eighteenCn, amayui18.Check(eighteenCn).Text);
         }
         finally
         {
