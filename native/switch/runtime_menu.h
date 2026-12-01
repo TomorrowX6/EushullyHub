@@ -1,0 +1,26 @@
+#ifndef EUSHULLY_SWITCH_RUNTIME_MENU_H
+#define EUSHULLY_SWITCH_RUNTIME_MENU_H
+
+#include "controller_profile.h"
+
+#include <SDL.h>
+#include <SDL_ttf.h>
+#include <switch.h>
+
+typedef enum { IN_GAME, GAME_MENU, REMAP_MENU, EXIT_PROMPT } SwitchMenuPage;
+typedef struct {
+    SwitchProfile profile;
+    SwitchMenuPage page;
+    const char *game;
+    TTF_Font *font;
+    int focus, speed;
+    bool latched_skip, wait_release, write_failed;
+} SwitchMenu;
+
+u64 switch_bound_button(const SwitchMenu *menu, PadAction action);
+void switch_menu_open(SwitchMenu *menu);
+bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held);
+void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer);
+void switch_menu_close(SwitchMenu *menu);
+
+#endif

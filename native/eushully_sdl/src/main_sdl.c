@@ -17,6 +17,7 @@
 
 #ifdef __SWITCH__
 #include <switch.h>
+#include "runtime_menu.h"
 #include "switch_host.h"
 #endif
 
@@ -1359,16 +1360,45 @@ void eushully_sdl_request_quit(void) {
 }
 
 #ifdef __SWITCH__
-static int switch_input(PadState* pad, int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
+static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidTouchScreenState* previous_touch,
+                        int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
     padUpdate(pad);
     u64 down = padGetButtonsDown(pad), up = padGetButtonsUp(pad), held = padGetButtons(pad);
-    if (down & HidNpadButton_Plus) {
-        ATOMIC_STORE_REL(g_running, 0);
+    u64 chord = HidNpadButton_L | HidNpadButton_R;
+    bool opening = menu->page == IN_GAME && !menu->wait_release &&
+        ((down & HidNpadButton_Plus) || ((held & chord) == chord && (down & chord)));
+    if (opening) {
+        u64 previously_held = (held & ~down) | up;
+        if (previously_held & switch_bound_button(menu, PAD_CLICK))
+            ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
+        if (previously_held & switch_bound_button(menu, PAD_RIGHT_CLICK))
+            ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
+        ome_set_ctrl_skip(menu->latched_skip);
+        cancel_touch_state(touch);
+        switch_menu_open(menu);
+    }
+    Uint64 now = SDL_GetTicks64();
+    if (menu->page != IN_GAME || menu->wait_release) {
+        hidGetTouchScreenStates(previous_touch, 1);
+        *last_update = now;
+        if (switch_menu_input(menu, down, held))
+            ATOMIC_STORE_REL(g_running, 0);
+        if (opening || down)
+            ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
 
+    switch_poll_touch(previous_touch, touch);
+    if (touch->pointer_updated) {
+        touch->pointer_updated = 0;
+        *cursor_x = touch->last_touch_x;
+        *cursor_y = touch->last_touch_y;
+        if (*visible) {
+            *visible = 0;
+            ATOMIC_STORE_REL(g_needs_present, 1);
+        }
+    }
     HidAnalogStickState stick = padGetStickPos(pad, 0);
-    Uint64 now = SDL_GetTicks64();
     int elapsed = (int)SDL_min(now - *last_update, 40);
     *last_update = now;
     int dx = abs(stick.x) > 5000 ? stick.x * elapsed / 64000 : 0;
@@ -1382,20 +1412,23 @@ static int switch_input(PadState* pad, int* cursor_x, int* cursor_y, int* visibl
         *cursor_y = SDL_clamp(*cursor_y + dy, 0, g_canvas_h - 1);
         ome_input_pointer_move(*cursor_x, *cursor_y);
     }
-    if ((down | up) & (HidNpadButton_ZR))
-        ome_set_ctrl_skip((held & HidNpadButton_ZR) != 0);
-    if (down & HidNpadButton_L) ome_input_mouse_wheel(120);
-    if (down & HidNpadButton_R) ome_input_mouse_wheel(-120);
-    if ((down | up) & HidNpadButton_A)
-        ome_input_mouse_button(0, (held & HidNpadButton_A) != 0, *cursor_x, *cursor_y);
-    if ((down | up) & HidNpadButton_B)
-        ome_input_mouse_button(1, (held & HidNpadButton_B) != 0, *cursor_x, *cursor_y);
-    if (dx || dy || ((down | up) & (HidNpadButton_A | HidNpadButton_B))) {
+    u64 skip = switch_bound_button(menu, PAD_SKIP), click = switch_bound_button(menu, PAD_CLICK);
+    u64 right_click = switch_bound_button(menu, PAD_RIGHT_CLICK);
+    u64 wheel_up = switch_bound_button(menu, PAD_WHEEL_UP), wheel_down = switch_bound_button(menu, PAD_WHEEL_DOWN);
+    if ((down | up) & skip)
+        ome_set_ctrl_skip(menu->latched_skip || (held & skip) != 0);
+    if (down & wheel_up) ome_input_mouse_wheel(120);
+    if (down & wheel_down) ome_input_mouse_wheel(-120);
+    if ((down | up) & click)
+        ome_input_mouse_button(0, (held & click) != 0, *cursor_x, *cursor_y);
+    if ((down | up) & right_click)
+        ome_input_mouse_button(1, (held & right_click) != 0, *cursor_x, *cursor_y);
+    if (dx || dy || ((down | up) & (click | right_click))) {
         *visible = 1;
         ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
-    return 0;
+    return ((down | up) & (skip | wheel_up | wheel_down)) != 0;
 }
 
 int eushully_switch_engine_main(int argc, char** argv) {
@@ -1659,6 +1692,12 @@ int main(int argc, char** argv) {
     if (!g_headless) hidInitializeTouchScreen();
     int cursor_x = g_canvas_w / 2, cursor_y = g_canvas_h / 2, cursor_visible = 0;
     Uint64 last_pad_update = SDL_GetTicks64();
+    const char* profile_game = cfg.game_root ? strrchr(cfg.game_root, '/') : NULL;
+    profile_game = profile_game ? profile_game + 1 : cfg.game_root;
+    SwitchMenu switch_menu = {
+        .profile = switch_profile_load(EUSHULLY_SD_ROOT, profile_game),
+        .game = profile_game, .speed = (int)(ome_get_speed() * 100 + 0.5f),
+    };
 #endif
     while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
 #ifdef __SWITCH__
@@ -1690,17 +1729,8 @@ int main(int argc, char** argv) {
             }
         }
 #ifdef __SWITCH__
-        if (!g_headless) switch_poll_touch(&previous_touch, &touch);
-        if (touch.pointer_updated) {
-            touch.pointer_updated = 0;
-            cursor_x = touch.last_touch_x;
-            cursor_y = touch.last_touch_y;
-            if (cursor_visible) {
-                cursor_visible = 0;
-                ATOMIC_STORE_REL(g_needs_present, 1);
-            }
-        }
-        if (!g_headless && switch_input(&pad, &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
+        if (!g_headless && switch_input(&pad, &switch_menu, &touch, &previous_touch,
+                                       &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
             consecutive_idle = 0;
 #endif
         drain_pending_touch_cancel(&touch);
@@ -1839,7 +1869,9 @@ int main(int argc, char** argv) {
                 SDL_RenderClear(g_renderer);
                 SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
 #ifdef __SWITCH__
-                if (cursor_visible) {
+                if (switch_menu.page != IN_GAME) {
+                    switch_menu_draw(&switch_menu, g_renderer);
+                } else if (cursor_visible) {
                     SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
                     SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};
                     SDL_SetRenderDrawColor(g_renderer, 30, 35, 50, 255);
@@ -1970,6 +2002,7 @@ int main(int argc, char** argv) {
         g_renderer = NULL;
     }
 #ifdef __SWITCH__
+    switch_menu_close(&switch_menu);
     SDL_FreeSurface(g_switch_surface);
     g_switch_surface = NULL;
 #endif

@@ -1,3 +1,4 @@
+#include "controller_profile.h"
 #include "library.h"
 #include "preferences.h"
 #include "switch_host.h"
@@ -11,9 +12,9 @@
 #include <switch.h>
 
 enum { COLUMNS = 4, ROWS = 5 };
-typedef enum { LIBRARY, DETAILS, SETTINGS } Screen;
-typedef enum { PLAY, ENCODING, GAME_FOLDER, SAVE_FOLDER, GAME_ACTIONS } GameAction;
-typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, SETTINGS_ACTIONS } SettingsAction;
+typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS } Screen;
+typedef enum { PLAY, ENCODING, GAME_FOLDER, SAVE_FOLDER, GAME_CONTROLS, GAME_ACTIONS } GameAction;
+typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, SELF_TEST, ABOUT, GLOBAL_CONTROLS, SETTINGS_ACTIONS } SettingsAction;
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
@@ -21,7 +22,8 @@ typedef struct {
 typedef struct {
     SwitchGame *games;
     size_t count, selected, focus;
-    Screen screen;
+    Screen screen, controls_parent;
+    SwitchProfile profile;
     int read_error, encoding, default_encoding;
 } Hub;
 
@@ -178,6 +180,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));
         row(v, GAME_FOLDER, hub->focus, "Game folder", "SD card");
         row(v, SAVE_FOLDER, hub->focus, "Save folder", "SD card");
+        row(v, GAME_CONTROLS, hub->focus, "Controller profile", "Per game");
         hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
@@ -189,7 +192,17 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         row(v, STORAGE, hub->focus, "Storage", "SD card");
         row(v, SELF_TEST, hub->focus, "Engine self-test", "Diagnostics");
         row(v, ABOUT, hub->focus, "About EushullyHub", NULL);
+        row(v, GLOBAL_CONTROLS, hub->focus, "Controller profiles", "Global");
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    case CONTROLS:
+        heading(v, "Controller profile", hub->controls_parent == DETAILS ? hub->games[hub->selected].name : "GLOBAL  /  EUSHULLYHUB");
+        for (size_t i = 0; i < PAD_ACTIONS; ++i)
+            row(v, i, hub->focus, switch_pad_actions[i], switch_pad_buttons[hub->profile.button[i]]);
+        hint(v, "A", "Change", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -281,6 +294,14 @@ static void move_selection(size_t *focus, size_t count, size_t step, bool forwar
         *focus = forward ? SDL_min(*focus + step, count - 1) : (*focus < step ? 0 : *focus - step);
 }
 
+static void open_controls(Hub *hub)
+{
+    hub->controls_parent = hub->screen;
+    hub->profile = switch_profile_load(EUSHULLY_SD_ROOT, hub->screen == DETAILS ? hub->games[hub->selected].name : NULL);
+    hub->screen = CONTROLS;
+    hub->focus = 0;
+}
+
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
 {
     Hub hub = {0};
@@ -318,7 +339,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 if (pressed & (HidNpadButton_A | HidNpadButton_B))
                     notice = (SwitchPickerNotice){0};
             } else if (pressed & HidNpadButton_B) {
-                if (hub.screen != LIBRARY)
+                if (hub.screen == CONTROLS) {
+                    hub.screen = hub.controls_parent;
+                    hub.focus = hub.screen == DETAILS ? GAME_CONTROLS : GLOBAL_CONTROLS;
+                } else if (hub.screen != LIBRARY)
                     hub.screen = LIBRARY;
                 else if (*query) {
                     *query = 0;
@@ -342,11 +366,19 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     move_selection(&hub.selected, hub.count, COLUMNS, pressed & (HidNpadButton_R | HidNpadButton_AnyDown));
                 }
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
-                size_t count = hub.screen == DETAILS ? GAME_ACTIONS : SETTINGS_ACTIONS;
+                size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS : SETTINGS_ACTIONS;
                 size_t step = pressed & (HidNpadButton_L | HidNpadButton_R) ? ROWS : 1;
                 move_selection(&hub.focus, count, step, pressed & (HidNpadButton_AnyDown | HidNpadButton_R));
             } else if (pressed & HidNpadButton_A) {
-                if (hub.screen == DETAILS) {
+                if (hub.screen == CONTROLS) {
+                    const char *game = hub.controls_parent == DETAILS ? hub.games[hub.selected].name : NULL;
+                    SwitchProfile next = hub.profile;
+                    switch_profile_bind(&next, hub.focus, (next.button[hub.focus] + 1) % PAD_BUTTONS);
+                    if (switch_profile_save(EUSHULLY_SD_ROOT, game, next))
+                        hub.profile = next;
+                    else
+                        notice = (SwitchPickerNotice){"Could not save controller profile", "Check that the SD card is writable."};
+                } else if (hub.screen == DETAILS) {
                     const SwitchGame *game = &hub.games[hub.selected];
                     if (hub.focus == PLAY && strlen(game->name) < (size_t)name_cap) {
                         strcpy(name, game->name);
@@ -360,7 +392,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         bool save = hub.focus == SAVE_FOLDER;
                         snprintf(detail, sizeof(detail), "sdmc:%s/%s", save ? EUSHULLY_SAVES : EUSHULLY_GAMES, game->name);
                         notice = (SwitchPickerNotice){save ? "Save folder" : "Game folder", detail};
-                    }
+                    } else if (hub.focus == GAME_CONTROLS)
+                        open_controls(&hub);
                 } else {
                     switch (hub.focus) {
                     case RESCAN:
@@ -379,6 +412,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         break;
                     case ABOUT:
                         notice = (SwitchPickerNotice){"EushullyHub for Nintendo Switch", "AGE SYS3 & SYS4  /  github.com/TomorrowX6/EushullyHub"};
+                        break;
+                    case GLOBAL_CONTROLS:
+                        open_controls(&hub);
                         break;
                     }
                     if (result)

@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -43,52 +44,78 @@ static int preference_path(char path[PATH_MAX], const char *dir, const char *nam
     return length >= 0 && length < PATH_MAX;
 }
 
-static int read_encoding(const char *path)
+static int read_value(const char *path, int *value)
 {
     FILE *file = fopen(path, "r");
     if (!file)
-        return -1;
-    char bytes[8];
-    size_t count = fread(bytes, 1, sizeof(bytes), file);
-    fclose(file);
-    if (count == 2 && !memcmp(bytes, "0\n", 2))
         return 0;
-    if (count == 4 && !memcmp(bytes, "932\n", 4))
-        return 932;
-    if (count == 4 && !memcmp(bytes, "936\n", 4))
-        return 936;
-    return -1;
+    char bytes[32], expected[32];
+    size_t count = fread(bytes, 1, sizeof(bytes) - 1, file);
+    bytes[count] = 0;
+    char *end;
+    errno = 0;
+    long parsed = strtol(bytes, &end, 10);
+    int ok = !ferror(file) && errno == 0 && parsed >= 0 && parsed <= INT_MAX &&
+        end > bytes && *end == '\n' && end + 1 == bytes + count;
+    fclose(file);
+    if (ok) {
+        snprintf(expected, sizeof(expected), "%d\n", (int)parsed);
+        if (strcmp(bytes, expected) != 0)
+            return 0;
+        *value = (int)parsed;
+    }
+    return ok;
+}
+
+static int preference_files(const char *root, const char *game, const char *key, int create,
+                            char path[PATH_MAX], char old[PATH_MAX], char *next)
+{
+    char dir[PATH_MAX], temp[64];
+    size_t len = strlen(key);
+    if (!len || len > sizeof(temp) - sizeof(".new") ||
+        strspn(key, "abcdefghijklmnopqrstuvwxyz-") != len || !preference_dir(dir, root, game, create))
+        return 0;
+    if (next) {
+        snprintf(temp, sizeof(temp), "%s.new", key);
+        if (!preference_path(next, dir, temp))
+            return 0;
+    }
+    snprintf(temp, sizeof(temp), "%s.old", key);
+    return preference_path(old, dir, temp) && preference_path(path, dir, key);
+}
+
+int switch_pref_read(const char *root, const char *game, const char *key, int *value)
+{
+    char path[PATH_MAX], old[PATH_MAX];
+    return preference_files(root, game, key, 0, path, old, NULL) &&
+        (read_value(path, value) || read_value(old, value));
 }
 
 int switch_get_encoding(const char *root, const char *game)
 {
-    char dir[PATH_MAX], path[PATH_MAX];
-    if (preference_dir(dir, root, game, 0) && preference_path(path, dir, "encoding")) {
-        int codepage = read_encoding(path);
-        if (codepage < 0 && preference_path(path, dir, "encoding.old"))
-            codepage = read_encoding(path);
-        if (codepage >= 0)
-            return codepage;
-    }
+    int codepage;
+    if (switch_pref_read(root, game, "encoding", &codepage) && valid_codepage(codepage))
+        return codepage;
     return game ? switch_get_encoding(root, NULL) : 0;
 }
 
-int switch_set_encoding(const char *root, const char *game, int codepage)
+int switch_pref_write(const char *root, const char *game, const char *key, int value)
 {
-    char dir[PATH_MAX], path[PATH_MAX], next[PATH_MAX], old[PATH_MAX];
-    if (!valid_codepage(codepage) || !preference_dir(dir, root, game, 1) ||
-        !preference_path(path, dir, "encoding") || !preference_path(next, dir, "encoding.new") ||
-        !preference_path(old, dir, "encoding.old"))
+    char path[PATH_MAX], next[PATH_MAX], old[PATH_MAX];
+    if (value < 0 || !preference_files(root, game, key, 1, path, old, next))
         return 0;
     FILE *file = fopen(next, "w");
     if (!file)
         return 0;
-    int written = fprintf(file, "%d\n", codepage);
+    int written = fprintf(file, "%d\n", value);
     int closed = fclose(file);
     int ok = written > 0 && closed == 0;
     struct stat info;
-    if (ok && stat(path, &info) == 0) {
-        ok = (unlink(old) == 0 || errno == ENOENT) && rename(path, old) == 0;
+    if (ok) {
+        if (stat(path, &info) == 0)
+            ok = S_ISREG(info.st_mode) && (unlink(old) == 0 || errno == ENOENT) && rename(path, old) == 0;
+        else
+            ok = errno == ENOENT;
     }
     if (ok) {
         ok = rename(next, path) == 0;
@@ -100,4 +127,9 @@ int switch_set_encoding(const char *root, const char *game, int codepage)
     if (!ok)
         unlink(next);
     return ok;
+}
+
+int switch_set_encoding(const char *root, const char *game, int codepage)
+{
+    return valid_codepage(codepage) && switch_pref_write(root, game, "encoding", codepage);
 }

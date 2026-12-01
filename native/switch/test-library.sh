@@ -8,9 +8,10 @@ mkdir -p "$tmp/games/"{Zeta,Alpha,Mixed,Invalid/SYS4INI.BIN} "$tmp/empty"
 touch "$tmp/games/"{Zeta/sys3ini.bin,Alpha/Sys4Ini.Bin,Mixed/SYS3INI.BIN,Mixed/SYS4INI.BIN}
 touch "$tmp/games/Not-A-Game"
 
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. library.c preferences.c -x c - \
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. library.c preferences.c controller_profile.c -x c - \
     -o "$tmp/test" <<'EOF'
 #include "library.h"
+#include "controller_profile.h"
 #include "preferences.h"
 #include <assert.h>
 #include <stdlib.h>
@@ -44,6 +45,19 @@ int main(int argc, char **argv)
     assert(!switch_set_encoding(argv[2], "Mixed", 1252));
     assert(!switch_set_encoding(argv[2], "../invalid", 932));
     assert(switch_get_encoding(argv[2], "Mixed") == 0);
+    SwitchProfile profile = switch_profile_load(argv[2], NULL);
+    assert(profile.button[PAD_CLICK] == PAD_A && profile.button[PAD_SKIP] == PAD_ZR);
+    switch_profile_bind(&profile, PAD_CLICK, PAD_B);
+    assert(profile.button[PAD_CLICK] == PAD_B && profile.button[PAD_RIGHT_CLICK] == PAD_A);
+    assert(switch_profile_save(argv[2], NULL, profile));
+    assert(switch_profile_load(argv[2], "Mixed").button[PAD_CLICK] == PAD_B);
+    switch_profile_bind(&profile, PAD_SKIP, PAD_X);
+    assert(switch_profile_save(argv[2], "Mixed", profile));
+    assert(switch_profile_load(argv[2], "Mixed").button[PAD_SKIP] == PAD_X);
+    assert(switch_profile_load(argv[2], "Alpha").button[PAD_SKIP] == PAD_ZR);
+    profile.button[PAD_SKIP] = PAD_B;
+    assert(!switch_profile_save(argv[2], "Mixed", profile));
+    assert(switch_get_encoding(argv[2], "Alpha") == 932);
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"
