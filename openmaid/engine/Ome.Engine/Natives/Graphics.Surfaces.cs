@@ -269,7 +269,10 @@ public sealed partial class Graphics
         State.ReleaseSurfaceRange(firstSlot, count, IsSlotReleaseProtected);
         ReleaseSurfacePixelRange(firstSlot, count);
         if (count >= 32)
+        {
+            _oomDecodeRetryAfterMs.Clear();
             MaybeCompactOnSceneUnload();
+        }
         OpTrace?.Invoke($"release-surface-range first={firstSlot} count={count}");
     }
 
@@ -609,8 +612,13 @@ public sealed partial class Graphics
             }
             if (decodeError is not OutOfMemoryException)
             {
+                ClearOomDecodeBackoff(asset.PackedId);
                 _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
                 _images.Trim();
+            }
+            else
+            {
+                NoteOomDecodeFailure(asset.PackedId);
             }
         }
         _slotDims[slot] = image != null ? (image.Width, image.Height) : (0, 0);
@@ -1329,6 +1337,8 @@ public sealed partial class Graphics
         if (fallbackResourceId == 0) return null;
         SurfaceTexture? resolved = ResolveResIdTexture(fallbackResourceId);
         if (resolved is { } tex
+            && _surfaceResources.TryGetValue(surfaceSlot, out long currentResourceId)
+            && currentResourceId == fallbackResourceId
             && (!_slotDims.TryGetValue(surfaceSlot, out var existingDims) || (existingDims.W == 0 && existingDims.H == 0)))
             _slotDims[surfaceSlot] = (tex.Image.Width, tex.Image.Height);
         return resolved;
@@ -1355,6 +1365,7 @@ public sealed partial class Graphics
     public void ForgetDecodedImages()
     {
         _images.Clear();
+        _oomDecodeRetryAfterMs.Clear();
         _surfaceCoW.ColorKeyedImages.Clear();
         _surfaceCoW.AciMasks.Clear();
         _res?.ClearPictureCheckCache();
@@ -1371,6 +1382,7 @@ public sealed partial class Graphics
     private RgbaImage? Decode(AssetEntry asset)
     {
         if (_images.TryGet(asset.PackedId, out var cached)) return cached;
+        if (IsOomDecodeBackedOff(asset.PackedId)) return null;
         RgbaImage? image;
         bool oomFailed = false;
         try
@@ -1403,8 +1415,13 @@ public sealed partial class Graphics
         }
         if (!oomFailed)
         {
+            ClearOomDecodeBackoff(asset.PackedId);
             _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
             _images.Trim();
+        }
+        else
+        {
+            NoteOomDecodeFailure(asset.PackedId);
         }
         return image;
     }

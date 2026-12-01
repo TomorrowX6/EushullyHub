@@ -29,10 +29,28 @@ public sealed partial class Graphics
     private readonly int _screenHeight;
     private IGraphicsMovies _movies = NoGraphicsMovies.Instance;
     private ISurfaceListener[] _listeners = [];
+    private const long OomDecodeCooldownMs = 5_000;
     private Action? _onMemoryPressure;
     private long _lastPressureCompactMs = long.MinValue / 2;
     private long _pressureCompactCooldownMs = 3000;
+    private readonly Dictionary<int, long> _oomDecodeRetryAfterMs = new();
     internal Func<int, byte[]>? RawPixelAllocatorForTesting { get; set; }
+
+    private bool IsOomDecodeBackedOff(int packedId)
+    {
+        if (!_oomDecodeRetryAfterMs.TryGetValue(packedId, out long retryAfterMs))
+            return false;
+        if (_clock.NowMs < retryAfterMs)
+            return true;
+        _oomDecodeRetryAfterMs.Remove(packedId);
+        return false;
+    }
+
+    private void NoteOomDecodeFailure(int packedId)
+        => _oomDecodeRetryAfterMs[packedId] = _clock.NowMs + OomDecodeCooldownMs;
+
+    private void ClearOomDecodeBackoff(int packedId)
+        => _oomDecodeRetryAfterMs.Remove(packedId);
 
     /// <summary>Registers a host callback invoked when the graphics native sheds caches under memory pressure
     /// (e.g. to clear script AST caches, glyph caches, and GPU upload scratch buffers before LOH compaction).</summary>

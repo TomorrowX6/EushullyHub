@@ -83,6 +83,7 @@ public sealed partial class Graphics
     private RgbaImage? DecodeLive2DTexture(AssetEntry asset)
     {
         if (_images.TryGet(asset.PackedId, out var cached)) return cached;
+        if (IsOomDecodeBackedOff(asset.PackedId)) return null;
         RgbaImage? image;
         bool oomFailed = false;
         try { image = _res!.DecodeLive2DTexture(asset); }
@@ -109,8 +110,13 @@ public sealed partial class Graphics
         }
         if (!oomFailed)
         {
+            ClearOomDecodeBackoff(asset.PackedId);
             _images.Set(asset.PackedId, image, image?.Pixels.LongLength ?? 0);
             _images.Trim();
+        }
+        else
+        {
+            NoteOomDecodeFailure(asset.PackedId);
         }
         return image;
     }

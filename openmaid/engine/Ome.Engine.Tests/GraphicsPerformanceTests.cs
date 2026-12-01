@@ -767,25 +767,79 @@ public sealed class GraphicsPerformanceTests
     }
 
     [Fact]
-    public void Graphics_ReloadSurface_ExhaustedOomContinuesAndAllowsSubsequentSlotRestore()
+    public void Graphics_ReloadSurface_ExhaustedOomContinuesThrottlesRenderRetriesAndRecovers()
     {
         var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF", "OK.AGF"]));
         long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
         long okId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OK.AGF").PackedId;
         var store = new SelectiveOomAssetStore("OOM.AGF", new Dictionary<string, byte[]>
         {
+            ["OOM.AGF"] = PngWriter.Write(SolidImage(8, 4, 0xff0000)),
             ["OK.AGF"] = PngWriter.Write(SolidImage(6, 5, 0x00ff00)),
         });
-        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+        var clock = new FrameClock();
+        var graphics = new Graphics(new ResourceMap(catalog, store), clock, new Sys4LogicalCanvas(16, 16));
+        int pressureCalls = 0;
+        graphics.SetMemoryPressureHandler(() => pressureCalls++);
 
         // Exhausted OOM in ReloadSurface (numbered-save restore) must not throw and abort later slots.
         graphics.ReloadSurface(1, oomId, -1);
         graphics.ReloadSurface(2, okId, -1);
 
         Assert.Equal(2, store.OomAttempts);
+        Assert.Equal(1, pressureCalls);
         Assert.Equal(1, graphics.DecodedImageCount); // Only OK.AGF is cached; OOM.AGF was not cached as null.
         Assert.True(graphics.TryGetSurfaceSize(2, out var okSize));
         Assert.Equal((6, 5), okSize);
+
+        // Rendering both visible slots across successive frames must throttle OOM.AGF instead of
+        // re-running RecoverMemoryPressure() and evicting OK.AGF on every frame.
+        graphics.State.BindDraw(1, 1, 0, 0, 8, 4, 0, 0);
+        graphics.State.BindDraw(2, 2, 0, 0, 6, 5, 0, 0);
+        for (int f = 0; f < 3; f++)
+        {
+            clock.Advance(0.016); // 16 ms per 60 Hz frame
+            FrameDescription frame = graphics.LowerFrame(clock.NowMs);
+            Assert.Single(frame.Items); // OK.AGF renders while OOM.AGF is backed off.
+        }
+        Assert.Equal(2, store.OomAttempts);
+        Assert.Equal(1, pressureCalls);
+        Assert.Equal(1, graphics.DecodedImageCount);
+
+        // Once the cooldown expires and memory is available, OOM.AGF decodes and backfills slot 1 dimensions.
+        store.FailOom = false;
+        clock.Advance(5.0); // 5 seconds (exceeds OomDecodeCooldownMs)
+        FrameDescription recovered = graphics.LowerFrame(clock.NowMs);
+        Assert.Equal(2, recovered.Items.Count);
+        Assert.Equal(2, graphics.DecodedImageCount);
+        Assert.True(graphics.TryGetSurfaceSize(1, out var recoveredSize));
+        Assert.Equal((8, 4), recoveredSize);
+    }
+
+    [Fact]
+    public void Graphics_ResolveSurfaceTexture_ReleasedSlotFallbackDoesNotRestoreStaleDimensions()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OK.AGF"]));
+        long okId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OK.AGF").PackedId;
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["OK.AGF"] = PngWriter.Write(SolidImage(6, 5, 0x00ff00)),
+        });
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+
+        graphics.LoadSurface(7, okId, -1);
+        Assert.True(graphics.TryGetSurfaceSize(7, out var loadedSize));
+        Assert.Equal((6, 5), loadedSize);
+
+        graphics.ReleaseSurface(7);
+        Assert.False(graphics.TryGetSurfaceSize(7, out _));
+
+        // Drawing a captured transition object with released slot 7 and fallback okId must still resolve pixels
+        // without repopulating stale dimensions on empty slot 7.
+        SurfaceTexture? fallback = graphics.ResolveSurfaceTexture(7, okId);
+        Assert.NotNull(fallback);
+        Assert.Equal((6, 5), (fallback.Value.Image.Width, fallback.Value.Image.Height));
+        Assert.False(graphics.TryGetSurfaceSize(7, out _));
     }
 
     // ---- helpers ----
@@ -844,13 +898,14 @@ public sealed class GraphicsPerformanceTests
 
     private sealed class SelectiveOomAssetStore(string oomName, Dictionary<string, byte[]> files) : IAssetStore
     {
+        public bool FailOom { get; set; } = true;
         public int OomAttempts { get; private set; }
 
         public Stream Open(AssetEntry entry) => new MemoryStream(ReadAll(entry));
 
         public byte[] ReadAll(AssetEntry entry)
         {
-            if (string.Equals(entry.Name, oomName, StringComparison.OrdinalIgnoreCase))
+            if (FailOom && string.Equals(entry.Name, oomName, StringComparison.OrdinalIgnoreCase))
             {
                 OomAttempts++;
                 throw new OutOfMemoryException("simulated selective OOM");
