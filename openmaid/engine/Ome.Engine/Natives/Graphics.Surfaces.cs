@@ -126,7 +126,7 @@ public sealed partial class Graphics
         if (_res != null)
         {
             PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
-                resourceId, out asset, out image, out decodeError, out fromCache);
+                resourceId, throwOnExhaustedOom: true, out asset, out image, out decodeError, out fromCache);
             if (refused != null)
             {
                 if (refused.Opened)
@@ -178,7 +178,7 @@ public sealed partial class Graphics
         if (_res != null)
         {
             PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
-                resourceId, out asset, out image, out decodeError, out fromCache);
+                resourceId, throwOnExhaustedOom: false, out asset, out image, out decodeError, out fromCache);
             if (refused != null)
             {
                 if (refused.Opened)
@@ -196,7 +196,8 @@ public sealed partial class Graphics
     }
 
     private PictureLoadFailure? TryCheckAndDecodeTextureWithRecovery(
-        long resourceId, out AssetEntry? asset, out RgbaImage? image, out Exception? decodeError, out bool fromCache)
+        long resourceId, bool throwOnExhaustedOom,
+        out AssetEntry? asset, out RgbaImage? image, out Exception? decodeError, out bool fromCache)
     {
         asset = null;
         image = null;
@@ -218,11 +219,19 @@ public sealed partial class Graphics
         if (retryOnOom)
         {
             RecoverMemoryPressure();
-            PictureLoadFailure? retryRefused = _res!.TryCheckAndDecodeTexture(
-                resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
-            if (retryRefused == null && decodeError is OutOfMemoryException oom)
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(oom).Throw();
-            return retryRefused;
+            try
+            {
+                PictureLoadFailure? retryRefused = _res!.TryCheckAndDecodeTexture(
+                    resourceId, TryGetCachedDecodedImage, out asset, out image, out decodeError, out fromCache);
+                if (throwOnExhaustedOom && retryRefused == null && decodeError is OutOfMemoryException oom)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(oom).Throw();
+                return retryRefused;
+            }
+            catch (OutOfMemoryException ex) when (!throwOnExhaustedOom)
+            {
+                decodeError = ex;
+                image = null;
+            }
         }
         return null;
     }
@@ -1317,7 +1326,12 @@ public sealed partial class Graphics
             _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
             return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
         }
-        return fallbackResourceId != 0 ? ResolveResIdTexture(fallbackResourceId) : null;
+        if (fallbackResourceId == 0) return null;
+        SurfaceTexture? resolved = ResolveResIdTexture(fallbackResourceId);
+        if (resolved is { } tex
+            && (!_slotDims.TryGetValue(surfaceSlot, out var existingDims) || (existingDims.W == 0 && existingDims.H == 0)))
+            _slotDims[surfaceSlot] = (tex.Image.Width, tex.Image.Height);
+        return resolved;
     }
 
     /// <summary>The packed resource id surface <paramref name="slot"/> loaded, or null when it loaded none (released,

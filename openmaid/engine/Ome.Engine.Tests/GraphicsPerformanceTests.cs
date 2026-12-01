@@ -766,6 +766,28 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal((4, 4), after);
     }
 
+    [Fact]
+    public void Graphics_ReloadSurface_ExhaustedOomContinuesAndAllowsSubsequentSlotRestore()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF", "OK.AGF"]));
+        long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
+        long okId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OK.AGF").PackedId;
+        var store = new SelectiveOomAssetStore("OOM.AGF", new Dictionary<string, byte[]>
+        {
+            ["OK.AGF"] = PngWriter.Write(SolidImage(6, 5, 0x00ff00)),
+        });
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(16, 16));
+
+        // Exhausted OOM in ReloadSurface (numbered-save restore) must not throw and abort later slots.
+        graphics.ReloadSurface(1, oomId, -1);
+        graphics.ReloadSurface(2, okId, -1);
+
+        Assert.Equal(2, store.OomAttempts);
+        Assert.Equal(1, graphics.DecodedImageCount); // Only OK.AGF is cached; OOM.AGF was not cached as null.
+        Assert.True(graphics.TryGetSurfaceSize(2, out var okSize));
+        Assert.Equal((6, 5), okSize);
+    }
+
     // ---- helpers ----
 
     private static RgbaImage SolidImage(int width, int height, int rgb)
@@ -818,5 +840,24 @@ public sealed class GraphicsPerformanceTests
         }
 
         public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), false);
+    }
+
+    private sealed class SelectiveOomAssetStore(string oomName, Dictionary<string, byte[]> files) : IAssetStore
+    {
+        public int OomAttempts { get; private set; }
+
+        public Stream Open(AssetEntry entry) => new MemoryStream(ReadAll(entry));
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            if (string.Equals(entry.Name, oomName, StringComparison.OrdinalIgnoreCase))
+            {
+                OomAttempts++;
+                throw new OutOfMemoryException("simulated selective OOM");
+            }
+            return (byte[])files[entry.Name].Clone();
+        }
+
+        public (byte[] Bytes, bool Png) ReadImage(AssetEntry entry) => (ReadAll(entry), true);
     }
 }
