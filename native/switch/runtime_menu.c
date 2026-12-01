@@ -198,9 +198,15 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     return false;
 }
 
-static void rectangle(SDL_Renderer *renderer, SDL_Rect area, Uint8 r, Uint8 g, Uint8 b, Uint8 a)
+static SDL_Color rgba(unsigned color)
 {
-    SDL_SetRenderDrawColor(renderer, r, g, b, a);
+    return (SDL_Color){color >> 16, color >> 8, color, 255};
+}
+
+static void rectangle(SDL_Renderer *renderer, SDL_Rect area, unsigned color, Uint8 alpha)
+{
+    SDL_Color c = rgba(color);
+    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, alpha);
     SDL_RenderFillRect(renderer, &area);
 }
 
@@ -230,13 +236,15 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             TTF_Quit();
             return;
         }
+        menu->colors = switch_colors(switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES),
+                                     switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES));
     }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    rectangle(renderer, (SDL_Rect){0, 0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT}, 8, 12, 21, 167);
+    rectangle(renderer, (SDL_Rect){0, 0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT}, 0x080c15, 167);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-    rectangle(renderer, (SDL_Rect){290, 108, 700, 504}, 55, 63, 85, 255);
-    rectangle(renderer, (SDL_Rect){292, 110, 696, 500}, 24, 29, 43, 255);
-    const SDL_Color ink = {240, 241, 248, 255}, accent = {172, 196, 255, 255};
+    rectangle(renderer, (SDL_Rect){290, 108, 700, 504}, menu->colors.outline, 255);
+    rectangle(renderer, (SDL_Rect){292, 110, 696, 500}, menu->colors.surface, 255);
+    const SDL_Color ink = rgba(menu->colors.ink), accent = rgba(menu->colors.accent);
     const char *heading = menu->page == REMAP_MENU ? "Controller profile" :
         menu->page == MODIFIER_MENU ? "Live modifiers" :
         menu->page == EXIT_PROMPT ? "Return to the library?" : "In-game menu";
@@ -246,7 +254,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
         for (int i = first; i < first + 5 && i <= menu->preset_count; ++i) {
             int y = 183 + (i - first) * 51;
             if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){315, y, 650, 45}, 38, 53, 88, 255);
+                rectangle(renderer, (SDL_Rect){315, y, 650, 45}, menu->colors.selected, 255);
             const SwitchPreset *preset = i ? &menu->presets[i - 1] : NULL;
             label(renderer, menu, !preset ? "Custom global integer" :
                 menu->language == UI_JA ? preset->ja : menu->language == UI_ZH ? preset->zh : preset->en, 335, y + 5, ink);
@@ -273,7 +281,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
         for (int i = 0; i < count; ++i) {
             int y = 180 + i * (menu->page == GAME_MENU ? 50 : 57);
             if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){315, y, 650, 44}, 38, 53, 88, 255);
+                rectangle(renderer, (SDL_Rect){315, y, 650, 44}, menu->colors.selected, 255);
             label(renderer, menu, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 8, ink);
             const char *value = NULL;
             char speed[16];

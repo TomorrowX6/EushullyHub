@@ -5,6 +5,18 @@
 
 static const char *const translations[][3] = {
     {"Settings", "設定", "设置"},
+    {"Theme", "テーマ", "主题"},
+    {"System", "本体設定に従う", "跟随系统"},
+    {"Light", "ライト", "浅色"},
+    {"Dark", "ダーク", "深色"},
+    {"Color palette", "カラーパレット", "配色"},
+    {"Indigo", "インディゴ", "靛蓝"},
+    {"Sakura", "さくら", "樱花"},
+    {"Ocean", "オーシャン", "海洋"},
+    {"Forest", "フォレスト", "森林"},
+    {"Amber", "アンバー", "琥珀"},
+    {"Violet", "バイオレット", "紫罗兰"},
+    {"Could not save appearance settings", "外観設定を保存できませんでした", "无法保存外观设置"},
     {"Your games", "ゲームライブラリ", "游戏库"},
     {"Language", "言語", "语言"},
     {"Rescan game folders", "ゲームフォルダーを再検索", "重新扫描游戏文件夹"},

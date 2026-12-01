@@ -3,6 +3,7 @@
 
 #include "controller_profile.h"
 #include "modifiers.h"
+#include "preferences.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -18,6 +19,7 @@ typedef struct {
     u64 pending_shoulder, shoulder_deadline;
     int shoulder_x, shoulder_y;
     int language;
+    SwitchColors colors;
     bool latched_skip, wait_release, write_failed;
     const SwitchPreset *presets;
     int preset_count, quick, address;

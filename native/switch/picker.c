@@ -26,13 +26,14 @@ typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TE
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
     GAME_UNINSTALL, GAME_ACTIONS } GameAction;
 typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
-    LANGUAGE, LIBRARY_SORT, SETTINGS_ACTIONS } SettingsAction;
+    LANGUAGE, LIBRARY_SORT, THEME, PALETTE, SETTINGS_ACTIONS } SettingsAction;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
     DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
     int language;
+    SwitchColors colors;
     struct {
         SDL_Texture *texture;
         unsigned revision;
@@ -61,6 +62,7 @@ typedef struct {
     bool online_focus;
     SwitchSort sort;
     int language;
+    int theme, palette;
     size_t catalog_selected;
     const SwitchPreset *presets;
     int preset_count, modifier_speed, live_enabled, skip_enabled;
@@ -74,8 +76,6 @@ typedef struct {
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
 static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
-static const unsigned ink = 0xf0f1f8, muted = 0xafb7cf, primary = 0xacc4ff;
-static const unsigned surface_color = 0x181d2b, outline = 0x373f55, chip = 0x263558;
 static Framebuffer framebuffer;
 enum { SEARCH_CHARACTERS = 64 };
 static char query[SEARCH_CHARACTERS * 4 + 1], returned_game[NAME_MAX + 1];
@@ -148,15 +148,15 @@ static size_t fit_document_text(const char *text, void *font)
 
 static void hint(View *v, const char *button, const char *action, int x, int width)
 {
-    panel(v, x, 651, 38, 38, 19, chip);
-    label(v, v->small, button, x + 12, 655, 27, primary);
-    label(v, v->small, action, x + 49, 655, width, ink);
+    panel(v, x, 651, 38, 38, 19, v->colors.selected);
+    label(v, v->small, button, x + 12, 655, 27, v->colors.accent);
+    label(v, v->small, action, x + 49, 655, width, v->colors.ink);
 }
 
 static void heading(View *v, const char *title, const char *subtitle)
 {
-    label(v, v->small, subtitle, 64, 125, 1152, primary);
-    label(v, v->large, title, 64, 153, 1152, ink);
+    label(v, v->small, subtitle, 64, 125, 1152, v->colors.accent);
+    label(v, v->large, title, 64, 153, 1152, v->colors.ink);
 }
 
 static const char *system_name(const SwitchGame *game)
@@ -196,7 +196,8 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
             SDL_Rect src = {crop.x, crop.y, crop.w, crop.h};
             SDL_Surface *scaled = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
             if (scaled) {
-                SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, 24, 29, 43, 255));
+                SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, v->colors.surface >> 16,
+                    v->colors.surface >> 8, v->colors.surface, 255));
                 SDL_Surface *source = art->format->palette ? SDL_ConvertSurfaceFormat(art, SDL_PIXELFORMAT_RGBA32, 0) : art;
                 if (source && SDL_BlitScaled(source, &src, scaled, NULL) == 0)
                     v->art[slot].texture = SDL_CreateTextureFromSurface(v->renderer, scaled);
@@ -221,40 +222,40 @@ static void draw_library(View *v, const Hub *hub)
         snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "SEARCH: %s  /  SORT: %s"), query, sort);
     else
         snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "AGE SYS3 & SYS4  /  SORT: %s"), sort);
-    panel(v, 64, 122, 1152, 58, 14, hub->online_focus ? primary : outline);
-    panel(v, 66, 124, 1148, 54, 12, hub->online_focus ? chip : surface_color);
-    label(v, v->normal, "Online catalog", 88, 132, 760, ink);
-    label(v, v->small, "Browse the catalog  ›", 952, 137, 244, primary);
-    label(v, v->large, "Your games", 64, 188, 310, ink);
-    label(v, v->small, subtitle, 382, 199, 658, primary);
+    panel(v, 64, 122, 1152, 58, 14, hub->online_focus ? v->colors.accent : v->colors.outline);
+    panel(v, 66, 124, 1148, 54, 12, hub->online_focus ? v->colors.selected : v->colors.surface);
+    label(v, v->normal, "Online catalog", 88, 132, 760, v->colors.ink);
+    label(v, v->small, "Browse the catalog  ›", 952, 137, 244, v->colors.accent);
+    label(v, v->large, "Your games", 64, 188, 310, v->colors.ink);
+    label(v, v->small, subtitle, 382, 199, 658, v->colors.accent);
     if (!hub->count) {
-        panel(v, 64, 242, 1152, 334, 22, surface_color);
+        panel(v, 64, 242, 1152, 334, 22, v->colors.surface);
         label(v, v->large, hub->read_error ? "Could not read the library." :
-              *query ? "No matching games" : "No games to show", 322, 320, 830, ink);
+              *query ? "No matching games" : "No games to show", 322, 320, 830, v->colors.ink);
         char guidance[256];
         snprintf(guidance, sizeof(guidance), switch_tr(v->language, "Copy an extracted game folder to %s"), EUSHULLY_GAMES);
-        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." : guidance, 322, 397, 830, muted);
+        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." : guidance, 322, 397, 830, v->colors.muted);
         return;
     }
     char position[64];
     snprintf(position, sizeof(position), switch_tr(v->language, "%zu of %zu"), hub->selected + 1, hub->count);
-    label(v, v->small, position, 1070, 196, 146, muted);
+    label(v, v->small, position, 1070, 196, 146, v->colors.muted);
     size_t first = hub->selected / COLUMNS * COLUMNS;
     for (size_t i = first; i < hub->count && i < first + COLUMNS; ++i) {
         const SwitchGame *game = &hub->games[i];
         int x = 64 + (int)(i - first) * 292;
         bool active = i == hub->selected && !hub->online_focus;
-        panel(v, x, 242, 276, 334, 22, active ? primary : outline);
-        panel(v, x + 3, 245, 270, 328, 19, active ? chip : surface_color);
+        panel(v, x, 242, 276, 334, 22, active ? v->colors.accent : v->colors.outline);
+        panel(v, x + 3, 245, 270, 328, 19, active ? v->colors.selected : v->colors.surface);
         if (!draw_artwork(v, game, hub->revision, i - first, x + 12, 254)) {
-            panel(v, x + 12, 254, 252, 216, 16, game->system == 4 ? 0x35456b : 0x444065);
-            label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, primary);
+            panel(v, x + 12, 254, 252, 216, 16, v->colors.selected);
+            label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, v->colors.accent);
         }
         text(v->renderer, v->normal, game->display_title ? game->display_title : game->name,
-             x + 17, 484, 242, ink);
+             x + 17, 484, 242, v->colors.ink);
         char status[80];
         snprintf(status, sizeof(status), "%s  /  %s", system_name(game), switch_tr(v->language, "Installed"));
-        text(v->renderer, v->small, status, x + 17, 537, 242, muted);
+        text(v->renderer, v->small, status, x + 17, 537, 242, v->colors.muted);
     }
 }
 
@@ -263,10 +264,10 @@ static void row(View *v, size_t index, size_t focus, const char *title, const ch
     if (index / ROWS != focus / ROWS)
         return;
     int y = 239 + (int)(index % ROWS) * 70;
-    panel(v, 64, y, 1152, 60, 14, index == focus ? chip : surface_color);
-    label(v, v->normal, title, 88, y + 11, 760, ink);
+    panel(v, 64, y, 1152, 60, 14, index == focus ? v->colors.selected : v->colors.surface);
+    label(v, v->normal, title, 88, y + 11, 760, v->colors.ink);
     if (value)
-        label(v, v->small, value, 870, y + 15, 316, muted);
+        label(v, v->small, value, 870, y + 15, 316, v->colors.muted);
 }
 
 static const char *list_entry(const char *name, size_t index)
@@ -280,16 +281,16 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
 {
     for (int y = 0; y < SWITCH_VIDEO_HEIGHT; ++y) {
         unsigned fade = (unsigned)y * 9 / SWITCH_VIDEO_HEIGHT;
-        panel(v, 0, y, SWITCH_VIDEO_WIDTH, 1, 0, 0x171c2e - fade * 0x010103);
+        panel(v, 0, y, SWITCH_VIDEO_WIDTH, 1, 0, v->colors.background - fade * 0x010102);
     }
-    panel(v, 0, 0, SWITCH_VIDEO_WIDTH, 106, 0, surface_color);
-    panel(v, 64, 24, 58, 58, 16, chip);
-    label(v, v->normal, "E", 82, 33, 40, primary);
-    label(v, v->large, "EushullyHub", 141, 20, 800, ink);
-    panel(v, 1028, 32, 188, 42, 21, chip);
-    label(v, v->small, "Nintendo Switch", 1048, 37, 150, primary);
-    panel(v, 0, 628, SWITCH_VIDEO_WIDTH, 1, 0, outline);
-    panel(v, 0, 629, SWITCH_VIDEO_WIDTH, 91, 0, surface_color);
+    panel(v, 0, 0, SWITCH_VIDEO_WIDTH, 106, 0, v->colors.surface);
+    panel(v, 64, 24, 58, 58, 16, v->colors.selected);
+    label(v, v->normal, "E", 82, 33, 40, v->colors.accent);
+    label(v, v->large, "EushullyHub", 141, 20, 800, v->colors.ink);
+    panel(v, 1028, 32, 188, 42, 21, v->colors.selected);
+    label(v, v->small, "Nintendo Switch", 1048, 37, 150, v->colors.accent);
+    panel(v, 0, 628, SWITCH_VIDEO_WIDTH, 1, 0, v->colors.outline);
+    panel(v, 0, 629, SWITCH_VIDEO_WIDTH, 91, 0, v->colors.surface);
     switch (hub->screen) {
     case LIBRARY:
         draw_library(v, hub);
@@ -330,6 +331,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         static const char *const languages[] = {"English", "日本語", "简体中文"};
         row(v, LANGUAGE, hub->focus, "Language", languages[v->language]);
         row(v, LIBRARY_SORT, hub->focus, "Sort games", sort_names[hub->sort]);
+        row(v, THEME, hub->focus, "Theme", switch_theme_names[hub->theme]);
+        row(v, PALETTE, hub->focus, "Color palette", switch_palette_names[hub->palette]);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
@@ -378,7 +381,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         }
         if (hub->import_count == 0) {
             row(v, 0, 0, "No folders or ZIPs to import", NULL);
-            label(v, v->small, "Copy a folder or ZIP to /switch/eushullyhub/imports/", 88, 321, 1100, muted);
+            label(v, v->small, "Copy a folder or ZIP to /switch/eushullyhub/imports/", 88, 321, 1100, v->colors.muted);
         } else {
             hint(v, "L", "Previous page", 64, 173);
             hint(v, "R", "Next page", 296, 150);
@@ -403,7 +406,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         const char *const *lines = terms_lines(v->language);
         size_t first = hub->focus * TERMS_PAGE;
         for (size_t i = first; i < first + TERMS_PAGE && lines[i]; ++i)
-            label(v, v->small, lines[i], 88, 233 + (i - first) * 31, 1100, ink);
+            label(v, v->small, lines[i], 88, 233 + (i - first) * 31, 1100, v->colors.ink);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         if (hub->focus + 1 == pages) hint(v, "A", "Read & agree", 850, 205);
@@ -504,9 +507,9 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         size_t start = hub->focus * DOCUMENT_PAGE;
         for (size_t i = start; i < start + DOCUMENT_PAGE && i < hub->line_count; i++)
             if (hub->lines[i][0])
-                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, ink);
+                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, v->colors.ink);
         if (!hub->line_count)
-            label(v, v->small, "No readable text", 88, 240, 1100, muted);
+            label(v, v->small, "No readable text", 88, 240, 1100, v->colors.muted);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "B", "Back", 1094, 116);
@@ -519,15 +522,15 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         SDL_Rect shade = {0, 106, SWITCH_VIDEO_WIDTH, 522};
         SDL_RenderFillRect(v->renderer, &shade);
         SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_NONE);
-        panel(v, 222, 242, 836, 240, 22, outline);
-        panel(v, 224, 244, 832, 236, 20, chip);
-        label(v, v->normal, notice.title, 260, 270, 760, ink);
+        panel(v, 222, 242, 836, 240, 22, v->colors.outline);
+        panel(v, 224, 244, 832, 236, 20, v->colors.selected);
+        label(v, v->normal, notice.title, 260, 270, 760, v->colors.ink);
         if (notice.detail)
-            label(v, v->small, notice.detail, 260, 328, 760, muted);
-        panel(v, 260, 401, 164, 45, 16, primary);
-        label(v, v->small, (hub->pending_action || hub->pending_online) ? "A   Confirm" : "A   Dismiss", 278, 407, 145, surface_color);
+            label(v, v->small, notice.detail, 260, 328, 760, v->colors.muted);
+        panel(v, 260, 401, 164, 45, 16, v->colors.accent);
+        label(v, v->small, (hub->pending_action || hub->pending_online) ? "A   Confirm" : "A   Dismiss", 278, 407, 145, v->colors.surface);
         if (hub->pending_action || hub->pending_online)
-            label(v, v->small, "B   Cancel", 455, 407, 145, ink);
+            label(v, v->small, "B   Cancel", 455, 407, 145, v->colors.ink);
     }
     SDL_RenderPresent(v->renderer);
 }
@@ -798,18 +801,18 @@ static int show_progress(int phase, int percent, bool online)
     static const char *const import_labels[] = {"Staging game files", "Validating AGE game", "Installing game"};
     static const char *const online_labels[] = {"Requesting manifest", "Downloading files", "Verifying SHA-256", "Installing files"};
     char detail[96];
-    View *view = progress_ui.view;
+    View *v = progress_ui.view;
     snprintf(detail, sizeof(detail), "%s  /  %d%%",
-             switch_tr(view->language, online ? online_labels[phase] : import_labels[phase]), percent);
-    draw_hub(view, progress_ui.hub, (SwitchPickerNotice){0});
-    panel(view, 224, 244, 832, 236, 20, chip);
-    label(view, view->normal, online ? "Online install" : "Importing local game", 260, 265, 760, ink);
-    label(view, view->small, detail, 260, 325, 760, muted);
-    panel(view, 260, 370, 758, 8, 4, surface_color);
+             switch_tr(v->language, online ? online_labels[phase] : import_labels[phase]), percent);
+    draw_hub(v, progress_ui.hub, (SwitchPickerNotice){0});
+    panel(v, 224, 244, 832, 236, 20, v->colors.selected);
+    label(v, v->normal, online ? "Online install" : "Importing local game", 260, 265, 760, v->colors.ink);
+    label(v, v->small, detail, 260, 325, 760, v->colors.muted);
+    panel(v, 260, 370, 758, 8, 4, v->colors.surface);
     if (percent)
-        panel(view, 260, 370, 758 * percent / 100, 8, 4, primary);
-    label(view, view->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, ink);
-    SDL_RenderPresent(view->renderer);
+        panel(v, 260, 370, 758 * percent / 100, 8, 4, v->colors.accent);
+    label(v, v->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, v->colors.ink);
+    SDL_RenderPresent(v->renderer);
     eushully_switch_video_present(progress_ui.surface);
     return 0;
 }
@@ -855,6 +858,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         hub.sort = sort;
     hub.online_focus = !*returned_game;
     hub.language = switch_language(EUSHULLY_SD_ROOT);
+    hub.theme = switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES);
+    hub.palette = switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES);
     refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -868,6 +873,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26),
         .small = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 20),
         .language = hub.language,
+        .colors = switch_colors(hub.theme, hub.palette),
     };
     if (!view.renderer || !view.large || !view.normal || !view.small)
         goto quit_ui;
@@ -1230,6 +1236,19 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             refresh(&hub);
                         } else
                             notice = (SwitchPickerNotice){"Could not save library sort", NULL};
+                        break;
+                    }
+                    case THEME:
+                    case PALETTE: {
+                        bool theme = hub.focus == THEME;
+                        int *choice = theme ? &hub.theme : &hub.palette;
+                        int next = (*choice + 1) % (theme ? SWITCH_THEMES : SWITCH_PALETTES);
+                        if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, theme ? "theme" : "palette", next)) {
+                            *choice = next;
+                            view.colors = switch_colors(hub.theme, hub.palette);
+                            ++hub.revision;
+                        } else
+                            notice = (SwitchPickerNotice){"Could not save appearance settings", NULL};
                         break;
                     }
                     }

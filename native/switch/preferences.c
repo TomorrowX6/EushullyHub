@@ -9,6 +9,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
+const char *const switch_theme_names[SWITCH_THEMES] = {"System", "Light", "Dark"};
+const char *const switch_palette_names[SWITCH_PALETTES] = {"Indigo", "Sakura", "Ocean", "Forest", "Amber", "Violet"};
+
+int switch_pref_choice(const char *root, const char *key, int count)
+{
+    int value;
+    return switch_pref_read(root, NULL, key, &value) && value >= 0 && value < count ? value : 0;
+}
+
+SwitchColors switch_colors(int theme, int palette)
+{
+    static const unsigned accents[][4] = {
+        {0xacc4ff, 0x263558, 0x24448d, 0xe0e8ff},
+        {0xffb5cb, 0x58263e, 0x8b2951, 0xffe1ea},
+        {0x9be7ff, 0x1f4358, 0x14546f, 0xd9f5ff},
+        {0xb4e9b4, 0x274b37, 0x255732, 0xd8f4dd},
+        {0xffd591, 0x503b24, 0x744807, 0xffeacb},
+        {0xd9baff, 0x42305c, 0x603a83, 0xeee0ff},
+    };
+    if ((unsigned)palette >= SWITCH_PALETTES)
+        palette = 0;
+#ifdef __SWITCH__
+    if (theme == SWITCH_THEME_SYSTEM && R_SUCCEEDED(setsysInitialize())) {
+        ColorSetId mode;
+        if (R_SUCCEEDED(setsysGetColorSetId(&mode)) && mode == ColorSetId_Light)
+            theme = SWITCH_THEME_LIGHT;
+        setsysExit();
+    }
+#endif
+    return theme == SWITCH_THEME_LIGHT
+        ? (SwitchColors){0x202539, 0x44506a, accents[palette][2], 0xf5f7ff, 0xa1adc7, accents[palette][3], 0xe9edf8}
+        : (SwitchColors){0xf0f1f8, 0xafb7cf, accents[palette][0], 0x181d2b, 0x373f55, accents[palette][1], 0x171c2e};
+}
+
 static int valid_codepage(int codepage)
 {
     return codepage == 0 || codepage == 932 || codepage == 936;

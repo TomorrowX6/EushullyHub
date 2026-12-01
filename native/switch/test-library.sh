@@ -83,6 +83,13 @@ int main(int argc, char **argv)
     assert(switch_filter_library(localized, 1, "戦女神") == 1);
     assert(switch_filter_library(localized, 1, "战女神") == 1);
     assert(switch_filter_library(localized, 1, "BG0") == 1);
+    assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_SYSTEM);
+    assert(switch_pref_write(argv[2], NULL, "theme", SWITCH_THEME_LIGHT));
+    assert(switch_pref_choice(argv[2], "theme", SWITCH_THEMES) == SWITCH_THEME_LIGHT);
+    assert(switch_pref_write(argv[2], NULL, "palette", SWITCH_PALETTES));
+    assert(switch_pref_choice(argv[2], "palette", SWITCH_PALETTES) == 0);
+    assert(switch_colors(SWITCH_THEME_LIGHT, 0).ink != switch_colors(SWITCH_THEME_DARK, 0).ink);
+    assert(switch_colors(SWITCH_THEME_LIGHT, 0).accent != switch_colors(SWITCH_THEME_LIGHT, 1).accent);
     assert(switch_read_library(argv[2], &games, &count) == 0 && !games && !count);
     assert(switch_read_library(argv[3], &games, &count) == -1 && !games && !count);
     assert(switch_get_encoding(argv[2], NULL) == 0);
