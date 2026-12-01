@@ -8,6 +8,9 @@
 "Export ZIP backup" = "Export ZIP backup";
 "Restore ZIP backup" = "Restore ZIP backup";
 "Save folder" = "Save folder";
+"Claim these saves for this game" = "Claim these saves for this game";
+"These saves have no recorded owner. Claim them only if they belong to this game." = "These saves have no recorded owner. Claim them only if they belong to this game.";
+"These saves have no recorded owner. Open Save files to recover them." = "These saves have no recorded owner. Open Save files to recover them.";
 "Save file" = "Save file";
 "Clear saves" = "Clear saves";
 "Export save file" = "Export save file";
@@ -60,6 +63,7 @@
 "Follow system" = "Follow system";
 "Game" = "Game";
 "Game and save folders cannot contain symbolic links." = "Game and save folders cannot contain symbolic links.";
+"This save folder belongs to another game. Rename the game folder or import the game through the library." = "This save folder belongs to another game. Rename the game folder or import the game through the library.";
 "Game archive" = "Game archive";
 "Game folder" = "Game folder";
 "Game library" = "Game library";

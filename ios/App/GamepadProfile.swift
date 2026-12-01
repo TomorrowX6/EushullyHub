@@ -1,5 +1,7 @@
 import Foundation
+#if os(iOS)
 import SwiftUI
+#endif
 
 struct PadAction: Codable, Hashable {
     enum Kind: String, Codable, CaseIterable {
@@ -13,6 +15,16 @@ struct PadAction: Codable, Hashable {
     static func key(_ code: Int32) -> Self { Self(kind: .key, code: code) }
     static func click(_ code: Int32) -> Self { Self(kind: .mouse, code: code) }
     static let skip = Self(kind: .skip)
+
+    private var hasInvalidJoystickCode: Bool { kind == .joyButton && !(0...31).contains(code) }
+    var restored: Self { hasInvalidJoystickCode ? Self() : self }
+
+    func selecting(_ kind: Kind) -> Self {
+        var action = self
+        action.kind = kind
+        if action.hasInvalidJoystickCode { action.code = 0 }
+        return action
+    }
 }
 
 enum PadAxisMode: String, Codable, CaseIterable {
@@ -49,6 +61,7 @@ struct GamepadProfile: Codable {
     var bindings = GamepadProfile.defaultBindings
 
     static let slots = ["A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Menu", "Options", "↑", "↓", "←", "→"]
+    private static let arrowKeys: [String: Int32] = ["↑": 38, "↓": 40, "←": 37, "→": 39]
     static let defaultBindings: [String: PadAction] = [
         "A": .click(1), "B": .click(2), "X": .key(32), "Y": .key(13),
         "L1": PadAction(kind: .wheel, code: 1), "R1": PadAction(kind: .wheel, code: -1),
@@ -56,6 +69,12 @@ struct GamepadProfile: Codable {
         "L3": .key(16), "R3": PadAction(kind: .screenshot),
         "Menu": PadAction(kind: .menu), "Options": PadAction(kind: .toggleCursor)
     ]
+
+    func binding(for slot: String) -> PadAction {
+        if let action = bindings[slot] { return action }
+        if dpad == .arrows, let key = Self.arrowKeys[slot] { return .key(key) }
+        return PadAction()
+    }
 
     static var visualNovel: [PadControl] {
         [
@@ -87,7 +106,13 @@ enum GamepadProfiles {
 
     static func load(_ game: String?) -> GamepadProfile {
         if let data = UserDefaults.standard.data(forKey: key(game)),
-           let profile = try? JSONDecoder().decode(GamepadProfile.self, from: data) { return profile }
+           var profile = try? JSONDecoder().decode(GamepadProfile.self, from: data) {
+            profile.bindings = profile.bindings.mapValues(\.restored)
+            for index in profile.controls.indices {
+                profile.controls[index].action = profile.controls[index].action.restored
+            }
+            return profile
+        }
         return game == nil ? GamepadProfile() : load(nil)
     }
 
@@ -100,6 +125,7 @@ enum GamepadProfiles {
     static func reset(_ game: String?) { UserDefaults.standard.removeObject(forKey: key(game)) }
 }
 
+#if os(iOS)
 struct GamepadSettingsView: View {
     let gameID: String?
     var onSave: (() -> Void)? = nil
@@ -185,7 +211,7 @@ struct GamepadSettingsView: View {
                     NavigationLink(slot) {
                         Form {
                             ActionEditor(action: Binding(
-                                get: { profile.bindings[slot] ?? PadAction() },
+                                get: { profile.binding(for: slot) },
                                 set: { profile.bindings[slot] = $0 }
                             ))
                         }.navigationTitle(slot)
@@ -266,8 +292,12 @@ private func axisTitle(_ mode: PadAxisMode) -> LocalizedStringKey {
 private struct ActionEditor: View {
     @Binding var action: PadAction
 
+    private var actionKind: Binding<PadAction.Kind> {
+        Binding(get: { action.kind }, set: { action = action.selecting($0) })
+    }
+
     var body: some View {
-        Picker("Action", selection: $action.kind) {
+        Picker("Action", selection: actionKind) {
             Text("None").tag(PadAction.Kind.none)
             Text("Key").tag(PadAction.Kind.key)
             Text("Key combination").tag(PadAction.Kind.combination)
@@ -281,11 +311,13 @@ private struct ActionEditor: View {
             Text("Screenshot").tag(PadAction.Kind.screenshot)
         }
         switch action.kind {
-        case .key, .combination, .joyButton:
+        case .key, .combination:
             Stepper(value: $action.code, in: 0...255) { Text("Code") + Text(" \(action.code)") }
             if action.kind == .combination {
                 Stepper(value: $action.modifier, in: 0...255) { Text("Modifier key code") + Text(" \(action.modifier)") }
             }
+        case .joyButton:
+            Stepper(value: $action.code, in: 0...31) { Text("Code") + Text(" \(action.code)") }
         case .mouse:
             Picker("Mouse button", selection: $action.code) {
                 Text("Left").tag(Int32(1))
@@ -303,3 +335,4 @@ private struct ActionEditor: View {
         }
     }
 }
+#endif

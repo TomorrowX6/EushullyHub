@@ -8,10 +8,16 @@ int eushully_sdl_main(int argc, char **argv);
 static __weak UIWindow *launcherWindow;
 static EushullyRuntimeSetup configureRuntime;
 static EushullyRuntimeTick tickRuntime;
+static EushullyRuntimePointer moveRuntimePointer;
 
 void eushully_ios_tick(void)
 {
     if (tickRuntime) tickRuntime();
+}
+
+void eushully_ios_pointer_moved(int x, int y)
+{
+    if (moveRuntimePointer) moveRuntimePointer(x, y);
 }
 
 static UIWindow *activeWindow(void)
@@ -70,7 +76,7 @@ void eushully_ios_show_window(SDL_Window *window)
 
 int eushully_ios_play(const char *root, const char *saves, const char *profile,
                      const char *fonts, int codepage, double speed, EushullyRuntimeSetup setup,
-                     EushullyRuntimeTick tick)
+                     EushullyRuntimeTick tick, EushullyRuntimePointer pointer)
 {
     launcherWindow = activeWindow();
     if (!launcherWindow) return 1;
@@ -87,9 +93,11 @@ int eushully_ios_play(const char *root, const char *saves, const char *profile,
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     configureRuntime = setup;
     tickRuntime = tick;
+    moveRuntimePointer = pointer;
     int status = eushully_sdl_main((int)(sizeof(args) / sizeof(args[0])) - 1, (char **)args);
     configureRuntime = nil;
     tickRuntime = nil;
+    moveRuntimePointer = nil;
     SDL_iPhoneSetEventPump(SDL_FALSE);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
     [launcherWindow makeKeyAndVisible];

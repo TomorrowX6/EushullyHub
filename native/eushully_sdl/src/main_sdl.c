@@ -1005,6 +1005,8 @@ static void touch_set_pointer(TouchState* touch, int x, int y) {
     touch->last_touch_y = y;
 #ifdef __SWITCH__
     touch->pointer_updated = 1;
+#elif defined(EUSHULLY_IOS)
+    eushully_ios_pointer_moved(x, y);
 #endif
 }
 
@@ -1126,6 +1128,9 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
             int sx = (int)((double)ev->motion.x * g_draw_w / g_win_w);
             int sy = (int)((double)ev->motion.y * g_draw_h / g_win_h);
             map_window_to_canvas(sx, sy, &cx, &cy);
+#ifdef EUSHULLY_IOS
+            eushully_ios_pointer_moved(cx, cy);
+#endif
             ome_input_pointer_move(cx, cy);
             return 1;
         }
@@ -1136,6 +1141,9 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 int sx = (int)((double)ev->button.x * g_draw_w / g_win_w);
                 int sy = (int)((double)ev->button.y * g_draw_h / g_win_h);
                 map_window_to_canvas(sx, sy, &cx, &cy);
+#ifdef EUSHULLY_IOS
+                eushully_ios_pointer_moved(cx, cy);
+#endif
                 int btn = (ev->button.button == SDL_BUTTON_LEFT) ? 0 : 1;
                 ome_input_mouse_button(btn, ev->type == SDL_MOUSEBUTTONDOWN ? 1 : 0, cx, cy);
                 return 1;

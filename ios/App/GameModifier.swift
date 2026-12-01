@@ -54,18 +54,23 @@ struct GameModifierView: View {
         Form {
             Section("Game speed") {
                 Text(speed.formatted(.number.precision(.fractionLength(0...2))) + "×")
-                Slider(value: $speed, in: 0.5...8, step: 0.05)
-                    .onChange(of: speed) { value in
-                        UserDefaults.standard.set(value, forKey: GameOptions.speedKey(game.id))
-                        if live { ome_set_speed(Float(value)) }
-                    }
+                Slider(value: Binding(get: { speed }, set: { value in
+                    guard value != speed else { return }
+                    speed = value
+                    UserDefaults.standard.set(value, forKey: GameOptions.speedKey(game.id))
+                    if live { ome_set_speed(Float(value)) }
+                }), in: 0.5...8, step: 0.05)
             }
             if !live {
-                Picker("Text encoding", selection: $encoding) {
+                Picker("Text encoding", selection: Binding(get: { encoding }, set: { value in
+                    guard value != encoding else { return }
+                    encoding = value
+                    UserDefaults.standard.set(value, forKey: GameOptions.encodingKey(game.id))
+                })) {
                     Text("Automatic").tag(0)
                     Text("Japanese (CP932)").tag(932)
                     Text("Simplified Chinese (CP936)").tag(936)
-                }.onChange(of: encoding) { UserDefaults.standard.set($0, forKey: GameOptions.encodingKey(game.id)) }
+                }
                 Text("Open the game menu while playing to read or change values.")
                     .foregroundColor(.secondary)
             }

@@ -8,14 +8,13 @@ struct GamePatches {
         let source: URL?
     }
 
-    private static let backupName = ".eushullyhub_backup"
     private static let manifestName = ".ios-originals.json"
     private static let supportedExtensions: Set<String> = ["bin", "agf", "alf", "aai", "mai"]
     private static let payloadFolders: Set<String> = ["mai", "bgm", "voice", "se", "movie", "data", "script", "cg"]
     let storage: LibraryStorage
     let game: InstalledGame
     private var root: URL { game.root }
-    private var backup: URL { root.appendingPathComponent(Self.backupName, isDirectory: true) }
+    private var backup: URL { root.appendingPathComponent(LibraryStorage.patchBackupName, isDirectory: true) }
     private var manifest: URL { backup.appendingPathComponent(Self.manifestName) }
 
     func hasBackup() -> Bool { FileManager.default.fileExists(atPath: manifest.path) }
@@ -91,7 +90,7 @@ struct GamePatches {
                 let parts = path.lowercased().split(separator: "/")
                 if parts.first == "mai" || file.pathExtension.lowercased() == "mai" { containsMai = true }
                 guard !parts.contains("__macosx"), !parts.contains(".ds_store"),
-                      !parts.contains(Substring(Self.backupName)), !["exe", "dll"].contains(file.pathExtension.lowercased()) else {
+                      !parts.contains(Substring(LibraryStorage.patchBackupName)), !["exe", "dll"].contains(file.pathExtension.lowercased()) else {
                     continue
                 }
                 let target = try ManagedFiles.destination(path, under: root)
@@ -132,7 +131,9 @@ struct GamePatches {
         let info = try manifest.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true else { throw LibraryError.unsafeFolder }
         let entries = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: manifest))
-        guard entries.keys.allSatisfy({ OnlineManifest.validPath($0) && $0.split(separator: "/").first?.lowercased() != Self.backupName }) else {
+        guard entries.keys.allSatisfy({
+            OnlineManifest.validPath($0) && $0.split(separator: "/").first?.lowercased() != LibraryStorage.patchBackupName
+        }) else {
             throw LibraryError.unsafeFolder
         }
         return entries

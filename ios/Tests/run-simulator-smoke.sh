@@ -16,6 +16,11 @@ else:
     sys.exit("No available iPhone simulator")
 ')}"
 test -d "$app"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/eushully-library.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+xcrun --sdk macosx swiftc "$ios/App/GameLibrary.swift" "$ios/App/GamepadProfile.swift" \
+    "$ios/Tests/test_library_storage.swift" -o "$scratch/test-library"
+"$scratch/test-library" "$scratch"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"

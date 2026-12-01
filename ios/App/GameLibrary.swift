@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -29,6 +30,8 @@ enum LibraryError: LocalizedError {
     case missingGame
     case ambiguousGame
     case unsafeFolder
+    case saveOwnerConflict
+    case unclaimedSaves
     case archivePassword
     case engine(String)
 
@@ -37,6 +40,8 @@ enum LibraryError: LocalizedError {
         case .missingGame: return HubLanguage.text("No game containing SYS4INI.BIN or SYS3INI.BIN was found.")
         case .ambiguousGame: return HubLanguage.text("Import one game at a time.")
         case .unsafeFolder: return HubLanguage.text("Game and save folders cannot contain symbolic links.")
+        case .saveOwnerConflict: return HubLanguage.text("This save folder belongs to another game. Rename the game folder or import the game through the library.")
+        case .unclaimedSaves: return HubLanguage.text("These saves have no recorded owner. Open Save files to recover them.")
         case .archivePassword: return HubLanguage.text("A valid archive password is required.")
         case .engine(let message): return message
         }
@@ -44,6 +49,13 @@ enum LibraryError: LocalizedError {
 }
 
 struct LibraryStorage {
+    static let patchBackupName = ".eushullyhub_backup"
+    private static let saveClaimName = ".eushullyhub-save-claim"
+    private static let saveOwnerLock = NSLock()
+    private struct SaveOwner: Codable {
+        let profileID: String?
+        let claim: UUID?
+    }
     let documents: URL
     private let files = FileManager.default
 
@@ -132,14 +144,9 @@ struct LibraryStorage {
             }
             name = source.deletingPathExtension().lastPathComponent
         }
-        _ = try recognize(folder: staging)
+        let game = try recognize(folder: staging)
         let displayName = name.hasPrefix(".") || name.isEmpty ? "Imported Game" : name
-        var destination = games.appendingPathComponent(displayName)
-        var duplicate = 2
-        while files.fileExists(atPath: destination.path) {
-            destination = games.appendingPathComponent("\(displayName) (\(duplicate))")
-            duplicate += 1
-        }
+        let destination = try installDestination(named: displayName, profile: game.profile)
         try files.moveItem(at: staging, to: destination)
     }
 
@@ -147,6 +154,16 @@ struct LibraryStorage {
         try prepare()
         let target = try Self.checkedDirectory(game.folder, under: games)
         guard target.pathComponents.count == games.pathComponents.count + 1 else { throw LibraryError.unsafeFolder }
+        let retained = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        if files.fileExists(atPath: retained.path) {
+            let owner = try saveOwnerFile(for: game.id)
+            if let profile = profileID(game.profile), let record = try? saveOwner(at: owner), record.profileID == nil,
+               let claim = try? saveClaim(in: target), record.claim == claim {
+                try writeSaveOwner(SaveOwner(profileID: profile, claim: claim), to: owner)
+            }
+        }
         try files.removeItem(at: target)
     }
 
@@ -154,15 +171,99 @@ struct LibraryStorage {
         try prepare()
         let target = try Self.checkedDirectory(saveFolder(for: game), under: saves)
         _ = try Self.checkedDirectory(saveFilesFolder(for: game), under: saves)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        try prepareSaveOwnership(for: game, retainingSaves: files.fileExists(atPath: target.path))
         try files.createDirectory(at: target, withIntermediateDirectories: true)
     }
 
+    func detachedLegacySaveSlots(for game: InstalledGame) throws -> [String] {
+        let target = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        return try detachedLegacySaveSlots(for: game, target: target)
+    }
+
+    func claimLegacySaves(for game: InstalledGame, from sourceSlot: String? = nil) throws {
+        try prepare()
+        let target = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        _ = try Self.checkedDirectory(saveFilesFolder(for: game), under: saves)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        let folder = try Self.checkedDirectory(game.folder, under: games)
+        let installed = try recognize(folder: folder)
+        guard installed.root.path == game.root.path, installed.profile.ProfileId == game.profile.ProfileId,
+              installed.profile.IdentityMatched == game.profile.IdentityMatched else { throw LibraryError.missingGame }
+        if let sourceSlot, sourceSlot != game.id {
+            guard try detachedLegacySaveSlots(for: game, target: target).contains(sourceSlot),
+                  let emptyDirectories = try emptySaveDirectories(at: target) else {
+                throw LibraryError.saveOwnerConflict
+            }
+            let source = saves.appendingPathComponent(sourceSlot, isDirectory: true)
+            try prepareSaveOwnership(for: installed, retainingSaves: !emptyDirectories.isEmpty)
+            for directory in emptyDirectories {
+                if rmdir(directory.path) != 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            }
+            try files.moveItem(at: source, to: target)
+            return
+        }
+        let ownerFile = try saveOwnerFile(for: game.id)
+        guard files.fileExists(atPath: target.path), try saveOwner(at: ownerFile) == nil else {
+            throw LibraryError.saveOwnerConflict
+        }
+        guard try target.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw LibraryError.unsafeFolder
+        }
+        _ = try saveClaim(in: folder)
+        try recordSaveOwnership(in: folder, ownerFile: ownerFile, profile: profileID(installed.profile))
+    }
+
+    private func detachedLegacySaveSlots(for game: InstalledGame, target: URL) throws -> [String] {
+        guard let suffix = game.id.range(of: " (", options: .backwards) else { return [] }
+        let name = String(game.id[..<suffix.lowerBound])
+        guard (Self.saveSlotIndex(game.id, named: name) ?? 0) > 1,
+              try emptySaveDirectories(at: target) != nil else { return [] }
+        return try files.contentsOfDirectory(atPath: saves.path).compactMap { key -> (Int, String)? in
+            guard let index = Self.saveSlotIndex(key, named: name), key.caseInsensitiveCompare(game.id) != .orderedSame,
+                  let slot = try? Self.checkedDirectory(saves.appendingPathComponent(key), under: saves),
+                  (try? slot.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  let installed = try? Self.checkedDirectory(games.appendingPathComponent(key), under: games),
+                  !files.fileExists(atPath: installed.path),
+                  let owner = try? saveOwnerFile(for: key),
+                  (try? files.destinationOfSymbolicLink(atPath: owner.path)) == nil,
+                  !files.fileExists(atPath: owner.path) else { return nil }
+            return (index, key)
+        }.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
+    private func emptySaveDirectories(at target: URL) throws -> [URL]? {
+        guard files.fileExists(atPath: target.path) else { return [] }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let root = try target.resourceValues(forKeys: keys)
+        guard root.isDirectory == true, root.isSymbolicLink != true else { return nil }
+        var failure: Error?
+        guard let entries = files.enumerator(at: target, includingPropertiesForKeys: Array(keys), options: [],
+                                             errorHandler: { _, error in failure = error; return false }) else {
+            return nil
+        }
+        var directories = [target]
+        for case let entry as URL in entries {
+            let info = try entry.resourceValues(forKeys: keys)
+            guard info.isDirectory == true, info.isSymbolicLink != true else { return nil }
+            directories.append(entry)
+        }
+        if let failure { throw failure }
+        return Array(directories.reversed())
+    }
+
     func prepareLaunch(for game: InstalledGame) throws {
-        try prepareSaveFolder(for: game)
         let root = try Self.checkedDirectory(game.root, under: games)
         guard try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
             throw LibraryError.missingGame
         }
+        try prepareSaveFolder(for: game)
     }
 
     func installOnline(_ staging: URL, at destination: URL, gameID: String) throws {
@@ -170,7 +271,117 @@ struct LibraryStorage {
         guard game.profile.IdentityMatched, game.profile.ProfileId == gameID else {
             throw LibraryError.missingGame
         }
-        try files.moveItem(at: staging, to: destination)
+        let target = try installDestination(named: destination.lastPathComponent, profile: game.profile)
+        try files.moveItem(at: staging, to: target)
+    }
+
+    private func saveOwnerFile(for key: String) throws -> URL {
+        let owners = try Self.checkedDirectory(saves.appendingPathComponent(".owners"), under: saves)
+        return owners.appendingPathComponent(key)
+    }
+
+    private func metadata(at url: URL) throws -> Data? {
+        if (try? files.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw LibraryError.unsafeFolder
+        }
+        guard files.fileExists(atPath: url.path) else { return nil }
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey])
+        guard info.isRegularFile == true else { throw LibraryError.unsafeFolder }
+        return try Data(contentsOf: url)
+    }
+
+    private func saveOwner(at url: URL) throws -> SaveOwner? {
+        guard let data = try metadata(at: url) else { return nil }
+        if let owner = try? JSONDecoder().decode(SaveOwner.self, from: data) { return owner }
+        let legacy = String(data: data, encoding: .utf8)
+        return SaveOwner(profileID: legacy?.isEmpty == false ? legacy : nil, claim: nil)
+    }
+
+    private func profileID(_ profile: GameProfile) -> String? {
+        profile.IdentityMatched && !profile.ProfileId.isEmpty ? profile.ProfileId : nil
+    }
+
+    private func saveClaim(in folder: URL) throws -> UUID? {
+        try metadata(at: folder.appendingPathComponent(Self.saveClaimName))
+            .flatMap { String(data: $0, encoding: .utf8) }
+            .flatMap { UUID(uuidString: $0) }
+    }
+
+    private func prepareSaveOwnership(for game: InstalledGame, retainingSaves: Bool) throws {
+        let folder = try Self.checkedDirectory(game.folder, under: games)
+        let ownerFile = try saveOwnerFile(for: game.id)
+        let profile = profileID(game.profile)
+
+        let claim = try saveClaim(in: folder)
+        let owner = try saveOwner(at: ownerFile)
+        if let owner {
+            if let claim, owner.claim == claim,
+               profile == nil || profile == owner.profileID || owner.profileID == nil {
+                if let profile, owner.profileID == nil {
+                    try writeSaveOwner(SaveOwner(profileID: profile, claim: claim), to: ownerFile)
+                }
+                return
+            }
+            if retainingSaves && (profile == nil || owner.profileID != profile) {
+                throw LibraryError.saveOwnerConflict
+            }
+        } else if retainingSaves {
+            throw LibraryError.unclaimedSaves
+        }
+        try recordSaveOwnership(in: folder, ownerFile: ownerFile, profile: profile)
+    }
+
+    private func recordSaveOwnership(in folder: URL, ownerFile: URL, profile: String?) throws {
+        let newClaim = UUID()
+        try Data(newClaim.uuidString.utf8).write(to: folder.appendingPathComponent(Self.saveClaimName), options: .atomic)
+        try writeSaveOwner(SaveOwner(profileID: profile, claim: newClaim), to: ownerFile)
+    }
+
+    private func writeSaveOwner(_ owner: SaveOwner, to url: URL) throws {
+        try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(owner).write(to: url, options: .atomic)
+    }
+
+    private static func saveSlotIndex(_ key: String, named name: String) -> Int? {
+        if key.caseInsensitiveCompare(name) == .orderedSame { return 1 }
+        guard let start = key.range(of: name + " (", options: [.anchored, .caseInsensitive]),
+              key.last == ")", start.upperBound < key.endIndex,
+              let index = Int(key[start.upperBound..<key.index(before: key.endIndex)]),
+              index > 1, key.caseInsensitiveCompare("\(name) (\(index))") == .orderedSame else { return nil }
+        return index
+    }
+
+    private func installDestination(named name: String, profile: GameProfile) throws -> URL {
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        func slot(_ index: Int) -> String { index == 1 ? name : "\(name) (\(index))" }
+        func available(_ key: String) -> URL? {
+            let destination = games.appendingPathComponent(key)
+            let retained = saves.appendingPathComponent(key)
+            guard !files.fileExists(atPath: destination.path),
+                  (try? Self.checkedDirectory(destination, under: games)) != nil,
+                  (try? Self.checkedDirectory(retained, under: saves)) != nil else { return nil }
+            return destination
+        }
+        if let expected = profileID(profile) {
+            let savedSlots = try files.contentsOfDirectory(atPath: saves.path)
+                .compactMap { Self.saveSlotIndex($0, named: name) }.sorted()
+            for index in savedSlots {
+                let key = slot(index)
+                guard let destination = available(key), files.fileExists(atPath: saves.appendingPathComponent(key).path),
+                      let owner = try? saveOwnerFile(for: key), let record = try? saveOwner(at: owner),
+                      record.profileID == expected else { continue }
+                return destination
+            }
+        }
+        var index = 1
+        while true {
+            let key = slot(index)
+            if let destination = available(key), !files.fileExists(atPath: saves.appendingPathComponent(key).path) {
+                return destination
+            }
+            index += 1
+        }
     }
 
     private func recognize(folder: URL) throws -> InstalledGame {
@@ -185,6 +396,9 @@ struct LibraryStorage {
             let info = try entry.resourceValues(forKeys: keys)
             if info.isSymbolicLink == true { throw LibraryError.unsafeFolder }
             if info.isRegularFile == true &&
+                !entry.pathComponents.dropFirst(folder.pathComponents.count).contains(where: {
+                    $0.lowercased() == Self.patchBackupName
+                }) &&
                 ["SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
                 roots.insert(entry.deletingLastPathComponent())
             }

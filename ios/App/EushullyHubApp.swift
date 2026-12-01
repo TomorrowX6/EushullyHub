@@ -263,7 +263,7 @@ struct LauncherView: View {
         do {
             let storage = storage
             games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
-            onlineInstall.reconcile(games)
+            try await onlineInstall.reconcile(games, storage: storage)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -284,6 +284,7 @@ struct LauncherView: View {
                 try storage.importGame(source, password: password)
                 return try storage.installed()
             }.value
+            try await onlineInstall.reconcile(games, storage: storage)
         } catch LibraryError.archivePassword {
             if password == nil {
                 passwordSource = source
@@ -457,30 +458,40 @@ private struct GameDetailView: View {
     private func play() {
         playing = true
         Task { @MainActor in
-            defer { playing = false }
             do {
+                let storage = storage
                 try await Task.detached(priority: .userInitiated) {
                     try storage.prepareLaunch(for: game)
                 }.value
-                try await Task.sleep(nanoseconds: 10_000_000)
-                let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
-                let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
-                var runtime: RuntimeGamepad?
-                let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
-                                               Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
-                    let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
-                    host.view.addSubview(overlay)
-                    runtime = overlay
-                }, { runtime?.tick() })
-                runtime?.finish()
-                if status != 0 {
-                    var message = [CChar](repeating: 0, count: 4096)
-                    let capacity = Int32(message.count)
-                    _ = ome_get_last_error(&message, capacity)
-                    let detail = String(cString: message)
-                    error = detail.isEmpty ? HubLanguage.text("The engine stopped. Check crash.log in the game’s save folder.") : detail
+                // SDL pumps the run loop during play; start outside the main dispatch queue.
+                Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+                    MainActor.assumeIsolated { runGame() }
                 }
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                playing = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    @MainActor private func runGame() {
+        defer { playing = false }
+        let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
+        let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
+        var runtime: RuntimeGamepad?
+        let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
+                                      Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
+            let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
+            host.view.addSubview(overlay)
+            runtime = overlay
+        }, { runtime?.tick() }, { x, y in runtime?.movePointer(x, y) })
+        runtime?.finish()
+        if status != 0 {
+            var message = [CChar](repeating: 0, count: 4096)
+            let capacity = Int32(message.count)
+            _ = ome_get_last_error(&message, capacity)
+            let detail = String(cString: message)
+            error = detail.isEmpty ? HubLanguage.text("The engine stopped. Check crash.log in the game’s save folder.") : detail
         }
     }
 }
@@ -497,6 +508,10 @@ private struct SaveFilesView: View {
     let storage: LibraryStorage
     let game: InstalledGame
     @State private var items: [SaveFileItem] = []
+    @State private var canAccessSaves = false
+    @State private var claimableSlots: [String] = []
+    @State private var claimSlot: String?
+    @State private var confirmingClaim = false
     @State private var importing = false
     @State private var restoring = false
     @State private var clearing = false
@@ -509,6 +524,23 @@ private struct SaveFilesView: View {
 
     var body: some View {
         List {
+            if !claimableSlots.isEmpty {
+                Section {
+                    ForEach(claimableSlots, id: \.self) { slot in
+                        Button {
+                            claimSlot = slot
+                            confirmingClaim = true
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text("Claim these saves for this game")
+                                Text(slot).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("These saves have no recorded owner. Claim them only if they belong to this game.")
+                }
+            }
             Section("Backup") {
                 Button {
                     let archive = archive
@@ -517,14 +549,15 @@ private struct SaveFilesView: View {
                 .disabled(items.isEmpty)
                 Button { restoring = true; importing = true } label: {
                     Label("Restore ZIP backup", systemImage: "square.and.arrow.down")
-                }
+                }.disabled(!canAccessSaves)
                 Button { showPath = true } label: { Label("Save folder", systemImage: "folder") }
+                    .disabled(!canAccessSaves)
                 Button(role: .destructive) { clearing = true } label: {
                     Label("Clear saves", systemImage: "trash")
                 }.disabled(items.isEmpty)
             }
             Section {
-                if items.isEmpty { Text("No save files yet.").foregroundStyle(.secondary) }
+                if items.isEmpty && canAccessSaves { Text("No save files yet.").foregroundStyle(.secondary) }
                 ForEach(items) { item in
                     Button {
                         selected = item
@@ -542,7 +575,7 @@ private struct SaveFilesView: View {
         .toolbar {
             Button { restoring = false; importing = true } label: {
                 Image(systemName: "square.and.arrow.down").accessibilityLabel("Import save file")
-            }.disabled(busy)
+            }.disabled(busy || !canAccessSaves)
         }
         .task { await refresh() }
         .fileImporter(isPresented: $importing, allowedContentTypes: restoring ? [.zip] : [.data]) { result in
@@ -562,6 +595,18 @@ private struct SaveFilesView: View {
                 operate { try archive.clear(); return nil }
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Claim these saves for this game", isPresented: $confirmingClaim, titleVisibility: .visible) {
+            Button("Claim these saves for this game") {
+                guard let claimSlot else { return }
+                let storage = storage
+                let game = game
+                operate { try storage.claimLegacySaves(for: game, from: claimSlot); return nil }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: claimSlot.map { $0 + "\n" } ?? "") +
+                Text("These saves have no recorded owner. Claim them only if they belong to this game.")
         }
         .confirmationDialog("Save file", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Export save file") { if let selected { export(selected.url) } }
@@ -626,7 +671,7 @@ private struct SaveFilesView: View {
 
     @MainActor private func refresh() async {
         do {
-            items = try await Task.detached(priority: .userInitiated) {
+            let result = try await Task.detached(priority: .userInitiated) {
                 try storage.prepareSaveFolder(for: game)
                 let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
                 let rootPath = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
@@ -642,9 +687,23 @@ private struct SaveFilesView: View {
                         found.append(SaveFileItem(url: entry, relativePath: String(fullPath.dropFirst(rootPath.count))))
                     }
                 }
-                return found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+                let detached = (try? storage.detachedLegacySaveSlots(for: game)) ?? []
+                return (found.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending },
+                        detached)
             }.value
-        } catch { self.error = error.localizedDescription }
+            items = result.0
+            canAccessSaves = true
+            claimableSlots = result.1
+        } catch LibraryError.unclaimedSaves {
+            items = []
+            canAccessSaves = false
+            claimableSlots = [game.id]
+        } catch {
+            items = []
+            canAccessSaves = false
+            claimableSlots = []
+            self.error = error.localizedDescription
+        }
     }
 
     private func export(_ item: URL, cleanup: Bool = false) {
