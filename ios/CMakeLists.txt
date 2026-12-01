@@ -28,7 +28,7 @@ function(dependency name url hash)
         CMAKE_ARGS ${common} ${ARGN})
 endfunction()
 
-dependency(SDL2 https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
+dependency(SDL2 https://www.libsdl.org/release/SDL2-2.30.9.tar.gz
     SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
 ExternalProject_Add(freetype
@@ -36,7 +36,7 @@ ExternalProject_Add(freetype
     GIT_TAG VER-2-15-0 GIT_SHALLOW TRUE
     CMAKE_ARGS ${common} -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON
         -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON)
-dependency(libogg https://github.com/xiph/ogg/releases/download/v1.3.5/libogg-1.3.5.tar.xz
+dependency(libogg https://downloads.xiph.org/releases/ogg/libogg-1.3.5.tar.xz
     SHA1=5a368421a636f7faa4c2f662857cb507dffd7c99)
 dependency(libvorbis https://github.com/xiph/vorbis/releases/download/v1.3.7/libvorbis-1.3.7.tar.xz
     SHA1=0a2dd71a999656b8091506839e8007a61a8fda1f)
