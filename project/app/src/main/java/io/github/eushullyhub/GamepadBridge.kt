@@ -501,6 +501,10 @@ object GamepadBridge {
     fun nativeSetGamepadConfigJson(json: String) {
         runCatching {
             activeProfile = GamepadProfile.fromJson(JSONObject(json))
+            if (!activeProfile.physical.enabled) {
+                releasePhysicalToggleBindings()
+            }
+            recomputePhysicalAggregate()
         }
     }
 
@@ -660,10 +664,12 @@ object GamepadBridge {
 
     private fun stepActiveAnalogSticks(now: Long, dtSec: Float): Boolean {
         val dead = deadzoneFraction()
+        val physEnabled = activeProfile.physical.enabled
         var anyActive = false
         var mouseDx = 0f
         var mouseDy = 0f
         for (i in 0 until 4) {
+            if (i >= 2 && !physEnabled) continue
             when (stickActiveModes[i]) {
                 STICK_MOUSE -> {
                     val (sx, sy) = rescaleStick(stickVecX[i], stickVecY[i], dead)
@@ -697,7 +703,9 @@ object GamepadBridge {
 
     private fun hasActiveContinuousStick(): Boolean {
         val dead = deadzoneFraction()
+        val physEnabled = activeProfile.physical.enabled
         for (i in 0 until 4) {
+            if (i >= 2 && !physEnabled) continue
             when (stickActiveModes[i]) {
                 STICK_MOUSE -> {
                     val (sx, sy) = rescaleStick(stickVecX[i], stickVecY[i], dead)
@@ -1198,8 +1206,23 @@ object GamepadBridge {
         recomputePhysicalAggregate()
     }
 
+    private fun releasePhysicalToggleBindings() {
+        val toggledPhysSlots = slotToggleStates.entries
+            .filter { it.key >= 100 && it.value }
+            .map { it.key }
+            .toList()
+        for (slotId in toggledPhysSlots) {
+            slotToggleStates.remove(slotId)
+            val spec = slotActiveSpec.remove(slotId) ?: continue
+            dispatchActionSpec("btn:$slotId", spec, false)
+        }
+    }
+
     fun onAndroidControllerRemoved(deviceId: Int) {
         if (physDevices.remove(deviceId) != null) {
+            if (physDevices.isEmpty()) {
+                releasePhysicalToggleBindings()
+            }
             recomputePhysicalAggregate()
         }
     }
