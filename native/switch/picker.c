@@ -61,6 +61,16 @@ static void draw_list(SDL_Renderer *renderer, TTF_Font *font, const SwitchGame *
     SDL_RenderPresent(renderer);
 }
 
+static void present(Framebuffer *framebuffer, const SDL_Surface *surface)
+{
+    u32 stride;
+    uint8_t *pixels = framebufferBegin(framebuffer, &stride);
+    for (int y = 0; y < surface->h; y++)
+        memcpy(pixels + y * stride, (const uint8_t *)surface->pixels + y * surface->pitch,
+               surface->w * sizeof(uint16_t));
+    framebufferEnd(framebuffer);
+}
+
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
 {
     SwitchGame *games = NULL;
@@ -71,32 +81,33 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     int result = -1;
 
     SDL_SetMainReady();
-    if (SDL_Init(SDL_INIT_VIDEO) < 0)
+    if (SDL_Init(0) < 0)
         goto done;
     if (TTF_Init() < 0)
         goto quit_sdl;
     TTF_Font *font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26);
-    SDL_Window *window = NULL;
-    SDL_Renderer *renderer = NULL;
-    if (!font || SDL_CreateWindowAndRenderer(WIDTH, HEIGHT, SDL_WINDOW_FULLSCREEN,
-                                              &window, &renderer) < 0)
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 16, SDL_PIXELFORMAT_RGB565);
+    SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
+    Framebuffer framebuffer = {0};
+    NWindow *window = nwindowGetDefault();
+    if (!font || !renderer || !window ||
+        R_FAILED(nwindowSetDimensions(window, WIDTH, HEIGHT)) ||
+        R_FAILED(framebufferCreate(&framebuffer, window, WIDTH, HEIGHT, PIXEL_FORMAT_RGB_565, 2)) ||
+        R_FAILED(framebufferMakeLinear(&framebuffer)))
         goto quit_ui;
     result = 0;
-    SDL_RenderSetLogicalSize(renderer, WIDTH, HEIGHT);
 
     PadState pad;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padUpdate(&pad); // Ignore the buttons held while returning from the game.
     int redraw = 1;
+    AppletFocusState focus = appletGetFocusState();
     while (appletMainLoop()) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT || event.type == SDL_APP_TERMINATING)
-                goto quit_ui;
-            if (event.type == SDL_WINDOWEVENT || event.type == SDL_RENDER_DEVICE_RESET ||
-                event.type == SDL_APP_DIDENTERFOREGROUND)
-                redraw = 1;
+        AppletFocusState current_focus = appletGetFocusState();
+        if (focus != current_focus) {
+            focus = current_focus;
+            redraw = 1;
         }
         padUpdate(&pad);
         u64 pressed = padGetButtonsDown(&pad);
@@ -127,13 +138,15 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
         }
         if (redraw || prior != selected) {
             draw_list(renderer, font, games, count, selected, first, encoding, read_error);
+            present(&framebuffer, surface);
             redraw = 0;
         }
         SDL_Delay(16);
     }
 quit_ui:
+    if (framebuffer.has_init) framebufferClose(&framebuffer);
     if (renderer) SDL_DestroyRenderer(renderer);
-    if (window) SDL_DestroyWindow(window);
+    if (surface) SDL_FreeSurface(surface);
     if (font) TTF_CloseFont(font);
     TTF_Quit();
 quit_sdl:
