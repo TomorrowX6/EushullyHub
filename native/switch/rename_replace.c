@@ -12,18 +12,12 @@ static atomic_uint backup_id;
 
 int32_t __wrap_SystemNative_Rename(const char *source, const char *destination)
 {
-    int32_t result = __real_SystemNative_Rename(source, destination);
-    if (result == 0 || errno != EEXIST)
-        return result;
-
     // libnx refuses to rename over an existing file. Keep the old data until
     // the replacement succeeds; both moves stay on the same SD filesystem.
     struct stat source_info, destination_info;
     if (lstat(source, &source_info) != 0 || lstat(destination, &destination_info) != 0 ||
-        !S_ISREG(source_info.st_mode) || !S_ISREG(destination_info.st_mode)) {
-        errno = EEXIST;
-        return -1;
-    }
+        !S_ISREG(source_info.st_mode) || !S_ISREG(destination_info.st_mode))
+        return __real_SystemNative_Rename(source, destination);
     if (strcmp(source, destination) == 0)
         return 0;
 

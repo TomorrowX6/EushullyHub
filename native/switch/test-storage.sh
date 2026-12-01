@@ -16,10 +16,12 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. rename_replace.c diag
 
 int32_t __wrap_SystemNative_Rename(const char *, const char *);
 static int fail_replace;
+static int existing_destination_attempts;
 
 int32_t __real_SystemNative_Rename(const char *source, const char *destination)
 {
     if (access(destination, F_OK) == 0) {
+        ++existing_destination_attempts;
         errno = EEXIST;
         return -1;
     }
@@ -64,6 +66,7 @@ int main(int argc, char **argv)
     check_save("new.sav", 3);
     assert(__wrap_SystemNative_Rename("new.sav", "saves") == -1 && errno == EEXIST);
     assert(__wrap_SystemNative_Rename("saves/slot.sav", "saves/slot.sav") == 0);
+    assert(existing_destination_attempts == 1); // Only the non-regular destination used the native fallback.
     assert(mkdir("downloads", 0755) == 0);
     FILE *log = fopen("downloads/sample.txt", "w");
     assert(log && fputs("first\nsecond\n", log) >= 0 && !fclose(log));
