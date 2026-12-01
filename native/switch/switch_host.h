@@ -7,6 +7,12 @@
 #define EUSHULLY_FONTS EUSHULLY_SD_ROOT "/fonts"
 #define EUSHULLY_RUNTIME EUSHULLY_SD_ROOT "/runtime"
 
+enum { SWITCH_VIDEO_WIDTH = 1280, SWITCH_VIDEO_HEIGHT = 720 };
+struct SDL_Surface;
+struct SDL_Surface *eushully_switch_video_surface(void);
+void eushully_switch_video_present(const struct SDL_Surface *surface);
+void eushully_switch_video_close(void);
+
 int eushully_switch_engine_main(int argc, char **argv);
 int eushully_switch_bind_engine(const char *assembly_path);
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage);

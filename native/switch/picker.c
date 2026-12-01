@@ -8,9 +8,10 @@
 #include <string.h>
 #include <switch.h>
 
-enum { WIDTH = 1280, HEIGHT = 720, ROW_Y = 160, ROW_H = 56, ROWS = 8 };
+enum { ROW_Y = 160, ROW_H = 56, ROWS = 8 };
 static const int codepages[] = {0, 932, 936};
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
+static Framebuffer framebuffer;
 
 static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
                  int x, int y, int max_width, SDL_Color color)
@@ -61,14 +62,35 @@ static void draw_list(SDL_Renderer *renderer, TTF_Font *font, const SwitchGame *
     SDL_RenderPresent(renderer);
 }
 
-static void present(Framebuffer *framebuffer, const SDL_Surface *surface)
+SDL_Surface *eushully_switch_video_surface(void)
+{
+    if (!framebuffer.has_init) {
+        NWindow *window = nwindowGetDefault();
+        if (R_FAILED(framebufferCreate(&framebuffer, window, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
+                                       PIXEL_FORMAT_RGBA_8888, 2)) ||
+            R_FAILED(framebufferMakeLinear(&framebuffer))) {
+            eushully_switch_video_close();
+            SDL_SetError("Could not open the Switch framebuffer");
+            return NULL;
+        }
+    }
+    return SDL_CreateRGBSurfaceWithFormat(0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
+                                          32, SDL_PIXELFORMAT_RGBA32);
+}
+
+void eushully_switch_video_close(void)
+{
+    if (framebuffer.has_init) framebufferClose(&framebuffer);
+}
+
+void eushully_switch_video_present(const SDL_Surface *surface)
 {
     u32 stride;
-    uint8_t *pixels = framebufferBegin(framebuffer, &stride);
+    uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
     for (int y = 0; y < surface->h; y++)
         memcpy(pixels + y * stride, (const uint8_t *)surface->pixels + y * surface->pitch,
                surface->w * sizeof(uint32_t));
-    framebufferEnd(framebuffer);
+    framebufferEnd(&framebuffer);
 }
 
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
@@ -86,20 +108,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     if (TTF_Init() < 0)
         goto quit_sdl;
     TTF_Font *font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26);
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface *surface = eushully_switch_video_surface();
     SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
-    ViDisplay display = {0};
-    ViLayer layer = {0};
-    NWindow window = {0};
-    Framebuffer framebuffer = {0};
-    if (!font || !renderer ||
-        R_FAILED(viOpenDefaultDisplay(&display)) ||
-        R_FAILED(viCreateLayer(&display, &layer)) ||
-        R_FAILED(viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer)) ||
-        R_FAILED(nwindowCreateFromLayer(&window, &layer)) ||
-        R_FAILED(nwindowSetDimensions(&window, WIDTH, HEIGHT)) ||
-        R_FAILED(framebufferCreate(&framebuffer, &window, WIDTH, HEIGHT, PIXEL_FORMAT_RGBA_8888, 2)) ||
-        R_FAILED(framebufferMakeLinear(&framebuffer)))
+    if (!font || !renderer)
         goto quit_ui;
     result = 0;
 
@@ -140,14 +151,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
             draw_list(renderer, font, games, count, selected, first, encoding, read_error);
             redraw = 0;
         }
-        present(&framebuffer, surface);
+        eushully_switch_video_present(surface);
         SDL_Delay(16);
     }
 quit_ui:
-    if (framebuffer.has_init) framebufferClose(&framebuffer);
-    nwindowClose(&window);
-    if (layer.initialized) viCloseLayer(&layer);
-    if (display.initialized) viCloseDisplay(&display);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (surface) SDL_FreeSurface(surface);
     if (font) TTF_CloseFont(font);

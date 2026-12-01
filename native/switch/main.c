@@ -35,6 +35,7 @@ void eushully_switch_error(const char *title, const char *message)
     if (R_SUCCEEDED(errorApplicationCreate(&error, title, message)) &&
         R_SUCCEEDED(errorApplicationShow(&error)))
         return;
+    eushully_switch_video_close();
     console_ensure_init();
     printf("%s\n%s\n\nPress A or + to continue.\n", title, message);
     PadState pad;
@@ -135,6 +136,7 @@ int main(int argc, char **argv)
     }
 
     appletUnhook(&exit_hook);
+    eushully_switch_video_close();
     mono_jit_cleanup(domain);
     application_terminate();
     return rc;

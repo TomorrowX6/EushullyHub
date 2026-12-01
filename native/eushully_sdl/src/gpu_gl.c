@@ -1299,23 +1299,6 @@ void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
     g_has_canvas_frame = 1;
 }
 
-#ifdef __SWITCH__
-void gpu_gl_draw_pointer(int x, int y) {
-    GL(Enable)(GL_SCISSOR_TEST);
-    GL(ClearColor)(0.1f, 0.1f, 0.15f, 1.0f);
-    GL(Scissor)(x - 7, y - 1, 15, 3);
-    GL(Clear)(GL_COLOR_BUFFER_BIT);
-    GL(Scissor)(x - 1, y - 7, 3, 15);
-    GL(Clear)(GL_COLOR_BUFFER_BIT);
-    GL(ClearColor)(1.0f, 1.0f, 1.0f, 1.0f);
-    GL(Scissor)(x - 6, y, 13, 1);
-    GL(Clear)(GL_COLOR_BUFFER_BIT);
-    GL(Scissor)(x, y - 6, 1, 13);
-    GL(Clear)(GL_COLOR_BUFFER_BIT);
-    GL(Disable)(GL_SCISSOR_TEST);
-}
-#endif
-
 int gpu_gl_present(int win_w, int win_h, int vp_x, int vp_y, int vp_w, int vp_h) {
     if (!g_initialized || win_w <= 0 || win_h <= 0) return !g_initialized ? -1 : 0;
     if (gpu_gl_check_context_lost()) return -1;

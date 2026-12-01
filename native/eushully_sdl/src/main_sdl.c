@@ -65,6 +65,9 @@ static SDL_Window* g_window = NULL;
 static SDL_GLContext g_gl_ctx = NULL;
 static SDL_Renderer* g_renderer = NULL;
 static SDL_Texture* g_texture = NULL;
+#ifdef __SWITCH__
+static SDL_Surface* g_switch_surface = NULL;
+#endif
 static int g_use_gpu = 0;
 static int g_canvas_w = 800;
 static int g_canvas_h = 600;
@@ -796,6 +799,10 @@ static void compute_viewport(int win_w, int win_h) {
 }
 
 static void refresh_window_metrics(void) {
+#ifdef __SWITCH__
+    g_win_w = g_draw_w = SWITCH_VIDEO_WIDTH;
+    g_win_h = g_draw_h = SWITCH_VIDEO_HEIGHT;
+#else
     int ww = 0, wh = 0;
     if (g_window) {
         SDL_GetWindowSize(g_window, &ww, &wh);
@@ -817,6 +824,7 @@ static void refresh_window_metrics(void) {
     }
     g_draw_w = dw > 0 ? dw : 1;
     g_draw_h = dh > 0 ? dh : 1;
+#endif
 
     compute_viewport(g_draw_w, g_draw_h);
 }
@@ -1213,12 +1221,61 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
     }
 }
 
+#ifdef __SWITCH__
+static const HidTouchState* switch_find_touch(const HidTouchScreenState* screen, u32 id) {
+    for (int i = 0; i < screen->count; i++) {
+        if (screen->touches[i].finger_id == id) return &screen->touches[i];
+    }
+    return NULL;
+}
+
+static void switch_touch_event(Uint32 type, const HidTouchState* finger, TouchState* touch) {
+    SDL_Event event = {0};
+    event.type = type;
+    event.tfinger.fingerId = finger->finger_id;
+    event.tfinger.x = (float)finger->x / SWITCH_VIDEO_WIDTH;
+    event.tfinger.y = (float)finger->y / SWITCH_VIDEO_HEIGHT;
+    handle_sdl_event(&event, touch);
+}
+
+static void switch_poll_touch(HidTouchScreenState* previous, TouchState* touch) {
+    HidTouchScreenState current;
+    if (!hidGetTouchScreenStates(&current, 1)) return;
+    for (int i = 0; i < previous->count; i++) {
+        const HidTouchState* finger = &previous->touches[i];
+        if (!switch_find_touch(&current, finger->finger_id))
+            switch_touch_event(SDL_FINGERUP, finger, touch);
+    }
+    for (int i = 0; i < current.count; i++) {
+        const HidTouchState* finger = &current.touches[i];
+        const HidTouchState* old = switch_find_touch(previous, finger->finger_id);
+        if (!old)
+            switch_touch_event(SDL_FINGERDOWN, finger, touch);
+        else if (finger->x != old->x || finger->y != old->y)
+            switch_touch_event(SDL_FINGERMOTION, finger, touch);
+    }
+    *previous = current;
+}
+#endif
+
 static int init_video_window(int force_software) {
+#ifdef __SWITCH__
+    (void)force_software;
+    g_switch_surface = eushully_switch_video_surface();
+    g_renderer = g_switch_surface ? SDL_CreateSoftwareRenderer(g_switch_surface) : NULL;
+    if (!g_renderer) {
+        write_fatal_error_report("Could not start the Switch renderer", SDL_GetError());
+        SDL_FreeSurface(g_switch_surface);
+        g_switch_surface = NULL;
+        return -1;
+    }
+    return 0;
+#else
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 
     Uint32 base_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-#if defined(__ANDROID__) || defined(__SWITCH__)
+#if defined(__ANDROID__)
     base_flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
@@ -1277,6 +1334,7 @@ static int init_video_window(int force_software) {
     LOGI("[render] software ReferenceRenderer + SDL_Renderer active");
     crash_log_ring_push(0, "[render] software ReferenceRenderer + SDL_Renderer active");
     return 0;
+#endif
 }
 
 static int is_quit_requested(void) {
@@ -1434,10 +1492,13 @@ int main(int argc, char** argv) {
 
     ATOMIC_STORE_REL(g_touch_cancel_requested, 0);
 
-    Uint32 sdl_flags = g_headless ? SDL_INIT_EVENTS : (SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    Uint32 sdl_flags = SDL_INIT_EVENTS;
+    if (!g_headless) {
+        sdl_flags |= SDL_INIT_AUDIO;
 #ifndef __SWITCH__
-    if (!g_headless) sdl_flags |= SDL_INIT_GAMECONTROLLER;
+        sdl_flags |= SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
 #endif
+    }
     if (SDL_Init(sdl_flags) != 0) {
         const char* sdl_err = SDL_GetError();
         LOGE("SDL_Init failed: %s", sdl_err);
@@ -1527,6 +1588,10 @@ int main(int argc, char** argv) {
             if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
         }
         if (g_renderer) { SDL_DestroyRenderer(g_renderer); g_renderer = NULL; }
+#ifdef __SWITCH__
+        SDL_FreeSurface(g_switch_surface);
+        g_switch_surface = NULL;
+#endif
         if (g_window) { SDL_DestroyWindow(g_window); g_window = NULL; }
         eushully_font_shutdown();
 #ifndef __ANDROID__
@@ -1542,12 +1607,14 @@ int main(int argc, char** argv) {
          title_buf, g_canvas_w, g_canvas_h,
          g_headless ? "headless-sw" : (g_use_gpu ? "gpu-gl" : "sdl-sw"));
 
-    if (!g_headless && g_window) {
-        SDL_SetWindowTitle(g_window, title_buf);
+    if (!g_headless) {
+        if (g_window) {
+            SDL_SetWindowTitle(g_window, title_buf);
 #if !defined(__ANDROID__) && !defined(__SWITCH__)
-        SDL_SetWindowSize(g_window, g_canvas_w, g_canvas_h);
-        SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+            SDL_SetWindowSize(g_window, g_canvas_w, g_canvas_h);
+            SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
+        }
         if (!g_use_gpu && g_renderer) {
             g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888,
                                           SDL_TEXTUREACCESS_STREAMING, g_canvas_w, g_canvas_h);
@@ -1572,9 +1639,11 @@ int main(int argc, char** argv) {
 
 #ifdef __SWITCH__
     PadState pad;
+    HidTouchScreenState previous_touch = {0};
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padUpdate(&pad);
+    if (!g_headless) hidInitializeTouchScreen();
     int cursor_x = g_canvas_w / 2, cursor_y = g_canvas_h / 2, cursor_visible = 0;
     Uint64 last_pad_update = SDL_GetTicks64();
 #endif
@@ -1608,6 +1677,7 @@ int main(int argc, char** argv) {
             }
         }
 #ifdef __SWITCH__
+        if (!g_headless) switch_poll_touch(&previous_touch, &touch);
         if (touch.pointer_updated) {
             touch.pointer_updated = 0;
             cursor_x = touch.last_touch_x;
@@ -1728,9 +1798,6 @@ int main(int argc, char** argv) {
                             skip_clear_present = 1;
                         }
                     } else {
-#ifdef __SWITCH__
-                        if (cursor_visible) gpu_gl_draw_pointer(pointer_x, g_draw_h - 1 - pointer_y);
-#endif
                         SDL_ClearError();
                         SDL_GL_SwapWindow(g_window);
                         const char* swap_err = SDL_GetError();
@@ -1771,6 +1838,9 @@ int main(int argc, char** argv) {
                 }
 #endif
                 SDL_RenderPresent(g_renderer);
+#ifdef __SWITCH__
+                eushully_switch_video_present(g_switch_surface);
+#endif
             }
             if (!skip_clear_present) {
                 ATOMIC_STORE_REL(g_needs_present, 0);
@@ -1886,6 +1956,10 @@ int main(int argc, char** argv) {
         SDL_DestroyRenderer(g_renderer);
         g_renderer = NULL;
     }
+#ifdef __SWITCH__
+    SDL_FreeSurface(g_switch_surface);
+    g_switch_surface = NULL;
+#endif
     if (g_window) {
         SDL_DestroyWindow(g_window);
         g_window = NULL;
