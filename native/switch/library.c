@@ -39,7 +39,9 @@ static int game_system(const char *path)
 static int compare_games(const void *a, const void *b)
 {
     const SwitchGame *left = a, *right = b;
-    return strcmp(left->name, right->name);
+    int title = strcasecmp(left->display_title ? left->display_title : left->name,
+                           right->display_title ? right->display_title : right->name);
+    return title ? title : strcmp(left->name, right->name);
 }
 
 static int compare_catalog(const void *a, const void *b)
@@ -72,20 +74,32 @@ void switch_sort_library(SwitchGame *games, size_t count, SwitchSort sort)
               sort == SWITCH_SORT_CATALOG ? compare_catalog : compare_games);
 }
 
+static int contains(const char *value, const char *query, size_t length)
+{
+    if (value)
+        for (const char *p = value; *p; ++p)
+            if (!strncasecmp(p, query, length))
+                return 1;
+    return 0;
+}
+
 size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
 {
-    const size_t length = strlen(query);
+    query += strspn(query, " \t\r\n");
+    size_t length = strlen(query);
+    while (length && strchr(" \t\r\n", query[length - 1]))
+        --length;
     if (!length)
         return count;
     size_t matches = 0;
     for (size_t i = 0; i < count; ++i) {
-        for (const char *p = games[i].name; *p; ++p) {
-            if (!strncasecmp(p, query, length)) {
-                if (matches != i)
-                    games[matches] = games[i];
-                ++matches;
-                break;
-            }
+        const SwitchGame *game = &games[i];
+        if (contains(game->name, query, length) || contains(game->catalog_id, query, length) ||
+            contains(game->titles[0], query, length) || contains(game->titles[1], query, length) ||
+            contains(game->titles[2], query, length)) {
+            if (matches != i)
+                games[matches] = games[i];
+            ++matches;
         }
     }
     return matches;

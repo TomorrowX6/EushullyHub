@@ -8,6 +8,7 @@ typedef struct {
     char name[NAME_MAX + 1];
     int system;
     int catalog_order, release_year, translated;
+    const char *catalog_id, *titles[3], *display_title;
 } SwitchGame;
 
 typedef enum { SWITCH_SORT_NAME, SWITCH_SORT_CATALOG, SWITCH_SORT_RELEASE, SWITCH_SORT_COUNT } SwitchSort;

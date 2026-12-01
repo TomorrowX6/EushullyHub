@@ -60,6 +60,7 @@ typedef struct {
     int online_consent, pending_online;
     bool online_focus;
     SwitchSort sort;
+    int language;
     size_t catalog_selected;
     const SwitchPreset *presets;
     int preset_count, modifier_speed, live_enabled, skip_enabled;
@@ -186,10 +187,9 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
         v->art[slot].loaded = true;
         v->art[slot].revision = revision;
         strcpy(v->art[slot].name, game->name);
-        char path[PATH_MAX], id[64] = {0};
+        char path[PATH_MAX];
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
-        switch_modifier_profile(path, id, sizeof(id));
-        SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", id);
+        SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", game->catalog_id);
         v->art[slot].texture = NULL;
         if (art) {
             SwitchCrop crop = switch_artwork_crop(art->w, art->h, WIDTH, HEIGHT);
@@ -250,8 +250,11 @@ static void draw_library(View *v, const Hub *hub)
             panel(v, x + 12, 254, 252, 216, 16, game->system == 4 ? 0x35456b : 0x444065);
             label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, primary);
         }
-        label(v, v->normal, game->name, x + 17, 484, 242, ink);
-        label(v, v->small, system_name(game), x + 17, 537, 242, muted);
+        text(v->renderer, v->normal, game->display_title ? game->display_title : game->name,
+             x + 17, 484, 242, ink);
+        char status[80];
+        snprintf(status, sizeof(status), "%s  /  %s", system_name(game), switch_tr(v->language, "Installed"));
+        text(v->renderer, v->small, status, x + 17, 537, 242, muted);
     }
 }
 
@@ -299,7 +302,8 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         break;
     case DETAILS: {
         const SwitchGame *game = &hub->games[hub->selected];
-        heading(v, game->name, game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
+        heading(v, game->display_title ? game->display_title : game->name,
+                game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
         row(v, PLAY, hub->focus, "Start game", NULL);
         row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));
         row(v, GAME_FOLDER, hub->focus, "Game folder", "SD card");
@@ -564,22 +568,24 @@ static void refresh(Hub *hub)
     ++hub->revision;
     free(hub->games);
     hub->read_error = switch_read_library(EUSHULLY_GAMES, &hub->games, &hub->count);
-    hub->count = switch_filter_library(hub->games, hub->count, query);
-    if (hub->sort != SWITCH_SORT_NAME) {
-        for (size_t i = 0; i < hub->count; ++i) {
-            char path[PATH_MAX], id[64] = {0};
-            snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", hub->games[i].name);
-            switch_modifier_profile(path, id, sizeof(id));
-            for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
-                if (!strcmp(id, catalog_order[j].id)) {
-                    hub->games[i].catalog_order = (int)j + 1;
-                    hub->games[i].release_year = catalog_order[j].year;
-                    hub->games[i].translated = catalog_order[j].translated;
-                    break;
-                }
-        }
-        switch_sort_library(hub->games, hub->count, hub->sort);
+    for (size_t i = 0; i < hub->count; ++i) {
+        SwitchGame *game = &hub->games[i];
+        char path[PATH_MAX], id[64] = {0};
+        snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
+        switch_modifier_profile(path, id, sizeof(id));
+        for (size_t j = 0; j < SDL_arraysize(catalog_order); ++j)
+            if (!strcmp(id, catalog_order[j].id)) {
+                game->catalog_order = (int)j + 1;
+                game->release_year = catalog_order[j].year;
+                game->translated = catalog_order[j].translated;
+                game->catalog_id = catalog_order[j].id;
+                memcpy(game->titles, catalog_order[j].titles, sizeof(game->titles));
+                game->display_title = game->titles[hub->language];
+                break;
+            }
     }
+    hub->count = switch_filter_library(hub->games, hub->count, query);
+    switch_sort_library(hub->games, hub->count, hub->sort);
     hub->selected = 0;
     if (!hub->count)
         hub->online_focus = true;
@@ -848,6 +854,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     if (switch_pref_read(EUSHULLY_SD_ROOT, NULL, "library-sort", &sort) && (unsigned)sort < SWITCH_SORT_COUNT)
         hub.sort = sort;
     hub.online_focus = !*returned_game;
+    hub.language = switch_language(EUSHULLY_SD_ROOT);
     refresh(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -860,7 +867,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         .large = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 40),
         .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26),
         .small = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 20),
-        .language = switch_language(EUSHULLY_SD_ROOT),
+        .language = hub.language,
     };
     if (!view.renderer || !view.large || !view.normal || !view.small)
         goto quit_ui;
@@ -1208,8 +1215,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         break;
                     case LANGUAGE: {
                         int language = (view.language + 1) % UI_LANGUAGES;
-                        if (switch_set_language(EUSHULLY_SD_ROOT, language))
-                            view.language = language;
+                        if (switch_set_language(EUSHULLY_SD_ROOT, language)) {
+                            view.language = hub.language = language;
+                            refresh(&hub);
+                        }
                         else
                             notice = (SwitchPickerNotice){"Could not save language preference", NULL};
                         break;

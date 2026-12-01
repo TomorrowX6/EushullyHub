@@ -77,6 +77,12 @@ int main(int argc, char **argv)
     assert(!strcmp(sortable[0].name, "Newer") && !strcmp(sortable[2].name, "Custom"));
     switch_sort_library(sortable, 3, SWITCH_SORT_NAME);
     assert(!strcmp(sortable[0].name, "Custom"));
+    SwitchGame localized[] = {{.name = "Folder", .catalog_id = "bg0",
+        .titles = {"Ikusa Megami ZERO", "戦女神ZERO", "战女神ZERO"}}};
+    assert(switch_filter_library(localized, 1, "  megami  ") == 1);
+    assert(switch_filter_library(localized, 1, "戦女神") == 1);
+    assert(switch_filter_library(localized, 1, "战女神") == 1);
+    assert(switch_filter_library(localized, 1, "BG0") == 1);
     assert(switch_read_library(argv[2], &games, &count) == 0 && !games && !count);
     assert(switch_read_library(argv[3], &games, &count) == -1 && !games && !count);
     assert(switch_get_encoding(argv[2], NULL) == 0);

@@ -16,6 +16,7 @@ static const char *const translations[][3] = {
     {"Storage", "ストレージ", "存储"},
     {"Storage and cache", "ストレージとキャッシュ", "存储与缓存"},
     {"Installed games", "インストール済みゲーム", "已安装游戏"},
+    {"Installed", "インストール済み", "已安装"},
     {"Game saves", "セーブデータ", "游戏存档"},
     {"Online download cache", "オンラインダウンロードキャッシュ", "在线下载缓存"},
     {"SD card free space", "SDカードの空き容量", "SD 卡剩余空间"},
