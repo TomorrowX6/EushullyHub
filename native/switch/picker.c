@@ -67,7 +67,7 @@ static void present(Framebuffer *framebuffer, const SDL_Surface *surface)
     uint8_t *pixels = framebufferBegin(framebuffer, &stride);
     for (int y = 0; y < surface->h; y++)
         memcpy(pixels + y * stride, (const uint8_t *)surface->pixels + y * surface->pitch,
-               surface->w * sizeof(uint16_t));
+               surface->w * sizeof(uint32_t));
     framebufferEnd(framebuffer);
 }
 
@@ -86,13 +86,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     if (TTF_Init() < 0)
         goto quit_sdl;
     TTF_Font *font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26);
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 16, SDL_PIXELFORMAT_RGB565);
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
     Framebuffer framebuffer = {0};
     NWindow *window = nwindowGetDefault();
     if (!font || !renderer || !window ||
         R_FAILED(nwindowSetDimensions(window, WIDTH, HEIGHT)) ||
-        R_FAILED(framebufferCreate(&framebuffer, window, WIDTH, HEIGHT, PIXEL_FORMAT_RGB_565, 2)) ||
+        R_FAILED(framebufferCreate(&framebuffer, window, WIDTH, HEIGHT, PIXEL_FORMAT_RGBA_8888, 2)) ||
         R_FAILED(framebufferMakeLinear(&framebuffer)))
         goto quit_ui;
     result = 0;
@@ -102,13 +102,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     padInitializeDefault(&pad);
     padUpdate(&pad); // Ignore the buttons held while returning from the game.
     int redraw = 1;
-    AppletFocusState focus = appletGetFocusState();
     while (eushully_switch_main_loop()) {
-        AppletFocusState current_focus = appletGetFocusState();
-        if (focus != current_focus) {
-            focus = current_focus;
-            redraw = 1;
-        }
         padUpdate(&pad);
         u64 pressed = padGetButtonsDown(&pad);
         if (pressed & HidNpadButton_B)
@@ -138,9 +132,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
         }
         if (redraw || prior != selected) {
             draw_list(renderer, font, games, count, selected, first, encoding, read_error);
-            present(&framebuffer, surface);
             redraw = 0;
         }
+        present(&framebuffer, surface);
         SDL_Delay(16);
     }
 quit_ui:
