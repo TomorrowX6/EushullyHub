@@ -38,3 +38,41 @@ struct HubCatalogGame: Decodable, Identifiable {
 enum HubGameSort: String, CaseIterable {
     case catalog, title, release
 }
+
+enum HubLibraryEntry: Identifiable {
+    case installed(InstalledGame)
+    case catalogued(HubCatalogGame)
+
+    var id: String {
+        switch self {
+        case .installed(let game): return "installed:" + game.id
+        case .catalogued(let game): return "catalog:" + game.id
+        }
+    }
+
+    var isInstalled: Bool {
+        if case .installed = self { return true }
+        return false
+    }
+
+    var catalog: HubCatalogGame? {
+        switch self {
+        case .installed(let game): return game.catalog
+        case .catalogued(let game): return game
+        }
+    }
+
+    func title(for locale: Locale) -> String {
+        switch self {
+        case .installed(let game): return game.title(for: locale)
+        case .catalogued(let game): return game.title(for: locale)
+        }
+    }
+
+    func searchTerms(for locale: Locale) -> [String] {
+        var terms = [title(for: locale)]
+        if case .installed(let game) = self { terms += [game.id, game.profile.CatalogTitle] }
+        if let catalog { terms += [catalog.id, catalog.titleEn, catalog.titleJa, catalog.titleZh, catalog.catalogTitle] }
+        return terms
+    }
+}

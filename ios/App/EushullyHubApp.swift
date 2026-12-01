@@ -32,6 +32,9 @@ struct LauncherView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @AppStorage("hub.gameSort") private var sortMode = HubGameSort.catalog.rawValue
+    @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
+    @AppStorage("hub.onboardingComplete") private var onboardingComplete = false
+    @StateObject private var onlineInstall = OnlineInstallModel()
     @State private var games: [InstalledGame] = []
     @State private var isImporting = false
     @State private var working = false
@@ -43,17 +46,22 @@ struct LauncherView: View {
     @State private var passwordSource: URL?
     @State private var requestsPassword = false
     @State private var password = ""
+    @State private var onboarding = false
     private let storage = LibraryStorage(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
 
-    private var visibleGames: [InstalledGame] {
+    private var visibleGames: [HubLibraryEntry] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = games.filter { game in
+        let recognized = Set(games.compactMap { $0.catalog?.id })
+        let notInstalled = HubCatalogGame.entries.filter { !recognized.contains($0.id) }
+        let entries = games.map(HubLibraryEntry.installed) + notInstalled.map(HubLibraryEntry.catalogued)
+        let filtered = entries.filter { game in
             search.isEmpty ||
-                [game.title(for: locale), game.profile.CatalogTitle, game.id].contains { $0.localizedStandardContains(search) }
+                game.searchTerms(for: locale).contains { $0.localizedStandardContains(search) }
         }
         return filtered.sorted { left, right in
             switch HubGameSort(rawValue: sortMode) ?? .catalog {
             case .catalog:
+                if left.isInstalled != right.isInstalled { return left.isInstalled }
                 let leftIndex = left.catalog.flatMap { HubCatalogGame.order[$0.id] } ?? Int.max
                 let rightIndex = right.catalog.flatMap { HubCatalogGame.order[$0.id] } ?? Int.max
                 if leftIndex != rightIndex { return leftIndex < rightIndex }
@@ -61,6 +69,9 @@ struct LauncherView: View {
                 let leftYear = left.catalog?.year ?? 0
                 let rightYear = right.catalog?.year ?? 0
                 if leftYear != rightYear { return leftYear > rightYear }
+                let leftIndex = left.catalog.flatMap { HubCatalogGame.order[$0.id] } ?? Int.max
+                let rightIndex = right.catalog.flatMap { HubCatalogGame.order[$0.id] } ?? Int.max
+                if leftIndex != rightIndex { return leftIndex < rightIndex }
             case .title: break
             }
             return left.title(for: locale).compare(right.title(for: locale),
@@ -105,9 +116,9 @@ struct LauncherView: View {
                     }
                     if visibleGames.isEmpty {
                         VStack(spacing: 12) {
-                            Image(systemName: games.isEmpty ? "gamecontroller" : "magnifyingglass")
+                            Image(systemName: query.isEmpty ? "gamecontroller" : "magnifyingglass")
                                 .font(.largeTitle).foregroundColor(HubTheme.secondary)
-                            if games.isEmpty {
+                            if query.isEmpty {
                                 Text("No games installed").font(.headline)
                             } else {
                                 Text("No matching games").font(.headline)
@@ -116,11 +127,18 @@ struct LauncherView: View {
                         }.frame(maxWidth: .infinity).padding(12).modifier(HubCard())
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
-                            ForEach(visibleGames) { game in
+                            ForEach(visibleGames) { entry in
                                 NavigationLink {
-                                    GameDetailView(game: game, storage: storage) { Task { await reload() } }
+                                    switch entry {
+                                    case .installed(let game):
+                                        GameDetailView(game: game, storage: storage) { Task { await reload() } }
+                                    case .catalogued(let game):
+                                        OnlineGameDetailView(model: onlineInstall, game: game, storage: storage) {
+                                            Task { await reload() }
+                                        }
+                                    }
                                 } label: {
-                                    gameCard(game)
+                                    gameCard(entry)
                                 }.buttonStyle(.plain)
                             }
                         }
@@ -141,6 +159,7 @@ struct LauncherView: View {
             .safeAreaInset(edge: .bottom) {
                 Button { importMenu = true } label: { Label("Import game", systemImage: "plus") }
                     .buttonStyle(HubPrimaryButton())
+                    .disabled(onlineInstall.running)
                     .padding(.horizontal, 20).padding(.vertical, 12)
                     .frame(maxWidth: 620).frame(maxWidth: .infinity)
                     .background(HubTheme.background.opacity(0.96))
@@ -153,7 +172,13 @@ struct LauncherView: View {
                 }
             }
             .refreshable { await reload() }
-            .task { await reload() }
+            .task {
+                await reload()
+                onboarding = !onboardingComplete
+            }
+            .onChange(of: onlineEnabled) { enabled in
+                if !enabled { onlineInstall.pause() }
+            }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { Task { await reload() } }
             }
@@ -166,6 +191,7 @@ struct LauncherView: View {
                 Task { await importGame(result) }
             }
             .sheet(isPresented: $settings) { HubSettingsView() }
+            .sheet(isPresented: $onboarding, onDismiss: { onboardingComplete = true }) { HubOnboardingView() }
             .alert("Couldn’t open the game library", isPresented: showing($error)) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -204,12 +230,23 @@ struct LauncherView: View {
         DispatchQueue.main.async { isImporting = true }
     }
 
-    private func gameCard(_ game: InstalledGame) -> some View {
+    private func gameCard(_ game: HubLibraryEntry) -> some View {
         HStack(spacing: 16) {
-            GameArtwork(game: game)
+            GameArtwork(catalog: game.catalog)
             VStack(alignment: .leading, spacing: 8) {
                 Text(game.title(for: locale)).font(.headline).foregroundColor(HubTheme.text).lineLimit(2)
-                HubBadge(title: "Installed")
+                HStack(spacing: 6) {
+                    if game.isInstalled {
+                        HubBadge(title: "Installed")
+                    } else if onlineInstall.running && onlineInstall.pendingID == game.catalog?.id {
+                        HubBadge(title: "Downloading game")
+                    } else {
+                        HubBadge(title: "Not installed")
+                    }
+                    if game.catalog?.hasChinese == true || game.catalog?.hasOnlineChinesePack == true {
+                        HubBadge(title: "Chinese available")
+                    }
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundColor(HubTheme.secondary)
@@ -226,6 +263,7 @@ struct LauncherView: View {
         do {
             let storage = storage
             games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
+            onlineInstall.reconcile(games)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -257,12 +295,12 @@ struct LauncherView: View {
     }
 }
 
-private struct GameArtwork: View {
-    let game: InstalledGame
+struct GameArtwork: View {
+    let catalog: HubCatalogGame?
 
     var body: some View {
         Group {
-            if let url = game.catalog?.artworkURL, let icon = UIImage(contentsOfFile: url.path) {
+            if let url = catalog?.artworkURL, let icon = UIImage(contentsOfFile: url.path) {
                 Image(uiImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: "gamecontroller.fill").font(.title2)
@@ -282,6 +320,9 @@ struct HubSettingsView: View {
     @AppStorage("hub.appearance") private var appearance = HubAppearance.system.rawValue
     @AppStorage("codepage") private var codepage = 0
     @AppStorage("speed") private var speed = 1.0
+    @AppStorage(OnlineInstallModel.enabledKey) private var online = false
+    @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
+    @State private var terms = false
 
     var body: some View {
         NavigationView {
@@ -299,6 +340,18 @@ struct HubSettingsView: View {
                         Text("Follow system").tag(HubAppearance.system.rawValue)
                         Text("Light").tag(HubAppearance.light.rawValue)
                         Text("Dark").tag(HubAppearance.dark.rawValue)
+                    }
+                }
+                Section("Downloads") {
+                    Toggle("Online installation", isOn: Binding(get: { online }, set: {
+                        if $0 { terms = true } else { online = false }
+                    }))
+                    Stepper(value: $concurrency, in: 1...16) {
+                        HStack {
+                            Text("Concurrent downloads")
+                            Spacer()
+                            Text(concurrency.formatted()).foregroundColor(.secondary)
+                        }
                     }
                 }
                 Section("Game") {
@@ -322,6 +375,7 @@ struct HubSettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
+        .sheet(isPresented: $terms) { OnlineTermsView { online = true } }
     }
 }
 
@@ -343,7 +397,7 @@ private struct GameDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
-                    GameArtwork(game: game)
+                    GameArtwork(catalog: game.catalog)
                     Text(game.title(for: locale)).font(.title2.bold())
                     HubBadge(title: "Installed")
                     Text(game.profile.EngineBuild).foregroundColor(HubTheme.secondary)

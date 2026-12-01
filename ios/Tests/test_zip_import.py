@@ -97,6 +97,11 @@ class BundledCatalogTests(unittest.TestCase):
             self.assertTrue(catalog[0]["supportsOnlineBaseInstall"])
             self.assertTrue(all((output / entry["artwork"]).is_file() for entry in catalog))
             self.assertTrue(all(entry["titleZh"] and entry["titleJa"] and entry["titleEn"] for entry in catalog))
+            terms = json.loads((output / "online-terms.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(terms), {"en", "ja", "zh-Hans"})
+            for translation in terms.values():
+                self.assertTrue(translation["title"] and translation["agree"])
+                self.assertGreater(len(translation["msg"].splitlines()), 4)
 
 
 if __name__ == "__main__":

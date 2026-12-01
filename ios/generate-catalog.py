@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import xml.etree.ElementTree as ET
 
 
 STRING = r'"(?:[^"\\]|\\.)*"'
@@ -40,6 +41,15 @@ def main():
         shutil.copyfile(android / "res/drawable-nodpi" / name, options.output / name)
     (options.output / "catalog.json").write_text(
         json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    terms = {}
+    for language, resource in (("en", "values"), ("ja", "values-ja"), ("zh-Hans", "values-zh")):
+        strings = ET.parse(android / "res" / resource / "strings.xml")
+        terms[language] = {
+            key: strings.find(f".//string[@name='online_disclaimer_{key}']").text.replace("\\n", "\n")
+            for key in ("title", "msg", "agree")
+        }
+    (options.output / "online-terms.json").write_text(
+        json.dumps(terms, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

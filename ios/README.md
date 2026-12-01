@@ -37,7 +37,10 @@ first run the build script for the SDK you intend to use, then open
   game's **Save files** screen or copy its folder from **EushullyHub → Saves**
   in Files. Existing saves are not overwritten by an in-app import.
 
-Game assets are not included. This port does not include the Android online
-catalog, the modifier, a customizable gamepad, or FFmpeg-backed media support.
+Game assets are not included. Use the catalog or Settings to enable online
+installation after reading the terms. Downloads support pause, resume and
+discard, and the app verifies their checksums before installation.
+This port does not yet include the modifier, a customizable gamepad, or
+FFmpeg-backed media support.
 Bundled Noto Sans CJK is distributed under the SIL Open Font License, included
 in the app's `Fonts` folder.

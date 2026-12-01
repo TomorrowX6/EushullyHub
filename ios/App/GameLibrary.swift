@@ -165,6 +165,14 @@ struct LibraryStorage {
         }
     }
 
+    func installOnline(_ staging: URL, at destination: URL, gameID: String) throws {
+        let game = try recognize(folder: staging)
+        guard game.profile.IdentityMatched, game.profile.ProfileId == gameID else {
+            throw LibraryError.missingGame
+        }
+        try files.moveItem(at: staging, to: destination)
+    }
+
     private func recognize(folder: URL) throws -> InstalledGame {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         let info = try folder.resourceValues(forKeys: keys)
