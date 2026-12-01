@@ -88,11 +88,17 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     TTF_Font *font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26);
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, WIDTH, HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
     SDL_Renderer *renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL;
+    ViDisplay display = {0};
+    ViLayer layer = {0};
+    NWindow window = {0};
     Framebuffer framebuffer = {0};
-    NWindow *window = nwindowGetDefault();
-    if (!font || !renderer || !window ||
-        R_FAILED(nwindowSetDimensions(window, WIDTH, HEIGHT)) ||
-        R_FAILED(framebufferCreate(&framebuffer, window, WIDTH, HEIGHT, PIXEL_FORMAT_RGBA_8888, 2)) ||
+    if (!font || !renderer ||
+        R_FAILED(viOpenDefaultDisplay(&display)) ||
+        R_FAILED(viCreateLayer(&display, &layer)) ||
+        R_FAILED(viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer)) ||
+        R_FAILED(nwindowCreateFromLayer(&window, &layer)) ||
+        R_FAILED(nwindowSetDimensions(&window, WIDTH, HEIGHT)) ||
+        R_FAILED(framebufferCreate(&framebuffer, &window, WIDTH, HEIGHT, PIXEL_FORMAT_RGBA_8888, 2)) ||
         R_FAILED(framebufferMakeLinear(&framebuffer)))
         goto quit_ui;
     result = 0;
@@ -139,6 +145,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
     }
 quit_ui:
     if (framebuffer.has_init) framebufferClose(&framebuffer);
+    nwindowClose(&window);
+    if (layer.initialized) viCloseLayer(&layer);
+    if (display.initialized) viCloseDisplay(&display);
     if (renderer) SDL_DestroyRenderer(renderer);
     if (surface) SDL_FreeSurface(surface);
     if (font) TTF_CloseFont(font);
