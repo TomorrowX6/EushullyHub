@@ -15,8 +15,12 @@ void eushully_switch_video_close(void);
 
 int eushully_switch_engine_main(int argc, char **argv);
 int eushully_switch_bind_engine(const char *assembly_path);
-int eushully_switch_pick_game(char *name, int name_cap, int *codepage);
+typedef struct {
+    const char *title;
+    const char *detail;
+} SwitchPickerNotice;
+
+int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice);
 int eushully_switch_main_loop(void);
-void eushully_switch_error(const char *title, const char *message);
 
 #endif

@@ -27,31 +27,7 @@ static int make_dir(const char *path)
         (errno == EEXIST && stat(path, &info) == 0 && S_ISDIR(info.st_mode));
 }
 
-void eushully_switch_error(const char *title, const char *message)
-{
-    if (exit_requested)
-        return;
-    ErrorApplicationConfig error;
-    if (R_SUCCEEDED(errorApplicationCreate(&error, title, message)) &&
-        R_SUCCEEDED(errorApplicationShow(&error)))
-        return;
-    eushully_switch_video_close();
-    console_ensure_init();
-    printf("%s\n%s\n\nPress A or + to continue.\n", title, message);
-    PadState pad;
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
-    padUpdate(&pad);
-    while (eushully_switch_main_loop()) {
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & (HidNpadButton_A | HidNpadButton_Plus))
-            break;
-        console_update();
-    }
-    console_dispose();
-}
-
-static int launch_game(const char *name, int codepage)
+static SwitchPickerNotice launch_game(const char *name, int codepage)
 {
     char game_path[PATH_MAX], save_path[PATH_MAX], log_path[PATH_MAX], codepage_arg[8];
     int game_length = snprintf(game_path, sizeof(game_path), EUSHULLY_GAMES "/%s", name);
@@ -60,17 +36,19 @@ static int launch_game(const char *name, int codepage)
     if (game_length < 0 || game_length >= sizeof(game_path) ||
         save_length < 0 || save_length >= sizeof(save_path) ||
         log_length < 0 || log_length >= sizeof(log_path) || !make_dir(save_path)) {
-        eushully_switch_error("Cannot create the game's save directory.", EUSHULLY_SAVES);
-        return 1;
+        return (SwitchPickerNotice){"Cannot create the game's save directory.", EUSHULLY_SAVES};
     }
     snprintf(codepage_arg, sizeof(codepage_arg), "%d", codepage);
     char *args[] = {"EushullyHub", "--game-root", game_path, "--save-dir", save_path,
                     "--codepage", codepage_arg, "--font-dir", EUSHULLY_FONTS,
                     "--crash-log", log_path};
-    return eushully_switch_engine_main(sizeof(args) / sizeof(*args), args);
+    if (eushully_switch_engine_main(sizeof(args) / sizeof(*args), args))
+        return (SwitchPickerNotice){"The AGE engine could not run this game.",
+                                    "Check the game's files and crash.log in its save folder."};
+    return (SwitchPickerNotice){0};
 }
 
-static int selftest(int show_result)
+static int selftest(void)
 {
     char *args[] = {"EushullyHub", "--selftest", "--headless", "--font-dir", EUSHULLY_FONTS,
                     "--codepage", "936", "--max-frames", "30",
@@ -81,9 +59,6 @@ static int selftest(int show_result)
     int rc = eushully_switch_engine_main(sizeof(args) / sizeof(*args), args);
     if (!rc && access(EUSHULLY_SD_ROOT "/selftest.bmp", F_OK) != 0)
         rc = 1;
-    if (show_result)
-        eushully_switch_error(rc ? "Engine self-test failed." : "Engine self-test passed.",
-                             rc ? EUSHULLY_SD_ROOT "/selftest.log" : EUSHULLY_SD_ROOT "/selftest.bmp");
     return rc;
 }
 
@@ -117,22 +92,25 @@ int main(int argc, char **argv)
     char name[NAME_MAX + 1];
     int codepage = 0;
     int selftest_only = argc == 2 && !strcmp(argv[1], "--selftest");
-    int rc = selftest_only ? selftest(0) : 0;
+    int rc = selftest_only ? selftest() : 0;
+    SwitchPickerNotice notice = {0};
     while (!selftest_only && eushully_switch_main_loop()) {
-        int selection = eushully_switch_pick_game(name, sizeof(name), &codepage);
-        if (selection < 0)
-            eushully_switch_error("Could not open the game library.",
-                                  "Check the bundled fonts and start the Homebrew Menu in full application mode.");
-        if (selection <= 0)
+        int selection = eushully_switch_pick_game(name, sizeof(name), &codepage, notice);
+        if (selection <= 0) {
+            if (selection < 0 && !exit_requested) {
+                eushully_switch_video_close();
+                fatal_error("Could not open the game library. Check the bundled fonts.");
+                rc = 1;
+            }
             break;
-        if (selection == 2) {
-            selftest(1);
-            continue;
         }
-        int result = launch_game(name, codepage);
-        if (result && eushully_switch_main_loop())
-            eushully_switch_error("The AGE engine could not run this game.",
-                                  "Check the game's files and crash.log in its save folder.");
+        if (selection == 2) {
+            notice = selftest()
+                ? (SwitchPickerNotice){"Engine self-test failed.", EUSHULLY_SD_ROOT "/selftest.log"}
+                : (SwitchPickerNotice){"Engine self-test passed.", EUSHULLY_SD_ROOT "/selftest.bmp"};
+        } else {
+            notice = launch_game(name, codepage);
+        }
     }
 
     appletUnhook(&exit_hook);

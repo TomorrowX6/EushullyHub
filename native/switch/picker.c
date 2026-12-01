@@ -31,7 +31,8 @@ static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
 }
 
 static void draw_list(SDL_Renderer *renderer, TTF_Font *font, const SwitchGame *games,
-                      size_t count, size_t selected, size_t first, int encoding, int read_error)
+                      size_t count, size_t selected, size_t first, int encoding, int read_error,
+                      SwitchPickerNotice notice)
 {
     const SDL_Color foreground = {240, 241, 248, 255};
     const SDL_Color dim = {175, 183, 207, 255};
@@ -39,7 +40,10 @@ static void draw_list(SDL_Renderer *renderer, TTF_Font *font, const SwitchGame *
     SDL_SetRenderDrawColor(renderer, 20, 24, 39, 255);
     SDL_RenderClear(renderer);
     text(renderer, font, "EushullyHub  /  Nintendo Switch", 56, 31, 1168, foreground);
-    text(renderer, font, "AGE SYS3 & SYS4  /  SD card library", 56, 79, 1168, accent);
+    text(renderer, font, notice.title ? notice.title : "AGE SYS3 & SYS4  /  SD card library",
+         56, 79, 1168, accent);
+    if (notice.detail)
+        text(renderer, font, notice.detail, 56, 115, 1168, dim);
     if (!count) {
         text(renderer, font, read_error ? "Could not read the library." : "No installed games found.",
              56, ROW_Y, 1168, foreground);
@@ -93,7 +97,7 @@ void eushully_switch_video_present(const SDL_Surface *surface)
     framebufferEnd(&framebuffer);
 }
 
-int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
+int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
 {
     SwitchGame *games = NULL;
     size_t count = 0;
@@ -148,7 +152,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage)
             break;
         }
         if (redraw || prior != selected) {
-            draw_list(renderer, font, games, count, selected, first, encoding, read_error);
+            draw_list(renderer, font, games, count, selected, first, encoding, read_error, notice);
             redraw = 0;
         }
         eushully_switch_video_present(surface);
