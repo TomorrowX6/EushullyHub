@@ -502,6 +502,7 @@ object GamepadBridge {
         runCatching {
             activeProfile = GamepadProfile.fromJson(JSONObject(json))
             if (!activeProfile.physical.enabled) {
+                physDevices.clear()
                 releasePhysicalToggleBindings()
             }
             recomputePhysicalAggregate()
