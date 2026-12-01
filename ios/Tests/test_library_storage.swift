@@ -28,7 +28,26 @@ func ome_probe_game(_ root: String, _ output: UnsafeMutablePointer<CChar>, _ cap
 
 @main
 struct LibraryStorageTests {
+    static func testGamepadProfiles() {
+        let gameID = UUID().uuidString
+        defer { GamepadProfiles.reset(gameID) }
+        var profile = GamepadProfile()
+        precondition(profile.binding(for: "↑") == .key(38))
+        precondition(profile.binding(for: "↑").selecting(.joyButton) == PadAction(kind: .joyButton))
+        profile.bindings["↑"] = PadAction(kind: .joyButton, code: 38)
+        profile.bindings["X"] = PadAction(kind: .joyButton, code: 31)
+        profile.controls[0].action = PadAction(kind: .joyButton, code: -1)
+        GamepadProfiles.save(profile, for: gameID)
+
+        let restored = GamepadProfiles.load(gameID)
+        precondition(restored.binding(for: "↑") == PadAction())
+        precondition(restored.binding(for: "X") == PadAction(kind: .joyButton, code: 31))
+        precondition(restored.controls[0].action == PadAction())
+        print("Gamepad profile regressions passed")
+    }
+
     static func main() throws {
+        testGamepadProfiles()
         let base = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let files = FileManager.default
         let storage = LibraryStorage(documents: base.appendingPathComponent("Documents"))

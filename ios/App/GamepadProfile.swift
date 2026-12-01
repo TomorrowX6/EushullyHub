@@ -1,5 +1,7 @@
 import Foundation
+#if os(iOS)
 import SwiftUI
+#endif
 
 struct PadAction: Codable, Hashable {
     enum Kind: String, Codable, CaseIterable {
@@ -14,10 +16,13 @@ struct PadAction: Codable, Hashable {
     static func click(_ code: Int32) -> Self { Self(kind: .mouse, code: code) }
     static let skip = Self(kind: .skip)
 
+    private var hasInvalidJoystickCode: Bool { kind == .joyButton && !(0...31).contains(code) }
+    var restored: Self { hasInvalidJoystickCode ? Self() : self }
+
     func selecting(_ kind: Kind) -> Self {
         var action = self
         action.kind = kind
-        if kind == .joyButton, !(0...31).contains(action.code) { action.code = 0 }
+        if action.hasInvalidJoystickCode { action.code = 0 }
         return action
     }
 }
@@ -102,10 +107,9 @@ enum GamepadProfiles {
     static func load(_ game: String?) -> GamepadProfile {
         if let data = UserDefaults.standard.data(forKey: key(game)),
            var profile = try? JSONDecoder().decode(GamepadProfile.self, from: data) {
-            profile.bindings = profile.bindings.mapValues { $0.selecting($0.kind) }
+            profile.bindings = profile.bindings.mapValues(\.restored)
             for index in profile.controls.indices {
-                let action = profile.controls[index].action
-                profile.controls[index].action = action.selecting(action.kind)
+                profile.controls[index].action = profile.controls[index].action.restored
             }
             return profile
         }
@@ -121,6 +125,7 @@ enum GamepadProfiles {
     static func reset(_ game: String?) { UserDefaults.standard.removeObject(forKey: key(game)) }
 }
 
+#if os(iOS)
 struct GamepadSettingsView: View {
     let gameID: String?
     var onSave: (() -> Void)? = nil
@@ -330,3 +335,4 @@ private struct ActionEditor: View {
         }
     }
 }
+#endif
