@@ -86,22 +86,24 @@ public static class Cp932Text
     /// <paramref name="start"/>, kept from splitting a double-byte character. A start in the middle of one moves past
     /// its second byte (<paramref name="startMoved"/>), and an end in the middle of one drops its first byte
     /// (<paramref name="endMoved"/>); native traces a warning for each. A start at or past the string's end, compared
-    /// unsigned, or a count below 1 gives the empty string. Its lead bytes are 0x81 to 0x9f and 0xe0 up.
+    /// unsigned, or a count below 1 gives the empty string. Lead bytes follow <paramref name="encoding"/>:
+    /// <c>0x81..0xFE</c> for CP936 (GBK) and <c>0x81..0x9F</c> or <c>&gt;= 0xE0</c> for CP932 (Shift-JIS).
     /// </summary>
     public static string ByteSubstring(string value, int start, int count, Encoding encoding,
                                        out bool startMoved, out bool endMoved)
     {
         startMoved = endMoved = false;
+        bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         if (unchecked((uint)start) >= (uint)bytes.Length || count < 1) return "";
-        if (start > 0 && LeadByteEndsAt(bytes, start) is { } first && first < bytes.Length)
+        if (start > 0 && LeadByteEndsAt(bytes, start, gbk) is { } first && first < bytes.Length)
         {
             startMoved = true;
             start++;
             count--;
         }
         int end = unchecked(start + count);
-        if (end > 0 && LeadByteEndsAt(bytes, end) is { } last && last < bytes.Length)
+        if (end > 0 && LeadByteEndsAt(bytes, end, gbk) is { } last && last < bytes.Length)
         {
             endMoved = true;
             count--;
@@ -112,12 +114,14 @@ public static class Cp932Text
 
         // Native walks the bytes before the limit; the count it stopped at, when the last byte walked is the first of
         // a double-byte character, and null otherwise.
-        static int? LeadByteEndsAt(byte[] bytes, int limit)
+        static int? LeadByteEndsAt(byte[] bytes, int limit, bool gbk)
         {
             bool lead = false;
             int index = 0;
             for (; index < limit && index < bytes.Length; index++)
-                lead = !lead && (bytes[index] is >= 0x81 and <= 0x9f || bytes[index] >= 0xe0);
+                lead = !lead && (gbk
+                    ? bytes[index] is >= 0x81 and <= 0xfe
+                    : bytes[index] is >= 0x81 and <= 0x9f || bytes[index] >= 0xe0);
             return lead ? index : null;
         }
     }

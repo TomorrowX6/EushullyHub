@@ -72,6 +72,40 @@ public class Age438StringOpsTests
         Assert.Contains("関数：SBSubstr 警告：文字列が全角文字の途中から切り出されるため", warning);
     }
 
+    [Fact]
+    public void ByteSubstringUnderCp936PreservesArterialCardSkillLinesWithoutMidCharacterSplit()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Encoding cp936 = Encoding.GetEncoding(936);
+
+        // Actual 創刻のアテリアル Chinese patch TAINIT.BIN description for 「创可贴套装」 / 「简易治疗」:
+        // 29 full-width GBK characters (58 bytes); byte 38..39 is '领' (0xC1 0xEC) where 0xC1 is in
+        // Shift-JIS half-width kana range and 0xEC is >= 0xE0, which previously fooled SBSubstr into
+        // splitting at byte 39 and 41 and garbling line 2 into "涌ɑ馗矗保暗悖蹋？".
+        const string desc = "撤退：【领队卡移动到此卡上而使其退场】领队卡回复１０点ＬＰ";
+
+        string line1 = Cp932Text.ByteSubstring(desc, 0, 40, cp936, out bool sm1, out bool em1);
+        string line2 = Cp932Text.ByteSubstring(desc, 40, 40, cp936, out bool sm2, out bool em2);
+        Assert.Equal(("撤退：【领队卡移动到此卡上而使其退场】领", false, false), (line1, sm1, em1));
+        Assert.Equal(("队卡回复１０点ＬＰ", false, false), (line2, sm2, em2));
+
+        // Explicit mid-character cuts under CP936 still move past lead/trail bytes cleanly.
+        string midEnd = Cp932Text.ByteSubstring(desc, 0, 39, cp936, out bool sm3, out bool em3);
+        string midStart = Cp932Text.ByteSubstring(desc, 39, 40, cp936, out bool sm4, out bool em4);
+        Assert.Equal(("撤退：【领队卡移动到此卡上而使其退场】", false, true), (midEnd, sm3, em3));
+        Assert.Equal(("队卡回复１０点ＬＰ", true, false), (midStart, sm4, em4));
+
+        // End-to-end VM opcode 0x2c7 under NativeStringCodePage = 936 produces zero warnings and exact lines.
+        var (vm, waits) = Run(new VmOptions(NativeStringCodePage: 936), vm => vm.GlobalStrings[0x10] = desc,
+            (ByteSubstring, [GS(0x11), GS(0x10), I(0), I(40)]),
+            (ByteSubstring, [GS(0x12), GS(0x10), I(40), I(40)]));
+
+        Assert.Equal("exit", vm.HaltReason);
+        Assert.Equal("撤退：【领队卡移动到此卡上而使其退场】领", vm.GlobalStrings[0x11]);
+        Assert.Equal("队卡回复１０点ＬＰ", vm.GlobalStrings[0x12]);
+        Assert.Empty(waits.Warnings);
+    }
+
     [Theory]
     // AGE 4.24J's and 4.33G's op 0x2c7, std::string's substr of the bytes.
     [InlineData(0, 3, "Ver")]
