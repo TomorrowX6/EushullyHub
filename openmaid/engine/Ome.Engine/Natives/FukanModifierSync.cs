@@ -492,7 +492,10 @@ public static class FukanModifierSync
             (mem.Integer(CharFlagsBase + charId) & PartyActiveMask) == PartyActiveValue)
         {
             long curPartyMax = mem.Integer(PartyMaxHpAddr);
-            if (curPartyMax > 0)
+            bool partyMaxInitialized = curPartyMax > 0 ||
+                mem.Integers.ContainsKey(PartyMaxHpAddr) ||
+                (oldEff == 0 && newEff > 0);
+            if (partyMaxInitialized)
             {
                 long newPartyMax = Math.Max(0L, curPartyMax + effDelta);
                 mem.SetInteger(PartyMaxHpAddr, newPartyMax);

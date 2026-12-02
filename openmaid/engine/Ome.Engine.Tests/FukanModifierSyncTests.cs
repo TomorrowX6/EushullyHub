@@ -202,6 +202,42 @@ public sealed class FukanModifierSyncTests
     }
 
     [Fact]
+    public void SoloPartyMaxHpZeroedByLevelDrop_RecoversOnSubsequentLevelIncreaseWithoutRevivingCurrentHp()
+    {
+        var mem = CreateInitializedFukanMemory(
+            equipBonuses: [0, 0, 0, 0, 0, 0, 0],
+            populateEquipTables: true,
+            partyMaxHp: 96,
+            partyCurHp: 96,
+            jedalInParty: true,
+            battleSlot: 0,
+            battleCurHp: 96);
+
+        // Lv 99 natural HP = 488, then set 300 HP preset -> bonus = -188, PartyMax = 300.
+        FukanModifierSync.WriteGlobalInt(mem, 0x11DEE2, 99);
+        FukanModifierSync.WriteGlobalInt(mem, 0x0BD38D, 300);
+        Assert.Equal(300, mem.Integer(0x0BD38D));
+        Assert.Equal(300, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(300, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+
+        // Drop level to 1: natural 96 + bonus (-188) clamps eff HP and solo PartyMax/Cur HP to 0.
+        FukanModifierSync.WriteGlobalInt(mem, 0x11DEE2, 1);
+        Assert.Equal(0, mem.Integer(0x0BD38D));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.BattleMaxHpBase));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.BattleCurHpBase));
+
+        // Raise level back to 99: individual & PartyMax recover to 300 while 0 current HP stays unrevived.
+        FukanModifierSync.WriteGlobalInt(mem, 0x11DEE2, 99);
+        Assert.Equal(300, mem.Integer(0x0BD38D));
+        Assert.Equal(300, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+        Assert.Equal(300, mem.Integer(FukanModifierSync.BattleMaxHpBase));
+        Assert.Equal(0, mem.Integer(FukanModifierSync.BattleCurHpBase));
+    }
+
+    [Fact]
     public void CappedEquipmentTransition_LevelAndStatEditsUseActualEquipmentBonusFromCalcArmTables()
     {
         // Level 99 Jedal starts unarmed, selects 999 HP preset -> bonus=511, preEquip=999, eff=999, preCap=999.
