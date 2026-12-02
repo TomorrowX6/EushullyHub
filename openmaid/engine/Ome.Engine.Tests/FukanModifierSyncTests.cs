@@ -567,6 +567,36 @@ public sealed class FukanModifierSyncTests
         Assert.Equal(96, initMem.Integer(0x0BD38D));
     }
 
+    [Fact]
+    public void PartyHpWrite_ClipsCurrentHpToMaxInBothWriteOrders()
+    {
+        var mem = CreateInitializedFukanMemory(partyMaxHp: 1000, partyCurHp: 800);
+
+        // Order 1: Raising current HP above existing max clips to max.
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyCurHpAddr, 3000);
+        Assert.Equal(1000, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+        Assert.Equal(1000, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+
+        // Order 2: Raising max HP then current HP, then lowering max HP reduces current HP to new max.
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyMaxHpAddr, 3000);
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyCurHpAddr, 3000);
+        Assert.Equal(3000, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(3000, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyMaxHpAddr, 1000);
+        Assert.Equal(1000, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(1000, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+
+        // Negative values clamp to 0; zero max HP keeps current HP at 0.
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyCurHpAddr, -50);
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyMaxHpAddr, -10);
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.PartyCurHpAddr, 500);
+        Assert.Equal(0, mem.Integer(FukanModifierSync.PartyCurHpAddr));
+    }
+
     private static Ome.Engine.Model.Script WithPackedId(Ome.Engine.Model.Script source, uint packedId)
         => new()
         {
