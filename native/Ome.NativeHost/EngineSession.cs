@@ -773,6 +773,8 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             if (string.Equals(ProfileId, "fukan", StringComparison.OrdinalIgnoreCase))
                 FukanModifierSync.WriteGlobalInt(_vm.Memory, addr, value);
+            else if (string.Equals(ProfileId, "ladea", StringComparison.OrdinalIgnoreCase))
+                LadeaModifierSync.WriteGlobalInt(_vm.Memory, addr, value);
             else
                 _vm.Memory.SetInteger(addr, value);
             _graphics.RequestPresentation();

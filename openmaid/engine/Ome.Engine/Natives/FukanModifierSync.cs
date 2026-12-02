@@ -108,7 +108,47 @@ public static class FukanModifierSync
             return;
         }
 
+        if (addr == PartyMaxHpAddr)
+        {
+            WritePartyMaxHp(mem, value);
+            return;
+        }
+
+        if (addr == PartyCurHpAddr)
+        {
+            WritePartyCurHp(mem, value);
+            return;
+        }
+
         mem.SetInteger(addr, value);
+    }
+
+    private static void WritePartyMaxHp(ScriptMemory mem, long value)
+    {
+        long clampedMax = Math.Max(0L, value);
+        mem.SetInteger(PartyMaxHpAddr, clampedMax);
+
+        long curHp = mem.Integer(PartyCurHpAddr);
+        if (curHp > clampedMax)
+        {
+            mem.SetInteger(PartyCurHpAddr, clampedMax);
+        }
+        else if (curHp < 0)
+        {
+            mem.SetInteger(PartyCurHpAddr, 0L);
+        }
+    }
+
+    private static void WritePartyCurHp(ScriptMemory mem, long value)
+    {
+        long clampedCur = Math.Max(0L, value);
+        long maxHp = mem.Integer(PartyMaxHpAddr);
+        if (maxHp > 0 || mem.Integers.ContainsKey(PartyMaxHpAddr))
+        {
+            clampedCur = Math.Min(clampedCur, Math.Max(0L, maxHp));
+        }
+
+        mem.SetInteger(PartyCurHpAddr, clampedCur);
     }
 
     /// <summary>

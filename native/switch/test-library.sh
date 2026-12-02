@@ -170,13 +170,16 @@ int main(int argc, char **argv)
     assert(switch_get_encoding(argv[2], "Alpha") == 932);
     int preset_count;
     const SwitchPreset *presets = switch_presets("bg0", &preset_count);
-    assert(preset_count == 10 && presets[0].address == 0x8B159 && presets[0].values[0] == 100000);
+    assert(preset_count == 20 && presets[0].address == 0x8B159 && presets[0].values[0] == 100000);
     presets = switch_presets("rhapsody", &preset_count);
     int power = 0;
     while (power < preset_count && presets[power].address != 0x9A201)
         ++power;
-    assert(power < preset_count && presets[power].value_count == 2);
-    assert(presets[power].values[0] == 20 && presets[power].values[1] == 40);
+    assert(power < preset_count && presets[power].value_count == 3);
+    assert(presets[power].values[0] == 15 && presets[power].values[1] == 30 && presets[power].values[2] == 40);
+    presets = switch_presets("soukai2", &preset_count);
+    assert(preset_count == 7 && presets[0].address == 0x046D && presets[0].value_count == 3 && presets[0].values[0] == -5);
+    assert(presets[1].address == 0x046E && presets[1].value_count == 2 && presets[1].values[0] == 0 && presets[1].values[1] == 1);
     assert(switch_presets("unknown", &preset_count) == NULL && preset_count == 0);
     assert(switch_modifier_speed(argv[2], "Mixed") == 100);
     assert(switch_pref_write(argv[2], "Mixed", "speed", 150));

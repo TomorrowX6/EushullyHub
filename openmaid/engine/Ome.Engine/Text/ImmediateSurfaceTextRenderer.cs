@@ -93,7 +93,7 @@ public sealed class ImmediateSurfaceTextRenderer
         int inkRight = x;
         foreach (GlyphRasterRequest request in requests)
         {
-            if (BlankHalves(request.Cp932Code) is int halves)
+            if (BlankHalves(request) is int halves)
             {
                 cursorX = checked(cursorX + GlyphMaskNarrowing.Scale(-halves * request.RequestedWidth,
                                                                       request.WidthPercent));
@@ -168,12 +168,12 @@ public sealed class ImmediateSurfaceTextRenderer
         {
             // One half cell (CharacterCells): a single-byte character, or one CP932 lacks that is not Wide.
             bool singleByte = CharacterCells.HalfCells(request) == 1;
-            if (IsBlank(request.Cp932Code))
+            if (IsBlank(request))
             {
                 int advance = effect
                     ? pixelHeight / (singleByte ? 2 : 1)
                     : reference.CellAdvanceX / (singleByte ? 2 : 1);
-                if (blankExtentMode && request.Cp932Code is 0x20 or 0x8140 && (!effect || style.AspectMode == 1))
+                if (blankExtentMode && request.UnicodeScalar is 0x20 or 0x3000 && (!effect || style.AspectMode == 1))
                     advance = _rasterizer.Rasterize(
                         CreateRequests(char.ConvertFromUtf32(request.UnicodeScalar), referenceStyle, _policy, antialias,
                                        fontSizes: _fontSizes)[0])
@@ -302,12 +302,13 @@ public sealed class ImmediateSurfaceTextRenderer
         return new ImmediateSurfaceTextResult(requests.Length, x, pen);
     }
 
-    /// <summary>The characters the vertical drawers skip as blanks: a space, the full-width space and the control bytes
-    /// (0x7F among them).</summary>
+    /// <summary>The characters the vertical drawers skip as blanks: a space, the full-width space (U+3000, 0x8140 in
+    /// CP932 / 0xA1A1 in CP936) and the control bytes (0x7F among them).</summary>
     private static bool IsVerticalBlank(GlyphRasterRequest request)
-        => request.Cp932Code is { } code
-            ? code is < 0x21 or 0x7f or 0x8140
-            : request.UnicodeScalar is < 0x21 or 0x7f or 0x3000;
+        => request.UnicodeScalar == 0x3000
+           || (request.Cp932Code is { } code
+               ? code is < 0x21 or 0x7f
+               : request.UnicodeScalar is < 0x21 or 0x7f);
 
     /// <summary>text_draw_glyph_string_effect's aspect-mode advance outside the ADV layout: the reference 激's
     /// <c>gmCellIncX</c>, halved for one byte, rounded half up (<c>_ftol</c> of <c>cell / 2.0f + 0.5</c>).</summary>
@@ -316,16 +317,18 @@ public sealed class ImmediateSurfaceTextRenderer
 
     /// <summary>The characters AGE's glyph-string draws skip as blanks: a space, the full-width space and the control
     /// bytes.</summary>
-    private static bool IsBlank(ushort? code) => code is < 0x21 or 0x8140;
+    private static bool IsBlank(GlyphRasterRequest request)
+        => request.UnicodeScalar == 0x3000
+           || (request.Cp932Code is { } code ? code < 0x21 : request.UnicodeScalar < 0x21);
 
     /// <summary>A blank of the raster workers outside aspect mode, in half widths: 1 for a space or a single-byte
-    /// control byte (0x7F among them), 2 for 0x8140; null for a glyph they draw.</summary>
-    private static int? BlankHalves(ushort? code) => code switch
+    /// control byte (0x7F among them), 2 for the full-width space (U+3000); null for a glyph they draw.</summary>
+    private static int? BlankHalves(GlyphRasterRequest request)
     {
-        < 0x21 or 0x7f => 1,
-        0x8140 => 2,
-        _ => null,
-    };
+        if (request.UnicodeScalar == 0x3000) return 2;
+        int code = request.Cp932Code ?? request.UnicodeScalar;
+        return code is < 0x21 or 0x7f ? 1 : null;
+    }
 
     public static IReadOnlyList<GlyphRasterRequest> CreateRequests(
         string text,
@@ -363,7 +366,7 @@ public sealed class ImmediateSurfaceTextRenderer
             }
             // Outside ruby, aspect mode draws a single-byte glyph in a font calibrated against that character
             // (text_create_calibrated_single_byte_font@0x451b70). Ruby requests come without a realization.
-            int width = realization != null && cp932Code is { } code && code <= 0xff && !IsBlank(code)
+            int width = realization != null && cp932Code is { } code && code is >= 0x21 and <= 0xff
                 ? realization.SingleByteWidth(fontFace, pixelHeight, weight, code, style.AspectMode)
                 : requestedWidth;
             requests.Add(new GlyphRasterRequest(

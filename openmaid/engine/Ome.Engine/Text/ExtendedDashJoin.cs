@@ -33,7 +33,8 @@ public static class ExtendedDashJoin
     /// <summary>The dash that joins the glyph before it.</summary>
     public const ushort LeftOnly = 0xf043;
 
-    public static bool Applies(ushort? code) => code is BothSides or LeftOnly;
+    public static bool Applies(ushort? code)
+        => Sys4TextEncoding.ActiveCodePage == 932 && code is BothSides or LeftOnly;
 
     private struct Rect
     {

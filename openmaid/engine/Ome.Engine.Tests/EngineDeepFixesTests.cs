@@ -1003,6 +1003,52 @@ public sealed class EngineDeepFixesTests
         }
     }
 
+    [Fact]
+    public void Cp936TextRendering_GuardsShiftJisDashJoinAndFullwidthSpaceCode()
+    {
+        int prevCp = Sys4TextEncoding.ActiveCodePage;
+        try
+        {
+            Sys4TextEncoding.SetActiveCodePage(932);
+            Assert.True(ExtendedDashJoin.Applies(ExtendedDashJoin.BothSides));
+            Assert.True(ExtendedDashJoin.Applies(ExtendedDashJoin.LeftOnly));
+
+            Sys4TextEncoding.SetActiveCodePage(936);
+            // Under CP936, 0xF042 ('鸺') and 0xF043 ('鸻') are GBK Hanzi, not Shift-JIS EUDC dashes.
+            Assert.False(ExtendedDashJoin.Applies(ExtendedDashJoin.BothSides));
+            Assert.False(ExtendedDashJoin.Applies(ExtendedDashJoin.LeftOnly));
+
+            // Under CP936, '　' (U+3000, GBK 0xA1A1) must be skipped as blank while '丂' (U+4E02, GBK 0x8140)
+            // must be rasterized normally rather than mistaken for CP932 full-width space 0x8140.
+            var seenScalars = new List<int>();
+            var rasterizer = new TrackingGlyphRasterizer(seenScalars);
+            var renderer = new ImmediateSurfaceTextRenderer(rasterizer);
+            var style = AdvTextStyle.Default with { PrimaryFontSize = 16, AspectMode = 0 };
+            renderer.Render(destination: null, x: 0, y: 0, text: "　丂", style);
+
+            Assert.DoesNotContain(0x3000, seenScalars);
+            Assert.Contains(0x4E02, seenScalars);
+        }
+        finally
+        {
+            Sys4TextEncoding.SetActiveCodePage(prevCp);
+        }
+    }
+
+    private sealed class TrackingGlyphRasterizer(List<int> seenScalars) : IGlyphMaskRasterizer
+    {
+        public GlyphMask Rasterize(GlyphRasterRequest request)
+        {
+            seenScalars.Add(request.UnicodeScalar);
+            return new GlyphMask(
+                width: 1, height: 1, stride: 1,
+                originX: 0, originY: request.PixelHeight,
+                cellAdvanceX: 8, cellAdvanceY: 0,
+                cellWidth: 8, cellHeight: request.PixelHeight,
+                coverage: [16]);
+        }
+    }
+
     private static byte[] BuildSingleStringSys4Script(byte[] rawString)
     {
         int strOffDwords = 4; // 3 dwords for 1-arg op + 1 dword for op 0x02 (exit)
