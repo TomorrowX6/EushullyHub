@@ -77,7 +77,8 @@ static void read_variable(SwitchMenu *menu)
 static void write_variable(SwitchMenu *menu, int address, int64_t value)
 {
     if (ome_write_global_int(address, value) == 0) {
-        menu->value = value;
+        int64_t read_back = value;
+        menu->value = ome_read_global_int(address, &read_back) == 0 ? read_back : value;
         menu->value_known = true;
         menu->status = "Value updated";
     } else

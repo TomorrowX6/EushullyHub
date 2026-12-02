@@ -383,12 +383,15 @@ object GameCatalog {
             modifierPresets = listOf(
                 ModifierPreset("所持金 (GP)", "所持金 (GP)", "Gold (GP)", 0xE5049, 1, longArrayOf(100000, 1000000, 9999999)),
                 ModifierPreset("魔王石", "魔王石", "Demon King Stones", 0xE5C0A, 1, longArrayOf(100, 500, 9999)),
-                ModifierPreset("杰达尔 等级", "ジェダル Lv", "Jedal Level", 0x11DEE2, 1, longArrayOf(30, 60, 99)),
+                ModifierPreset("杰达尔 等级", "ジェダル Lv", "Jedal Level", 0x11DEE2, 1, longArrayOf(30, 50, 99)),
                 ModifierPreset("杰达尔 经验值", "ジェダル 経験値", "Jedal EXP", 0x11DF46, 1, longArrayOf(50000, 200000, 999999)),
-                ModifierPreset("杰达尔 永久HP加成", "ジェダル 最大HP補正", "Jedal HP Bonus", 0x11E460, 1, longArrayOf(500, 2000, 9999)),
-                ModifierPreset("杰达尔 永久物攻加成", "ジェダル 物理攻撃補正", "Jedal Phys ATK Bonus", 0x11E461, 1, longArrayOf(100, 300, 999)),
-                ModifierPreset("杰达尔 永久物防加成", "ジェダル 物理防御補正", "Jedal Phys DEF Bonus", 0x11E462, 1, longArrayOf(100, 300, 999)),
-                ModifierPreset("杰达尔 永久魔攻加成", "ジェダル 魔法攻撃補正", "Jedal Mag ATK Bonus", 0x11E463, 1, longArrayOf(100, 300, 999))
+                ModifierPreset("杰达尔 最大HP", "ジェダル 最大HP", "Jedal Max HP", 0xBD38D, 1, longArrayOf(300, 500, 999)),
+                ModifierPreset("杰达尔 物理攻击", "ジェダル 物理攻撃", "Jedal Phys ATK", 0xBD38E, 1, longArrayOf(200, 500, 999)),
+                ModifierPreset("杰达尔 物理防御", "ジェダル 物理防御", "Jedal Phys DEF", 0xBD38F, 1, longArrayOf(200, 500, 999)),
+                ModifierPreset("杰达尔 魔法攻击", "ジェダル 魔法攻撃", "Jedal Mag ATK", 0xBD390, 1, longArrayOf(200, 500, 999)),
+                ModifierPreset("杰达尔 魔法防御", "ジェダル 魔法防御", "Jedal Mag DEF", 0xBD391, 1, longArrayOf(200, 500, 999)),
+                ModifierPreset("杰达尔 命中", "ジェダル 命中", "Jedal HIT", 0xBD392, 1, longArrayOf(200, 500, 999)),
+                ModifierPreset("杰达尔 回避", "ジェダル 回避", "Jedal EVA", 0xBD393, 1, longArrayOf(200, 500, 999))
             )
         ),
         GameDescriptor(

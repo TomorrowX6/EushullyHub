@@ -136,14 +136,38 @@ struct GameModifierView: View {
     private func access(_ address: Int32, write: Int64? = nil, result: @escaping (Int64) -> Void) {
         guard !busy else { return }
         busy = true
+        let presetAddresses = write != nil ? presets.map(\.address) : []
         Task { @MainActor in
-            let value = await Task.detached(priority: .userInitiated) { () -> Int64? in
-                if let write { return ome_write_global_int(address, write) == 0 ? write : nil }
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (Int64, [Int32: Int64])? in
+                if let write {
+                    guard ome_write_global_int(address, write) == 0 else { return nil }
+                    var refreshed: [Int32: Int64] = [:]
+                    for presetAddress in presetAddresses {
+                        var current: Int64 = 0
+                        if ome_read_global_int(presetAddress, &current) == 0 {
+                            refreshed[presetAddress] = current
+                        }
+                    }
+                    var readBack: Int64 = write
+                    if let cached = refreshed[address] {
+                        readBack = cached
+                    } else if ome_read_global_int(address, &readBack) != 0 {
+                        readBack = write
+                    }
+                    return (readBack, refreshed)
+                }
                 var value: Int64 = 0
-                return ome_read_global_int(address, &value) == 0 ? value : nil
+                return ome_read_global_int(address, &value) == 0 ? (value, [:]) : nil
             }.value
             busy = false
-            if let value { result(value) } else { failed = true }
+            if let (value, refreshed) = outcome {
+                for (presetAddress, current) in refreshed {
+                    values[presetAddress] = current
+                }
+                result(value)
+            } else {
+                failed = true
+            }
         }
     }
 }

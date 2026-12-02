@@ -769,7 +769,15 @@ internal sealed unsafe class EngineSession : IDisposable
 
     public bool TryWriteGlobalInt(int addr, long value)
     {
-        return _waits.TryInvoke(() => { _vm.Memory.SetInteger(addr, value); return true; }, 200, out _);
+        return _waits.TryInvoke(() =>
+        {
+            if (string.Equals(ProfileId, "fukan", StringComparison.OrdinalIgnoreCase))
+                FukanModifierSync.WriteGlobalInt(_vm.Memory, addr, value);
+            else
+                _vm.Memory.SetInteger(addr, value);
+            _graphics.RequestPresentation();
+            return true;
+        }, 200, out _);
     }
 
     public void Dispose()

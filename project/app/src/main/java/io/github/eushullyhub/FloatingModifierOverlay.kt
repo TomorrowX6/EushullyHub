@@ -437,6 +437,38 @@ class FloatingModifierOverlay(
         fun isDialogAlive(): Boolean =
             !dialogDismissed.get() && !activity.isFinishing && !activity.isDestroyed && dialogRef?.isShowing == true
 
+        fun refreshPresetLabelsOnIo(writtenAddr: Int? = null, fallbackValue: Long? = null): Long? {
+            var writtenReadBack: Long? = null
+            val updates = ArrayList<Pair<TextView, String>>(presetBindings.size)
+            for ((addr, prefix, label) in presetBindings) {
+                if (dialogDismissed.get() || ioExecutor.isShutdown || activity.isFinishing || activity.isDestroyed) {
+                    break
+                }
+                val curVal = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
+                if (writtenAddr != null && addr == writtenAddr && curVal != Long.MIN_VALUE) {
+                    writtenReadBack = curVal
+                }
+                val valueText = if (curVal == Long.MIN_VALUE) "?" else curVal.toString()
+                updates.add(label to "$prefix = $valueText")
+            }
+            if (writtenAddr != null && writtenReadBack == null &&
+                !dialogDismissed.get() && !ioExecutor.isShutdown && !activity.isFinishing && !activity.isDestroyed
+            ) {
+                val curVal = runCatching { EushullyBridge.nativeReadGlobalInt(writtenAddr) }.getOrDefault(Long.MIN_VALUE)
+                writtenReadBack = if (curVal != Long.MIN_VALUE) curVal else fallbackValue
+            }
+            if (updates.isNotEmpty()) {
+                activity.runOnUiThread {
+                    if (isDialogAlive()) {
+                        for ((label, text) in updates) {
+                            label.text = text
+                        }
+                    }
+                }
+            }
+            return writtenReadBack ?: fallbackValue
+        }
+
         for (preset in presets) {
             val prefix = "${preset.label(activity)}  [0x${preset.address.toString(16).uppercase(Locale.ROOT)}]"
             val label = TextView(ctx).apply {
@@ -463,13 +495,15 @@ class FloatingModifierOverlay(
                             val ok = runCatching {
                                 EushullyBridge.nativeWriteGlobalInt(targetAddr, qv)
                             }.getOrDefault(false)
+                            val displayVal = if (ok) (refreshPresetLabelsOnIo(targetAddr, qv) ?: qv) else qv
                             activity.runOnUiThread {
                                 view.isEnabled = true
-                                if (ok && !activity.isFinishing && !activity.isDestroyed) {
-                                    if (isDialogAlive()) {
-                                        label.text = "$prefix = $qv"
-                                    }
-                                    Toast.makeText(activity, "OK: $qv", Toast.LENGTH_SHORT).show()
+                                if (!activity.isFinishing && !activity.isDestroyed) {
+                                    Toast.makeText(
+                                        activity,
+                                        if (ok) "OK: $displayVal" else "Write failed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         }
@@ -533,10 +567,11 @@ class FloatingModifierOverlay(
                 view.isEnabled = false
                 val submitted = runVmIo {
                     val ok = runCatching { EushullyBridge.nativeWriteGlobalInt(addr, v) }.getOrDefault(false)
+                    val displayVal = if (ok) (refreshPresetLabelsOnIo(addr, v) ?: v) else v
                     activity.runOnUiThread {
                         view.isEnabled = true
                         if (!activity.isFinishing && !activity.isDestroyed) {
-                            Toast.makeText(activity, if (ok) "OK: $v" else "Write failed", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, if (ok) "OK: $displayVal" else "Write failed", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -561,18 +596,7 @@ class FloatingModifierOverlay(
 
         if (presetBindings.isNotEmpty()) {
             runVmIo {
-                for ((addr, prefix, label) in presetBindings) {
-                    if (dialogDismissed.get() || ioExecutor.isShutdown || activity.isFinishing || activity.isDestroyed) {
-                        break
-                    }
-                    val curVal = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
-                    val valueText = if (curVal == Long.MIN_VALUE) "?" else curVal.toString()
-                    activity.runOnUiThread {
-                        if (isDialogAlive()) {
-                            label.text = "$prefix = $valueText"
-                        }
-                    }
-                }
+                refreshPresetLabelsOnIo()
             }
         }
     }

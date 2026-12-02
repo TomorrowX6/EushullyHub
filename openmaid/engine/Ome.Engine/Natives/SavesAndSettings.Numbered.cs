@@ -58,6 +58,9 @@ public sealed partial class SavesAndSettings
     /// being restored.</summary>
     public IReadOnlyList<NativeSavedScriptFrame>? RestoringFrames => _loaded?.Frames;
 
+    /// <summary>True when the attached save store belongs to 封緘のグラセスタ (<c>fukan</c>).</summary>
+    public bool IsFukan => string.Equals(_store?.Identity.GameId, FukanModifierSync.SaveGameId, StringComparison.Ordinal);
+
     /// <summary>The interpreter has restored every saved frame, or abandoned the restore.</summary>
     public void EndRestore() => _loaded = null;
 

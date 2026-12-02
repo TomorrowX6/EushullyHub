@@ -70,6 +70,8 @@ public sealed partial class VirtualMachine
     {
         if (_saves.RestoringFrames is not { } savedFrames || _restoreFrameIndex < 0)
             return StepResult.Next;
+        if (_saves.IsFukan)
+            FukanModifierSync.RestoreCapsFromSavedStats(_memory);
         NativeSavedScriptFrame saved = savedFrames[_restoreFrameIndex];
         bool terminal = _restoreFrameIndex == savedFrames.Count - 1;
         if (terminal)
