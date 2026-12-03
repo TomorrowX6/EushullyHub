@@ -19,13 +19,13 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.3](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.3) 的安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.4](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.4) 的安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.3-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.3/EushullyHub-v0.5.3-arm64-v8a.apk)（直接安装） |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.3-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.3/EushullyHub-v0.5.3-ios-unsigned.ipa)（未签名，需自行签名侧载） |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.3-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.3/EushullyHub-v0.5.3-switch.zip)（整包解压至 SD 卡根目录） |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.4-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.4/EushullyHub-v0.5.4-arm64-v8a.apk)（直接安装） |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.4-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.4/EushullyHub-v0.5.4-ios-unsigned.ipa)（未签名，需自行签名侧载） |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.4-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.4/EushullyHub-v0.5.4-switch.zip)（整包解压至 SD 卡根目录） |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
