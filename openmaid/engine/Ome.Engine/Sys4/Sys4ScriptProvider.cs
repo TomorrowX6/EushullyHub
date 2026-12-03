@@ -66,6 +66,11 @@ public sealed class Sys4ScriptProvider : IScriptProvider
             new Sys4AssetStore(catalog, Paths.GameDir, Paths.GameDir));
     }
 
+    private Action? _onMemoryPressure;
+
+    /// <summary>Registers a memory-pressure recovery handler invoked once before retrying an OOM script parse.</summary>
+    public void SetMemoryPressureHandler(Action? handler) => _onMemoryPressure = handler;
+
     /// <summary>Drops all strongly pinned scripts from the LRU cache; active references stay reachable via the weak table.</summary>
     public void ClearCache()
     {
@@ -98,7 +103,8 @@ public sealed class Sys4ScriptProvider : IScriptProvider
     public Script? GetByName(string name)
     {
         var entry = Catalog.ResolveName(name);
-        if (entry == null || !entry.Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase))
+        if (entry is not { IsPlaceholder: false }
+            || !entry.Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase))
             return null;
         return GetOrLoad(entry);
     }
@@ -248,5 +254,16 @@ public sealed class Sys4ScriptProvider : IScriptProvider
     }
 
     private Script Parse(AssetEntry entry)
-        => Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name, unchecked((uint)entry.PackedId));
+    {
+        try
+        {
+            return Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name, unchecked((uint)entry.PackedId));
+        }
+        catch (OutOfMemoryException)
+        {
+            ClearCache();
+            _onMemoryPressure?.Invoke();
+            return Sys4Loader.Parse(_store.ReadAll(entry), _table, entry.Name, unchecked((uint)entry.PackedId));
+        }
+    }
 }

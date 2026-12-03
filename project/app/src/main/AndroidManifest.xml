@@ -26,6 +26,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.Launcher"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:hasFragileUserData="true"
         android:requestLegacyExternalStorage="true">
 
@@ -58,7 +59,7 @@
             android:process=":game"
             android:launchMode="singleTask"
             android:alwaysRetainTaskState="true"
-            android:configChanges="density|fontScale|layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="mcc|mnc|touchscreen|colorMode|fontWeightAdjustment|density|fontScale|layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:theme="@style/AppTheme"
             android:preferMinimalPostProcessing="true"
             android:hardwareAccelerated="true"

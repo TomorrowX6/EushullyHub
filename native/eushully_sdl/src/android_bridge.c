@@ -12,31 +12,64 @@ static JavaVM* g_jvm = NULL;
 static jclass g_bridge_cls = NULL;
 static jmethodID g_show_text_entry_mid = NULL;
 
-static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
-    if (!s || !s[0]) {
-        return (*env)->NewStringUTF(env, "");
-    }
-    size_t len = strlen(s);
-    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)len);
-    if (!bytes) return NULL;
-    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte*)s);
-
-    jclass str_cls = (*env)->FindClass(env, "java/lang/String");
-    jmethodID ctor = str_cls ? (*env)->GetMethodID(env, str_cls, "<init>", "([BLjava/lang/String;)V") : NULL;
-    jstring utf8_name = (*env)->NewStringUTF(env, "UTF-8");
-    jstring res = NULL;
-    if (str_cls && ctor && utf8_name) {
-        res = (jstring)(*env)->NewObject(env, str_cls, ctor, bytes, utf8_name);
-    }
+static int jni_clear_if_exception(JNIEnv* env) {
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
+        return 1;
+    }
+    return 0;
+}
+
+static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
+    if (!s || !s[0]) {
+        jstring empty = (*env)->NewStringUTF(env, "");
+        if (jni_clear_if_exception(env)) {
+            if (empty) (*env)->DeleteLocalRef(env, empty);
+            return NULL;
+        }
+        return empty;
+    }
+    size_t len = strlen(s);
+    if (len > (size_t)INT32_MAX) return NULL;
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)len);
+    if (jni_clear_if_exception(env) || !bytes) {
+        if (bytes) (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte*)s);
+    if (jni_clear_if_exception(env)) {
+        (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+
+    jclass str_cls = (*env)->FindClass(env, "java/lang/String");
+    if (jni_clear_if_exception(env) || !str_cls) {
+        if (str_cls) (*env)->DeleteLocalRef(env, str_cls);
+        (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+    jmethodID ctor = (*env)->GetMethodID(env, str_cls, "<init>", "([BLjava/lang/String;)V");
+    if (jni_clear_if_exception(env) || !ctor) {
+        (*env)->DeleteLocalRef(env, str_cls);
+        (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+    jstring utf8_name = (*env)->NewStringUTF(env, "UTF-8");
+    if (jni_clear_if_exception(env) || !utf8_name) {
+        if (utf8_name) (*env)->DeleteLocalRef(env, utf8_name);
+        (*env)->DeleteLocalRef(env, str_cls);
+        (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+    jstring res = (jstring)(*env)->NewObject(env, str_cls, ctor, bytes, utf8_name);
+    if (jni_clear_if_exception(env)) {
         if (res) {
             (*env)->DeleteLocalRef(env, res);
             res = NULL;
         }
     }
-    if (utf8_name) (*env)->DeleteLocalRef(env, utf8_name);
-    if (str_cls) (*env)->DeleteLocalRef(env, str_cls);
+    (*env)->DeleteLocalRef(env, utf8_name);
+    (*env)->DeleteLocalRef(env, str_cls);
     (*env)->DeleteLocalRef(env, bytes);
     return res;
 }
@@ -46,18 +79,30 @@ static int copy_jstring_to_utf8(JNIEnv* env, jstring jstr, char* out_utf8, int o
     out_utf8[0] = '\0';
     if (!jstr) return 0;
 
-    jclass str_cls = (*env)->FindClass(env, "java/lang/String");
-    jmethodID get_bytes = str_cls ? (*env)->GetMethodID(env, str_cls, "getBytes", "(Ljava/lang/String;)[B") : NULL;
-    jstring utf8_name = (*env)->NewStringUTF(env, "UTF-8");
     jbyteArray bytes = NULL;
+    jclass str_cls = (*env)->FindClass(env, "java/lang/String");
+    if (jni_clear_if_exception(env)) {
+        if (str_cls) { (*env)->DeleteLocalRef(env, str_cls); str_cls = NULL; }
+    }
+    jmethodID get_bytes = NULL;
+    if (str_cls) {
+        get_bytes = (*env)->GetMethodID(env, str_cls, "getBytes", "(Ljava/lang/String;)[B");
+        if (jni_clear_if_exception(env)) get_bytes = NULL;
+    }
+    jstring utf8_name = NULL;
+    if (str_cls && get_bytes) {
+        utf8_name = (*env)->NewStringUTF(env, "UTF-8");
+        if (jni_clear_if_exception(env)) {
+            if (utf8_name) { (*env)->DeleteLocalRef(env, utf8_name); utf8_name = NULL; }
+        }
+    }
     if (str_cls && get_bytes && utf8_name) {
         bytes = (jbyteArray)(*env)->CallObjectMethod(env, jstr, get_bytes, utf8_name);
-    }
-    if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        if (bytes) {
-            (*env)->DeleteLocalRef(env, bytes);
-            bytes = NULL;
+        if (jni_clear_if_exception(env)) {
+            if (bytes) {
+                (*env)->DeleteLocalRef(env, bytes);
+                bytes = NULL;
+            }
         }
     }
     if (utf8_name) (*env)->DeleteLocalRef(env, utf8_name);
@@ -65,7 +110,10 @@ static int copy_jstring_to_utf8(JNIEnv* env, jstring jstr, char* out_utf8, int o
 
     if (!bytes) {
         const char* fallback = (*env)->GetStringUTFChars(env, jstr, NULL);
-        if (!fallback) return 0;
+        if (jni_clear_if_exception(env) || !fallback) {
+            if (fallback) (*env)->ReleaseStringUTFChars(env, jstr, fallback);
+            return 0;
+        }
         size_t len = strlen(fallback);
         size_t max_copy = (size_t)(out_cap - 1);
         if (len > max_copy) {
@@ -82,19 +130,22 @@ static int copy_jstring_to_utf8(JNIEnv* env, jstring jstr, char* out_utf8, int o
 
     jsize blen = (*env)->GetArrayLength(env, bytes);
     jbyte* raw = (*env)->GetByteArrayElements(env, bytes, NULL);
-    if (raw) {
-        size_t len = blen > 0 ? (size_t)blen : 0u;
-        size_t max_copy = (size_t)(out_cap - 1);
-        if (len > max_copy) {
-            len = max_copy;
-            while (len > 0 && (((unsigned char)raw[len] & 0xC0u) == 0x80u)) {
-                len--;
-            }
-        }
-        if (len > 0) memcpy(out_utf8, raw, len);
-        out_utf8[len] = '\0';
-        (*env)->ReleaseByteArrayElements(env, bytes, raw, JNI_ABORT);
+    if (jni_clear_if_exception(env) || !raw) {
+        if (raw) (*env)->ReleaseByteArrayElements(env, bytes, raw, JNI_ABORT);
+        (*env)->DeleteLocalRef(env, bytes);
+        return 0;
     }
+    size_t len = blen > 0 ? (size_t)blen : 0u;
+    size_t max_copy = (size_t)(out_cap - 1);
+    if (len > max_copy) {
+        len = max_copy;
+        while (len > 0 && (((unsigned char)raw[len] & 0xC0u) == 0x80u)) {
+            len--;
+        }
+    }
+    if (len > 0) memcpy(out_utf8, raw, len);
+    out_utf8[len] = '\0';
+    (*env)->ReleaseByteArrayElements(env, bytes, raw, JNI_ABORT);
     (*env)->DeleteLocalRef(env, bytes);
     return 1;
 }
@@ -187,13 +238,14 @@ JNIEXPORT jstring JNICALL
 Java_io_github_eushullyhub_EushullyBridge_nativeProbeGame(JNIEnv* env, jclass cls, jstring jGameRoot) {
     (void)cls;
     if (!jGameRoot) return NULL;
-    const char* root = (*env)->GetStringUTFChars(env, jGameRoot, NULL);
-    if (!root) return NULL;
+    char root[4096] = { 0 };
+    if (!copy_jstring_to_utf8(env, jGameRoot, root, (int)sizeof(root)) || !root[0]) {
+        return NULL;
+    }
     char buf[2048] = { 0 };
     int rc = ome_probe_game(root, buf, sizeof(buf));
-    (*env)->ReleaseStringUTFChars(env, jGameRoot, root);
     if (rc != 0) return NULL;
-    return (*env)->NewStringUTF(env, buf);
+    return new_jstring_from_utf8(env, buf);
 }
 
 JNIEXPORT jintArray JNICALL
@@ -230,6 +282,12 @@ JNIEXPORT void JNICALL
 Java_io_github_eushullyhub_EushullyBridge_nativeRequestRedraw(JNIEnv* env, jclass cls) {
     (void)env; (void)cls;
     ome_request_redraw();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeTrimMemory(JNIEnv* env, jclass cls, jint level) {
+    (void)env; (void)cls;
+    ome_trim_memory((int)level);
 }
 
 JNIEXPORT void JNICALL

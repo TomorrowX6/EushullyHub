@@ -130,7 +130,9 @@ public sealed class Frame
     /// 0.</summary>
     public long VectorElement(int address)
     {
+        if (address < 0) return 0;
         (int vector, int index) = Math.DivRem(address, VectorStride);
+        if ((uint)vector >= (uint)_vectors.Count || index < 0) return 0;
         List<long> elements = _vectors[vector];
         return index < elements.Count ? elements[index] : 0;
     }
@@ -139,7 +141,9 @@ public sealed class Frame
     /// grows the vector to it.</summary>
     public void SetVectorElement(int address, long value)
     {
+        if (address < 0) return;
         (int vector, int index) = Math.DivRem(address, VectorStride);
+        if ((uint)vector >= (uint)_vectors.Count || index < 0) return;
         List<long> elements = _vectors[vector];
         while (elements.Count <= index) elements.Add(0);
         elements[index] = ScriptMemory.IntegerCell(value);

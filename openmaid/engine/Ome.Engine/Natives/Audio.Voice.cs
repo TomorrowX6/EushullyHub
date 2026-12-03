@@ -293,7 +293,12 @@ public sealed partial class Audio
             });
             // voice_play_indexed_asset reads the volume flag as it starts the voice.
             DispatchVoice(voice, request.Clip, playbackVariant, muted: false, duck: !background, ArmedScale(voice));
-            if (!background) started = true;
+            if (!background)
+            {
+                // Release the one-shot scheduled clip reference so finished voice payloads are not pinned in RAM.
+                _scene.ScheduledVoices[voice] = null;
+                started = true;
+            }
         }
         if (!started) return;
         if (VoiceRouteEnabled) _skip.NoteVoiceStarted();

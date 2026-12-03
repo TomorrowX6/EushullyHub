@@ -23,6 +23,8 @@ typedef struct {
     bool latched_skip, wait_release, write_failed;
     const SwitchPreset *presets;
     int preset_count, quick, address;
+    const SwitchCharacterSpec *char_spec;
+    int char_index; // -1 = presets mode, 0..character_count-1 = party character mode
     int64_t value;
     bool live_enabled, skip_enabled, value_known;
     const char *status;

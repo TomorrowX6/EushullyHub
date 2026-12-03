@@ -32,7 +32,7 @@
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(RuntimeIdentifier)' != 'linux-bionic-arm64'">
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != 'linux-bionic-arm64' and '$(RuntimeIdentifier)' != 'ios-arm64' and '$(RuntimeIdentifier)' != 'iossimulator-arm64'">
     <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="true" />
   </ItemGroup>
 
@@ -55,7 +55,13 @@
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'ios-arm64' or '$(RuntimeIdentifier)' == 'iossimulator-arm64'">
     <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
     <DisableUnsupportedError>true</DisableUnsupportedError>
+    <DefineConstants>$(DefineConstants);EUSHULLY_IOS</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'ios-arm64' or '$(RuntimeIdentifier)' == 'iossimulator-arm64'">
+    <!-- Return empty managed segments back to iOS after compaction to avoid Jetsam kills. -->
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\openmaid\engine\Ome.Engine.Devices\Ome.Engine.Devices.csproj" />

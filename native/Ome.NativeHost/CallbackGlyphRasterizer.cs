@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Ome.Engine.Sys4;
 using Ome.Engine.Text;
@@ -97,7 +98,9 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     {
         byte[] bytes = code <= 0xff ? [(byte)code] : [(byte)(code >> 8), (byte)code];
         string text = Sys4TextEncoding.Replacing.GetString(bytes);
-        int scalar = text.Length > 0 ? char.ConvertToUtf32(text, 0) : ' ';
+        int scalar = text.Length > 0 && Rune.DecodeFromUtf16(text, out Rune rune, out _) == OperationStatus.Done
+            ? rune.Value
+            : ' ';
         var req = new GlyphRasterRequest(faceName, pixelHeight, width, weight, scalar, code,
                                          GlyphRasterPolicy.PortableUnicode, antialias: true);
         lock (_gate)

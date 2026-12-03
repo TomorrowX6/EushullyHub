@@ -52,9 +52,12 @@ public static class BmpDecoder
             palette = file.Slice(paletteOffset, paletteLength);
         }
 
-        long rowBits = checked((long)width * sourceBpp);
-        int sourceStride = checked((int)(((rowBits + 31) / 32) * 4));
-        long sourceLength = checked((long)sourceStride * height);
+        long rowBits = (long)width * sourceBpp;
+        long sourceStrideLong = ((rowBits + 31L) / 32L) * 4L;
+        if (sourceStrideLong <= 0 || sourceStrideLong > int.MaxValue)
+            throw new InvalidDataException($"{name}: BMP row stride is too large");
+        int sourceStride = (int)sourceStrideLong;
+        long sourceLength = sourceStrideLong * height;
         if (pixelOffset > file.Length || sourceLength > file.Length - pixelOffset)
             throw new InvalidDataException($"{name}: BMP pixel array is truncated");
         long pixelCount = checked((long)width * height);

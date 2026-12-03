@@ -53,3 +53,14 @@ public interface IAudioDevice
     /// <summary>Take the oldest queued report, if any. Answers at once and changes nothing else.</summary>
     bool TryTakeEnded(out AudioChannelEnded ended);
 }
+
+/// <summary>
+/// Optional capability for audio devices that can load large clips (such as 20–45 MiB uncompressed WAV BGM tracks)
+/// directly from a <see cref="Stream"/> into native memory without allocating a full-file managed <c>byte[]</c> on the LOH.
+/// </summary>
+public interface IStreamedAudioDevice
+{
+    /// <summary>Reads <paramref name="byteLength"/> bytes from <paramref name="stream"/> and loads them onto
+    /// <paramref name="channel"/> on <paramref name="bus"/>. Returns <c>true</c> on success.</summary>
+    bool TryLoadStream(int channel, AudioBus bus, string name, AudioEncoding encoding, Stream stream, long byteLength);
+}

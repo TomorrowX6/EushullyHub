@@ -124,8 +124,8 @@ public sealed class ReferenceRenderer
                 RgbaImage? first = item.Pixels is { } pixels
                     ? PrepareColorKeyed(pixels, item.AssetId, item.Dynamic, item.ColorKey)
                     : null;
-                RgbaImage? second = item.SecondTexture is { } texture
-                    ? PrepareColorKeyed(texture.Pixels, texture.AssetId, texture.Dynamic, texture.ColorKey)
+                RgbaImage? second = item.SecondTexture is { Pixels: { } secondPixels } texture
+                    ? PrepareColorKeyed(secondPixels, texture.AssetId, texture.Dynamic, texture.ColorKey)
                     : null;
                 SoftwareAffineRasterizer.DrawPolygonRgba(
                     destination.Pixels, destination.Width, destination.Height,
@@ -223,8 +223,8 @@ public sealed class ReferenceRenderer
         if (item.Pixels is { } pixels)
             first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, ref _dynamicScratch,
                                    out firstWidth, out firstHeight);
-        if (item.SecondTexture is { } texture)
-            second = PreparedPixels(texture.Pixels, texture.AssetId, texture.Dynamic, texture.ColorKey,
+        if (item.SecondTexture is { Pixels: { } secondPixels } texture)
+            second = PreparedPixels(secondPixels, texture.AssetId, texture.Dynamic, texture.ColorKey,
                                     ref _dynamicScratch2, out secondWidth, out secondHeight);
         SoftwareAffineRasterizer.DrawPolygonRgba(
             _pixels, _width, _height, item.Polygon!.Vertices, item.Polygon.Blend, item.Opacity,

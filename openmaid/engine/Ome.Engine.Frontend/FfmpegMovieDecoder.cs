@@ -45,6 +45,8 @@ internal sealed class StopwatchMoviePacingClock : IMoviePacingClock
 internal sealed class ExternallyAdvancedMoviePacingClock : IExternallyAdvancedMoviePacingClock, IDisposable
 {
     private readonly AutoResetEvent _advanced = new(false);
+    private readonly object _disposeLock = new();
+    private bool _disposed;
     private long _now;
 
     public bool WaitUntil(long elapsedMilliseconds, WaitHandle cancellation)
@@ -66,10 +68,21 @@ internal sealed class ExternallyAdvancedMoviePacingClock : IExternallyAdvancedMo
             if (elapsedMilliseconds <= current) return;
         }
         while (Interlocked.CompareExchange(ref _now, elapsedMilliseconds, current) != current);
-        _advanced.Set();
+        lock (_disposeLock)
+        {
+            if (!_disposed) _advanced.Set();
+        }
     }
 
-    public void Dispose() => _advanced.Dispose();
+    public void Dispose()
+    {
+        lock (_disposeLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _advanced.Dispose();
+        }
+    }
 }
 
 /// <summary>
@@ -82,6 +95,8 @@ internal sealed class FfmpegMovieDecoder : IMovieDecoder
     private readonly IMoviePacingClock _clock;
     private readonly ManualResetEvent _cancel = new(false);
     private readonly ManualResetEvent _firstFramePresented = new(false);
+    private readonly object _signalLock = new();
+    private bool _handlesDisposed;
     private readonly Thread _thread;
     private readonly Thread? _audioThread;
     private readonly object _frameLock = new();
@@ -200,7 +215,10 @@ internal sealed class FfmpegMovieDecoder : IMovieDecoder
         if (Interlocked.Exchange(ref _firstFrameTaken, 1) == 0)
         {
             _clock.StartPresentation();
-            _firstFramePresented.Set();
+            lock (_signalLock)
+            {
+                if (!_handlesDisposed) _firstFramePresented.Set();
+            }
         }
         return true;
     }
@@ -217,7 +235,10 @@ internal sealed class FfmpegMovieDecoder : IMovieDecoder
             chunk = _audioChunks.Dequeue();
             _queuedAudioFrames -= chunk.FrameCount;
         }
-        _audioSpace.Set();
+        lock (_signalLock)
+        {
+            if (!_handlesDisposed) _audioSpace.Set();
+        }
         return true;
     }
 
@@ -479,16 +500,27 @@ internal sealed class FfmpegMovieDecoder : IMovieDecoder
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        _cancel.Set();
-        _firstFramePresented.Set();
-        _audioSpace.Set();
+        lock (_signalLock)
+        {
+            if (!_handlesDisposed)
+            {
+                _cancel.Set();
+                _firstFramePresented.Set();
+                _audioSpace.Set();
+            }
+        }
         if (_thread.IsAlive && Thread.CurrentThread != _thread)
             _thread.Join();
         if (_audioThread?.IsAlive == true && Thread.CurrentThread != _audioThread)
             _audioThread.Join();
-        _cancel.Dispose();
-        _firstFramePresented.Dispose();
-        _audioSpace.Dispose();
+        lock (_signalLock)
+        {
+            if (_handlesDisposed) return;
+            _handlesDisposed = true;
+            _cancel.Dispose();
+            _firstFramePresented.Dispose();
+            _audioSpace.Dispose();
+        }
         if (_clock is IDisposable disposableClock) disposableClock.Dispose();
     }
 }

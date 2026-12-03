@@ -229,7 +229,8 @@ public sealed partial class GfxState
     public int SeedOneShotChannels(long nowMs)
     {
         int seeded = 0;
-        if (_scene.RangeTransformCount > 0)
+        // Native gfx_range_transform_sample_frame always ticks armed range-transform channels even when
+        // RangeTransformCount == 0 (e.g. bg0 SC0230.BIN G0237 / SC0190.BIN G0196 screen-shake beats without op 0x229).
         {
             var r = _scene.RangeTransform;
             if ((r.ScaleEnabled || r.RotationChannelEnabled || r.TranslationEnabled) && r.OneShotStartMs < 0)
@@ -732,28 +733,31 @@ public sealed partial class GfxState
         list.Clear();
         Affine2D? rangeAffine = null;
         bool rangeTimeVarying = false;
-        if (_scene.RangeTransformCount > 0)
+        var rangeObj = _scene.RangeTransform;
+        bool hadRangeOneShot = rangeObj.ScaleEnabled || rangeObj.RotationChannelEnabled || rangeObj.TranslationEnabled;
+        if (hadRangeOneShot || _scene.RangeTransformCount > 0)
         {
-            var r = _scene.RangeTransform;
-            bool hadRangeOneShot = r.ScaleEnabled || r.RotationChannelEnabled || r.TranslationEnabled;
-            if (hadRangeOneShot && r.OneShotStartMs < 0) r.OneShotStartMs = nowMs;
-            var rangeScale = SampleMatrixChannel(ref r.ScaleCurrent, ref r.ScaleTarget, ref r.ScaleDelayMs,
-                ref r.ScaleDurationMs, r.OneShotStartMs, ref r.ScaleEnabled, nowMs, IdentityScale);
-            var rangeRotation = SampleRotationChannel(ref r.RotationCurrent, ref r.RotationTarget,
-                ref r.RotationDelayMs, ref r.RotationDurationMs, r.OneShotStartMs,
-                ref r.RotationChannelEnabled, nowMs);
-            r.EvaluatedRotationCache = RotationCache(rangeRotation);
-            var rangeTranslation = SampleMatrixChannel(ref r.TranslationCurrent, ref r.TranslationTarget,
-                ref r.TranslationDelayMs, ref r.TranslationDurationMs, r.OneShotStartMs,
-                ref r.TranslationEnabled, nowMs, IdentityTranslation);
-            if (!r.ScaleEnabled && !r.RotationChannelEnabled && !r.TranslationEnabled)
-                r.OneShotStartMs = -1;
-            rangeTimeVarying = r.ScaleEnabled || r.RotationChannelEnabled || r.TranslationEnabled;
-            rangeAffine = Transform2DMath.Build(new TransformState(
-                rangeScale.X, rangeScale.Y, rangeScale.Z,
-                rangeTranslation.X, rangeTranslation.Y, rangeTranslation.Z,
-                r.V18.X, r.V18.Y, r.V18.Z,
-                rangeRotation.X, rangeRotation.Y, rangeRotation.Z, rangeRotation.Angle));
+            if (hadRangeOneShot && rangeObj.OneShotStartMs < 0) rangeObj.OneShotStartMs = nowMs;
+            var rangeScale = SampleMatrixChannel(ref rangeObj.ScaleCurrent, ref rangeObj.ScaleTarget, ref rangeObj.ScaleDelayMs,
+                ref rangeObj.ScaleDurationMs, rangeObj.OneShotStartMs, ref rangeObj.ScaleEnabled, nowMs, IdentityScale);
+            var rangeRotation = SampleRotationChannel(ref rangeObj.RotationCurrent, ref rangeObj.RotationTarget,
+                ref rangeObj.RotationDelayMs, ref rangeObj.RotationDurationMs, rangeObj.OneShotStartMs,
+                ref rangeObj.RotationChannelEnabled, nowMs);
+            rangeObj.EvaluatedRotationCache = RotationCache(rangeRotation);
+            var rangeTranslation = SampleMatrixChannel(ref rangeObj.TranslationCurrent, ref rangeObj.TranslationTarget,
+                ref rangeObj.TranslationDelayMs, ref rangeObj.TranslationDurationMs, rangeObj.OneShotStartMs,
+                ref rangeObj.TranslationEnabled, nowMs, IdentityTranslation);
+            if (!rangeObj.ScaleEnabled && !rangeObj.RotationChannelEnabled && !rangeObj.TranslationEnabled)
+                rangeObj.OneShotStartMs = -1;
+            if (_scene.RangeTransformCount > 0)
+            {
+                rangeTimeVarying = rangeObj.ScaleEnabled || rangeObj.RotationChannelEnabled || rangeObj.TranslationEnabled;
+                rangeAffine = Transform2DMath.Build(new TransformState(
+                    rangeScale.X, rangeScale.Y, rangeScale.Z,
+                    rangeTranslation.X, rangeTranslation.Y, rangeTranslation.Z,
+                    rangeObj.V18.X, rangeObj.V18.Y, rangeObj.V18.Z,
+                    rangeRotation.X, rangeRotation.Y, rangeRotation.Z, rangeRotation.Angle));
+            }
         }
         // gfx_render_frame walks the objects' map and the polygons' together: the object comes first while its handle
         // is below the polygon's, so a polygon whose handle an object shares is drawn before that object. AGE 4.60B's

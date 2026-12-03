@@ -309,10 +309,11 @@ public sealed partial class VirtualMachine
             HaltReason ??= $"shared-profile-int-range-lvalue-type:{a[0].Type}";
             return StepResult.Halt;
         }
-        int count = unchecked((int)Read(a[1]));
-        if (count > 0)
+        int count = Math.Clamp(unchecked((int)Read(a[1])), 0, 1_000_000);
+        if (count > 0 && baseAddress >= 0)
         {
-            for (int i = 0; i < count; i++)
+            int safeCount = Math.Min(count, int.MaxValue - baseAddress);
+            for (int i = 0; i < safeCount; i++)
                 _saves.Profile.StoreInteger(baseAddress + i, ReadIntCell(VmAddress.Global(baseAddress + i)));
         }
         return StepResult.Next;

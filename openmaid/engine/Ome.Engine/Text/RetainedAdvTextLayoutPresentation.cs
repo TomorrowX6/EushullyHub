@@ -19,7 +19,7 @@ public sealed class RetainedAdvTextLayoutPresentation
 
     public RetainedAdvTextLayoutPresentation(AdvTextLayoutPresentationBinding binding)
     {
-        if (binding.LayoutSlot <= 0)
+        if (binding.LayoutSlot < 0)
             throw new ArgumentOutOfRangeException(nameof(binding));
         if (binding.SourceSurfaceSlot < 0)
             throw new ArgumentOutOfRangeException(nameof(binding));

@@ -73,7 +73,11 @@ public sealed partial class TextManager
             || !_scene.WaitIndicatorBindings.TryGetValue(
                 layoutSlot,
                 out (AdvTextLayoutPresentationBinding Binding, AdvTextLayoutSnapshot Layout) retained)
-            || retained.Binding.WaitIndicatorObjectHandle < 0)
+            || retained.Binding.WaitIndicatorObjectHandle < 0
+            || config.LayoutSlot != retained.Binding.LayoutSlot
+            || config.SurfaceSlot < 0
+            || config.CellWidth <= 0
+            || config.CellHeight <= 0)
         {
             _scene.RetainedWaitIndicators.Remove(layoutSlot);
             return;

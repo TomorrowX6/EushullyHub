@@ -243,23 +243,24 @@ public sealed partial class Audio : IFastForwardListener
         _device.Play(channel, loop, volumeDb, playId);
     }
 
-    private void StopChannel(int channel)
+    private void ClearChannelPlaying(int channel)
     {
         if (_playing[channel])
         {
             _playing[channel] = false;
             _playingCount--;
         }
+    }
+
+    private void StopChannel(int channel)
+    {
+        ClearChannelPlaying(channel);
         _device.Stop(channel);
     }
 
     private void UnloadChannel(int channel)
     {
-        if (_playing[channel])
-        {
-            _playing[channel] = false;
-            _playingCount--;
-        }
+        ClearChannelPlaying(channel);
         _device.Unload(channel);
     }
 

@@ -942,7 +942,7 @@ public sealed partial class VirtualMachine
 
     private string FormatIntegerForSurface(ref int x, int value, int fieldWidth, int flags)
     {
-        int width = Math.Max(0, fieldWidth);
+        int width = Math.Clamp(fieldWidth, 0, 256);
         int fieldLen = Math.Max(1, width);
         Span<char> field = fieldLen <= 64 ? stackalloc char[fieldLen] : new char[fieldLen];
         field.Clear();
@@ -1172,9 +1172,11 @@ public sealed partial class VirtualMachine
     /// </summary>
     private ScriptErrorChoice PresentWaitScriptError(AgeBoxMessage error)
     {
-        ScriptErrorChoice choice = ShowScriptError(error, Math.Min(_cur.Pc + 1, _cur.Script.InstructionArray.Length - 1));
-        if (choice == ScriptErrorChoice.Ignore)
-            _cur.IgnoredDwords += InstructionDwords(_cur.Script, _cur.Pc);
+        int maxPc = _cur.Script.InstructionArray.Length - 1;
+        int reportPc = maxPc < 0 ? 0 : Math.Clamp(_cur.Pc + 1, 0, maxPc);
+        ScriptErrorChoice choice = ShowScriptError(error, reportPc);
+        if (choice == ScriptErrorChoice.Ignore && maxPc >= 0)
+            _cur.IgnoredDwords += InstructionDwords(_cur.Script, Math.Clamp(_cur.Pc, 0, maxPc));
         return choice;
     }
 
@@ -1420,6 +1422,8 @@ public sealed partial class VirtualMachine
         // with its owner. The scene is no longer the run's first (SYSTEM4 skips LOGO/OP from now on), and a return to
         // title reloads the root the natural way: TITLE runs, and nothing ends the run at a scene's return.
         CancelTouchMenuTap();
+        if (_scene.D2D.SlotOwners.Count > 0)
+            _graphics.ReleaseSurfaceRange(D2DSurfacePoolStart, D2DSurfacePoolCount);
         _scene = new();
         FlushActionTriggers();   // scene_context_init_reset flushes the input latch as input_flush_action_triggers does
         _audio.ResetScene();

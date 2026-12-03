@@ -123,6 +123,13 @@ class BundledCatalogTests(unittest.TestCase):
             self.assertEqual(gold["labelEn"], "Gold")
             self.assertEqual(gold["address"], 0x8B159)
             self.assertEqual(gold["quickValues"], [100000, 1000000, 9999999])
+            by_id = {entry["id"]: entry for entry in catalog}
+            fukan_party = by_id["fukan"]["characterModifier"]
+            self.assertEqual(fukan_party["flagBase"], 0x11DE7D)
+            self.assertEqual(len(fukan_party["characters"]), 34)
+            self.assertEqual(len(fukan_party["stats"]), 9)
+            self.assertEqual(fukan_party["stats"][2]["baseAddress"], 0xBD386)
+            self.assertEqual(fukan_party["stats"][2]["stride"], 7)
             terms = json.loads((output / "online-terms.json").read_text(encoding="utf-8"))
             self.assertEqual(set(terms), {"en", "ja", "zh-Hans"})
             for translation in terms.values():

@@ -1677,7 +1677,6 @@ class GamepadEditorActivity : Activity() {
             physStatusTv.text = "○ ${tr("未接入手柄", "未接続", "No controller")}"
             physStatusTv.setTextColor(COL_TEXT_DIM)
         }
-        if (!EushullyBridge.ensureLoaded()) return
         try {
             val raw = GamepadBridge.nativeGetControllerStatusJson()
             if (raw.isNotBlank()) {

@@ -86,7 +86,15 @@ public sealed partial class SavesAndSettings
     /// SYS4REG.INI, the run's last write, else <paramref name="registeredDefault"/>.</summary>
     public int ReadSetting(string section, string key, int registeredDefault)
     {
-        if (_settings is { } store) return store.LoadInt(section, key, registeredDefault);
+        if (_settings is { } store)
+        {
+            try { return store.LoadInt(section, key, registeredDefault); }
+            catch (Exception error) when (IsRecoverablePersistenceError(error))
+            {
+                LogPersistenceError($"ReadSetting({section}:{key})", error);
+                return _unstoredSettings.TryGetValue((section, key), out int fallback) ? fallback : registeredDefault;
+            }
+        }
         return _unstoredSettings.TryGetValue((section, key), out int value) ? value : registeredDefault;
     }
 
@@ -95,8 +103,15 @@ public sealed partial class SavesAndSettings
     /// (docs/engine-re.md, "Native menu bar — AGERC menu 110").</summary>
     public void WriteSetting(string section, string key, int value)
     {
-        if (_settings is { } store) store.SaveInt(section, key, value);
-        else _unstoredSettings[(section, key)] = value;
+        _unstoredSettings[(section, key)] = value;
+        if (_settings is { } store)
+        {
+            try { store.SaveInt(section, key, value); }
+            catch (Exception error) when (IsRecoverablePersistenceError(error))
+            {
+                LogPersistenceError($"WriteSetting({section}:{key})", error);
+            }
+        }
     }
 
     /// <summary>The save store, or null when the run writes no saves.</summary>
@@ -178,6 +193,7 @@ public sealed partial class SavesAndSettings
             IOException or UnauthorizedAccessException or SecurityException
                 or InvalidDataException or ArgumentException or InvalidOperationException
                 or OverflowException or FormatException or NotSupportedException
+                or OutOfMemoryException
                 or TypeInitializationException or TypeLoadException
                 or ExternalException => true,
             _ => false,

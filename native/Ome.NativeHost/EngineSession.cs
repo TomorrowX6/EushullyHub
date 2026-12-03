@@ -1,7 +1,9 @@
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Unicode;
 using Ome.Engine.Devices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Hosting;
@@ -37,20 +39,20 @@ internal sealed unsafe class EngineSession : IDisposable
 {
     private const int EngineThreadStackBytes = 8 << 20;
     internal const int MaxErrorChars = 3072;
-#if EUSHULLY_ANDROID
-    private const long GpuDecodedImageBudgetBytes       = 80L << 20;
+#if EUSHULLY_ANDROID || EUSHULLY_IOS
+    private const long GpuDecodedImageBudgetBytes       = 32L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 80L << 20;
     private const long SoftwarePreparedPixelBudgetBytes = 32L << 20;
-    private const long GpuTextureBudgetBytes            = 128L << 20;
+    private const long GpuTextureBudgetBytes            = 224L << 20;
     private const long ColorKeyedImageBudgetBytes       = 8L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
     private const long ScriptCacheBudgetBytes           = 16L << 20;
     private const int  MaxCachedScripts                 = 24;
 #else
-    private const long GpuDecodedImageBudgetBytes       = 128L << 20;
+    private const long GpuDecodedImageBudgetBytes       = 64L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
     private const long SoftwarePreparedPixelBudgetBytes = ReferenceRenderer.PreparedPixelBudgetBytes;
-    private const long GpuTextureBudgetBytes            = 192L << 20;
+    private const long GpuTextureBudgetBytes            = 256L << 20;
     private const long ColorKeyedImageBudgetBytes       = Graphics.ColorKeyedImageBudgetBytes;
     private const long DecodedAlphaMaskBudgetBytes      = Graphics.DecodedAlphaMaskBudgetBytes;
     private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
@@ -73,6 +75,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
     private readonly SavesAndSettings _saves;
     private readonly ShellServices _shell;
+    private readonly ResourceAudioAssets? _audioAssets;
     private readonly Audio _audio;
     private readonly Graphics _graphics;
     private readonly Movies _movies;
@@ -81,13 +84,16 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly VirtualMachine _vm;
     private readonly PageLocatorState _locator;
     private readonly Sys4AssetStore? _assetStore;
+    private readonly Sys4ScriptProvider? _scripts;
 
     private readonly Thread _engineThread;
     private readonly bool _selftest;
     private volatile bool _done;
     private volatile Exception? _vmFailure;
     private volatile string _lastError = "";
-    private bool _disposed;
+    private volatile bool _disposed;
+    private volatile bool _redrawPending;
+    private int _pendingTrimLevel;
 
     public int CanvasWidth => _canvas.Width;
     public int CanvasHeight => _canvas.Height;
@@ -197,6 +203,8 @@ internal sealed unsafe class EngineSession : IDisposable
         string? fontDirsRaw = NativeUtf8.Read(cfg.FontDirs);
         var installedFonts = new Lazy<InstalledFontIndex>(() => ScanFonts(fontDirsRaw));
 
+        try
+        {
         if (_selftest)
         {
             GameProfileManifest profile = GameProfileRegistry.BuiltIn.Find("bg0")
@@ -213,7 +221,7 @@ internal sealed unsafe class EngineSession : IDisposable
                 : SoftwareDecodedImageBudgetBytes;
             if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
             {
-                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
                 Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={decodedBudgetBytes >> 20} MiB)");
             }
             else
@@ -234,8 +242,13 @@ internal sealed unsafe class EngineSession : IDisposable
                                settings: null, timeline: null, rules: engineBuild.Rules.Audio);
             var tick = new EngineTick(_audio, timeline: null);
             _graphics = new Graphics(resources: null, _clock, _canvas, timeline: null, print: m => Log(0, m),
-                                     decodedImageBudgetBytes: decodedBudgetBytes);
+                                     decodedImageBudgetBytes: decodedBudgetBytes)
+            {
+                DeferDecodeOnLoad = true,
+            };
             _graphics.SetAuxiliaryCacheBudgets(ColorKeyedImageBudgetBytes, DecodedAlphaMaskBudgetBytes);
+            if (_gpuSubmitter != null)
+                _graphics.AttachGpuStaticTextureIndex(_gpuSubmitter);
             _movies = Movies.Headless(_graphics);
             _locator = PageLocatorState.Open("SELFTEST", null, out _);
 
@@ -367,7 +380,7 @@ internal sealed unsafe class EngineSession : IDisposable
             : SoftwareDecodedImageBudgetBytes;
         if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
         {
-            _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+            _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
             Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={gameDecodedBudgetBytes >> 20} MiB)");
         }
         else
@@ -448,6 +461,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         var scripts = new Sys4ScriptProvider(opcodeTable, catalog, trackedStore,
             cacheBudgetBytes: ScriptCacheBudgetBytes, maxCachedScripts: MaxCachedScripts);
+        _scripts = scripts;
         Script bootScript = scripts.RequireByName(bootName);
         var resources = new ResourceMap(scripts.Catalog, trackedStore, msg => Log(1, msg), allowBmpAsAgf: true);
 
@@ -472,7 +486,8 @@ internal sealed unsafe class EngineSession : IDisposable
             FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
         if (settingsStore != null) skipAndAutoNative.ReadSettings(settingsStore);
 
-        _audio = new Audio(_audioDevice, new ResourceAudioAssets(resources, m => Log(0, m)),
+        _audioAssets = new ResourceAudioAssets(resources, m => Log(0, m));
+        _audio = new Audio(_audioDevice, _audioAssets,
                            _clock, skipAndAutoNative, audioMixerSettings, settingsStore,
                            timeline: null, rules: build.Rules.Audio);
         var engineTick = new EngineTick(_audio, timeline: null);
@@ -485,8 +500,13 @@ internal sealed unsafe class EngineSession : IDisposable
             CameraHandsEffectsTheView = build.Rules.Gfx.CameraHandsEffectsTheView,
             PixelShaderLevel = Graphics.PixelShaderLevelFor(settingsStore?.LoadInt("display", "PixelShader", -1) ?? -1),
             TextureBits = settingsStore?.LoadInt("display", "TextureBit", 32) ?? 32,
+            DeferDecodeOnLoad = true,
         };
         _graphics.SetAuxiliaryCacheBudgets(ColorKeyedImageBudgetBytes, DecodedAlphaMaskBudgetBytes);
+        if (_gpuSubmitter != null)
+            _graphics.AttachGpuStaticTextureIndex(_gpuSubmitter);
+        _audioAssets.SetMemoryPressureHandler(_graphics.RecoverMemoryPressure);
+        scripts.SetMemoryPressureHandler(_graphics.RecoverMemoryPressure);
 #if EUSHULLY_SWITCH
         IMovieDecoderFactory? movieDecoders = null;
 #else
@@ -565,12 +585,42 @@ internal sealed unsafe class EngineSession : IDisposable
         _graphics.SetMemoryPressureHandler(() => ShedHostCachesUnderMemoryPressure(scripts));
 
         _engineThread = StartEngineThread();
+        }
+        catch
+        {
+            try { _movies?.Shutdown(); } catch { }
+            try { _waits?.Dispose(); } catch { }
+            try { _locator?.Dispose(); } catch { }
+            try
+            {
+                lock (_gpuGate)
+                {
+                    _gpuSubmitter?.Dispose();
+                    _gpuSubmitter = null;
+                }
+            }
+            catch { }
+            try { _assetStore?.Dispose(); } catch { }
+            if (_pixelBufferHandle.IsAllocated)
+                _pixelBufferHandle.Free();
+            throw;
+        }
+    }
+
+    private void ShedRenderThreadCachesUnderMemoryPressure()
+    {
+        // Thread-safe subset callable from the SDL render thread (GpuFrameSubmitter OOM recovery).
+        _scripts?.ClearCache();
+        _audioAssets?.ClearSoundEffectCache();
+        _gpuSubmitter?.ReleaseIdleScratch();
+        Interlocked.Exchange(ref _pendingTrimLevel, Math.Max(Volatile.Read(ref _pendingTrimLevel), 2));
     }
 
     private void ShedHostCachesUnderMemoryPressure(Sys4ScriptProvider? scripts)
     {
         // Keep this callback allocation-free so it can never throw OutOfMemoryException before GC.Collect runs.
         scripts?.ClearCache();
+        _audioAssets?.ClearSoundEffectCache();
         _text.ClearGlyphCaches();
         _gpuSubmitter?.ReleaseIdleScratch();
         if (_renderer != null)
@@ -602,8 +652,17 @@ internal sealed unsafe class EngineSession : IDisposable
             catch (Exception ex)
             {
                 _vmFailure = ex;
-                _lastError = FormatBoundedError(ex.ToString());
-                Log(2, $"[vm] exception: {ex}");
+                string formatted;
+                try
+                {
+                    formatted = FormatBoundedError(ex.ToString());
+                }
+                catch
+                {
+                    formatted = ex is OutOfMemoryException ? "Out of memory" : ex.GetType().Name;
+                }
+                _lastError = formatted;
+                try { Log(2, $"[vm] exception: {formatted}"); } catch { }
             }
             finally
             {
@@ -623,6 +682,34 @@ internal sealed unsafe class EngineSession : IDisposable
         outPixels = null;
         outW = _canvas.Width;
         outH = _canvas.Height;
+        if (_disposed) return -1;
+
+        int trimLevel = Interlocked.Exchange(ref _pendingTrimLevel, 0);
+        if (trimLevel > 0)
+        {
+            if (!_waits.TryInvoke(() =>
+            {
+                _graphics.RecoverMemoryPressure();
+                if (trimLevel >= 2)
+                    _graphics.RequestPresentation();
+                return true;
+            }, 10, out _))
+            {
+                // Engine thread busy: preserve pending trim so it runs on the next available turn.
+                int cur = Volatile.Read(ref _pendingTrimLevel);
+                if (trimLevel > cur)
+                    Interlocked.CompareExchange(ref _pendingTrimLevel, trimLevel, cur);
+            }
+        }
+        if (_redrawPending)
+        {
+            _waits.TryInvoke(() =>
+            {
+                _redrawPending = false;
+                _graphics.RequestPresentation();
+                return true;
+            }, 10, out _);
+        }
 
         _movies.ServiceFrame(0);
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
@@ -639,26 +726,65 @@ internal sealed unsafe class EngineSession : IDisposable
         }
         if (frame != null)
         {
-            lock (_gpuGate)
+            bool gpuSubmitted = false;
+            bool gpuResidentMiss = false;
+            int frameW = frame.Width;
+            int frameH = frame.Height;
+            try
             {
-                if (_gpuSubmitter != null)
+                lock (_gpuGate)
                 {
-                    _gpuSubmitter.Submit(frame);
-                    outPixels = null;
-                    outW = frame.Width;
-                    outH = frame.Height;
-                    return 1;
+                    if (_gpuSubmitter != null)
+                    {
+                        gpuResidentMiss = _gpuSubmitter.Submit(frame);
+                        gpuSubmitted = true;
+                    }
+                }
+                if (!gpuSubmitted)
+                {
+                    if (_disposed || _renderer == null || !_pixelBufferHandle.IsAllocated)
+                        return -1;
+                    lock (_softwareRenderGate)
+                    {
+                        if (_trimRendererCachePending)
+                        {
+                            _trimRendererCachePending = false;
+                            _renderer.ForgetPreparedPixels();
+                        }
+                        try
+                        {
+                            _renderer.Draw(frame);
+                        }
+                        catch (OutOfMemoryException)
+                        {
+                            _renderer.ForgetPreparedPixels();
+                            ShedRenderThreadCachesUnderMemoryPressure();
+                            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                            RequestRedraw();
+                            return 0;
+                        }
+                    }
                 }
             }
-            lock (_softwareRenderGate)
+            finally
             {
-                if (_trimRendererCachePending)
-                {
-                    _trimRendererCachePending = false;
-                    _renderer!.ForgetPreparedPixels();
-                }
-                _renderer!.Draw(frame);
+                frame.Clear();
             }
+            if (gpuSubmitted)
+            {
+                if (gpuResidentMiss)
+                {
+                    RequestRedraw();
+                    return 0;
+                }
+                outPixels = null;
+                outW = frameW;
+                outH = frameH;
+                return 1;
+            }
+            if (_disposed || _renderer == null || !_pixelBufferHandle.IsAllocated)
+                return -1;
             outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
             outW = _renderer.Width;
             outH = _renderer.Height;
@@ -669,7 +795,11 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             if (_vmFailure != null)
             {
-                _lastError = FormatBoundedError(_vmFailure.ToString());
+                if (string.IsNullOrEmpty(_lastError))
+                {
+                    try { _lastError = FormatBoundedError(_vmFailure.ToString()); }
+                    catch { _lastError = _vmFailure is OutOfMemoryException ? "Out of memory" : _vmFailure.GetType().Name; }
+                }
                 return -2;
             }
             if (_vm.CompatibilityFailure is { } compat)
@@ -716,7 +846,43 @@ internal sealed unsafe class EngineSession : IDisposable
 
     public void RequestRedraw()
     {
-        _waits.TryInvoke(() => { _graphics.RequestPresentation(); return true; }, 50, out _);
+        _redrawPending = true;
+        _waits.TryInvoke(() =>
+        {
+            _redrawPending = false;
+            _graphics.RequestPresentation();
+            return true;
+        }, 50, out _);
+    }
+
+    /// <summary>Responds to OS memory-pressure / background trim notifications (safe to call from any thread).</summary>
+    public void TrimMemory(int level)
+    {
+        if (_disposed || level <= 0) return;
+        _scripts?.ClearCache();
+        _audioAssets?.ClearSoundEffectCache();
+        _gpuSubmitter?.ReleaseIdleScratch();
+        _trimRendererCachePending = true;
+        if (level >= 2)
+        {
+            _gpuSubmitter?.InvalidateStaticTextures();
+            _redrawPending = true;
+        }
+        int prev;
+        do
+        {
+            prev = Volatile.Read(ref _pendingTrimLevel);
+            if (prev >= level) break;
+        }
+        while (Interlocked.CompareExchange(ref _pendingTrimLevel, level, prev) != prev);
+
+        // Attempt immediate engine-thread recovery if idle; otherwise StepFrame retries on the next turn.
+        _waits.TryInvoke(() =>
+        {
+            Interlocked.Exchange(ref _pendingTrimLevel, 0);
+            _graphics.RecoverMemoryPressure();
+            return true;
+        }, 15, out _);
     }
 
     public void ResetGpuTextures()
@@ -725,9 +891,13 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             if (_gpuSubmitter != null && !_disposed)
             {
-                _gpuSubmitter.ForgetStaticTextures();
-                _gpuSubmitter.Dispose();
-                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes);
+                GpuFrameSubmitter old = _gpuSubmitter;
+                // Allocate replacement BEFORE disposing old so an OOM cannot leave a permanently disposed submitter.
+                var replacement = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
+                _gpuSubmitter = replacement;
+                _graphics.AttachGpuStaticTextureIndex(replacement);
+                old.ForgetStaticTextures();
+                old.Dispose();
             }
         }
         RequestRedraw();
@@ -810,23 +980,41 @@ internal sealed unsafe class EngineSession : IDisposable
         }
 
         _movies.Shutdown();
-        _locator.Dispose();
         lock (_gpuGate)
         {
             _gpuSubmitter?.Dispose();
             _gpuSubmitter = null;
         }
-        _assetStore?.Dispose();
-        if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
+        if (stopped)
+        {
+            _waits.Dispose();
+            _locator.Dispose();
+            _assetStore?.Dispose();
+            if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
+        }
     }
 
     private void Log(int level, string msg)
     {
         if (_cbs.LogMsg == null) return;
-        byte[] bytes = Encoding.UTF8.GetBytes(msg + "\0");
-        fixed (byte* p = bytes)
+        try
         {
-            _cbs.LogMsg(level, p);
+            if (msg.Length <= 160)
+            {
+                byte* stackBuf = stackalloc byte[512];
+                NativeUtf8.Write(msg, stackBuf, 512);
+                _cbs.LogMsg(level, stackBuf);
+                return;
+            }
+            byte[] bytes = Encoding.UTF8.GetBytes(msg + "\0");
+            fixed (byte* p = bytes)
+            {
+                _cbs.LogMsg(level, p);
+            }
+        }
+        catch
+        {
+            // Never let logging OOM propagate out of engine/host catch paths.
         }
     }
 

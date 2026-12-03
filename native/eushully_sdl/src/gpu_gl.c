@@ -303,8 +303,8 @@ static GLuint tex_map_find(uint64_t key) {
     return 0;
 }
 
-static void tex_map_put(uint64_t key, GLuint gl_tex) {
-    if (!g_tex_map || g_tex_cap == 0 || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return;
+static int tex_map_put(uint64_t key, GLuint gl_tex) {
+    if (!g_tex_map || g_tex_cap == 0 || key == TEX_KEY_EMPTY || key == TEX_KEY_TOMBSTONE) return -1;
     if ((g_tex_count + g_tex_tombstones + 1) * 2 >= g_tex_cap) {
         size_t target_cap = (g_tex_count * 4 >= g_tex_cap) ? (g_tex_cap * 2) : g_tex_cap;
         tex_map_rehash(target_cap);
@@ -316,7 +316,7 @@ static void tex_map_put(uint64_t key, GLuint gl_tex) {
         uint64_t k = g_tex_map[idx].key;
         if (k == key) {
             g_tex_map[idx].gl_tex = gl_tex;
-            return;
+            return 0;
         }
         if (k == TEX_KEY_TOMBSTONE && first_tomb == SIZE_MAX) {
             first_tomb = idx;
@@ -326,7 +326,7 @@ static void tex_map_put(uint64_t key, GLuint gl_tex) {
             g_tex_map[dst].key = key;
             g_tex_map[dst].gl_tex = gl_tex;
             g_tex_count++;
-            return;
+            return 0;
         }
         idx = (idx + 1) & mask;
     }
@@ -335,7 +335,9 @@ static void tex_map_put(uint64_t key, GLuint gl_tex) {
         g_tex_map[first_tomb].key = key;
         g_tex_map[first_tomb].gl_tex = gl_tex;
         g_tex_count++;
+        return 0;
     }
+    return -1;
 }
 
 static GLuint tex_map_remove(uint64_t key) {
@@ -649,10 +651,19 @@ static int ensure_fbo(GLuint* fbo, GLuint* tex, int* cur_w, int* cur_h, int w, i
 
     GL(BindFramebuffer)(GL_FRAMEBUFFER, *fbo);
     GL(FramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+    GL(BindTexture)(GL_TEXTURE_2D, 0);
     GLenum status = GL(CheckFramebufferStatus)(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         GPU_LOGE("FBO incomplete (%dx%d): status=0x%x", w, h, (unsigned)status);
+        *cur_w = 0;
+        *cur_h = 0;
+        if (fbo == &g_fbo_canvas) {
+            g_has_canvas_frame = 0;
+        }
         GL(BindFramebuffer)(GL_FRAMEBUFFER, 0);
+        if (status == 0) {
+            gpu_gl_mark_context_lost();
+        }
         return -1;
     }
 
@@ -897,6 +908,13 @@ void gpu_gl_mark_context_lost(void) {
     g_context_lost = 1;
 }
 
+void gpu_gl_flush_before_background(void) {
+    if (!g_initialized || g_context_lost || SDL_GL_GetCurrentContext() == NULL) return;
+#if defined(__ANDROID__) || defined(EUSHULLY_IOS)
+    glFinish();
+#endif
+}
+
 int gpu_gl_check_context_lost(void) {
     if (g_context_lost) return 1;
     if (!g_initialized) {
@@ -920,15 +938,24 @@ int gpu_gl_check_context_lost(void) {
     return 0;
 }
 
-void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
-    if (!g_initialized || tex_id == 0 || w <= 0 || h <= 0 || !rgba || SDL_GL_GetCurrentContext() == NULL) return;
+int gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
+    if (!g_initialized || g_context_lost || tex_id == 0 || w <= 0 || h <= 0 || !rgba ||
+        SDL_GL_GetCurrentContext() == NULL) {
+        return 0;
+    }
 
     int created = 0;
     GLuint gl_tex = tex_map_find(tex_id);
     if (gl_tex == 0) {
         GL(GenTextures)(1, &gl_tex);
-        if (gl_tex == 0) return;
-        tex_map_put(tex_id, gl_tex);
+        if (gl_tex == 0) {
+            gpu_gl_mark_context_lost();
+            return 0;
+        }
+        if (tex_map_put(tex_id, gl_tex) != 0) {
+            GL(DeleteTextures)(1, &gl_tex);
+            return 0;
+        }
         created = 1;
         is_update = 0;
     }
@@ -946,8 +973,22 @@ void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int i
             GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
             GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         }
+        // Clear any stale error so we accurately attribute glTexImage2D failure (e.g. GL_OUT_OF_MEMORY).
+        while (GL(GetError)() != GL_NO_ERROR) {}
         GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        GLenum err = GL(GetError)();
+        if (err != GL_NO_ERROR) {
+            GPU_LOGE("glTexImage2D failed (%dx%d): 0x%x", w, h, (unsigned)err);
+            GL(BindTexture)(GL_TEXTURE_2D, 0);
+            if (created) {
+                (void)tex_map_remove(tex_id);
+                GL(DeleteTextures)(1, &gl_tex);
+            }
+            return 0;
+        }
     }
+    GL(BindTexture)(GL_TEXTURE_2D, 0);
+    return 1;
 }
 
 void gpu_gl_tex_delete(uint64_t tex_id) {
@@ -1178,6 +1219,7 @@ static void blit_begin(GLuint src_tex, GLuint sampler, int flip_y, int cw, int c
 }
 
 static void blit_end(void) {
+    GL(BindTexture)(GL_TEXTURE_2D, 0);
     GL(BindSampler)(0, 0);
     GL(BindVertexArray)(0);
 }
@@ -1190,7 +1232,10 @@ static void blit_fullscreen(GLuint src_tex, GLuint sampler, int flip_y, int cw, 
 }
 
 void gpu_gl_submit_frame(const OmeGpuFrame* frame) {
-    if (!g_initialized || !frame || frame->canvas_w <= 0 || frame->canvas_h <= 0 || SDL_GL_GetCurrentContext() == NULL) return;
+    if (!g_initialized || g_context_lost || !frame || frame->canvas_w <= 0 || frame->canvas_h <= 0 ||
+        SDL_GL_GetCurrentContext() == NULL) {
+        return;
+    }
 
     const int cw = frame->canvas_w;
     const int ch = frame->canvas_h;

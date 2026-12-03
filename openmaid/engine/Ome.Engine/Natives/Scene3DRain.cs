@@ -63,7 +63,8 @@ public sealed class Scene3DRainEffect
     internal Scene3DRainEffect(long count, CrtRandom random)
     {
         Count = count;
-        _drops = new Scene3DRainDrop[count <= 0 ? 0 : count];
+        int safeCount = (int)Math.Clamp(count, 0L, 65_536L);
+        _drops = new Scene3DRainDrop[safeCount];
         for (int index = 0; index < _drops.Length; index++) _drops[index] = Born(random);
     }
 

@@ -40,7 +40,8 @@ public sealed class Scene3DLeafEffect
         Meshes = meshes;
         // Native's respawn takes rand() % the mesh count, which divides by zero with no mesh; the port builds no
         // leaves then, and draws nothing.
-        _leaves = new Scene3DLeaf[meshes.Count == 0 || count <= 0 ? 0 : count];
+        int safeCount = meshes.Count == 0 ? 0 : (int)Math.Clamp(count, 0L, 65_536L);
+        _leaves = new Scene3DLeaf[safeCount];
         for (int index = 0; index < _leaves.Length; index++) _leaves[index] = Respawn(random);
     }
 

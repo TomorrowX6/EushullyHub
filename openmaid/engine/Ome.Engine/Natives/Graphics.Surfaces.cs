@@ -9,6 +9,11 @@ namespace Ome.Engine.Natives;
 /// its pixels are replaced while it is shown (a script-drawn surface, a movie).</summary>
 public readonly record struct SurfaceTexture(RgbaImage Image, string Name, int AssetId, bool IsDynamic);
 
+/// <summary>Display-lowering texture reference: either CPU <see cref="Image"/> pixels or a GPU-resident static
+/// texture (<see cref="Image"/> is null, dimensions carried in <see cref="Width"/>/<see cref="Height"/>).</summary>
+internal readonly record struct ResolvedFrameTexture(
+    RgbaImage? Image, string Name, int AssetId, bool IsDynamic, int Width, int Height);
+
 // The surface table (native's 1,000 surface records) and its pixels. Each op that native runs as one call is one
 // method here, doing the record (GfxState) and the pixels in native's order.
 public sealed partial class Graphics
@@ -119,14 +124,10 @@ public sealed partial class Graphics
     /// nothing.</summary>
     public AgeBoxMessage? LoadSurface(int slot, long resourceId, long colorKey, bool rawTextureMode = false)
     {
-        AssetEntry? asset = null;
-        RgbaImage? image = null;
-        Exception? decodeError = null;
-        bool fromCache = false;
-        if (_res != null)
+        if (DeferDecodeOnLoad && _res != null)
         {
-            PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
-                resourceId, throwOnExhaustedOom: true, out asset, out image, out decodeError, out fromCache);
+            PictureLoadFailure? refused = TryCheckAndProbeTextureSizeWithRecovery(
+                resourceId, out AssetEntry? probedAsset, out int probedW, out int probedH);
             if (refused != null)
             {
                 if (refused.Opened)
@@ -141,6 +142,43 @@ public sealed partial class Graphics
                 OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} refused"
                                 + (refused.Opened ? $" ({_res.RecordName(resourceId)}: not a picture)" : " (no record opens)"));
                 return refused.Box;
+            }
+            if (probedAsset == null || (probedW > 0 && probedH > 0))
+            {
+                ReleaseSurfacePixels(slot);
+                State.SetSurface(slot, resourceId, colorKey, rawTextureMode);
+                CommitProbedSurface(resourceId, slot, colorKey, probedAsset, probedW, probedH);
+                return null;
+            }
+            // Rare fallback: valid picture header whose dimensions could not be probed without full decode.
+        }
+        AssetEntry? asset = null;
+        RgbaImage? image = null;
+        Exception? decodeError = null;
+        bool fromCache = false;
+        if (_res != null)
+        {
+            PictureLoadFailure? refused = TryCheckAndDecodeTextureWithRecovery(
+                resourceId, throwOnExhaustedOom: false, out asset, out image, out decodeError, out fromCache);
+            if (refused != null)
+            {
+                if (refused.Opened)
+                {
+                    ReleaseSurfacePixels(slot);
+                    State.ClearSurface(slot);
+                }
+                else
+                {
+                    foreach (ISurfaceListener listener in _listeners) listener.SurfaceMovieDeleted(slot);
+                }
+                OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} refused"
+                                + (refused.Opened ? $" ({_res.RecordName(resourceId)}: not a picture)" : " (no record opens)"));
+                return refused.Box;
+            }
+            if (decodeError is OutOfMemoryException)
+            {
+                _print($"Texture load OOM slot={slot} res=0x{resourceId:x} ({asset?.Name ?? "<none>"}): preserving existing slot");
+                return null;
             }
         }
         ReleaseSurfacePixels(slot);
@@ -171,6 +209,28 @@ public sealed partial class Graphics
     /// gfx_surface_load_asset leaves it; a record that does not open leaves the slot and its restored record.</summary>
     public void ReloadSurface(int slot, long resourceId, long colorKey)
     {
+        if (DeferDecodeOnLoad && _res != null)
+        {
+            PictureLoadFailure? refused = TryCheckAndProbeTextureSizeWithRecovery(
+                resourceId, out AssetEntry? probedAsset, out int probedW, out int probedH);
+            if (refused != null)
+            {
+                if (refused.Opened)
+                {
+                    ReleaseSurfacePixels(slot);
+                    State.ClearSurface(slot);
+                }
+                _print($"load: surface {slot} not restored: {refused.Box.Text(AgeBoxText.JapaneseText)} "
+                       + "(AGE writes it to its trace and goes on)");
+                return;
+            }
+            if (probedAsset == null || (probedW > 0 && probedH > 0))
+            {
+                State.SetSurface(slot, resourceId, colorKey);
+                CommitProbedSurface(resourceId, slot, colorKey, probedAsset, probedW, probedH);
+                return;
+            }
+        }
         AssetEntry? asset = null;
         RgbaImage? image = null;
         Exception? decodeError = null;
@@ -193,6 +253,35 @@ public sealed partial class Graphics
         }
         State.SetSurface(slot, resourceId, colorKey);
         CommitLoadedSurfacePixels(resourceId, slot, colorKey, asset, image, decodeError, fromCache);
+    }
+
+    private PictureLoadFailure? TryCheckAndProbeTextureSizeWithRecovery(
+        long resourceId, out AssetEntry? asset, out int width, out int height)
+    {
+        asset = null;
+        width = 0;
+        height = 0;
+        try
+        {
+            return _res!.TryCheckAndProbeTextureSize(
+                resourceId, TryGetCachedDecodedImage, out asset, out width, out height);
+        }
+        catch (OutOfMemoryException)
+        {
+            RecoverMemoryPressure();
+            try
+            {
+                return _res!.TryCheckAndProbeTextureSize(
+                    resourceId, TryGetCachedDecodedImage, out asset, out width, out height);
+            }
+            catch (OutOfMemoryException)
+            {
+                asset = null;
+                width = 0;
+                height = 0;
+                return null;
+            }
+        }
     }
 
     private PictureLoadFailure? TryCheckAndDecodeTextureWithRecovery(
@@ -453,7 +542,12 @@ public sealed partial class Graphics
             return new(SurfaceMosaicOutcome.ReadsPastSource,
                        $"pixel ({lastX},{lastY}) of surface {copy.SourceSurface}, which is {source.Width}x{source.Height}");
 
-        RgbaImage updated = AcquireWriteTarget(copy.DestinationSurface, out bool inPlace)!;
+        RgbaImage? updated = AcquireWriteTarget(copy.DestinationSurface, out bool inPlace);
+        if (updated == null) return new(SurfaceMosaicOutcome.Copied);
+        if (copy.DestinationLeft < 0 || copy.DestinationTop < 0
+            || copy.DestinationRight > updated.Width || copy.DestinationBottom > updated.Height
+            || copy.SourceLeft < 0 || copy.SourceTop < 0)
+            return new(SurfaceMosaicOutcome.Copied);
         bool opaque = SurfaceKind(copy.SourceSurface) != 0;   // native forces the alpha of a kind other than 0
         byte[] from = source.Pixels, to = updated.Pixels;
         for (int y = 0; y < height; y++)
@@ -501,11 +595,13 @@ public sealed partial class Graphics
         return null;
     }
 
-    // MosaicTexture's rectangle test: left | top | (width - right) | (height - bottom) is negative, in 32 bits.
+    // MosaicTexture's rectangle test: reject negative origin, inverted bounds, or right/bottom past surface dimensions
+    // without 32-bit wraparound false negatives.
     private bool OutsideSurface(int slot, int left, int top, int right, int bottom)
     {
         (int W, int H) size = _slotDims.GetValueOrDefault(slot);
-        return unchecked(left | top | (size.W - right) | (size.H - bottom)) < 0;
+        return left < 0 || top < 0 || right < 0 || bottom < 0
+            || right > size.W || bottom > size.H;
     }
 
     /// <summary>Op 0x20e: clear the selected render target's pixels; the backbuffer (-1) clears at its next
@@ -571,7 +667,14 @@ public sealed partial class Graphics
         _opaqueRenderTargets.Remove(slot);
         int safeWidth = System.Math.Max(0, width);
         int safeHeight = System.Math.Max(0, height);
-        int byteCount = checked(safeWidth * safeHeight * 4);
+        long byteCountLong = (long)safeWidth * safeHeight * 4L;
+        if (byteCountLong > 512L * 1024L * 1024L)
+        {
+            safeWidth = 0;
+            safeHeight = 0;
+            byteCountLong = 0;
+        }
+        int byteCount = (int)byteCountLong;
         if (reusablePrivate is { } prev
             && prev.Width == safeWidth
             && prev.Height == safeHeight
@@ -591,11 +694,30 @@ public sealed partial class Graphics
         if (TraceOps) _print($"[op] create-texture slot={slot} {width}x{height}");
     }
 
+    private void CommitProbedSurface(
+        long resourceId, int slot, long colorKey,
+        AssetEntry? asset, int width, int height)
+    {
+        _renderTargetSnapshots.Remove(slot);
+        _surfaceImages.Remove(slot);
+        _surfaceCoW.PrivateSlots.Remove(slot);
+        _surfaceCopySources.Remove(slot);
+        _alphaRenderTargets.Remove(slot);
+        _opaqueRenderTargets.Remove(slot);
+        _surfaceColorKeys[slot] = colorKey;
+        _surfaceResources[slot] = resourceId;
+        _slotDims[slot] = width > 0 && height > 0 ? (width, height) : (0, 0);
+        if (TraceOps) _print($"[op] set-texture slot={slot} resId=0x{resourceId:x} -> {(asset?.Name ?? "<none>")}");
+        OpTrace?.Invoke($"set-texture slot={slot} res=0x{resourceId:x} -> {(asset?.Name ?? "<unresolved>")}"
+                        + (width <= 0 || height <= 0 ? " [NO AGF]" : ""));
+    }
+
     // The catalog image is decoded synchronously on the VM thread, so a size queried at once sees its real size.
     private void CommitLoadedSurfacePixels(
         long resourceId, int slot, long colorKey,
         AssetEntry? asset, RgbaImage? image, Exception? decodeError, bool fromCache)
     {
+        _renderTargetSnapshots.Remove(slot);
         _surfaceImages.Remove(slot);
         _surfaceCoW.PrivateSlots.Remove(slot);
         _surfaceCopySources.Remove(slot);
@@ -727,6 +849,70 @@ public sealed partial class Graphics
         if (updateSize) _slotDims[slot] = (image.Width, image.Height);
     }
 
+    /// <summary>Clears a surface slot's pixels in place when privately owned, or allocates a fresh private zeroed
+    /// buffer when shared so subsequent text runs reuse it without extra LOH allocations.</summary>
+    public bool ClearSurfacePixels(int slot)
+    {
+        if (_surfaceImages.TryGetValue(slot, out var image) && image.Width > 0 && image.Height > 0)
+        {
+            if (_surfaceCoW.PrivateSlots.Contains(slot))
+            {
+                System.Array.Clear(image.Pixels);
+                _surfaceCoW.Version++;
+                return true;
+            }
+            _surfaceImages[slot] = new RgbaImage(image.Width, image.Height, AllocatePixelBytes(image.Pixels.Length));
+            _surfaceCoW.PrivateSlots.Add(slot);
+            _surfaceCoW.Version++;
+            return true;
+        }
+        if (TryGetSurfaceSize(slot, out var dimensions) && dimensions.W > 0 && dimensions.H > 0)
+        {
+            long byteCount = (long)dimensions.W * dimensions.H * 4L;
+            if (byteCount <= 0 || byteCount > 256L * 1024L * 1024L) return false;
+            _surfaceImages[slot] = new RgbaImage(dimensions.W, dimensions.H, AllocatePixelBytes((int)byteCount));
+            _surfaceCoW.PrivateSlots.Add(slot);
+            _surfaceCoW.Version++;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Copy-on-write write target acquisition for retained text surfaces: reuses the existing private
+    /// buffer in place when dimensions match, clones once if shared, or allocates a fresh zeroed buffer if missing
+    /// or resized.</summary>
+    public RgbaImage AcquireOrCreateWriteTarget(int slot, int width, int height, out bool inPlace)
+    {
+        if (_surfaceImages.TryGetValue(slot, out var mutable) && mutable.Width == width && mutable.Height == height)
+        {
+            if (_surfaceCoW.PrivateSlots.Contains(slot))
+            {
+                inPlace = true;
+                return mutable;
+            }
+            inPlace = false;
+            return new RgbaImage(width, height, ClonePixelBytes(mutable.Pixels));
+        }
+        if (GetResourceSurfacePixels(slot) is { } resImg && resImg.Width == width && resImg.Height == height)
+        {
+            inPlace = false;
+            return new RgbaImage(width, height, ClonePixelBytes(resImg.Pixels));
+        }
+        inPlace = false;
+        long byteCount = (long)width * height * 4L;
+        if (byteCount <= 0 || byteCount > 256L * 1024L * 1024L)
+            throw new OutOfMemoryException($"Surface {slot} dimensions {width}x{height} exceed safe limit.");
+        return new RgbaImage(width, height, AllocatePixelBytes((int)byteCount));
+    }
+
+    /// <summary>Commits a private buffer obtained from <see cref="AcquireOrCreateWriteTarget"/> while keeping the
+    /// slot in <c>PrivateSlots</c> until the next frame publication.</summary>
+    public void CommitPrivateWriteTarget(int slot, RgbaImage image, bool inPlace, bool updateSize = true)
+    {
+        CommitWriteTarget(slot, image, inPlace);
+        if (updateSize) _slotDims[slot] = (image.Width, image.Height);
+    }
+
     /// <summary>
     /// Copy-on-write mutation helper for callers (such as text rendering) that draw into a surface slot. Reuses the
     /// slot's buffer in place when it is still private since the last frame publication, or clones once when shared.
@@ -742,6 +928,15 @@ public sealed partial class Graphics
         if (updateSize) _slotDims[slot] = (target.Width, target.Height);
         if (requestPresentation) RequestPresentation();
         return true;
+    }
+
+    /// <summary>Device-free RGBA write helper for VM-layer callers (Late-SYS4 D2D shapes) so vector shapes can
+    /// rasterize directly into a freshly created private surface with 1x instead of 3x LOH allocation.</summary>
+    public bool MutateSurfaceBytes(int slot, Func<int, int, byte[], bool> mutate, bool updateSize = false,
+                                   bool requestPresentation = true)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+        return MutateSurface(slot, img => mutate(img.Width, img.Height, img.Pixels), updateSize, requestPresentation);
     }
 
     /// <summary>Device-free RGBA view of <paramref name="slot"/> for handler-layer helpers (such as Late-SYS4 D2D
@@ -980,11 +1175,12 @@ public sealed partial class Graphics
     {
         if (!State.TryGetNumericGlyphStyle(styleIndex, out NumericGlyphStyle style)) return false;
         if (digitCapacity <= 0) return true;
+        digitCapacity = System.Math.Min(digitCapacity, 64);
         int sourceCellAdvance = unchecked(style.DigitWidth + style.SourceCellSpacing);
         int destinationCellAdvance = unchecked(style.DigitWidth + style.DestinationCellSpacing);
-        int remaining = System.Math.Abs(value);
+        long remaining = System.Math.Abs((long)value);
         int digitCount = 1;
-        for (int n = remaining / 10; n != 0; n /= 10) digitCount++;
+        for (long n = remaining / 10; n != 0; n /= 10) digitCount++;
 
         State.MarkSurfaceContentWritten(destinationSlot);
         RgbaImage? source = GetSurfacePixelsInternal(style.SurfaceSlot);
@@ -997,7 +1193,7 @@ public sealed partial class Graphics
 
         for (int slot = digitCapacity - 1; slot >= 0; slot--)
         {
-            int digit = remaining % 10;
+            int digit = (int)(remaining % 10);
             int drawX;
             bool draw;
             if ((flags & 0x2) != 0)
@@ -1125,7 +1321,8 @@ public sealed partial class Graphics
         catch (OutOfMemoryException)
         {
             RecoverMemoryPressure();
-            return RgbaSurfaceOps.WithColorKey(raw, colorKey);
+            try { return RgbaSurfaceOps.WithColorKey(raw, colorKey); }
+            catch (OutOfMemoryException) { return raw; }
         }
     }
 
@@ -1344,6 +1541,58 @@ public sealed partial class Graphics
         return resolved;
     }
 
+    /// <summary>Display-only texture resolution: when an immutable catalog texture is already resident in the GPU
+    /// renderer's VRAM cache, returns its dimensions without decoding RGBA bytes onto the managed heap.</summary>
+    internal ResolvedFrameTexture? ResolveDisplayResIdTexture(long resId, long colorKey)
+    {
+        if (_movies.TryResolveResource(resId, out var movie) && movie != null)
+            return new ResolvedFrameTexture(movie.Image, movie.Name, movie.AssetId, IsDynamic: true,
+                                            movie.Image.Width, movie.Image.Height);
+        if (_movies.IsKnownMovieResource(resId)) return null;
+        AssetEntry? asset = _res?.ResolveTexture(resId);
+        if (asset == null) return null;
+        if (_gpuStaticTextures is { } gpu
+            && gpu.TryGetResidentStaticTexture(asset.PackedId, colorKey, out int gw, out int gh))
+            return new ResolvedFrameTexture(null, asset.Name, asset.PackedId, IsDynamic: false, gw, gh);
+        RgbaImage? image = Decode(asset);
+        return image != null
+            ? new ResolvedFrameTexture(image, asset.Name, asset.PackedId, IsDynamic: false, image.Width, image.Height)
+            : null;
+    }
+
+    internal ResolvedFrameTexture? ResolveDisplaySurfaceTexture(int surfaceSlot, long fallbackResourceId, long colorKey)
+    {
+        if (surfaceSlot == DirectDrawTransitionSnapshotSlot && _scene.DirectDrawTransitionSource is { } snapshot)
+            return new ResolvedFrameTexture(snapshot, "<directdraw-transition-source>",
+                                            int.MinValue + DirectDrawTransitionSnapshotSlot, IsDynamic: true,
+                                            snapshot.Width, snapshot.Height);
+        if (_movies.IsMaskedSurface(surfaceSlot))
+            if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
+            {
+                _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+                return new ResolvedFrameTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
+                                                IsDynamic: true, masked.Width, masked.Height);
+            }
+        if (_movies.TryResolveSurface(surfaceSlot, out var movie) && movie != null)
+            return new ResolvedFrameTexture(movie.Image, movie.Name, movie.AssetId, IsDynamic: true,
+                                            movie.Image.Width, movie.Image.Height);
+        if (_movies.IsBound(surfaceSlot)) return null;
+        if (_surfaceImages.TryGetValue(surfaceSlot, out var surface))
+        {
+            _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+            return new ResolvedFrameTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
+                                            IsDynamic: true, surface.Width, surface.Height);
+        }
+        if (fallbackResourceId == 0) return null;
+        ResolvedFrameTexture? resolved = ResolveDisplayResIdTexture(fallbackResourceId, colorKey);
+        if (resolved is { } tex
+            && _surfaceResources.TryGetValue(surfaceSlot, out long currentResourceId)
+            && currentResourceId == fallbackResourceId
+            && (!_slotDims.TryGetValue(surfaceSlot, out var existingDims) || (existingDims.W == 0 && existingDims.H == 0)))
+            _slotDims[surfaceSlot] = (tex.Width, tex.Height);
+        return resolved;
+    }
+
     /// <summary>The packed resource id surface <paramref name="slot"/> loaded, or null when it loaded none (released,
     /// created blank, or given pixels from outside).</summary>
     public long? SurfaceResource(int slot)
@@ -1369,6 +1618,7 @@ public sealed partial class Graphics
         _surfaceCoW.ColorKeyedImages.Clear();
         _surfaceCoW.AciMasks.Clear();
         _res?.ClearPictureCheckCache();
+        _gpuStaticTextures?.InvalidateStaticTextures();
     }
 
     /// <summary>The bytes and count of the decoded catalog images, colour-keyed copies, and ACI masks kept.</summary>

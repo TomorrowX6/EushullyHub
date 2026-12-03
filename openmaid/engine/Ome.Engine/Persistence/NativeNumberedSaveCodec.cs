@@ -391,6 +391,8 @@ public static class NativeNumberedSaveCodec
 
     private static string[] DecodeStrings(ReadOnlySpan<byte> blob, int count)
     {
+        if (count < 0 || count > blob.Length)
+            throw new InvalidDataException("Numbered-save string count exceeds string blob length.");
         var result = new string[count];
         int at = 0;
         for (int i = 0; i < count; i++)

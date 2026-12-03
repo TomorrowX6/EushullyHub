@@ -1,6 +1,12 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Ome.Engine.Devices;
+using Ome.Engine.Diagnostics;
+using Ome.Engine.Hosting;
 using Ome.Engine.Model;
+using Ome.Engine.Natives;
 using Ome.Engine.Sys4;
 using Ome.Engine.Vm;
 using Xunit;
@@ -846,5 +852,98 @@ public class GfxAnimationTests
 
         Assert.Equal(10.0, p.X, 10);
         Assert.Equal(1.0, p.Y, 10);
+    }
+
+    [Fact]
+    public void RangeOneShotChannels_WithZeroRangeCount_SeedSampleAndComplete()
+    {
+        // Regression test for bg0 Chapter 4 (SC0230.BIN G0237) and Chapter 3 (SC0190.BIN G0196) where the script
+        // runs op 0x22f range-translation camera shakes while RangeTransformCount == 0.
+        var g = new GfxState();
+        g.BindDraw(1, 0, 0, 0, 16, 16, 10, 20);
+        g.SetRangeTransform(0, 0, (0, 0, 0));
+        g.SetRangeTranslationChannel(delayMs: 0, durationMs: 60, target: (0, 20, 0));
+
+        Assert.Equal(1, g.SeedOneShotChannels(1000));
+        Assert.True(g.HasActiveTimedPresentation(1000));
+        Assert.True(g.HasActiveTimedPresentation(1059));
+        Assert.False(g.HasActiveTimedPresentation(1060));
+
+        var mid = g.SnapshotVisibleObjects(1030);
+        RenderObject midObj = Assert.Single(mid);
+        // RangeTransformCount == 0: channel advances, but the matrix is NOT applied to visible objects.
+        Assert.Equal((10.0, 20.0), (midObj.DstX, midObj.DstY));
+        Assert.Equal((0.0, 0.0), (midObj.Transform.TranslateX, midObj.Transform.TranslateY));
+        Assert.Null(midObj.RangeTransform);
+
+        var done = g.SnapshotVisibleObjects(1060);
+        Assert.Single(done);
+        Assert.False(g.HasActiveTimedPresentation(1060));
+        Assert.False(g.HasActiveVisualPresentation(1060));
+        var reasons = g.ConsumePresentationReasons(1060);
+        Assert.False(reasons.HasFlag(GfxPresentationReason.ContinuousChannel));
+    }
+
+    [Fact]
+    public void WaitForForegroundTransition_WithZeroRangeCount_CompletesWithoutDeadlock()
+    {
+        var clock = new FrameClock();
+        var skip = SkipAndAuto.WithSystemClock();
+        var audio = Audio.Silent(skip);
+        var tick = new EngineTick(audio);
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(64, 64));
+        var movies = Movies.Headless(graphics);
+        var shell = ShellServices.Headless();
+        var text = TextManager.Headless(graphics, skip);
+        using var locator = new PageLocatorState("SC0230", null);
+        using var waits = new InputAndWaits(skip, audio, tick, graphics, movies, shell, text, clock,
+                                            locator, synchronizeExplicitPresentation: false);
+
+        graphics.CreateSurface(0, 16, 16);
+        graphics.State.BindDraw(1, 0, 0, 0, 16, 16, 0, 0);
+        graphics.State.SetRangeTransform(0, 0, (0, 0, 0));
+        graphics.State.SetRangeTranslationChannel(0, 60, (0, 20, 0));
+
+        var done = new ManualResetEventSlim(false);
+        Exception? failure = null;
+        var engine = new Thread(() =>
+        {
+            try
+            {
+                waits.RunEngine(() => waits.WaitForForegroundTransition(graphics.State));
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                done.Set();
+            }
+        }) { IsBackground = true };
+        engine.Start();
+
+        bool finished = false;
+        for (int i = 0; i < 40; i++)
+        {
+            clock.Advance(0.010);
+            waits.RunFrameTurn(null, null, null, 20, out _);
+            if (done.Wait(10))
+            {
+                finished = true;
+                break;
+            }
+        }
+        if (!finished)
+        {
+            waits.Stop();
+            engine.Join(2000);
+        }
+        else
+        {
+            engine.Join(2000);
+        }
+        Assert.Null(failure);
+        Assert.True(finished, "WaitForForegroundTransition deadlocked when RangeTransformCount == 0.");
     }
 }

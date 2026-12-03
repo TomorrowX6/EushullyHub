@@ -148,19 +148,23 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
+    private const int MaxScriptCollectionCount = 4_000_000;
+
     // 0x12e: inclusive rectangle intersection over addressed arrays
     private StepResult OpFindHitRectangle(Instruction ins, int pc)
     {
         Operand[] a = ins.ArgArray;
-        int previous = (int)Read(a[0]);
-        int count = System.Math.Max(0, (int)Read(a[7]));
+        int previous = unchecked((int)Read(a[0]));
+        int count = System.Math.Clamp(unchecked((int)Read(a[7])), 0, MaxScriptCollectionCount);
         long refLeft = ReadAddressedCell(a[1], 0);
         long refRight = ReadAddressedCell(a[1], 1);
         long refTop = ReadAddressedCell(a[1], 2);
         long refBottom = ReadAddressedCell(a[1], 3);
         int match = -1;
-        for (int index = previous + 1; index < count; index++)
+        long startIndex = Math.Max(0L, (long)previous + 1L);
+        for (long idxLong = startIndex; idxLong < count; idxLong++)
         {
+            int index = (int)idxLong;
             long x = Read(a[2]) - ReadAddressedCell(a[5], index);
             long y = Read(a[3]) - ReadAddressedCell(a[6], index);
             long left = ReadAddressedCell(a[4], index * 4);
@@ -194,7 +198,7 @@ public sealed partial class VirtualMachine
         // slots on each equipment list it opens. Native fetches the count again on every pass and reads the keys as
         // it goes, but the op writes only the output's cells, and native writes those raw and encodes them in a last
         // pass, so a count or key sharing them reads garbage there; the port reads the count and keys once.
-        int count = unchecked((int)Read(a[3]));
+        int count = Math.Clamp(unchecked((int)Read(a[3])), 0, MaxScriptCollectionCount);
         if (count <= 0)
         {
             WriteIntCell(output, 0);
@@ -225,7 +229,7 @@ public sealed partial class VirtualMachine
         Operand[] a = ins.ArgArray;
         int pointX = unchecked((int)Read(a[1]));
         int pointY = unchecked((int)Read(a[2]));
-        int count = unchecked((int)Read(a[5]));
+        int count = Math.Clamp(unchecked((int)Read(a[5])), 0, MaxScriptCollectionCount);
         bool inside = false;
 
         // This is the standard half-open even/odd crossing rule used by a GDI alternate-fill
@@ -394,7 +398,7 @@ public sealed partial class VirtualMachine
     private StepResult OpZeroIntRange(Instruction ins, int pc)
     {
         Operand[] a = ins.ArgArray;
-        int count = System.Math.Max(0, checked((int)Read(a[1])));
+        int count = (int)Math.Clamp(Read(a[1]), 0L, MaxScriptCollectionCount);
         if (count == 0) return StepResult.Next;
         Operand dst = a[0];
         if (dst.Type == T_GINT)

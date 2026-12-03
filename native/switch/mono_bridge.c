@@ -32,6 +32,7 @@
     V(request_return_to_title, RequestReturnToTitle, 0, (void), ARGS()) \
     V(request_redraw, RequestRedraw, 0, (void), ARGS()) \
     V(gpu_reset_textures, GpuResetTextures, 0, (void), ARGS()) \
+    V(trim_memory, TrimMemory, 1, (int level), ARGS(&level)) \
     R(int, 0, is_waiting, IsWaiting, 0, (void), ARGS()) \
     R(int, -1, get_step_count, GetStepCount, 1, (int64_t *out), ARGS(out)) \
     R(int, 0, get_last_error, GetLastError, 2, (char *out, int cap), ARGS(out, &cap)) \

@@ -18,6 +18,7 @@ public sealed class ResourceMap
     private readonly HashSet<string> _reportedDiagnostics = new(StringComparer.Ordinal);
     private readonly object _diagnosticLock = new();
     private readonly ConcurrentDictionary<long, PictureLoadFailure?> _pictureCheckCache = new();
+    private readonly ConcurrentDictionary<long, (int Width, int Height)> _pictureSizeCache = new();
 
     public ResourceMap(Sys4AssetCatalog catalog, IAssetStore? store = null,
                        Action<string>? diagnostic = null, bool allowBmpAsAgf = false)
@@ -104,8 +105,12 @@ public sealed class ResourceMap
     /// would draw it. Nor is a PNG: the store serves one only for a language package's picture (localization spec §12),
     /// which stands for a record AGE reads as it ships.
     /// </summary>
-    /// <summary>Clears cached picture header verification results (e.g. after a language asset switch).</summary>
-    public void ClearPictureCheckCache() => _pictureCheckCache.Clear();
+    /// <summary>Clears cached picture header verification and dimension probe results (e.g. after a language asset switch).</summary>
+    public void ClearPictureCheckCache()
+    {
+        _pictureCheckCache.Clear();
+        _pictureSizeCache.Clear();
+    }
 
     public PictureLoadFailure? CheckPictureLoad(long resourceId)
     {
@@ -132,6 +137,103 @@ public sealed class ResourceMap
 
     /// <summary>Lookup delegate for cached decoded textures (distinguishes a cache miss from a cached decode failure).</summary>
     public delegate bool TryGetCachedTexture(int packedId, out RgbaImage? image);
+
+    /// <summary>
+    /// Verifies AGE's picture load header and probes image dimensions using only a ~1 KiB header read (no RGBA LOH
+    /// allocation), allowing <see cref="Natives.Graphics.LoadSurface"/> to defer full pixel decoding until the texture
+    /// is actually drawn or read on the CPU.
+    /// </summary>
+    public PictureLoadFailure? TryCheckAndProbeTextureSize(
+        long resourceId,
+        TryGetCachedTexture? tryGetCached,
+        out AssetEntry? asset,
+        out int width,
+        out int height)
+    {
+        asset = null;
+        width = 0;
+        height = 0;
+
+        if (_catalog.OpenFailure(resourceId) is { } refused)
+            return new PictureLoadFailure(refused, Opened: false);
+
+        AssetEntry? entry = _catalog.ResolvePacked(resourceId);
+        if (entry is not { IsPlaceholder: false })
+        {
+            ResolveTexture(resourceId);
+            return null;
+        }
+
+        bool isAgf = entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase);
+
+        if (_pictureCheckCache.TryGetValue(resourceId, out PictureLoadFailure? cachedFailure))
+        {
+            if (cachedFailure != null) return cachedFailure;
+            if (!isAgf)
+            {
+                ResolveTexture(resourceId);
+                return null;
+            }
+            asset = entry;
+            if (_pictureSizeCache.TryGetValue(resourceId, out (int W, int H) cachedSize))
+            {
+                width = cachedSize.W;
+                height = cachedSize.H;
+                return null;
+            }
+            if (tryGetCached != null && tryGetCached(entry.PackedId, out RgbaImage? cachedImg) && cachedImg != null)
+            {
+                width = cachedImg.Width;
+                height = cachedImg.Height;
+                _pictureSizeCache[resourceId] = (width, height);
+                return null;
+            }
+        }
+        else if (!isAgf)
+        {
+            PictureLoadFailure? nonAgfFailure = CheckPictureLoad(resourceId);
+            if (nonAgfFailure != null) return nonAgfFailure;
+            ResolveTexture(resourceId);
+            return null;
+        }
+        else
+        {
+            asset = entry;
+            if (tryGetCached != null && tryGetCached(entry.PackedId, out RgbaImage? existingImg) && existingImg != null)
+            {
+                _pictureCheckCache[resourceId] = null;
+                width = existingImg.Width;
+                height = existingImg.Height;
+                _pictureSizeCache[resourceId] = (width, height);
+                return null;
+            }
+        }
+
+        Span<byte> header = stackalloc byte[BmpHeaderBytes];
+        try
+        {
+            using Stream stream = _store.Open(entry);
+            int read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            ReadOnlySpan<byte> prefix = header[..read];
+            if (!IsAcceptedPictureHeader(prefix))
+            {
+                var failure = new PictureLoadFailure(
+                    AgeBoxMessage.Keyed(AgeBoxText.PictureLoadFailed, entry.Name), Opened: true);
+                _pictureCheckCache[resourceId] = failure;
+                return failure;
+            }
+            _pictureCheckCache[resourceId] = null;
+            if (AgfDecoder.TryProbeDimensions(prefix, stream, _allowBmpAsAgf, out width, out height))
+            {
+                _pictureSizeCache[resourceId] = (width, height);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        return null;
+    }
 
     /// <summary>
     /// Combined picture header verification + single-read texture decode for <see cref="Natives.Graphics.LoadSurface"/>.
@@ -224,7 +326,7 @@ public sealed class ResourceMap
         {
             (bytes, png) = _store.ReadImage(entry);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             decodeError = ex;
             return null;
@@ -318,6 +420,25 @@ public sealed class ResourceMap
         return new AudioPayload(entry.Name, _store.ReadAll(entry));
     }
 
+    /// <summary>Opens a catalog-resolved OGG/WAV/XWM payload as a bounded seekable stream so native hosts can load
+    /// large WAV BGM tracks directly into native memory without managed LOH allocations.</summary>
+    public (string Name, Stream Stream, long ByteLength) OpenAudioStream(AssetEntry entry)
+    {
+        if (entry.IsPlaceholder || !IsAudio(entry))
+            throw new InvalidDataException($"not an OGG/WAV/XWM asset: {entry.Name}");
+        Stream stream = _store.Open(entry);
+        try
+        {
+            long length = stream.CanSeek ? stream.Length : entry.Size;
+            return (entry.Name, stream, length);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Read a catalog-resolved MPEG program-stream movie through the same loose-first VFS as
     /// scripts, graphics, and audio. AGE games use both .AGF and .MPG basenames; the MPEG pack start
     /// code remains the authoritative payload check.</summary>
@@ -370,7 +491,10 @@ public sealed class ResourceMap
         if (_diagnostic == null) return;
         bool report;
         lock (_diagnosticLock)
+        {
+            if (_reportedDiagnostics.Count >= 2048) return;
             report = _reportedDiagnostics.Add(message);
+        }
         if (report) _diagnostic(message);
     }
 

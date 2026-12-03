@@ -18,9 +18,11 @@ public sealed partial class Audio
     /// past the last is made, with every missing list before it, each holding its entry 0, and the result is the new
     /// count less one; a list that exists, and list 0, give 0; a negative list gives -1.
     /// </summary>
+    private const int MaxSoundLists = 256;
+
     public int ResetSoundList(int list)
     {
-        if (list < 0) return -1;
+        if (list < 0 || list > MaxSoundLists) return -1;
         if (_soundLists.Count <= list - 1)
         {
             while (_soundLists.Count < list) _soundLists.Add([0]);

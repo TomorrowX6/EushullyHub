@@ -181,6 +181,10 @@ int main(int argc, char **argv)
     assert(preset_count == 7 && presets[0].address == 0x046D && presets[0].value_count == 3 && presets[0].values[0] == -5);
     assert(presets[1].address == 0x046E && presets[1].value_count == 2 && presets[1].values[0] == 0 && presets[1].values[1] == 1);
     assert(switch_presets("unknown", &preset_count) == NULL && preset_count == 0);
+    const SwitchCharacterSpec *fukan_party = switch_character_spec("fukan");
+    assert(fukan_party != NULL && fukan_party->character_count == 34 && fukan_party->stat_count == 9);
+    assert(fukan_party->flag_base == 0x11DE7D && fukan_party->stats[2].base_address == 0xBD386 && fukan_party->stats[2].stride == 7);
+    assert(switch_character_spec("unknown") == NULL);
     assert(switch_modifier_speed(argv[2], "Mixed") == 100);
     assert(switch_pref_write(argv[2], "Mixed", "speed", 150));
     assert(switch_modifier_speed(argv[2], "Mixed") == 150 && switch_modifier_speed(argv[2], "Alpha") == 100);

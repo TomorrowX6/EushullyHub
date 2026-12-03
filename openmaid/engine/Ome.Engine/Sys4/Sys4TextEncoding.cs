@@ -150,6 +150,8 @@ public sealed class Sys4TextEncoding : Encoding
         int cursor = 0;
         for (int u = 0x80; u < 0x10000; u++)
         {
+            // Never emit lone UTF-16 surrogates from malformed word.mai tables.
+            if (u is >= 0xD800 and <= 0xDFFF) continue;
             if (wm[u] == 0) continue;
             while (cursor < 0x10000 && !freeSlot[cursor]) cursor++;
             if (cursor >= 0x10000) break;

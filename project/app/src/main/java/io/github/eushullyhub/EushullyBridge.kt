@@ -25,6 +25,7 @@ object EushullyBridge {
     @JvmStatic external fun nativeGetSpeed(): Float
     @JvmStatic external fun nativeSetCtrlSkip(held: Boolean)
     @JvmStatic external fun nativeRequestRedraw()
+    @JvmStatic external fun nativeTrimMemory(level: Int)
     @JvmStatic external fun nativeReturnToTitle()
     @JvmStatic external fun nativeRequestQuit()
     @JvmStatic external fun nativeInjectKey(win32Vk: Int, pressed: Boolean)
@@ -43,6 +44,16 @@ object EushullyBridge {
         try {
             if (ensureLoaded()) {
                 nativeCancelTouch()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun trimMemorySafe(level: Int) {
+        try {
+            if (loaded) {
+                nativeTrimMemory(level)
             }
         } catch (_: Throwable) {
         }

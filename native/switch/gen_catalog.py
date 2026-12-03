@@ -32,6 +32,48 @@ with Path(sys.argv[2]).open("w") as output:
             if not 1 <= len(values) <= 3:
                 raise ValueError(f"Expected one to three quick values for {id}")
             print(f"    {{{id}, {preset[1]}, {preset[2]}, {preset[3]}, {preset[4]}, {len(values)}, {{{','.join(values)}}}}},", file=output)
+    print("};", file=output)
+
+    party_source = (app / "java/io/github/eushullyhub/PartyModifierCatalog.kt").read_text()
+    char_pattern = re.compile(r'CharacterEntry\((\d+), ("[^"]+"), ("[^"]+"), ("[^"]+")\)')
+    stat_pattern = re.compile(
+        r'CharacterStatTemplate\(("[^"]+"), ("[^"]+"), ("[^"]+"), (0x[0-9A-Fa-f]+), (\d+), \d+, longArrayOf\(([^)]+)\)\)'
+    )
+    party_blocks = re.findall(r"^ {8}CharacterModifierSpec\(\n(.*?)^ {8}\)", party_source, re.M | re.S)
+    if len(party_blocks) != party_source.count("        CharacterModifierSpec("):
+        raise ValueError("Unrecognized CharacterModifierSpec block in PartyModifierCatalog.kt")
+    spec_rows = []
+    for block in party_blocks:
+        fields = dict(re.findall(r"^ {12}(\w+) = ([^(\n]+?)(?:,)?$", block, re.M))
+        gid = json.loads(fields["gameId"])
+        ident = re.sub(r"[^a-zA-Z0-9_]", "_", gid)
+        chars = list(char_pattern.finditer(block))
+        if len(chars) != block.count("CharacterEntry("):
+            raise ValueError(f"Unrecognized CharacterEntry for {gid}")
+        stats = list(stat_pattern.finditer(block))
+        if len(stats) != block.count("CharacterStatTemplate("):
+            raise ValueError(f"Unrecognized CharacterStatTemplate for {gid}")
+        print(f"static const SwitchCharacter chars_{ident}[] = {{", file=output)
+        for ch in chars:
+            print(f"    {{{ch[1]}, {ch[2]}, {ch[3]}, {ch[4]}}},", file=output)
+        print("};", file=output)
+        print(f"static const SwitchCharStat stats_{ident}[] = {{", file=output)
+        for st in stats:
+            values = st[6].replace("_", "").split(",")
+            if not 1 <= len(values) <= 3:
+                raise ValueError(f"Expected one to three quick values for {gid} stat")
+            print(f"    {{{st[1]}, {st[2]}, {st[3]}, {st[4]}, {st[5]}, {len(values)}, {{{','.join(values)}}}}},", file=output)
+        print("};", file=output)
+        spec_rows.append((
+            json.dumps(gid),
+            fields["minCharId"], fields["maxCharId"],
+            fields["levelBase"], fields["flagBase"],
+            fields["activeMask"], fields["activeValue"], fields["recruitedMask"],
+            f"chars_{ident}", len(chars), f"stats_{ident}", len(stats),
+        ))
+    print("static const SwitchCharacterSpec char_specs[] = {", file=output)
+    for row in spec_rows:
+        print(f"    {{{row[0]}, {row[1]}, {row[2]}, {row[3]}, {row[4]}, {row[5]}, {row[6]}, {row[7]}, {row[8]}, {row[9]}, {row[10]}, {row[11]}}},", file=output)
     print("};\n#else", file=output)
     print("static const struct { const char *id, *titles[3]; int year; } catalog_order[] = {", file=output)
     for i, game in enumerate(games):

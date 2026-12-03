@@ -106,6 +106,7 @@ static SDL_atomic_t g_audio_running;
 static SDL_AudioDeviceID g_dev = 0;
 #endif
 static SDL_mutex* g_mtx = NULL;
+static int g_audio_active = 0;
 static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
@@ -123,7 +124,7 @@ typedef struct MovieStream {
 static MovieStream* g_movies;
 
 static void* movie_open(int sample_rate, int bus, int muted) {
-    if (!g_mtx || sample_rate <= 0) return NULL;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || sample_rate <= 0) return NULL;
     MovieStream* s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     s->sample_rate = sample_rate;
@@ -131,6 +132,11 @@ static void* movie_open(int sample_rate, int bus, int muted) {
     s->muted = muted;
     s->rate = 1;
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        free(s);
+        return NULL;
+    }
     s->next = g_movies;
     g_movies = s;
     SDL_UnlockMutex(g_mtx);
@@ -142,34 +148,37 @@ static void movie_close(void* stream) {
     SDL_LockMutex(g_mtx);
     MovieStream** link = &g_movies;
     while (*link && *link != stream) link = &(*link)->next;
-    if (*link) *link = (*link)->next;
+    int found = (*link != NULL);
+    if (found) *link = (*link)->next;
     SDL_UnlockMutex(g_mtx);
-    free(stream);
+    if (found) free(stream);
 }
 
 static void movie_resume(void* stream, int resumed) {
     MovieStream* s = stream;
-    if (!s) return;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return;
     SDL_LockMutex(g_mtx);
-    s->resumed = resumed;
-    s->last_tick = SDL_GetPerformanceCounter();
+    if (g_audio_active) {
+        s->resumed = resumed;
+        s->last_tick = SDL_GetPerformanceCounter();
+    }
     SDL_UnlockMutex(g_mtx);
 }
 
 static int movie_free_frames(void* stream) {
     MovieStream* s = stream;
-    if (!s) return 0;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
-    int free_frames = MOVIE_FRAMES - s->count;
+    int free_frames = g_audio_active ? (MOVIE_FRAMES - s->count) : 0;
     SDL_UnlockMutex(g_mtx);
     return free_frames;
 }
 
 static int movie_push(void* stream, const float* stereo, int frames) {
     MovieStream* s = stream;
-    if (!s || frames < 0 || frames > MOVIE_FRAMES) return 0;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || frames < 0 || frames > MOVIE_FRAMES) return 0;
     SDL_LockMutex(g_mtx);
-    if (frames > MOVIE_FRAMES - s->count) {
+    if (!g_audio_active || frames > MOVIE_FRAMES - s->count) {
         SDL_UnlockMutex(g_mtx);
         return 0;
     }
@@ -194,8 +203,12 @@ static void movie_consume(MovieStream* s, double frames) {
 
 static double movie_heard(void* stream) {
     MovieStream* s = stream;
-    if (!s) return 0;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return 0;
+    }
     if (!g_dev && s->resumed) {
         Uint64 now = SDL_GetPerformanceCounter();
         movie_consume(s, (double)(now - s->last_tick) / SDL_GetPerformanceFrequency() * s->sample_rate * s->rate);
@@ -209,18 +222,18 @@ static double movie_heard(void* stream) {
 
 static int movie_underruns(void* stream) {
     MovieStream* s = stream;
-    if (!s) return 0;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
-    int count = s->underruns;
+    int count = g_audio_active ? s->underruns : 0;
     SDL_UnlockMutex(g_mtx);
     return count;
 }
 
 static void movie_rate(void* stream, double rate) {
     MovieStream* s = stream;
-    if (!s || !isfinite(rate) || rate <= 0) return;
+    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || !isfinite(rate) || rate <= 0) return;
     SDL_LockMutex(g_mtx);
-    s->rate = rate;
+    if (g_audio_active) s->rate = rate;
     SDL_UnlockMutex(g_mtx);
 }
 
@@ -394,9 +407,18 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
     int channels = orig_channels > 2 ? 2 : orig_channels;
     int rate = (int)vi->rate;
     ogg_int64_t total_est = ov_pcm_total(&vf, -1);
-    size_t cap_frames = (total_est > 0 && total_est < 60 * 60 * 48000LL) ? (size_t)total_est + 1024 : 32768;
+    // Cap upfront allocation for short (<=64 KiB) OGGs at 30 s (~5.5 MiB) so corrupted granulepos cannot OOM.
+    const size_t max_short_init_frames = 48000u * 30u;
+    const size_t max_short_frames = 48000u * 120u;
+    size_t cap_frames = (total_est > 0 && (uint64_t)total_est <= max_short_init_frames)
+        ? (size_t)total_est + 1024u : 32768u;
+    size_t frame_bytes = (size_t)channels * sizeof(int16_t);
+    if (cap_frames > SIZE_MAX / frame_bytes) {
+        ov_clear(&vf);
+        return NULL;
+    }
 
-    int16_t* pcm = (int16_t*)malloc(cap_frames * (size_t)channels * sizeof(int16_t));
+    int16_t* pcm = (int16_t*)malloc(cap_frames * frame_bytes);
     if (!pcm) {
         ov_clear(&vf);
         return NULL;
@@ -409,9 +431,17 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
 
     for (;;) {
         if (orig_channels <= 2) {
-            if (used_frames + 2048 > cap_frames) {
-                size_t new_cap = (cap_frames * 2) + 2048;
-                int16_t* grown = (int16_t*)realloc(pcm, new_cap * (size_t)channels * sizeof(int16_t));
+            if (used_frames + 2048u > cap_frames) {
+                if (cap_frames >= max_short_frames) break;
+                size_t new_cap = (cap_frames <= max_short_frames / 2u) ? (cap_frames * 2u + 2048u) : max_short_frames;
+                if (new_cap < used_frames + 2048u) new_cap = used_frames + 2048u;
+                if (new_cap > max_short_frames) new_cap = max_short_frames;
+                if (new_cap <= used_frames || new_cap > SIZE_MAX / frame_bytes) {
+                    free(pcm);
+                    ov_clear(&vf);
+                    return NULL;
+                }
+                int16_t* grown = (int16_t*)realloc(pcm, new_cap * frame_bytes);
                 if (!grown) {
                     free(pcm);
                     ov_clear(&vf);
@@ -420,8 +450,8 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
                 pcm = grown;
                 cap_frames = new_cap;
             }
-            int bytes_avail = (int)((cap_frames - used_frames) * (size_t)channels * sizeof(int16_t));
-            if (bytes_avail > 16384) bytes_avail = 16384;
+            size_t avail_bytes = (cap_frames - used_frames) * frame_bytes;
+            int bytes_avail = (int)(avail_bytes > 16384u ? 16384u : avail_bytes);
             long ret = ov_read(&vf, (char*)(pcm + used_frames * (size_t)channels),
                                bytes_avail, big_endian, 2, 1, &bitstream);
             if (ret == 0) break;
@@ -430,7 +460,7 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
                 continue;
             }
             err_retries = 0;
-            used_frames += (size_t)ret / ((size_t)channels * sizeof(int16_t));
+            used_frames += (size_t)ret / frame_bytes;
         } else {
             float** chan_ptrs = NULL;
             long ret = ov_read_float(&vf, &chan_ptrs, 2048, &bitstream);
@@ -440,9 +470,21 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
                 continue;
             }
             err_retries = 0;
+            vorbis_info* cur_vi = ov_info(&vf, bitstream);
+            int cur_ch = cur_vi ? cur_vi->channels : 0;
+            if (!chan_ptrs || cur_ch <= 0) break;
             if (used_frames + (size_t)ret > cap_frames) {
-                size_t new_cap = (cap_frames * 2) + (size_t)ret;
-                int16_t* grown = (int16_t*)realloc(pcm, new_cap * (size_t)channels * sizeof(int16_t));
+                if (used_frames + (size_t)ret > max_short_frames) break;
+                size_t new_cap = (cap_frames <= max_short_frames / 2u)
+                    ? (cap_frames * 2u + (size_t)ret) : max_short_frames;
+                if (new_cap < used_frames + (size_t)ret) new_cap = used_frames + (size_t)ret;
+                if (new_cap > max_short_frames) new_cap = max_short_frames;
+                if (new_cap > SIZE_MAX / frame_bytes) {
+                    free(pcm);
+                    ov_clear(&vf);
+                    return NULL;
+                }
+                int16_t* grown = (int16_t*)realloc(pcm, new_cap * frame_bytes);
                 if (!grown) {
                     free(pcm);
                     ov_clear(&vf);
@@ -451,9 +493,11 @@ static AudioSource* decode_ogg_short(const uint8_t* data, int len) {
                 pcm = grown;
                 cap_frames = new_cap;
             }
+            const float* left_p = chan_ptrs[0];
+            const float* right_p = (cur_ch >= 2) ? chan_ptrs[1] : chan_ptrs[0];
             for (long i = 0; i < ret; i++) {
-                pcm[(used_frames + (size_t)i) * 2 + 0] = float_to_s16(chan_ptrs[0][i]);
-                pcm[(used_frames + (size_t)i) * 2 + 1] = float_to_s16(chan_ptrs[1][i]);
+                pcm[(used_frames + (size_t)i) * 2 + 0] = float_to_s16(left_p[i]);
+                pcm[(used_frames + (size_t)i) * 2 + 1] = float_to_s16(right_p[i]);
             }
             used_frames += (size_t)ret;
         }
@@ -894,9 +938,13 @@ static int xwma_append_frame(const AVFrame* frame, int out_ch,
                              int16_t** pcm_ptr, size_t* used_ptr, size_t* cap_ptr) {
     if (frame->nb_samples <= 0) return 1;
     size_t add = (size_t)frame->nb_samples;
+    size_t frame_bytes = (size_t)out_ch * sizeof(int16_t);
+    if (add > SIZE_MAX - *used_ptr) return 0;
     if (*used_ptr + add > *cap_ptr) {
-        size_t new_cap = (*cap_ptr * 2) + add;
-        int16_t* grown = (int16_t*)realloc(*pcm_ptr, new_cap * (size_t)out_ch * sizeof(int16_t));
+        size_t max_frames = SIZE_MAX / frame_bytes;
+        if (*used_ptr + add > max_frames) return 0;
+        size_t new_cap = (*cap_ptr <= (max_frames - add) / 2u) ? (*cap_ptr * 2u + add) : (*used_ptr + add);
+        int16_t* grown = (int16_t*)realloc(*pcm_ptr, new_cap * frame_bytes);
         if (!grown) return 0;
         *pcm_ptr = grown;
         *cap_ptr = new_cap;
@@ -945,6 +993,7 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
     const uint8_t* raw = data + info.data_offset;
     size_t pos = 0;
     int err_retries = 0;
+    int eagain_retries = 0;
     int oom = 0;
 
     while (pos < info.data_size && !oom) {
@@ -964,7 +1013,9 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
 
         if (sr == AVERROR(EAGAIN)) {
             // Drain pending output frames, then retry this packet without advancing pos.
+            int drained = 0;
             while (avcodec_receive_frame(ctx, frame) == 0) {
+                drained = 1;
                 if (!xwma_append_frame(frame, out_ch, &pcm, &used_frames, &cap_frames)) {
                     oom = 1;
                     av_frame_unref(frame);
@@ -972,8 +1023,14 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
                 }
                 av_frame_unref(frame);
             }
+            if (drained) {
+                eagain_retries = 0;
+            } else if (++eagain_retries > 8) {
+                break;
+            }
             continue;
         }
+        eagain_retries = 0;
 
         pos += pkt_sz;
         if (sr < 0) {
@@ -1045,6 +1102,7 @@ static void xwma_stream_rewind(AudioSource* src) {
 
 static void xwma_stream_refill(AudioSource* src) {
     int err_retries = 0;
+    int eagain_retries = 0;
 
     while (src->buf_frames < STREAM_TARGET_FILL && !src->eof) {
         int space = STREAM_CHUNK_FRAMES - src->buf_frames;
@@ -1069,6 +1127,7 @@ static void xwma_stream_refill(AudioSource* src) {
         // 2. Pull the next decoded frame from libavcodec.
         int r = avcodec_receive_frame(src->avctx, src->avframe);
         if (r == 0) {
+            eagain_retries = 0;
             src->xwma_frame_pos = 0;
             if (src->avframe->nb_samples <= 0) {
                 av_frame_unref(src->avframe);
@@ -1117,8 +1176,13 @@ static void xwma_stream_refill(AudioSource* src) {
         av_packet_unref(src->avpkt);
 
         if (sr == AVERROR(EAGAIN)) {
+            if (++eagain_retries > 8) {
+                src->eof = 1;
+                break;
+            }
             continue;
         }
+        eagain_retries = 0;
         src->xwma_pos += pkt_sz;
         if (sr < 0) {
             if (src->xwma_pos >= src->mem.size) {
@@ -1226,11 +1290,19 @@ static void stream_refill(AudioSource* src) {
                 continue;
             }
             err_retries = 0;
+            vorbis_info* cur_vi = ov_info(&src->vf, bitstream);
+            int cur_ch = cur_vi ? cur_vi->channels : 0;
+            if (!chan_ptrs || cur_ch <= 0) {
+                src->eof = 1;
+                break;
+            }
             src->stream_consumed = 1;
+            const float* left_p = chan_ptrs[0];
+            const float* right_p = (cur_ch >= 2) ? chan_ptrs[1] : chan_ptrs[0];
             for (long i = 0; i < ret; i++) {
                 int dst_f = src->buf_frames + (int)i;
-                src->buf[dst_f * 2 + 0] = float_to_s16(chan_ptrs[0][i]);
-                src->buf[dst_f * 2 + 1] = float_to_s16(chan_ptrs[1][i]);
+                src->buf[dst_f * 2 + 0] = float_to_s16(left_p[i]);
+                src->buf[dst_f * 2 + 1] = float_to_s16(right_p[i]);
             }
             src->buf_frames += (int)ret;
         }
@@ -1656,9 +1728,15 @@ fail:
 #endif
 
 int eushully_audio_init(void) {
-    if (g_mtx) return 0;
-    g_mtx = SDL_CreateMutex();
-    if (!g_mtx) return -1;
+    if (!g_mtx) {
+        g_mtx = SDL_CreateMutex();
+        if (!g_mtx) return -1;
+    }
+    SDL_LockMutex(g_mtx);
+    if (g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return 0;
+    }
     memset(g_ch, 0, sizeof(g_ch));
     for (int i = 0; i < AUDIO_MAX_BUSES; i++) {
         g_bus_gain[i] = 1.0f;
@@ -1666,6 +1744,8 @@ int eushully_audio_init(void) {
     }
     __atomic_store_n(&g_ended_head, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ended_tail, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audio_active, 1, __ATOMIC_RELEASE);
+    SDL_UnlockMutex(g_mtx);
 
 #ifdef __SWITCH__
     // Poll released buffers so shutdown never waits on SDL's Switch renderer.
@@ -1707,6 +1787,7 @@ void eushully_audio_shutdown(void) {
     if (g_mtx) {
         AudioSource* to_free[AUDIO_MAX_CHANNELS];
         SDL_LockMutex(g_mtx);
+        __atomic_store_n(&g_audio_active, 0, __ATOMIC_RELEASE);
 #ifdef EUSHULLY_IOS
         while (g_movies) {
             MovieStream* next = g_movies->next;
@@ -1725,13 +1806,16 @@ void eushully_audio_shutdown(void) {
         for (int i = 0; i < AUDIO_MAX_CHANNELS; i++) {
             destroy_audio_source(to_free[i]);
         }
-        SDL_DestroyMutex(g_mtx);
-        g_mtx = NULL;
+        // Keep g_mtx allocated for process lifetime so a lingering engine thread after
+        // ome_destroy()'s 5s timeout never locks a destroyed mutex.
     }
 }
 
 void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int encoding, const char* name) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
 
     // Decode or open Vorbis/xWMA stream BEFORE acquiring g_mtx so the audio callback never stalls!
     AudioSource* next_src = NULL;
@@ -1769,6 +1853,11 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
     }
 
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        destroy_audio_source(next_src);
+        return;
+    }
     AudioChannel* c = &g_ch[channel];
     AudioSource* old_src = c->source;
     c->playing = 0;
@@ -1785,9 +1874,16 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
 }
 
 void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
     float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return;
+    }
     AudioChannel* c = &g_ch[channel];
     if (!c->source || (c->source->kind == SRC_PCM16 && c->source->frame_count <= 0)) {
         c->playing = 0;
@@ -1821,8 +1917,15 @@ void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {
 }
 
 void eushully_audio_stop(int channel) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return;
+    }
     AudioChannel* c = &g_ch[channel];
     c->playing = 0;
     c->paused = 0;
@@ -1835,8 +1938,15 @@ void eushully_audio_stop(int channel) {
 }
 
 void eushully_audio_unload(int channel) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return;
+    }
     AudioChannel* c = &g_ch[channel];
     AudioSource* old_src = c->source;
     c->source = NULL;
@@ -1850,37 +1960,49 @@ void eushully_audio_unload(int channel) {
 }
 
 void eushully_audio_set_paused(int channel, int paused) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
     SDL_LockMutex(g_mtx);
-    if (g_ch[channel].playing) g_ch[channel].paused = paused ? 1 : 0;
+    if (g_audio_active && g_ch[channel].playing) g_ch[channel].paused = paused ? 1 : 0;
     SDL_UnlockMutex(g_mtx);
 }
 
 void eushully_audio_set_volume(int channel, float volume_db) {
-    if (!g_mtx || channel < 0 || channel >= AUDIO_MAX_CHANNELS) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        channel < 0 || channel >= AUDIO_MAX_CHANNELS) {
+        return;
+    }
     float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
-    g_ch[channel].gain = gain;
+    if (g_audio_active) g_ch[channel].gain = gain;
     SDL_UnlockMutex(g_mtx);
 }
 
 void eushully_audio_set_bus_volume(int bus, float volume_db) {
-    if (!g_mtx || bus < 0 || bus >= AUDIO_MAX_BUSES) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        bus < 0 || bus >= AUDIO_MAX_BUSES) {
+        return;
+    }
     float gain = db_to_gain(volume_db);
     SDL_LockMutex(g_mtx);
-    g_bus_gain[bus] = gain;
+    if (g_audio_active) g_bus_gain[bus] = gain;
     SDL_UnlockMutex(g_mtx);
 }
 
 void eushully_audio_set_bus_muted(int bus, int muted) {
-    if (!g_mtx || bus < 0 || bus >= AUDIO_MAX_BUSES) return;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) ||
+        bus < 0 || bus >= AUDIO_MAX_BUSES) {
+        return;
+    }
     SDL_LockMutex(g_mtx);
-    g_bus_muted[bus] = muted ? 1 : 0;
+    if (g_audio_active) g_bus_muted[bus] = muted ? 1 : 0;
     SDL_UnlockMutex(g_mtx);
 }
 
 int eushully_audio_poll_ended(int* out_channel, int* out_play_id) {
-    if (!g_mtx) return 0;
+    if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     // Lock-free inline atomic emptiness check (~1 ns) to avoid per-VM-opcode mutex contention
     // with the real-time audio callback thread.
     if (__atomic_load_n(&g_ended_head, __ATOMIC_ACQUIRE) ==
@@ -1888,6 +2010,10 @@ int eushully_audio_poll_ended(int* out_channel, int* out_play_id) {
         return 0;
     }
     SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return 0;
+    }
     int head = __atomic_load_n(&g_ended_head, __ATOMIC_RELAXED);
     int tail = __atomic_load_n(&g_ended_tail, __ATOMIC_RELAXED);
     if (head == tail) {

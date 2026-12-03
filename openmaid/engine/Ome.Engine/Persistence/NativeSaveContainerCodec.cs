@@ -373,9 +373,10 @@ public static class NativeSaveContainerCodec
         uint originalLength = BinaryPrimitives.ReadUInt32LittleEndian(wrapper);
         uint consumedLength = BinaryPrimitives.ReadUInt32LittleEndian(wrapper[4..]);
         uint storedLength = BinaryPrimitives.ReadUInt32LittleEndian(wrapper[8..]);
+        const uint MaxOriginalLength = 64u * 1024u * 1024u;
         if (originalLength != consumedLength)
             throw new InvalidDataException("Native save LZSS wrapper length fields disagree.");
-        if (originalLength > int.MaxValue || storedLength > int.MaxValue ||
+        if (originalLength > MaxOriginalLength || storedLength > int.MaxValue ||
             storedLength > (uint)(wrapper.Length - 12))
             throw new InvalidDataException("Native save LZSS wrapper length is invalid.");
 

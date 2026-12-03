@@ -597,6 +597,63 @@ public sealed class FukanModifierSyncTests
         Assert.Equal(0, mem.Integer(FukanModifierSync.PartyCurHpAddr));
     }
 
+    [Fact]
+    public void PartyMemberWrites_SyncCompanionStatsLevelPartyHpAndBattleSlotAndSurviveCalcRevise()
+    {
+        var mem = CreateInitializedFukanMemory(partyMaxHp: 200, partyCurHp: 180, jedalInParty: true);
+        const int lirika = 20;
+        const int dalfia = 4;
+        long[] lirikaBase = [12, 11, 8, 15, 14, 105, 20];
+        long[] lirikaGrowth = [120, 30, 25, 65, 55, 10, 15];
+
+        mem.SeedInteger(FukanModifierSync.BaseLevelBase + lirika, 10);
+        mem.SeedInteger(FukanModifierSync.CharLevelBase + lirika, 10);
+        mem.SeedInteger(FukanModifierSync.CharFlagsBase + lirika, FukanModifierSync.PartyActiveValue);
+        for (int s = 0; s < FukanModifierSync.StatsPerChar; s++)
+        {
+            mem.SeedInteger(FukanModifierSync.BaseStatBase + lirika * 7 + s, lirikaBase[s]);
+            mem.SeedInteger(FukanModifierSync.GrowthStatBase + lirika * 7 + s, lirikaGrowth[s]);
+            mem.SeedInteger(FukanModifierSync.PreEquipStatBase + lirika * 7 + s, lirikaBase[s]);
+            mem.SeedInteger(FukanModifierSync.EffectiveStatBase + lirika * 7 + s, lirikaBase[s]);
+        }
+
+        // Put Lirika in active battle slot 2.
+        const int slot = 2;
+        mem.SeedInteger(FukanModifierSync.BattleFactionBase + slot, FukanModifierSync.PlayerFaction);
+        mem.SeedInteger(FukanModifierSync.BattleCharIdBase + slot, lirika);
+        mem.SeedInteger(FukanModifierSync.BattleLevelBase + slot, 10);
+        mem.SeedInteger(FukanModifierSync.BattleMaxHpBase + slot, 12);
+        mem.SeedInteger(FukanModifierSync.BattleCurHpBase + slot, 10);
+
+        // Edit Lirika Max HP (stat 0) -> 600 and Mag ATK (stat 3) -> 750.
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.EffectiveStatBase + lirika * 7 + 0, 600);
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.EffectiveStatBase + lirika * 7 + 3, 750);
+
+        Assert.Equal(600, mem.Integer(FukanModifierSync.EffectiveStatBase + lirika * 7 + 0));
+        Assert.Equal(750, mem.Integer(FukanModifierSync.EffectiveStatBase + lirika * 7 + 3));
+        Assert.Equal(200 + (600 - 12), mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+        Assert.Equal(180 + (600 - 12), mem.Integer(FukanModifierSync.PartyCurHpAddr));
+        Assert.Equal(600, mem.Integer(FukanModifierSync.BattleMaxHpBase + slot));
+        Assert.Equal(10 + (600 - 12), mem.Integer(FukanModifierSync.BattleCurHpBase + slot));
+        Assert.Equal(750, mem.Integer(FukanModifierSync.BattleStatBase + slot * 7 + 3));
+
+        // Simulate CALCREVISE.BIN re-running after equip change: Lirika's modified stats must stick!
+        Assert.Equal(600, SimulateCalcReviseStat(mem, lirika, 0, equipBonus: 0));
+        Assert.Equal(750, SimulateCalcReviseStat(mem, lirika, 3, equipBonus: 0));
+
+        // Reserve companion (recruited bit 0 only, not active party 0x10001) edits stats without mutating Party HP.
+        mem.SeedInteger(FukanModifierSync.BaseLevelBase + dalfia, 16);
+        mem.SeedInteger(FukanModifierSync.CharLevelBase + dalfia, 16);
+        mem.SeedInteger(FukanModifierSync.CharFlagsBase + dalfia, 0x1);
+        mem.SeedInteger(FukanModifierSync.BaseStatBase + dalfia * 7 + 0, 35);
+        mem.SeedInteger(FukanModifierSync.PreEquipStatBase + dalfia * 7 + 0, 35);
+        mem.SeedInteger(FukanModifierSync.EffectiveStatBase + dalfia * 7 + 0, 35);
+        long partyMaxBefore = mem.Integer(FukanModifierSync.PartyMaxHpAddr);
+        FukanModifierSync.WriteGlobalInt(mem, FukanModifierSync.EffectiveStatBase + dalfia * 7 + 0, 500);
+        Assert.Equal(500, mem.Integer(FukanModifierSync.EffectiveStatBase + dalfia * 7 + 0));
+        Assert.Equal(partyMaxBefore, mem.Integer(FukanModifierSync.PartyMaxHpAddr));
+    }
+
     private static Ome.Engine.Model.Script WithPackedId(Ome.Engine.Model.Script source, uint packedId)
         => new()
         {

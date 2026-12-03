@@ -25,16 +25,16 @@ public sealed partial class TextManager
         long count = Math.Min(presentation.PublishedRowCount, images.Count);
         if (count <= 0) return;
         AdvTextLayoutSnapshot layout = History.GetLayoutObjectSnapshot(slot);
-        int pitch = checked((Style.PrimaryFontSize > 0 ? Style.PrimaryFontSize : 24) + Style.LineSpacing);
+        int pitch = unchecked((Style.PrimaryFontSize > 0 ? Style.PrimaryFontSize : 24) + Style.LineSpacing);
         uint color = animate || images.FadeDurationMs == 0 ? images.Color : images.FadeColor;
         for (int row = 0; row < count; row++)
         {
-            long handle = checked(images.FirstHandle + row);
+            long handle = unchecked(images.FirstHandle + row);
             if (gfx.TryGet(handle) != null) continue;
             gfx.BindDraw(handle, images.Surface, images.SourceLeft, images.SourceTop,
                          unchecked(images.SourceRight - images.SourceLeft),
                          unchecked(images.SourceBottom - images.SourceTop),
-                         checked(layout.OriginX + images.OffsetX), checked(layout.OriginY + pitch * row + images.OffsetY));
+                         unchecked(layout.OriginX + images.OffsetX), unchecked(layout.OriginY + pitch * row + images.OffsetY));
             gfx.SetStaticObjectColorResolved(handle, images.BlendMode, color >> 24, color & 0xffffff);
             if (animate && images.FadeDurationMs != 0)
                 gfx.SetAnimatedObjectColorResolved(handle, images.FadeDelayMs, images.FadeDurationMs,

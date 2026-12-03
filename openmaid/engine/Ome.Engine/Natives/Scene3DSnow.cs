@@ -35,7 +35,8 @@ public sealed class Scene3DSnowEffect
         TextureSlot = textureSlot;
         Speed = speed;
         Option = option;
-        _flakes = new Scene3DSnowFlake[count <= 0 ? 0 : count];
+        int safeCount = (int)Math.Clamp(count, 0L, 65_536L);
+        _flakes = new Scene3DSnowFlake[safeCount];
         for (int index = 0; index < _flakes.Length; index++) _flakes[index] = Born(random);
     }
 

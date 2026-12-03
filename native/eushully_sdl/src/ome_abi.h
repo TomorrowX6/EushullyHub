@@ -126,7 +126,7 @@ typedef struct {
     int  (*dialog_text_entry)(const char* prompt, const char* initial_utf8, int max_bytes, char* out_buf, int out_buf_cap);
 
     // Optional GPU renderer callbacks (NULL = software ReferenceRenderer fallback)
-    void (*gpu_tex_upload)(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
+    int  (*gpu_tex_upload)(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
     void (*gpu_tex_delete)(uint64_t tex_id);
     void (*gpu_submit_frame)(const OmeGpuFrame* frame);
 } OmeHostCallbacks;
@@ -179,6 +179,7 @@ void  ome_set_ctrl_skip(int held);
 void  ome_request_return_to_title(void);
 void  ome_request_redraw(void);
 void  ome_gpu_reset_textures(void);
+void  ome_trim_memory(int level);
 int   ome_is_waiting(void);
 int   ome_is_modal_movie_playing(void);
 int   ome_get_step_count(int64_t* out_steps);

@@ -38,8 +38,9 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
     private sealed record MaskPlayback(MovieMaskTransitionRequest Request, RgbaImage Captured);
 
     // Engine thread only: what a looping movie opens again at its end (MovieFlagBits.Loops), and the rate op 0x246 gave
-    // a playback, which native's graph keeps through the restart. A stop forgets both (RequestStop).
-    private sealed record LoopSource(MoviePayload Payload, long ResourceId, int AssetId, int SurfaceSlot, long Flags);
+    // a playback, which native's graph keeps through the restart. Keep only the AssetEntry (not the 50-250 MiB raw
+    // MoviePayload byte[]) so looping videos never pin huge arrays on the managed LOH.
+    private sealed record LoopSource(AssetEntry Asset, long ResourceId, int SurfaceSlot, long Flags);
     private readonly Dictionary<long, LoopSource> _loops = new();
     private readonly Dictionary<long, double> _rates = new();
     private readonly Dictionary<long, MaskPlayback> _masksByPlayback = new();
@@ -287,7 +288,7 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
             }
             else if (mask == null && MovieFlagBits.Loops(movieFlags))
             {
-                _loops[playbackId] = new LoopSource(movie, resourceId, asset.PackedId, surfaceSlot, movieFlags);
+                _loops[playbackId] = new LoopSource(asset, resourceId, surfaceSlot, movieFlags);
             }
             return started;
         }
@@ -310,10 +311,17 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
         _masksByPlayback.TryGetValue(playbackId, out mask);
         if (mask != null)
         {
-            MovieMaskTransitionRequest request = mask.Request;
-            byte initialFill = request.Mode == 1 ? (byte)0 : (byte)255;
-            byte[] alpha = MovieMaskSurface.ExtractGreen(frame, request.Width, request.Height, initialFill);
-            PublishMaskedCapture(request.SurfaceSlot, mask.Captured, alpha, request);
+            try
+            {
+                MovieMaskTransitionRequest request = mask.Request;
+                byte initialFill = request.Mode == 1 ? (byte)0 : (byte)255;
+                byte[] alpha = MovieMaskSurface.ExtractGreen(frame, request.Width, request.Height, initialFill);
+                PublishMaskedCapture(request.SurfaceSlot, mask.Captured, alpha, request);
+            }
+            catch (OutOfMemoryException)
+            {
+                _graphics.RecoverMemoryPressure();
+            }
             return;
         }
         if (_surfaces.PublishFrame(playbackId, frame, name, assetId))
@@ -354,7 +362,29 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
             _loops.Remove(playbackId);
             return;
         }
-        if (!TryOpen(source.Payload, playbackId, source.ResourceId, source.AssetId, source.Flags,
+        MoviePayload payload;
+        try
+        {
+            payload = _assets.Read(source.Asset);
+        }
+        catch (OutOfMemoryException)
+        {
+            _graphics.RecoverMemoryPressure();
+            try { payload = _assets.Read(source.Asset); }
+            catch (Exception e)
+            {
+                _print($"movie loop read failed {source.Asset.Name}: {e.Message}");
+                Complete(playbackId);
+                return;
+            }
+        }
+        catch (Exception e)
+        {
+            _print($"movie loop read failed {source.Asset.Name}: {e.Message}");
+            Complete(playbackId);
+            return;
+        }
+        if (!TryOpen(payload, playbackId, source.ResourceId, source.Asset.PackedId, source.Flags,
                      initialPositionMs: 0, startDelayMs: 0, presentationDurationMs: null, out _, restart: true))
         {
             Complete(playbackId);
@@ -377,7 +407,10 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
 
     private static byte[] CreateFilledMask(int width, int height, byte fill)
     {
-        var mask = new byte[checked(Math.Max(0, width) * Math.Max(0, height))];
+        long count = (long)Math.Max(0, width) * Math.Max(0, height);
+        if (count > 64L * 1024L * 1024L)
+            throw new OutOfMemoryException($"Movie mask {width}x{height} exceeds safe limit.");
+        var mask = new byte[(int)count];
         if (fill != 0) Array.Fill(mask, fill);
         return mask;
     }
@@ -385,8 +418,25 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
     private void PublishMaskedCapture(int surfaceSlot, RgbaImage captured, byte[] mask,
                                       MovieMaskTransitionRequest request)
     {
-        RgbaImage image = MovieMaskSurface.Apply(
-            captured, mask, Math.Max(0, request.Width), Math.Max(0, request.Height), request.X, request.Y);
+        RgbaImage image;
+        try
+        {
+            image = MovieMaskSurface.Apply(
+                captured, mask, Math.Max(0, request.Width), Math.Max(0, request.Height), request.X, request.Y);
+        }
+        catch (OutOfMemoryException)
+        {
+            _graphics.RecoverMemoryPressure();
+            try
+            {
+                image = MovieMaskSurface.Apply(
+                    captured, mask, Math.Max(0, request.Width), Math.Max(0, request.Height), request.X, request.Y);
+            }
+            catch (OutOfMemoryException)
+            {
+                return;
+            }
+        }
         _graphics.PublishSurfacePixels(surfaceSlot, image);
         _graphics.RequestPresentation();
         _wake();
@@ -395,10 +445,17 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
     private void PublishMaskTerminal(MaskPlayback playback)
     {
         byte terminalFill = playback.Request.Mode == 1 ? (byte)255 : (byte)0;
-        PublishMaskedCapture(
-            playback.Request.SurfaceSlot, playback.Captured,
-            CreateFilledMask(playback.Request.Width, playback.Request.Height, terminalFill),
-            playback.Request);
+        try
+        {
+            PublishMaskedCapture(
+                playback.Request.SurfaceSlot, playback.Captured,
+                CreateFilledMask(playback.Request.Width, playback.Request.Height, terminalFill),
+                playback.Request);
+        }
+        catch (OutOfMemoryException)
+        {
+            _graphics.RecoverMemoryPressure();
+        }
         _graphics.State.CompleteMovieMaskTransition(playback.Request.SurfaceSlot);
     }
 

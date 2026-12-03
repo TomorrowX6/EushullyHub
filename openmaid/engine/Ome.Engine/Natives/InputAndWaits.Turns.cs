@@ -278,7 +278,9 @@ public sealed partial class InputAndWaits
             }
             request.Done.Wait();
         }
-        request.Done.Dispose();
+        // Do not call request.Done.Dispose() here: Done.Wait() returns as soon as the volatile state flips,
+        // racing with ManualResetEventSlim.Set() completing in Request.Run()'s finally on the engine thread.
+        // WaitHandle is never accessed, so there is no OS handle to dispose.
         if (request.Error != null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(request.Error).Throw();
         result = (T)request.Result!;

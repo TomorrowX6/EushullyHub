@@ -158,7 +158,7 @@ public sealed partial class TextManager
     /// the surface clips what falls outside.</param>
     /// <param name="historyRuby">History's ruby runs (op 0x1d1), each drawn over its base glyphs.</param>
     /// <param name="history">Op 0x1d1's group: no bottom bound, as native checks none, and no source layout pass.</param>
-    private void PrepareRetainedTextRun(
+    private bool PrepareRetainedTextRun(
         GfxState gfx,
         AdvTextLayoutPresentationBinding binding,
         AdvLiveTextRun run,
@@ -172,27 +172,18 @@ public sealed partial class TextManager
         presentation = null!;
         result = default;
         if (run.Layout.Width <= 0 || run.Layout.Height <= 0)
-            throw new InvalidOperationException(
-                $"ADV layout {run.Layout.Slot} has invalid dimensions " +
-                $"{run.Layout.Width}x{run.Layout.Height}.");
+            return false;
 
-        RgbaImage? existing = _graphics.SurfacePixels(binding.SourceSurfaceSlot);
         RgbaImage updated;
-        if (existing != null)
+        bool inPlace;
+        try
         {
-            if (existing.Width != run.Layout.Width || existing.Height != run.Layout.Height)
-                throw new InvalidOperationException(
-                    $"ADV layout {run.Layout.Slot} surface {binding.SourceSurfaceSlot} is " +
-                    $"{existing.Width}x{existing.Height}; expected " +
-                    $"{run.Layout.Width}x{run.Layout.Height}.");
-            updated = new RgbaImage(existing.Width, existing.Height, _graphics.ClonePixelBytes(existing.Pixels));
+            updated = _graphics.AcquireOrCreateWriteTarget(
+                binding.SourceSurfaceSlot, run.Layout.Width, run.Layout.Height, out inPlace);
         }
-        else
+        catch (OutOfMemoryException)
         {
-            updated = new RgbaImage(
-                run.Layout.Width,
-                run.Layout.Height,
-                _graphics.AllocatePixelBytes(checked(run.Layout.Width * run.Layout.Height * 4)));
+            return false;
         }
         // A presented run always draws with the Unicode rasterizer, even if the language changed meanwhile. It is laid out
         // as its source text would be (localization spec §7): the same style, aspect mode and rules.
@@ -349,8 +340,11 @@ public sealed partial class TextManager
             _scene.RetainedTextLayouts.Add(binding.LayoutSlot, presentation);
         }
         else if (presentation.Binding != binding)
-            throw new InvalidOperationException(
-                $"ADV layout {binding.LayoutSlot} changed its retained binding without reset.");
+        {
+            presentation.RewindPublication(gfx);
+            presentation = NewRetainedLayout(binding);
+            _scene.RetainedTextLayouts[binding.LayoutSlot] = presentation;
+        }
         // The rows count from the layout's reset; History's groups are not counted (its renderer draws no line images
         // without op 0x1d1's flag 0x20, which no supported game passes).
         int firstRow = history ? 0 : LayoutRow(binding.LayoutSlot);
@@ -378,8 +372,9 @@ public sealed partial class TextManager
             NarrowedToFitPercent = placement is { NarrowedToFit: true } ? placement.WidthPercent : 0,
         };
 
-        _graphics.PublishSurfacePixels(binding.SourceSurfaceSlot, updated);
+        _graphics.CommitPrivateWriteTarget(binding.SourceSurfaceSlot, updated, inPlace, updateSize: true);
         gfx.CreateSurface(binding.SourceSurfaceSlot);
+        return true;
     }
 
     /// <summary>Ops 0x7a, 0x6f and 0x71 move a layout's pending record; slot 0 is the current layout. The
@@ -508,8 +503,7 @@ public sealed partial class TextManager
             updateSize: false,
             requestPresentation: true);
         if (!mutated)
-            throw new InvalidOperationException(
-                $"Surface {surfaceSlot} has no rasterizable pixel allocation.");
+            return null;
         return placed;
     }
 
@@ -580,16 +574,7 @@ public sealed partial class TextManager
         foreach (ITextListener listener in _listeners) listener.LayoutCleared(binding.LayoutSlot);
         if (_sourceText == null) return;
 
-        if (_graphics.TryGetSurfaceSize(
-                binding.SourceSurfaceSlot, out var dimensions)
-            && dimensions.W > 0
-            && dimensions.H > 0)
-        {
-            _graphics.PublishSurfacePixels(
-                binding.SourceSurfaceSlot,
-                new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))),
-                updateSize: false);
-        }
+        _graphics.ClearSurfacePixels(binding.SourceSurfaceSlot);
         _graphics.RequestPresentation();
         _timeline?.Event("adv-text-layout-reset", new()
         {
@@ -619,17 +604,17 @@ public sealed partial class TextManager
         if (binding.LayoutSlot != batch.LayoutSlot
             || binding.FirstObjectHandle < 0
             || binding.ObjectCapacity <= 0)
-            throw new InvalidOperationException(
-                $"History layout {batch.LayoutSlot} has no retained presentation binding.");
+            return false;
         var rubyGlyphs = new List<(int First, int Count)>();
-        PrepareRetainedTextRun(
+        if (!PrepareRetainedTextRun(
             gfx, binding, run,
             out RetainedAdvTextLayoutPresentation? presentation,
             out AdvRetainedTextRunResult result,
             batch.Presented == null ? batch.RecordedLineBreaks : null,
             batch.Presented == null ? batch.Ruby : null,
             history: true,
-            historyRubyGlyphs: rubyGlyphs);
+            historyRubyGlyphs: rubyGlyphs))
+            return false;
 
         presentation.PublishRecordObjects(
             gfx,
@@ -1125,14 +1110,5 @@ public sealed partial class TextManager
     }
 
     private void ClearAllocatedSurfacePixels(int surfaceSlot)
-    {
-        if (!_graphics.TryGetSurfaceSize(surfaceSlot, out var dimensions)
-            || dimensions.W <= 0
-            || dimensions.H <= 0)
-            return;
-        _graphics.PublishSurfacePixels(
-            surfaceSlot,
-            new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))),
-            updateSize: false);
-    }
+        => _graphics.ClearSurfacePixels(surfaceSlot);
 }

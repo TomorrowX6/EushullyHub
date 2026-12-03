@@ -16,14 +16,22 @@ public static class NumberedSaveThumbnails
     public static int Write(Graphics? graphics, INativeDatStore? store, int slot, int surface)
     {
         if (store == null) return 1;
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            var image = graphics?.CaptureSurfacePixels(surface);
-            if (image == null) return 2;
-            store.SaveNumberedThumbnail(slot, NumberedThumbnailCodec.Encode(image));
-            return 0;
+            try
+            {
+                var image = graphics?.CaptureSurfacePixels(surface);
+                if (image == null) return 2;
+                store.SaveNumberedThumbnail(slot, NumberedThumbnailCodec.Encode(image));
+                return 0;
+            }
+            catch (OutOfMemoryException) when (attempt == 0 && graphics != null)
+            {
+                graphics.RecoverMemoryPressure();
+            }
+            catch (Exception error) when (ResultOf(error) is int result) { return result; }
         }
-        catch (Exception error) when (ResultOf(error) is int result) { return result; }
+        return 1;
     }
 
     /// <summary>Op 0x1af: decode save <paramref name="slot"/>'s thumbnail into surface
@@ -31,20 +39,28 @@ public static class NumberedSaveThumbnails
     public static int Load(Graphics? graphics, INativeDatStore? store, int slot, int surface)
     {
         if (store == null) return 1;
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            byte[]? encoded = store.LoadNumberedThumbnail(slot);
-            if (encoded == null) return 1;
-            var image = NumberedThumbnailCodec.Decode(encoded);
-            return graphics?.ReplaceSurfacePixels(surface, image) == true ? 0 : 2;
+            try
+            {
+                byte[]? encoded = store.LoadNumberedThumbnail(slot);
+                if (encoded == null) return 1;
+                var image = NumberedThumbnailCodec.Decode(encoded);
+                return graphics?.ReplaceSurfacePixels(surface, image) == true ? 0 : 2;
+            }
+            catch (OutOfMemoryException) when (attempt == 0 && graphics != null)
+            {
+                graphics.RecoverMemoryPressure();
+            }
+            catch (Exception error) when (ResultOf(error) is int result) { return result; }
         }
-        catch (Exception error) when (ResultOf(error) is int result) { return result; }
+        return 1;
     }
 
     private static int? ResultOf(Exception error) => error switch
     {
-        ArgumentOutOfRangeException or InvalidDataException or OverflowException => 2,
-        IOException or UnauthorizedAccessException => 1,
+        ArgumentException or InvalidDataException or OverflowException => 2,
+        IOException or UnauthorizedAccessException or NotSupportedException or OutOfMemoryException => 1,
         _ => null,
     };
 }

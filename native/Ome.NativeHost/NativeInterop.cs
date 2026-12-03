@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Unicode;
 
 namespace Ome.NativeHost;
 
@@ -128,7 +129,7 @@ public unsafe struct OmeHostCallbacks
     public delegate* unmanaged[Cdecl]<byte*, byte*, int, byte*, int, int> DialogTextEntry;
 
     // Optional GPU renderer callbacks (null = software ReferenceRenderer fallback)
-    public delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, void> GpuTexUpload;
+    public delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, int> GpuTexUpload;
     public delegate* unmanaged[Cdecl]<ulong, void> GpuTexDelete;
     public delegate* unmanaged[Cdecl]<OmeGpuFrame*, void> GpuSubmitFrame;
 }
@@ -153,20 +154,22 @@ internal static unsafe class NativeUtf8
     public static int Write(string? value, byte* buf, int cap)
     {
         if (buf == null || cap <= 0) return 0;
-        if (string.IsNullOrEmpty(value))
+        if (string.IsNullOrEmpty(value) || cap == 1)
         {
             buf[0] = 0;
             return 0;
         }
         int maxBytes = cap - 1;
-        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(value);
-        int count = Math.Min(bytes.Length, maxBytes);
-        fixed (byte* src = bytes)
-        {
-            Buffer.MemoryCopy(src, buf, maxBytes, count);
-        }
-        buf[count] = 0;
-        return count;
+        // Zero-allocation UTF-8 conversion that stops cleanly at a codepoint boundary.
+        Utf8.FromUtf16(
+            value.AsSpan(),
+            new Span<byte>(buf, maxBytes),
+            out _,
+            out int written,
+            replaceInvalidSequences: true,
+            isFinalBlock: true);
+        buf[written] = 0;
+        return written;
     }
 
     public static void CallWithUtf8(string text, Action<nint> action)

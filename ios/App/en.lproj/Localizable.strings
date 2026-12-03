@@ -143,6 +143,9 @@
 "Latch on press" = "Latch on press";
 "Open the game menu while playing to read or change values." = "Open the game menu while playing to read or change values.";
 "Modifier presets" = "Modifier presets";
+"Party & characters" = "Party & characters";
+"Character" = "Character";
+"Character ID: #%lld" = "Character ID: #%lld";
 "Read" = "Read";
 "Write" = "Write";
 "Custom global variable" = "Custom global variable";

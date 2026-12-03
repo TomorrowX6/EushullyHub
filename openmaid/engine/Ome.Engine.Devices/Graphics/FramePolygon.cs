@@ -44,11 +44,15 @@ public sealed class FramePolygonGeometry(FramePolygonVertex[] vertices, FramePol
 }
 
 /// <summary>A polygon item's second texture, identified as a texture item's is (<see cref="FrameItem"/>).</summary>
-public sealed class FramePolygonTexture(RgbaImage pixels, int assetId, bool dynamic, long dynamicKey, long colorKey)
+public sealed class FramePolygonTexture(
+    RgbaImage? pixels, int assetId, bool dynamic, long dynamicKey, long colorKey,
+    int textureWidth = 0, int textureHeight = 0)
 {
-    public RgbaImage Pixels { get; } = pixels;
+    public RgbaImage? Pixels { get; } = pixels;
     public int AssetId { get; } = assetId;
     public bool Dynamic { get; } = dynamic;
     public long DynamicKey { get; } = dynamicKey;
     public long ColorKey { get; } = colorKey;
+    public int TextureWidth { get; } = pixels?.Width ?? textureWidth;
+    public int TextureHeight { get; } = pixels?.Height ?? textureHeight;
 }

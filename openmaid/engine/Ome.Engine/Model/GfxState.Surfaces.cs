@@ -163,9 +163,11 @@ public sealed partial class GfxState
     /// a slot <paramref name="guarded"/> names (the graphics native's release guards).</summary>
     public void ReleaseSurfaceRange(int firstSlot, int count, Func<int, bool>? guarded = null)
     {
-        int end = checked(firstSlot + count);
-        for (int slot = firstSlot; slot < end; slot++)
+        if (count <= 0) return;
+        long end = Math.Min((long)int.MaxValue, (long)firstSlot + count);
+        for (long slotLong = firstSlot; slotLong < end; slotLong++)
         {
+            int slot = (int)slotLong;
             if (guarded?.Invoke(slot) == true) continue;   // the worker leaves a guarded slot's record and surface
             WriteSurfaceRecord(slot, RecordResourceId, -1);   // retained_gfx_release_surface
             _surfaces.Remove(slot);

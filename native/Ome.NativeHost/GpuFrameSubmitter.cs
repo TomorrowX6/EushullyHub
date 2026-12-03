@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ome.Engine.Devices;
 using Ome.Engine.Model;
+using Ome.Engine.Natives;
 
 namespace Ome.NativeHost;
 
@@ -12,8 +14,10 @@ namespace Ome.NativeHost;
 /// Mirrors <c>ReferenceRenderer</c> and <c>GpuRetainedRenderer</c> semantics pixel-accurately:
 /// integer-translation nearest vs. affine bilinear sampling, multiply and LERP tinting,
 /// color-key baking via pooled staging memory, 0/1/2-texture polygons, and full GPU screen transitions.
+/// Implements <see cref="IGpuStaticTextureIndex"/> so the engine thread can skip CPU RGBA decoding for
+/// immutable catalog textures already resident in GPU VRAM.
 /// </summary>
-internal sealed unsafe class GpuFrameSubmitter : IDisposable
+internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureIndex
 {
     // Matches GPU_MAX_QUADS_PER_DRAW in gpu_gl.c (4096 quads * 4 verts = 16384 <= uint16 max).
     private const uint MaxQuadsPerCmd = 4096;
@@ -34,11 +38,16 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     }
 
     private readonly OmeHostCallbacks _cbs;
+    private readonly Action? _onMemoryPressure;
     private readonly ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex> _textures;
+    private readonly ConcurrentDictionary<(int AssetId, long ColorKey), (int Width, int Height)> _residentStaticTextures = new();
     private ulong _nextTexId = 1;
-    private bool _disposed;
+    private volatile bool _disposed;
     private byte[]? _colorKeyScratch;
     private volatile bool _trimScratchPending;
+    private long _invalidateGen;
+    private long _appliedInvalidateGen;
+    private bool _hadResidentMiss;
 
     private OmeGpuQuadVertex[] _quadVerts = new OmeGpuQuadVertex[1024];
     private int _quadVertCount;
@@ -52,22 +61,50 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     private OmeGpuRect[] _revealRects = new OmeGpuRect[64];
     private int _revealRectCount;
 
-    public GpuFrameSubmitter(OmeHostCallbacks cbs, long textureBudgetBytes)
+    public GpuFrameSubmitter(OmeHostCallbacks cbs, long textureBudgetBytes, Action? onMemoryPressure = null)
     {
         _cbs = cbs;
+        _onMemoryPressure = onMemoryPressure;
         _textures = new ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex>(
             textureBudgetBytes,
-            (_, cached) =>
+            (key, cached) =>
             {
+                if (key.DynamicKey == 0)
+                    _residentStaticTextures.TryRemove((key.AssetId, key.ColorKey), out _);
                 if (_cbs.GpuTexDelete != null && cached.TexId != 0)
                     _cbs.GpuTexDelete(cached.TexId);
             });
     }
 
+    public bool TryGetResidentStaticTexture(int assetId, long colorKey, out int width, out int height)
+    {
+        if (!_disposed
+            && Volatile.Read(ref _appliedInvalidateGen) == Volatile.Read(ref _invalidateGen)
+            && _residentStaticTextures.TryGetValue((assetId, colorKey), out var dims)
+            && dims.Width > 0 && dims.Height > 0)
+        {
+            width = dims.Width;
+            height = dims.Height;
+            return true;
+        }
+        width = 0;
+        height = 0;
+        return false;
+    }
+
+    public void InvalidateStaticTextures()
+    {
+        Interlocked.Increment(ref _invalidateGen);
+        _residentStaticTextures.Clear();
+    }
+
     public void ForgetStaticTextures()
     {
+        long targetGen = Volatile.Read(ref _invalidateGen);
+        _residentStaticTextures.Clear();
         _textures.RemoveWhere(key => key.DynamicKey == 0);
         Interlocked.Exchange(ref _colorKeyScratch, null);
+        Volatile.Write(ref _appliedInvalidateGen, targetGen);
     }
 
     /// <summary>Thread-safe, lock-free drop of idle retained color-key staging memory from the engine thread
@@ -78,12 +115,16 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         Interlocked.Exchange(ref _colorKeyScratch, null);
     }
 
-    public void Submit(FrameDescription frame)
+    public bool Submit(FrameDescription frame)
     {
-        if (_disposed || _cbs.GpuSubmitFrame == null) return;
+        if (_disposed || _cbs.GpuSubmitFrame == null) return false;
 
-        if (!frame.AppendLayers)
-            _textures.BeginFrame();
+        if (Volatile.Read(ref _appliedInvalidateGen) != Volatile.Read(ref _invalidateGen))
+            ForgetStaticTextures();
+
+        _hadResidentMiss = false;
+        // Always advance the cache frame boundary (even on AppendLayers frames) so VRAM never grows past budget.
+        _textures.BeginFrame();
 
         try
         {
@@ -150,42 +191,57 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
             sourceCmdCount = _cmdCount;
         }
 
-        fixed (OmeGpuQuadVertex* pQuads = _quadVerts)
-        fixed (OmeGpuPolyVertex* pPolys = _polyVerts)
-        fixed (OmeGpuDrawCmd* pCmds = _cmds)
-        fixed (OmeGpuRect* pRects = _revealRects)
+        // If any static GPU-resident lookup missed during this frame, skip submitting the incomplete/partial
+        // draw list so missing sprites or untextured meshes never flash or bake into PreserveExistingPixels FBOs;
+        // the caller requests a fresh full redraw with CPU pixels instead.
+        if (!_hadResidentMiss)
         {
-            var gpuFrame = new OmeGpuFrame
+            fixed (OmeGpuQuadVertex* pQuads = _quadVerts)
+            fixed (OmeGpuPolyVertex* pPolys = _polyVerts)
+            fixed (OmeGpuDrawCmd* pCmds = _cmds)
+            fixed (OmeGpuRect* pRects = _revealRects)
             {
-                CanvasW = frame.Width,
-                CanvasH = frame.Height,
-                BackgroundRgb = (uint)(frame.BackgroundRgb & 0x00ff_ffff),
-                PreserveExisting = preserveExisting,
+                var gpuFrame = new OmeGpuFrame
+                {
+                    CanvasW = frame.Width,
+                    CanvasH = frame.Height,
+                    BackgroundRgb = (uint)(frame.BackgroundRgb & 0x00ff_ffff),
+                    PreserveExisting = preserveExisting,
 
-                QuadVerts = _quadVertCount > 0 ? pQuads : null,
-                QuadVertCount = _quadVertCount,
-                Pad0 = 0,
+                    QuadVerts = _quadVertCount > 0 ? pQuads : null,
+                    QuadVertCount = _quadVertCount,
+                    Pad0 = 0,
 
-                PolyVerts = _polyVertCount > 0 ? pPolys : null,
-                PolyVertCount = _polyVertCount,
-                Pad1 = 0,
+                    PolyVerts = _polyVertCount > 0 ? pPolys : null,
+                    PolyVertCount = _polyVertCount,
+                    Pad1 = 0,
 
-                Cmds = _cmdCount > 0 ? pCmds : null,
-                CmdCount = sourceCmdCount,
-                TargetCmdCount = targetCmdCount,
+                    Cmds = _cmdCount > 0 ? pCmds : null,
+                    CmdCount = sourceCmdCount,
+                    TargetCmdCount = targetCmdCount,
 
-                TransitionKind = transKind,
-                TransitionOverlayRgb = transOverlayRgb,
-                TransitionAlpha = transAlpha,
-                TransitionMosaicDot = transMosaicDot,
+                    TransitionKind = transKind,
+                    TransitionOverlayRgb = transOverlayRgb,
+                    TransitionAlpha = transAlpha,
+                    TransitionMosaicDot = transMosaicDot,
 
-                RevealRects = _revealRectCount > 0 ? pRects : null,
-                RevealRectCount = _revealRectCount,
-                Pad2 = 0,
-            };
+                    RevealRects = _revealRectCount > 0 ? pRects : null,
+                    RevealRectCount = _revealRectCount,
+                    Pad2 = 0,
+                };
 
-            _cbs.GpuSubmitFrame(&gpuFrame);
+                _cbs.GpuSubmitFrame(&gpuFrame);
+            }
         }
+        }
+        catch (OutOfMemoryException)
+        {
+            Interlocked.Exchange(ref _colorKeyScratch, null);
+            InvalidateStaticTextures();
+            try { _onMemoryPressure?.Invoke(); } catch { }
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            _hadResidentMiss = true;
         }
         finally
         {
@@ -196,6 +252,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
                 Interlocked.Exchange(ref _colorKeyScratch, null);
             }
         }
+        return _hadResidentMiss;
     }
 
     private void EmitItems(List<FrameItem> items, int coalesceFloor)
@@ -239,7 +296,25 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     {
         float opacity = Math.Clamp(item.Opacity, 0f, 1f);
         if (opacity <= 0f && item.Blend != BlendKind.CopyAll) return;
-        if (item.Pixels is not { } source) return;
+
+        ulong texId;
+        int texW, texH;
+        if (item.Pixels is { } source)
+        {
+            texW = source.Width;
+            texH = source.Height;
+            texId = ResolveTexture(source, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey);
+            if (texId == 0) return;
+        }
+        else if (!item.Dynamic && item.TextureWidth > 0 && item.TextureHeight > 0)
+        {
+            if (!TryResolveResidentStaticTexture(item.AssetId, item.ColorKey, out texId, out texW, out texH))
+                return;
+        }
+        else
+        {
+            return;
+        }
 
         int srcX = item.SourceX;
         int srcY = item.SourceY;
@@ -247,11 +322,9 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         int height = item.Height;
         Affine2D matrix = item.Matrix;
 
-        if (!FrameItem.ClipSourceToImage(source.Width, source.Height,
+        if (!FrameItem.ClipSourceToImage(texW, texH,
                                          ref srcX, ref srcY, ref width, ref height, ref matrix))
             return;
-
-        ulong texId = ResolveTexture(source, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey);
 
         uint filter = SoftwareAffineRasterizer.IsIntegerTranslation(matrix)
             ? OmeGpuConsts.FilterNearest
@@ -268,8 +341,8 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
             _                     => OmeGpuConsts.BlendAlpha,
         };
 
-        float invW = 1.0f / source.Width;
-        float invH = 1.0f / source.Height;
+        float invW = 1.0f / texW;
+        float invH = 1.0f / texH;
         float u0 = srcX * invW;
         float v0 = srcY * invH;
         float u1 = (srcX + width) * invW;
@@ -376,12 +449,20 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         float opacity = Math.Clamp(item.Opacity, 0f, 1f);
         if (opacity <= 0f && geom.Blend != FramePolygonBlend.Replace) return;
 
-        ulong tex0 = item.Pixels is { Width: > 0, Height: > 0 } firstPixels
-            ? ResolveTexture(firstPixels, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey)
-            : 0;
-        ulong tex1 = item.SecondTexture is { Pixels: { Width: > 0, Height: > 0 } secondPixels } secondTex
-            ? ResolveTexture(secondPixels, secondTex.AssetId, secondTex.ColorKey, secondTex.Dynamic, secondTex.DynamicKey)
-            : 0;
+        ulong tex0 = 0;
+        if (item.Pixels is { Width: > 0, Height: > 0 } firstPixels)
+            tex0 = ResolveTexture(firstPixels, item.AssetId, item.ColorKey, item.Dynamic, item.DynamicKey);
+        else if (!item.Dynamic && item.TextureWidth > 0 && item.TextureHeight > 0)
+            TryResolveResidentStaticTexture(item.AssetId, item.ColorKey, out tex0, out _, out _);
+
+        ulong tex1 = 0;
+        if (item.SecondTexture is { } secondTex)
+        {
+            if (secondTex.Pixels is { Width: > 0, Height: > 0 } secondPixels)
+                tex1 = ResolveTexture(secondPixels, secondTex.AssetId, secondTex.ColorKey, secondTex.Dynamic, secondTex.DynamicKey);
+            else if (!secondTex.Dynamic && secondTex.TextureWidth > 0 && secondTex.TextureHeight > 0)
+                TryResolveResidentStaticTexture(secondTex.AssetId, secondTex.ColorKey, out tex1, out _, out _);
+        }
 
         // Native binds available textures to stages in order: a second texture without a first becomes stage 0.
         if (tex0 == 0 && tex1 != 0)
@@ -448,6 +529,24 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         };
     }
 
+    private bool TryResolveResidentStaticTexture(int assetId, long colorKey, out ulong texId, out int width, out int height)
+    {
+        var key = (assetId, colorKey, 0L);
+        if (_textures.TryGet(key, out CachedGpuTex? cached) && cached.TexId != 0 && cached.Width > 0 && cached.Height > 0)
+        {
+            texId = cached.TexId;
+            width = cached.Width;
+            height = cached.Height;
+            return true;
+        }
+        _residentStaticTextures.TryRemove((assetId, colorKey), out _);
+        _hadResidentMiss = true;
+        texId = 0;
+        width = 0;
+        height = 0;
+        return false;
+    }
+
     private ulong ResolveTexture(RgbaImage source, int assetId, long colorKey, bool dynamic, long dynamicKey)
     {
         var key = (assetId, colorKey, dynamic ? dynamicKey : 0L);
@@ -456,22 +555,41 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         if (!_textures.TryGet(key, out CachedGpuTex? cached))
         {
             ulong texId = _nextTexId++;
-            UploadPixels(texId, source, colorKey, isUpdate: false);
-            cached = new CachedGpuTex
+            if (!UploadPixels(texId, source, colorKey, isUpdate: false))
+                return 0;
+            try
             {
-                TexId = texId,
-                Width = source.Width,
-                Height = source.Height,
-                SourcePixels = new WeakReference<byte[]>(source.Pixels),
-            };
-            _textures.Set(key, cached, texBytes);
-            return texId;
+                cached = new CachedGpuTex
+                {
+                    TexId = texId,
+                    Width = source.Width,
+                    Height = source.Height,
+                    SourcePixels = new WeakReference<byte[]>(source.Pixels),
+                };
+                _textures.Set(key, cached, texBytes);
+                if (!dynamic)
+                    _residentStaticTextures[(assetId, colorKey)] = (source.Width, source.Height);
+                return texId;
+            }
+            catch
+            {
+                if (_cbs.GpuTexDelete != null)
+                    _cbs.GpuTexDelete(texId);
+                throw;
+            }
         }
 
-        if (!cached.IsFrom(source.Pixels) || cached.Width != source.Width || cached.Height != source.Height)
+        // Static catalog textures are immutable until ForgetStaticTextures() (e.g. language asset switch): skip
+        // redundant GL re-upload when the CPU decoded cache evicted and re-decoded the same asset into a new byte[].
+        bool sameDims = cached.Width == source.Width && cached.Height == source.Height;
+        if (!sameDims || (dynamic && !cached.IsFrom(source.Pixels)))
         {
-            bool sameDims = cached.Width == source.Width && cached.Height == source.Height;
-            UploadPixels(cached.TexId, source, colorKey, isUpdate: sameDims);
+            if (!UploadPixels(cached.TexId, source, colorKey, isUpdate: sameDims))
+            {
+                if (!dynamic)
+                    _residentStaticTextures.TryRemove((assetId, colorKey), out _);
+                return 0;
+            }
             cached.SourcePixels.SetTarget(source.Pixels);
             if (!sameDims)
             {
@@ -479,23 +597,24 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
                 cached.Height = source.Height;
                 _textures.Set(key, cached, texBytes);
             }
+            if (!dynamic)
+                _residentStaticTextures[(assetId, colorKey)] = (source.Width, source.Height);
         }
 
         return cached.TexId;
     }
 
-    private void UploadPixels(ulong texId, RgbaImage source, long colorKey, bool isUpdate)
+    private bool UploadPixels(ulong texId, RgbaImage source, long colorKey, bool isUpdate)
     {
-        if (_cbs.GpuTexUpload == null) return;
+        if (_cbs.GpuTexUpload == null) return false;
         byte[] srcPixels = source.Pixels;
 
         if (!BlendMath.HasColorKey(colorKey))
         {
             fixed (byte* p = srcPixels)
             {
-                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+                return _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0) != 0;
             }
-            return;
         }
 
         int byteLen = srcPixels.Length;
@@ -516,19 +635,19 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
                     int allocSize = Math.Min(
                         MaxRetainedColorKeyScratchBytes,
                         checked(((byteLen + ColorKeyScratchGranularity - 1) / ColorKeyScratchGranularity) * ColorKeyScratchGranularity));
-                    scratch = AllocateColorKeyScratch(allocSize, ref _colorKeyScratch);
+                    scratch = AllocateColorKeyScratch(allocSize, ref _colorKeyScratch, _onMemoryPressure);
                 }
             }
             else
             {
                 // Oversized sheet (>6 MiB, e.g. 2000x2000 UI sheet): use an exact-sized transient buffer so GC can reclaim it immediately.
-                scratch = AllocateColorKeyScratch(byteLen, ref _colorKeyScratch);
+                scratch = AllocateColorKeyScratch(byteLen, ref _colorKeyScratch, _onMemoryPressure);
             }
             Buffer.BlockCopy(srcPixels, 0, scratch, 0, byteLen);
             BakeColorKey(scratch, byteLen, colorKey);
             fixed (byte* p = scratch)
             {
-                _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0);
+                return _cbs.GpuTexUpload(texId, source.Width, source.Height, p, isUpdate ? 1 : 0) != 0;
             }
         }
         finally
@@ -542,7 +661,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         }
     }
 
-    private static byte[] AllocateColorKeyScratch(int byteLen, ref byte[]? scratchSlot)
+    private static byte[] AllocateColorKeyScratch(int byteLen, ref byte[]? scratchSlot, Action? onMemoryPressure)
     {
         try
         {
@@ -551,6 +670,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
         catch (OutOfMemoryException)
         {
             Interlocked.Exchange(ref scratchSlot, null);
+            try { onMemoryPressure?.Invoke(); } catch { }
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             return new byte[byteLen];
@@ -616,6 +736,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _residentStaticTextures.Clear();
         Interlocked.Exchange(ref _colorKeyScratch, null);
         _textures.Clear();
     }

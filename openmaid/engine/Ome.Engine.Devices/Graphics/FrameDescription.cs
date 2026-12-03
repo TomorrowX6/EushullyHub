@@ -47,19 +47,29 @@ public readonly record struct FrameItem(
     bool MultiplyTint,
     BlendKind Blend,
     FramePolygonGeometry? Polygon = null,
-    FramePolygonTexture? SecondTexture = null)
+    FramePolygonTexture? SecondTexture = null,
+    int TextureWidth = 0,
+    int TextureHeight = 0)
 {
+    /// <summary>Width of the texture referenced by this item (either <see cref="Pixels"/> or a GPU-resident texture).</summary>
+    public int EffectiveTextureWidth => Pixels?.Width ?? TextureWidth;
+
+    /// <summary>Height of the texture referenced by this item (either <see cref="Pixels"/> or a GPU-resident texture).</summary>
+    public int EffectiveTextureHeight => Pixels?.Height ?? TextureHeight;
+
     /// <summary>A polygon with no texture: <paramref name="polygon"/>'s triangles in their own colours.</summary>
     public static FrameItem PolygonItem(FramePolygonGeometry polygon, float opacity)
         => new(FrameItemKind.Polygon, null, 0, false, 0, -1, 0, 0, 0, 0, new Affine2D(1, 0, 0, 1, 0, 0), opacity,
                0xffffff, 0, true, BlendKind.Alpha, polygon);
 
     /// <summary>A polygon with one texture, identified as a texture item's is, or two.</summary>
-    public static FrameItem PolygonItem(FramePolygonGeometry polygon, float opacity, RgbaImage pixels, int assetId,
+    public static FrameItem PolygonItem(FramePolygonGeometry polygon, float opacity, RgbaImage? pixels, int assetId,
                                         bool dynamic, long dynamicKey, long colorKey,
-                                        FramePolygonTexture? second = null)
+                                        FramePolygonTexture? second = null,
+                                        int textureWidth = 0, int textureHeight = 0)
         => new(FrameItemKind.Polygon, pixels, assetId, dynamic, dynamicKey, colorKey, 0, 0, 0, 0,
-               new Affine2D(1, 0, 0, 1, 0, 0), opacity, 0xffffff, 0, true, BlendKind.Alpha, polygon, second);
+               new Affine2D(1, 0, 0, 1, 0, 0), opacity, 0xffffff, 0, true, BlendKind.Alpha, polygon, second,
+               pixels?.Width ?? textureWidth, pixels?.Height ?? textureHeight);
 
     /// <summary>A solid fill of <paramref name="width"/> × <paramref name="height"/>.</summary>
     public static FrameItem Fill(int width, int height, Affine2D matrix, long tint, float opacity)
@@ -129,6 +139,19 @@ public sealed class FrameScreenTransition
     public bool Patterned { get; set; }
     public List<FrameRect> Reveal { get; } = new(64);
     public int MosaicDot { get; set; }
+
+    /// <summary>Releases all frame items and reveal rectangles held by this transition buffer so decoded
+    /// <see cref="RgbaImage"/> references can be reclaimed immediately.</summary>
+    public void Clear()
+    {
+        Source.Clear();
+        Target.Clear();
+        Reveal.Clear();
+        OverlayRgb = 0;
+        Alpha = 0;
+        Patterned = false;
+        MosaicDot = 0;
+    }
 }
 
 /// <summary>
@@ -160,6 +183,20 @@ public sealed class FrameDescription
     /// <summary>The canvas size.</summary>
     public int Width { get; init; }
     public int Height { get; init; }
+
+    /// <summary>Drops all item and transition pixel references after the front end finishes submitting/drawing this
+    /// frame so large decoded textures are not pinned across idle or subsequent frames.</summary>
+    public void Clear()
+    {
+        Items.Clear();
+        if (ScreenTransition is { } transition)
+        {
+            transition.Clear();
+            ScreenTransition = null;
+        }
+        PreserveExistingPixels = false;
+        AppendLayers = false;
+    }
 }
 
 /// <summary>A graphics device that draws frame descriptions with the GPU: the renderer for play (spec §6.3, part 3).

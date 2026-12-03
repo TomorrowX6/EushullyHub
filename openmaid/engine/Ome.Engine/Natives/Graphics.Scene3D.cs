@@ -122,7 +122,20 @@ public sealed partial class Graphics
             {
                 geometry = _res.DecodeMesh(entry);
             }
-            catch (XMeshFormatException error)
+            catch (OutOfMemoryException)
+            {
+                RecoverMemoryPressure();
+                try { geometry = _res.DecodeMesh(entry); }
+                catch (Exception error) when (error is XMeshFormatException or IOException
+                                                  or InvalidDataException or UnauthorizedAccessException
+                                                  or OutOfMemoryException)
+                {
+                    _print(error.Message);
+                    return false;
+                }
+            }
+            catch (Exception error) when (error is XMeshFormatException or IOException
+                                              or InvalidDataException or UnauthorizedAccessException)
             {
                 _print(error.Message);
                 return false;

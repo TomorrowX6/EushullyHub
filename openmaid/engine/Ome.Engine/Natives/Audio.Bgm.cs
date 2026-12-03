@@ -234,30 +234,57 @@ public sealed partial class Audio
         UpdateTimedWork();
     }
 
+    private string? TryLoadBgmToDevice(long trackId)
+    {
+        if (_device is IStreamedAudioDevice streamed && _assets.TryOpenBgmStream(trackId) is { } assetStream)
+        {
+            using (assetStream)
+            {
+                if (streamed.TryLoadStream(_bgmChannel, AudioBus.Music, assetStream.Name,
+                                           assetStream.Encoding, assetStream.Stream, assetStream.ByteLength))
+                    return assetStream.Name;
+            }
+            _assets.RecoverMemoryPressure();
+            if (_assets.TryOpenBgmStream(trackId) is { } retryStream)
+            {
+                using (retryStream)
+                {
+                    if (streamed.TryLoadStream(_bgmChannel, AudioBus.Music, retryStream.Name,
+                                               retryStream.Encoding, retryStream.Stream, retryStream.ByteLength))
+                        return retryStream.Name;
+                }
+            }
+            return null;
+        }
+        AudioClip? clip = _assets.Bgm(trackId);
+        if (clip == null) return null;
+        _device.Load(_bgmChannel, AudioBus.Music, clip);
+        return clip.Name;
+    }
+
     // The start (bgm_play_track and bgm_force_play_track) clears the pause flag before it calls the backend, whose play
     // decodes the track into channel 11 and starts it, looping by the start mode. A start ends a fade, except the Music
     // route's restart (endsFade false), which leaves a running op 0xc2 fade to the tick.
     private void StartBgm(long trackId, int startMode, bool forced, bool endsFade = true)
     {
-        AudioClip? clip = _assets.Bgm(trackId);
+        string? name = TryLoadBgmToDevice(trackId);
         _timeline?.Event("bgm", new()
         {
             ["id"] = trackId,
-            ["file"] = clip?.Name,
+            ["file"] = name,
             ["start_mode"] = startMode,
             ["force_restart"] = forced,
         });
         _scene.BgmPaused = false;
-        if (clip == null) return;   // the track that played goes on
+        if (name == null) return;   // the track that played goes on
         if (endsFade) _fade = null;
         _bgmLevel = FullLevel;
         _bgmChannelLevel = FullLevel;
         _bgmLoaded = true;
         _bgmChannelTrackId = trackId;
-        _bgmChannelName = clip.Name;
+        _bgmChannelName = name;
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
-        _device.Load(_bgmChannel, AudioBus.Music, clip);
         PlayChannel(_bgmChannel, loop: startMode != 0, NativeAudioVolume.ToDecibels(FullLevel));
     }
 
@@ -280,21 +307,20 @@ public sealed partial class Audio
 
     private void StartRetainedTrackSilently()
     {
-        AudioClip? clip = _assets.Bgm(_scene.BgmTrack);
+        string? name = TryLoadBgmToDevice(_scene.BgmTrack);
         _timeline?.Event("bgm-fade-restart", new()
         {
             ["id"] = _scene.BgmTrack,
-            ["file"] = clip?.Name,
+            ["file"] = name,
             ["start_mode"] = _scene.BgmStartMode,
         });
-        if (clip == null) return;
+        if (name == null) return;
         _bgmLoaded = true;
         _bgmChannelTrackId = _scene.BgmTrack;
-        _bgmChannelName = clip.Name;
+        _bgmChannelName = name;
         _bgmChannelLoaded = true;
         _bgmChannelHeld = false;
         _bgmChannelLevel = 0;
-        _device.Load(_bgmChannel, AudioBus.Music, clip);
         PlayChannel(_bgmChannel, loop: _scene.BgmStartMode != 0, NativeAudioVolume.ToDecibels(0));
     }
 
@@ -428,11 +454,10 @@ public sealed partial class Audio
         string? name = _bgmChannelName;
         if (!_bgmChannelLoaded)
         {
-            AudioClip? clip = _assets.Bgm(_bgmChannelTrackId);
-            if (clip == null) return;
-            name = clip.Name;
+            string? loadedName = TryLoadBgmToDevice(_bgmChannelTrackId);
+            if (loadedName == null) return;
+            name = loadedName;
             _bgmChannelName = name;
-            _device.Load(_bgmChannel, AudioBus.Music, clip);
             _bgmChannelLoaded = true;
         }
         _timeline?.Event("sfx-start", new() { ["channel"] = _bgmChannel, ["start_mode"] = startMode,

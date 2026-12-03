@@ -477,8 +477,8 @@ public sealed partial class ScriptMemory
         public const int PageShift = 12;
         public const int PageSize = 1 << PageShift;            // 4,096 slots per page
         public const int PageMask = PageSize - 1;              // 0xFFF
-        public const int PageCount = 1024;                     // 1,024 pages
-        public const int PageCapacity = PageCount * PageSize;  // 4,194,304 slots (covers all Eushully games incl. sankai's 3.47M)
+        public const int PageCount = 4096;                     // 4,096 pages (32 KB pointer table on SOH)
+        public const int PageCapacity = PageCount * PageSize;  // 16,777,216 slots (0x1000000; covers fukan 9.45M, sankai 8.0M, ladea 16.0M without LOH overflow)
 
         private sealed class IntegerPage
         {

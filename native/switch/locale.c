@@ -89,6 +89,7 @@ static const char *const translations[][3] = {
     {"Ctrl skip controls", "Ctrlスキップ操作", "Ctrl 跳过控制"},
     {"Browse game presets", "ゲームのプリセットを見る", "浏览游戏预设"},
     {"Modifier presets", "改造プリセット", "修改预设"},
+    {"L / R  Switch party character", "L / R  キャラ切替", "L / R  切换队伍角色"},
     {"No matched presets", "対応するプリセットなし", "无匹配预设"},
     {"No presets match this game", "このゲームのプリセットがありません", "此游戏没有匹配的预设"},
     {"Custom edits available in-game", "ゲーム内で個別編集が可能", "可在游戏内自定义修改"},

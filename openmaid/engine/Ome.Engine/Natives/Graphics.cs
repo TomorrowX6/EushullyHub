@@ -28,6 +28,7 @@ public sealed partial class Graphics
     private readonly int _screenWidth;
     private readonly int _screenHeight;
     private IGraphicsMovies _movies = NoGraphicsMovies.Instance;
+    private volatile IGpuStaticTextureIndex? _gpuStaticTextures;
     private ISurfaceListener[] _listeners = [];
     private const long OomDecodeCooldownMs = 5_000;
     private Action? _onMemoryPressure;
@@ -219,6 +220,15 @@ public sealed partial class Graphics
     /// <summary>The movie native, which answers which surfaces a movie shows (it attaches itself).</summary>
     public void AttachMovies(IGraphicsMovies movies) => _movies = movies ?? NoGraphicsMovies.Instance;
 
+    /// <summary>Attaches a GPU-resident static texture index so display frame lowering can skip CPU RGBA decoding
+    /// when an immutable catalog texture is already resident in GPU VRAM.</summary>
+    public void AttachGpuStaticTextureIndex(IGpuStaticTextureIndex? index) => _gpuStaticTextures = index;
+
+    /// <summary>When true, <see cref="LoadSurface"/> and <see cref="ReloadSurface"/> verify headers and probe image
+    /// dimensions (~1 KiB) without eagerly decoding full RGBA pixels into LOH; decoding happens lazily on first draw
+    /// or CPU pixel access. Prevents burst OOM spikes during map-load scripts such as <c>SETMAPTEX.BIN</c>.</summary>
+    public bool DeferDecodeOnLoad { get; set; }
+
     /// <summary>Add one who hears that a surface is released or replaced: the movie native and the text native.
     /// Listeners hear in the order they were added. Composition adds them before the engine runs.</summary>
     public void Listen(ISurfaceListener listener)
@@ -241,6 +251,14 @@ public sealed partial class Graphics
         _presentRequested = false;
         return requested;
     }
+}
+
+/// <summary>Thread-safe index of static catalog textures currently resident in a GPU renderer's VRAM cache, allowing
+/// <see cref="Graphics.LowerFrame"/> to emit zero-copy GPU-resident items without decoding RGBA bytes on the CPU.</summary>
+public interface IGpuStaticTextureIndex
+{
+    bool TryGetResidentStaticTexture(int assetId, long colorKey, out int width, out int height);
+    void InvalidateStaticTextures();
 }
 
 /// <summary>The movie native as the graphics native needs it: which surfaces and resources a movie shows, and which

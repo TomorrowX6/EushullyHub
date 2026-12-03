@@ -41,6 +41,7 @@ public sealed partial class Graphics
         FrameDescription frame = _frames[buffer] ??= new FrameDescription { Width = _screenWidth, Height = _screenHeight };
         frame.Items.Clear();
         frame.ScreenTransition = null;
+        _frameScreenTransitions[buffer].Clear();
 
         long phase = perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
@@ -153,7 +154,7 @@ public sealed partial class Graphics
             if (v.Live2D is { } model)
             {
                 // A model in a blur's source range is drawn here, unblurred, as a polygon is (docs/backlog.md).
-                int drawn = LowerLive2D(model, 1f, items);
+                int drawn = LowerLive2D(model, 1f, items, allowGpuResident: true);
                 if (drawn == 0) perf?.RecordSkippedLayer();
                 if (decisions != null) decisions[v.Handle] = $"z{z} LIVE2D meshes={drawn}";
                 z++;
@@ -162,7 +163,7 @@ public sealed partial class Graphics
             if (v.Polygon is { } polygon)
             {
                 // A polygon in a blur's source range is drawn here, unblurred (docs/backlog.md).
-                bool drew = LowerPolygon(polygon, 1f, items);
+                bool drew = LowerPolygon(polygon, 1f, items, allowGpuResident: true);
                 if (!drew) perf?.RecordSkippedLayer();
                 if (decisions != null)
                     decisions[v.Handle] = $"z{z} POLYGON triangles={polygon.Geometry.Vertices.Length / 3} " +
@@ -198,8 +199,8 @@ public sealed partial class Graphics
             perf?.RecordGpuObjectLookup(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            SurfaceTexture? surfaceTexture = rawSlot != null
-                ? ResolveSurfaceTexture(rawSlot.Value, v.SurfaceResId)
+            ResolvedFrameTexture? surfaceTexture = rawSlot != null
+                ? ResolveDisplaySurfaceTexture(rawSlot.Value, v.SurfaceResId, v.ColorKey)
                 : null;
             perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
             bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
@@ -275,11 +276,11 @@ public sealed partial class Graphics
             }
             else
             {
-                SurfaceTexture? texture = surfaceTexture;
+                ResolvedFrameTexture? texture = surfaceTexture;
                 if (texture == null && !movieSurfaceBound)
                 {
                     resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-                    texture = ResolveResIdTexture(v.SurfaceResId);
+                    texture = ResolveDisplayResIdTexture(v.SurfaceResId, v.ColorKey);
                     perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
                 }
                 if (texture == null)
@@ -328,21 +329,21 @@ public sealed partial class Graphics
             if (source.Polygon is { } polygon)
             {
                 // Native's pre-pass draws a range's polygons into the transition's surface with its objects.
-                if (LowerPolygon(polygon, (float)transition.Progress, items)) lowered++;
+                if (LowerPolygon(polygon, (float)transition.Progress, items, allowGpuResident: true)) lowered++;
                 continue;
             }
             if (source.Live2D is { } model)
             {
                 // And its Live2D models, which the same walk draws (live2d design §2.1).
-                if (LowerLive2D(model, (float)transition.Progress, items) > 0) lowered++;
+                if (LowerLive2D(model, (float)transition.Progress, items, allowGpuResident: true) > 0) lowered++;
                 continue;
             }
             Affine2D matrix = ObjectMatrix(source);
             float opacity = source.Alpha / 255f * (float)transition.Progress;
             int? rawSlot = State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null;
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            SurfaceTexture? texture = rawSlot != null
-                ? ResolveSurfaceTexture(rawSlot.Value, source.SurfaceResId)
+            ResolvedFrameTexture? texture = rawSlot != null
+                ? ResolveDisplaySurfaceTexture(rawSlot.Value, source.SurfaceResId, source.ColorKey)
                 : null;
             perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
             bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
@@ -363,7 +364,7 @@ public sealed partial class Graphics
                 if (!movieSurfaceBound && texture == null)
                 {
                     resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-                    texture = ResolveResIdTexture(source.SurfaceResId);
+                    texture = ResolveDisplayResIdTexture(source.SurfaceResId, source.ColorKey);
                     perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
                 }
                 if (texture == null)
@@ -409,8 +410,8 @@ public sealed partial class Graphics
             Affine2D baseMatrix = ObjectMatrix(source);
             int? rawSlot = State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null;
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            SurfaceTexture? texture = rawSlot != null
-                ? ResolveSurfaceTexture(rawSlot.Value, source.SurfaceResId)
+            ResolvedFrameTexture? texture = rawSlot != null
+                ? ResolveDisplaySurfaceTexture(rawSlot.Value, source.SurfaceResId, source.ColorKey)
                 : null;
             perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
             bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
@@ -430,7 +431,7 @@ public sealed partial class Graphics
                 continue;
             }
             if (!movieSurfaceBound && texture == null)
-                texture = ResolveResIdTexture(source.SurfaceResId);
+                texture = ResolveDisplayResIdTexture(source.SurfaceResId, source.ColorKey);
             if (texture == null) { perf?.RecordSkippedLayer(); continue; }
 
             for (int sample = 0; sample < samples; sample++)
@@ -553,10 +554,11 @@ public sealed partial class Graphics
 
     // A polygon object as one item: its triangles, with the textures of the stages that name a surface. Native binds
     // what it finds in order, so a second stage's texture alone is the first. Returns false when it has no triangle.
-    private bool LowerPolygon(PolygonRenderState polygon, float opacity, List<FrameItem> items)
+    private bool LowerPolygon(PolygonRenderState polygon, float opacity, List<FrameItem> items,
+                              bool allowGpuResident = false)
     {
         if (polygon.Geometry.Vertices.Length == 0) return false;
-        SurfaceTexture? first = PolygonTexture(polygon.Texture0), second = PolygonTexture(polygon.Texture1);
+        ResolvedFrameTexture? first = PolygonTexture(polygon.Texture0), second = PolygonTexture(polygon.Texture1);
         PolygonTextureState firstState = polygon.Texture0, secondState = polygon.Texture1;
         if (first == null)
         {
@@ -570,29 +572,47 @@ public sealed partial class Graphics
         }
         FramePolygonTexture? secondTexture = second is { } other
             ? new FramePolygonTexture(other.Image, other.AssetId, other.IsDynamic, secondState.Slot,
-                                      secondState.ColorKey)
+                                      secondState.ColorKey, other.Width, other.Height)
             : null;
         items.Add(FrameItem.PolygonItem(polygon.Geometry, opacity, texture.Image, texture.AssetId, texture.IsDynamic,
-                                        firstState.Slot, firstState.ColorKey, secondTexture));
+                                        firstState.Slot, firstState.ColorKey, secondTexture,
+                                        texture.Width, texture.Height));
         return true;
 
-        SurfaceTexture? PolygonTexture(PolygonTextureState state)
-            => state.Slot < 0 ? null : ResolveSurfaceTexture(state.Slot, state.ResourceId);
+        ResolvedFrameTexture? PolygonTexture(PolygonTextureState state)
+        {
+            if (state.Slot < 0) return null;
+            if (allowGpuResident)
+                return ResolveDisplaySurfaceTexture(state.Slot, state.ResourceId, state.ColorKey);
+            return ResolveSurfaceTexture(state.Slot, state.ResourceId) is { } cpu
+                ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic, cpu.Image.Width, cpu.Image.Height)
+                : null;
+        }
     }
 
     // A Live2D model as one textured polygon item for each mesh, in draw order (live2d design §3.4), at an opacity the
     // caller gives (a transition's progress, else 1). A mesh whose picture is missing is drawn untextured, as Direct3D
     // draws a mesh with no texture bound: its vertex colour alone.
-    private int LowerLive2D(Live2DRenderState model, float opacity, List<FrameItem> items)
+    private int LowerLive2D(Live2DRenderState model, float opacity, List<FrameItem> items,
+                            bool allowGpuResident = false)
     {
         int drawn = 0;
         foreach (Live2DMeshRenderState mesh in model.Meshes)
         {
             if (mesh.Geometry.Vertices.Length == 0) continue;
-            SurfaceTexture? texture = mesh.TextureResourceId >= 0 ? ResolveLive2DTexture(mesh.TextureResourceId) : null;
+            ResolvedFrameTexture? texture = null;
+            if (mesh.TextureResourceId >= 0)
+            {
+                texture = allowGpuResident
+                    ? ResolveDisplayLive2DTexture(mesh.TextureResourceId)
+                    : ResolveLive2DTexture(mesh.TextureResourceId) is { } cpu
+                        ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
+                                                   cpu.Image.Width, cpu.Image.Height)
+                        : null;
+            }
             items.Add(texture is { } picture
                 ? FrameItem.PolygonItem(mesh.Geometry, opacity, picture.Image, picture.AssetId, picture.IsDynamic,
-                                        picture.AssetId, -1)
+                                        picture.AssetId, -1, second: null, picture.Width, picture.Height)
                 : FrameItem.PolygonItem(mesh.Geometry, opacity));
             drawn++;
         }
@@ -611,7 +631,13 @@ public sealed partial class Graphics
                                          float opacity, BlendKind blend)
         => new(FrameItemKind.Texture, texture.Image, texture.AssetId, texture.IsDynamic, rawSlot ?? item.Handle,
                item.ColorKey, item.SrcX, item.SrcY, item.W, item.H, matrix, opacity, item.Tint, item.TintStrength,
-               item.MultiplyTint, blend);
+               item.MultiplyTint, blend, TextureWidth: texture.Image.Width, TextureHeight: texture.Image.Height);
+
+    private static FrameItem TextureItem(in RenderObject item, ResolvedFrameTexture texture, int? rawSlot, Affine2D matrix,
+                                         float opacity, BlendKind blend)
+        => new(FrameItemKind.Texture, texture.Image, texture.AssetId, texture.IsDynamic, rawSlot ?? item.Handle,
+               item.ColorKey, item.SrcX, item.SrcY, item.W, item.H, matrix, opacity, item.Tint, item.TintStrength,
+               item.MultiplyTint, blend, TextureWidth: texture.Width, TextureHeight: texture.Height);
 
     // SYS3 DirectDraw (DrawMode=0): present the primary composited surface (slot 0, falling back to the last written
     // DirectDraw display surface such as slot 3) as a single full-canvas opaque quad for both CPU and GLES 3.0 renderers.

@@ -31,7 +31,7 @@ public static class CurDecoder
         int planes = U16(file, imageOffset + 12);
         int bitsPerPixel = U16(file, imageOffset + 14);
         int compression = I32(file, imageOffset + 16);
-        if (dibWidth != width || System.Math.Abs(dibHeight) != height * 2 || planes != 1
+        if (dibWidth != width || dibHeight == int.MinValue || System.Math.Abs(dibHeight) != height * 2 || planes != 1
             || bitsPerPixel is not (1 or 4) || compression != 0)
             throw new InvalidDataException(
                 $"{name}: expected an uncompressed 1-bit or 4-bit {width}x{height} cursor");
@@ -70,6 +70,8 @@ public static class CurDecoder
                 int maskShift = 7 - (x & 7);
                 bool transparent = ((file[andRow + (x >> 3)] >> maskShift) & 1) != 0
                                    && paletteIndex == 0;
+                if (paletteIndex >= paletteEntries)
+                    throw new InvalidDataException($"{name}: cursor pixel palette index out of range");
                 int palette = paletteOffset + paletteIndex * 4;
                 int dst = (y * width + x) * 4;
                 rgba[dst] = file[palette + 2];

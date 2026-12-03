@@ -168,14 +168,16 @@ public sealed partial class TextManager
         if (binding.LayoutSlot != run.Layout.Slot
             || binding.FirstObjectHandle < 0
             || binding.ObjectCapacity <= 0)
-            throw new InvalidOperationException(
-                $"ADV layout {run.Layout.Slot} has no retained presentation binding.");
+            return new AdvRetainedTextRunResult(
+                run.Layout.Slot, 0, 0, run.Layout.CursorX, run.Layout.CursorY);
         _runGeometry = null;
         _runCut = false;
-        PrepareRetainedTextRun(
+        if (!PrepareRetainedTextRun(
             gfx, binding, run,
             out RetainedAdvTextLayoutPresentation? presentation,
-            out AdvRetainedTextRunResult result);
+            out AdvRetainedTextRunResult result))
+            return new AdvRetainedTextRunResult(
+                run.Layout.Slot, 0, 0, run.Layout.CursorX, run.Layout.CursorY);
 
         _locator?.Text(run.SourceOffset, run.Text, PresentsText ? run.Presented?.Text ?? run.Text : null, _runGeometry,
                        _runCut);

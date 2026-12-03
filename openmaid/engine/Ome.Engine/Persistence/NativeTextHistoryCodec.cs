@@ -46,13 +46,16 @@ public static class NativeTextHistoryCodec
     /// damaged tail (it is outside the container checksum) before it changes anything.</summary>
     public static Decoded Decode(ReadOnlySpan<byte> source)
     {
+        const int MaxLogicalLength = 64 * 1024 * 1024;
         if (source.Length < HeaderSize) throw new InvalidDataException("Native text-history tail is truncated.");
         int logicalLength = ReadNonNegative(source, 0, "logical length");
         int duplicateLength = ReadNonNegative(source, 4, "duplicate logical length");
         int storedLength = ReadNonNegative(source, 8, "stored length");
         if (duplicateLength != logicalLength)
             throw new InvalidDataException("Native text-history length fields disagree.");
-        if (source.Length < HeaderSize + storedLength)
+        if (logicalLength > MaxLogicalLength)
+            throw new InvalidDataException("Native text-history logical length exceeds safe limit.");
+        if ((long)HeaderSize + storedLength > source.Length)
             throw new InvalidDataException("Native text-history compressed stream is truncated.");
         ReadOnlySpan<byte> stored = source.Slice(HeaderSize, storedLength);
         byte[] logical = storedLength == logicalLength

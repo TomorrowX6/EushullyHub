@@ -70,30 +70,38 @@ public sealed partial class SavesAndSettings
     public int SaveNumbered(int slot, NumberedSaveRecords records)
     {
         if (_store == null) return 1;
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            // The time and play time first: the mod state records them, so a load can tell a state file that does not
-            // belong to its save.
-            NativeSystemTime timestamp = NativeSystemTime.FromLocalDateTime(DateTime.Now);
-            uint playSeconds = AccumulatedPlaySeconds;
-            NativeNumberedSaveState state = CaptureNumbered(_store, records);
-            byte[] payload = NativeNumberedSaveCodec.Encode(state, _store.Identity.SaveVersion1);
-            byte[] history = records.Text.WriteHistoryTail();
-            if (records.Scripting is { } scripting)
-                _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds,
-                    new Dictionary<string, string?>
-                    {
-                        [Scripting.StateFileSuffix] = scripting.WriteSaveRecord(slot, timestamp, playSeconds),
-                    });
-            else _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds);
-            _profile.Save(_store, timestamp, playSeconds);
-            return 0;
+            try
+            {
+                // The time and play time first: the mod state records them, so a load can tell a state file that does not
+                // belong to its save.
+                NativeSystemTime timestamp = NativeSystemTime.FromLocalDateTime(DateTime.Now);
+                uint playSeconds = AccumulatedPlaySeconds;
+                NativeNumberedSaveState state = CaptureNumbered(_store, records);
+                byte[] payload = NativeNumberedSaveCodec.Encode(state, _store.Identity.SaveVersion1);
+                byte[] history = records.Text.WriteHistoryTail();
+                if (records.Scripting is { } scripting)
+                    _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds,
+                        new Dictionary<string, string?>
+                        {
+                            [Scripting.StateFileSuffix] = scripting.WriteSaveRecord(slot, timestamp, playSeconds),
+                        });
+                else _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds);
+                _profile.Save(_store, timestamp, playSeconds);
+                return 0;
+            }
+            catch (OutOfMemoryException) when (attempt == 0)
+            {
+                records.Graphics.RecoverMemoryPressure();
+            }
+            catch (Exception error) when (IsRecoverablePersistenceError(error))
+            {
+                LogPersistenceError($"SaveNumbered(slot={slot})", error);
+                return 1;
+            }
         }
-        catch (Exception error) when (IsRecoverablePersistenceError(error))
-        {
-            LogPersistenceError($"SaveNumbered(slot={slot})", error);
-            return 1;
-        }
+        return 1;
     }
 
     /// <summary>Ops 0x19f (data only) and 0x1a1 (<paramref name="restoreHistory"/>: a full load, whose frames the
@@ -103,40 +111,64 @@ public sealed partial class SavesAndSettings
     public NumberedLoad LoadNumbered(int slot, bool restoreHistory, NumberedSaveRecords records)
     {
         if (_store == null) return NumberedLoad.Missing;
-        try
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            NativeNumberedSaveFile? file = _store.LoadNumberedFile(slot);
-            if (file == null) return NumberedLoad.Missing;
-            NativeNumberedSaveState state = NativeNumberedSaveCodec.Decode(
-                file.Document.Payload, _store.Identity.NumberedGfxRecordSize, _store.Identity.SaveVersion1);
-            GfxPersistenceSnapshot gfxSnapshot = NativeGfxPersistenceCodec.Decode(state);
-            NativeTextHistoryCodec.Decoded? history = restoreHistory && file.HistoryTail.Length != 0
-                ? NativeTextHistoryCodec.Decode(file.HistoryTail)
-                : null;
-            records.Memory.ReadSaveRecords(state, _store.Identity.NumberedSaveKeepsFloats);
-            records.Audio.ReadSaveRecords(state);
-            records.Graphics.ReadSaveRecords(gfxSnapshot, records.ReleaseSurfacesOnLoad, records.ClearPolygonsOnLoad);
-            _retained = state;
-            _scene.PendingPlaySeconds = file.Document.Metadata.AccumulatedPlaySeconds;
-            if (restoreHistory)
+            try
             {
-                // A full load restores the root frame now (script_frame_restore_saved_layout commits); data only
-                // does not.
-                CommitLoadedPlayTime();
-                records.Text.ReadHistoryTail(history);
-                _loaded = state;
+                NativeNumberedSaveFile? file = _store.LoadNumberedFile(slot);
+                if (file == null) return NumberedLoad.Missing;
+                NativeNumberedSaveState state = NativeNumberedSaveCodec.Decode(
+                    file.Document.Payload, _store.Identity.NumberedGfxRecordSize, _store.Identity.SaveVersion1);
+                GfxPersistenceSnapshot gfxSnapshot = NativeGfxPersistenceCodec.Decode(state);
+                NativeTextHistoryCodec.Decoded? history = restoreHistory && file.HistoryTail.Length != 0
+                    ? NativeTextHistoryCodec.Decode(file.HistoryTail)
+                    : null;
+                records.Memory.ReadSaveRecords(state, _store.Identity.NumberedSaveKeepsFloats);
+                records.Audio.ReadSaveRecords(state);
+                records.Graphics.ReadSaveRecords(gfxSnapshot, records.ReleaseSurfacesOnLoad, records.ClearPolygonsOnLoad);
+                // Strip large dense global banks & graphics arrays so loading a save never pins 6-14+ MiB on the LOH;
+                // CaptureNumbered overwrites all of them and only needs the small unmodeled records (ResourceRecords, etc.).
+                NativeNumberedSaveState compactRetained = state with
+                {
+                    Frames = Array.Empty<NativeSavedScriptFrame>(),
+                    IntegerGlobals = Array.Empty<int>(),
+                    FloatGlobals = Array.Empty<int>(),
+                    StringGlobals = Array.Empty<string>(),
+                    PointerGlobals = Array.Empty<int>(),
+                    FloatPointers = Array.Empty<int>(),
+                    StringPointers = Array.Empty<int>(),
+                    GfxObjects = Array.Empty<NativeSavedGfxObject>(),
+                    SurfaceRecords = Array.Empty<byte>(),
+                    RangeTransformRecord = Array.Empty<byte>(),
+                };
+                _retained = compactRetained;
+                _scene.PendingPlaySeconds = file.Document.Metadata.AccumulatedPlaySeconds;
+                if (restoreHistory)
+                {
+                    // A full load restores the root frame now (script_frame_restore_saved_layout commits); data only
+                    // does not.
+                    CommitLoadedPlayTime();
+                    records.Text.ReadHistoryTail(history);
+                    _loaded = compactRetained with { Frames = state.Frames };
+                }
+                else _loaded = null;
+                // The state text was read with the save; the scripting native takes it only now that the load succeeded.
+                records.Scripting?.ReadSaveRecord(slot, file.Sidecars, file.Document.Metadata, fullLoad: restoreHistory);
+                return NumberedLoad.Loaded;
             }
-            else _loaded = null;
-            // The state text was read with the save; the scripting native takes it only now that the load succeeded.
-            records.Scripting?.ReadSaveRecord(slot, file.Sidecars, file.Document.Metadata, fullLoad: restoreHistory);
-            return NumberedLoad.Loaded;
+            catch (OutOfMemoryException) when (attempt == 0)
+            {
+                records.Graphics.RecoverMemoryPressure();
+            }
+            catch (Exception error) when (IsRecoverablePersistenceError(error) || error is IndexOutOfRangeException)
+            {
+                LogPersistenceError($"LoadNumbered(slot={slot})", error);
+                _loaded = null;
+                return NumberedLoad.Failed;
+            }
         }
-        catch (Exception error) when (IsRecoverablePersistenceError(error) || error is IndexOutOfRangeException)
-        {
-            LogPersistenceError($"LoadNumbered(slot={slot})", error);
-            _loaded = null;
-            return NumberedLoad.Failed;
-        }
+        _loaded = null;
+        return NumberedLoad.Failed;
     }
 
     /// <summary>Op 0x354 (AGE 4.72): whether <c>SAVE##.DAT</c> exists on disk.</summary>
@@ -154,11 +186,13 @@ public sealed partial class SavesAndSettings
             return metadata == null ? 1 : 0;
         }
         catch (Exception error) when (error is EndOfStreamException or InvalidDataException
-                                          or ArgumentOutOfRangeException)
+                                          or ArgumentOutOfRangeException or OverflowException
+                                          or IndexOutOfRangeException or FormatException)
         {
             return 2;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                          or NotSupportedException or OutOfMemoryException)
         {
             return 1;
         }

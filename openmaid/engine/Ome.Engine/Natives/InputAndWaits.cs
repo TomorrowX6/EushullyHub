@@ -21,7 +21,7 @@ namespace Ome.Engine.Natives;
 /// the front end's input (<c>InputAndWaits.Events.cs</c>) and requests reach the engine thread where native pumps its
 /// window messages.</para>
 /// </remarks>
-public sealed partial class InputAndWaits : IFastForwardListener
+public sealed partial class InputAndWaits : IFastForwardListener, IDisposable
 {
     private readonly SkipAndAuto _skip;
     private readonly Audio _audio;          // ADV Auto waits for its voice
@@ -46,6 +46,7 @@ public sealed partial class InputAndWaits : IFastForwardListener
     private bool Stopping => _stopAndReload.StopRequested || _stopAndReload.ReloadRequested;
     private volatile int _pages;   // engine-thread page counter, raised before the wait shows as waiting
     private volatile int _pageNotices;
+    private int _disposed;
 
     // Scene-lifetime state: op 0x9's reset rebuilds it (engine layering spec §5.1, rule 5).
     private sealed class Scene
@@ -223,6 +224,15 @@ public sealed partial class InputAndWaits : IFastForwardListener
             _frameSignal.Set();
             _inputCallbackSignal.Set();
         }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _gate.Dispose();
+        _inputCallbackSignal.Dispose();
+        _frameSignal.Dispose();
+        _frontendModalRelease.Dispose();
     }
 }
 

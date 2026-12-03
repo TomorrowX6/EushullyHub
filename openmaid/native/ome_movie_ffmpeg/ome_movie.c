@@ -53,6 +53,10 @@ struct ome_movie {
     AVPacket *audio_packet;
     AVFrame *audio_frame;
     SwrContext *swr;
+    AVChannelLayout swr_in_layout;
+    enum AVSampleFormat swr_in_fmt;
+    int swr_in_rate;
+    int swr_ready;
     int audio_stream_index;
     AVRational audio_time_base;
     int audio_input_eof;
@@ -402,11 +406,59 @@ static int seek_audio_for_decode(ome_movie *movie, int64_t position_ms) {
     movie->decoded_audio_sample_count = 0;
     movie->audio_fallback_origin_ms = position_ms;
     swr_close(movie->swr);
-    return swr_init(movie->swr);
+    movie->swr_ready = 0;
+    result = swr_init(movie->swr);
+    if (result == 0) {
+        movie->swr_ready = 1;
+    }
+    return result;
+}
+
+static int ensure_audio_swr(ome_movie *movie, const AVFrame *frame) {
+    enum AVSampleFormat frame_fmt = (enum AVSampleFormat)frame->format;
+    int frame_rate = frame->sample_rate > 0 ? frame->sample_rate : movie->audio_sample_rate;
+    if (movie->swr != NULL && movie->swr_ready &&
+        movie->swr_in_fmt == frame_fmt &&
+        movie->swr_in_rate == frame_rate &&
+        av_channel_layout_compare(&movie->swr_in_layout, &frame->ch_layout) == 0) {
+        return 0;
+    }
+
+    SwrContext *next_swr = NULL;
+    AVChannelLayout stereo_layout = AV_CHANNEL_LAYOUT_STEREO;
+    int result = swr_alloc_set_opts2(&next_swr,
+        &stereo_layout, AV_SAMPLE_FMT_FLT, movie->audio_sample_rate,
+        &frame->ch_layout, frame_fmt, frame_rate, 0, NULL);
+    if (result < 0 || next_swr == NULL) {
+        swr_free(&next_swr);
+        return result < 0 ? result : AVERROR(ENOMEM);
+    }
+    result = swr_init(next_swr);
+    if (result < 0) {
+        swr_free(&next_swr);
+        return result;
+    }
+
+    AVChannelLayout next_layout = {0};
+    result = av_channel_layout_copy(&next_layout, &frame->ch_layout);
+    if (result < 0) {
+        swr_free(&next_swr);
+        return result;
+    }
+
+    swr_free(&movie->swr);
+    av_channel_layout_uninit(&movie->swr_in_layout);
+    movie->swr = next_swr;
+    movie->swr_in_layout = next_layout;
+    movie->swr_in_fmt = frame_fmt;
+    movie->swr_in_rate = frame_rate;
+    movie->swr_ready = 1;
+    return 0;
 }
 
 static void destroy_movie(ome_movie *movie) {
     if (movie == NULL) return;
+    av_channel_layout_uninit(&movie->swr_in_layout);
     swr_free(&movie->swr);
     sws_freeContext(movie->sws);
     av_frame_free(&movie->audio_frame);
@@ -607,6 +659,14 @@ int32_t OME_MOVIE_CALL ome_movie_open(const uint8_t *bytes, size_t length,
             set_error(movie, "initialize stereo PCM conversion", result);
             goto failure;
         }
+        result = av_channel_layout_copy(&movie->swr_in_layout, &movie->audio_codec->ch_layout);
+        if (result < 0) {
+            set_error(movie, "copy audio channel layout", result);
+            goto failure;
+        }
+        movie->swr_in_fmt = movie->audio_codec->sample_fmt;
+        movie->swr_in_rate = movie->audio_sample_rate;
+        movie->swr_ready = 1;
         result = rewind_audio_for_decode(movie, audio_stream);
         if (result < 0) {
             set_error(movie, "rewind MPEG audio stream", result);
@@ -678,11 +738,13 @@ int32_t OME_MOVIE_CALL ome_movie_decode_video(ome_movie *movie,
                 movie->width, movie->height, AV_PIX_FMT_RGBA,
                 SWS_BILINEAR, NULL, NULL, NULL);
             if (movie->sws == NULL) {
+                av_frame_unref(movie->video_frame);
                 snprintf(movie->error, sizeof(movie->error), "create RGBA conversion context failed");
                 return OME_MOVIE_ERROR;
             }
             result = av_frame_make_writable(movie->rgba_frame);
             if (result < 0) {
+                av_frame_unref(movie->video_frame);
                 set_error(movie, "make aligned RGBA frame writable", result);
                 return OME_MOVIE_ERROR;
             }
@@ -690,6 +752,7 @@ int32_t OME_MOVIE_CALL ome_movie_decode_video(ome_movie *movie,
                 (const uint8_t * const *)movie->video_frame->data, movie->video_frame->linesize,
                 0, movie->video_frame->height, movie->rgba_frame->data, movie->rgba_frame->linesize);
             if (result != movie->height) {
+                av_frame_unref(movie->video_frame);
                 snprintf(movie->error, sizeof(movie->error), "RGBA conversion returned %d of %d rows", result, movie->height);
                 return OME_MOVIE_ERROR;
             }
@@ -708,6 +771,7 @@ int32_t OME_MOVIE_CALL ome_movie_decode_video(ome_movie *movie,
                 AVRational rate = av_guess_frame_rate(movie->video_format,
                     movie->video_format->streams[movie->video_stream_index], movie->video_frame);
                 if (rate.num <= 0 || rate.den <= 0) {
+                    av_frame_unref(movie->video_frame);
                     snprintf(movie->error, sizeof(movie->error), "decoded frame has no timestamp or frame rate");
                     return OME_MOVIE_ERROR;
                 }
@@ -785,6 +849,11 @@ int32_t OME_MOVIE_CALL ome_movie_decode_audio(ome_movie *movie,
 
     for (;;) {
         if (movie->audio_frame_pending) {
+            int swr_rc = ensure_audio_swr(movie, movie->audio_frame);
+            if (swr_rc < 0) {
+                set_error(movie, "reconfigure stereo PCM conversion", swr_rc);
+                return OME_MOVIE_ERROR;
+            }
             int required = swr_get_out_samples(movie->swr, movie->audio_frame->nb_samples);
             if (required < 0) {
                 set_error(movie, "size stereo PCM conversion", required);

@@ -115,7 +115,7 @@ public class SceneReloadTests
             // The pixel-shader level start-up reads once, which picks the composite surfaces' kind.
             "_pixelShaderLevel",
             // Parts set after construction, tracing, and host-lifetime memory-pressure hooks.
-            "_movies", "_listeners", "TraceOps", "OpTrace",
+            "_movies", "_gpuStaticTextures", "_listeners", "TraceOps", "OpTrace", "DeferDecodeOnLoad",
             "_onMemoryPressure", "_lastPressureCompactMs", "_pressureCompactCooldownMs",
             "_oomDecodeRetryAfterMs", "RawPixelAllocatorForTesting",
         ],
@@ -154,8 +154,8 @@ public class SceneReloadTests
             // Presentation's generations and burst, which count on across scenes.
             "_explicitPresentationRequestGeneration", "_consumedPresentationRequestGeneration",
             "_lastSynchronizedPresentationTimestamp", "_presentationWithheldByStatementBlock", "_burstSuspended",
-            // A transition wait's flag, set and cleared within the wait.
-            "_foregroundTransitionWaitBypassed",
+            // A transition wait's flag, set and cleared within the wait; and lifetime disposal guard.
+            "_foregroundTransitionWaitBypassed", "_disposed",
         ],
         [typeof(SavesAndSettings)] =
         [

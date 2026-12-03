@@ -58,7 +58,11 @@ public sealed partial class ShellServices
         }
         _windowed = windowed;
         _window?.ShowScreenMode(windowed);
-        _settings?.SaveInt("display", "ScreenMode", windowed ? 1 : 0);
+        try { _settings?.SaveInt("display", "ScreenMode", windowed ? 1 : 0); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _print($"[display] {source}: SYS4REG.INI save failed: {ex.Message}");
+        }
         Queue(new Queued(QueuedKind.ScreenModeSwitched));   // script_launch_by_name("CALLBACK_WINDOW.BIN")
         _print($"[display] {source}: {(windowed ? "window" : "fullscreen")}; CALLBACK_WINDOW.BIN queued");
         return true;

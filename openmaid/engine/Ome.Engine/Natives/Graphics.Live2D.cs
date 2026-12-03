@@ -29,7 +29,20 @@ public sealed partial class Graphics
         if (entry != null && !_live2DModels.TryGet(entry.PackedId, out model))
         {
             try { model = _res!.DecodeLive2DModel(entry); }
-            catch (Exception exception) when (exception is MocFormatException or IOException)
+            catch (OutOfMemoryException)
+            {
+                RecoverMemoryPressure();
+                try { model = _res!.DecodeLive2DModel(entry); }
+                catch (Exception exception) when (exception is MocFormatException or IOException
+                                                      or InvalidDataException or UnauthorizedAccessException
+                                                      or OutOfMemoryException)
+                {
+                    _print($"Live2D model read failed {entry.Name}: {exception.Message}");
+                    return false;
+                }
+            }
+            catch (Exception exception) when (exception is MocFormatException or IOException
+                                                  or InvalidDataException or UnauthorizedAccessException)
             {
                 _print($"Live2D model read failed {entry.Name}: {exception.Message}");
                 return false;
@@ -57,7 +70,19 @@ public sealed partial class Graphics
         if (entry != null && !_live2DMotions.TryGet(entry.PackedId, out motion))
         {
             try { motion = _res!.DecodeLive2DMotion(entry); }
-            catch (IOException exception)
+            catch (OutOfMemoryException)
+            {
+                RecoverMemoryPressure();
+                try { motion = _res!.DecodeLive2DMotion(entry); }
+                catch (Exception exception) when (exception is IOException or InvalidDataException
+                                                      or UnauthorizedAccessException or OutOfMemoryException)
+                {
+                    _print($"Live2D motion read failed {entry.Name}: {exception.Message}");
+                    return false;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException
+                                                  or UnauthorizedAccessException)
             {
                 _print($"Live2D motion read failed {entry.Name}: {exception.Message}");
                 return false;
@@ -76,6 +101,19 @@ public sealed partial class Graphics
         AssetEntry? asset = _res?.ResolveLive2DFile(resourceId, ".PNG");
         RgbaImage? image = asset != null ? DecodeLive2DTexture(asset) : null;
         return asset != null && image != null ? new SurfaceTexture(image, asset.Name, asset.PackedId, false) : null;
+    }
+
+    private ResolvedFrameTexture? ResolveDisplayLive2DTexture(long resourceId)
+    {
+        AssetEntry? asset = _res?.ResolveLive2DFile(resourceId, ".PNG");
+        if (asset == null) return null;
+        if (_gpuStaticTextures is { } gpu
+            && gpu.TryGetResidentStaticTexture(asset.PackedId, -1, out int gw, out int gh))
+            return new ResolvedFrameTexture(null, asset.Name, asset.PackedId, IsDynamic: false, gw, gh);
+        RgbaImage? image = DecodeLive2DTexture(asset);
+        return image != null
+            ? new ResolvedFrameTexture(image, asset.Name, asset.PackedId, IsDynamic: false, image.Width, image.Height)
+            : null;
     }
 
     // A texture through the decoded-image cache, as a picture is; one that does not decode is reported once and drawn
@@ -97,13 +135,15 @@ public sealed partial class Graphics
                 image = null;
                 oomFailed = true;
             }
-            catch (Exception exception) when (exception is InvalidDataException or IOException)
+            catch (Exception exception) when (exception is InvalidDataException or IOException
+                                                  or OverflowException or UnauthorizedAccessException)
             {
                 _print($"Live2D texture decode failed {asset.Name}: {exception.Message}");
                 image = null;
             }
         }
-        catch (Exception exception) when (exception is InvalidDataException or IOException)
+        catch (Exception exception) when (exception is InvalidDataException or IOException
+                                              or OverflowException or UnauthorizedAccessException)
         {
             _print($"Live2D texture decode failed {asset.Name}: {exception.Message}");
             image = null;

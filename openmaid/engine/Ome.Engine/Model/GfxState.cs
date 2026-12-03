@@ -119,9 +119,25 @@ public sealed partial class GfxState
         var objects = snapshot.Objects.ToDictionary(item => item.Handle, item => item.Object);
         foreach (AdvTextSourceObjects layout in sourceText)
         {
+            if (layout.Capacity <= 0) continue;
+            long endHandle = layout.FirstHandle > long.MaxValue - layout.Capacity
+                ? long.MaxValue
+                : layout.FirstHandle + layout.Capacity;
             var drawn = new Dictionary<long, GfxObject>();
-            for (long handle = layout.FirstHandle; handle < layout.FirstHandle + layout.Capacity; handle++)
-                if (objects.Remove(handle, out GfxObject? existing)) drawn[handle] = existing;
+            if (layout.Capacity <= (long)objects.Count * 2L)
+            {
+                for (long handle = layout.FirstHandle; handle < endHandle; handle++)
+                    if (objects.Remove(handle, out GfxObject? existing)) drawn[handle] = existing;
+            }
+            else
+            {
+                var matched = new List<long>();
+                foreach (long handle in objects.Keys)
+                    if (handle >= layout.FirstHandle && handle < endHandle)
+                        matched.Add(handle);
+                foreach (long handle in matched)
+                    if (objects.Remove(handle, out GfxObject? existing)) drawn[handle] = existing;
+            }
             if (drawn.Count == 0) continue;
             for (int index = 0; index < layout.Glyphs.Count; index++)
             {

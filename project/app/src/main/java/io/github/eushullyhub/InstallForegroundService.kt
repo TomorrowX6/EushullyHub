@@ -483,36 +483,41 @@ class InstallForegroundService : Service() {
     }
 
     private fun acquireLocks() {
-        try {
-            if (wakeLock == null) {
-                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "eushullyhub:InstallWakeLock")?.apply {
-                    setReferenceCounted(false)
+        synchronized(stateLock) {
+            if (!activeSession || pendingStop) return
+            try {
+                if (wakeLock == null) {
+                    val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "eushullyhub:InstallWakeLock")?.apply {
+                        setReferenceCounted(false)
+                    }
                 }
+                if (wakeLock?.isHeld == false) wakeLock?.acquire(MAX_LOCK_TIMEOUT_MS)
+            } catch (_: Throwable) {
             }
-            if (wakeLock?.isHeld == false) wakeLock?.acquire(MAX_LOCK_TIMEOUT_MS)
-        } catch (_: Throwable) {
-        }
-        try {
-            if (wifiLock == null) {
-                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                @Suppress("DEPRECATION")
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            try {
+                if (wifiLock == null) {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm?.createWifiLock(mode, "eushullyhub:InstallWifiLock")?.apply {
+                        setReferenceCounted(false)
+                    }
                 }
-                wifiLock = wm?.createWifiLock(mode, "eushullyhub:InstallWifiLock")?.apply {
-                    setReferenceCounted(false)
-                }
+                if (wifiLock?.isHeld == false) wifiLock?.acquire()
+            } catch (_: Throwable) {
             }
-            if (wifiLock?.isHeld == false) wifiLock?.acquire()
-        } catch (_: Throwable) {
         }
     }
 
     private fun releaseLocks() {
-        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Throwable) {}
-        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Throwable) {}
+        synchronized(stateLock) {
+            try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Throwable) {}
+            try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Throwable) {}
+        }
     }
 }

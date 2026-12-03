@@ -75,32 +75,20 @@ public static unsafe class NativeExports
     }
 
     private static int WriteUtf8Safe(string? value, byte* buf, int cap)
+        => NativeUtf8.Write(value, buf, cap);
+
+    private static string FormatExceptionSafe(Exception ex)
     {
-        if (buf == null || cap <= 0) return 0;
-        if (string.IsNullOrEmpty(value) || cap == 1)
+        try
         {
-            buf[0] = 0;
-            return 0;
+            return EngineSession.FormatBoundedError(ex.ToString());
         }
-        int maxBytes = cap - 1;
-        byte[] bytes = Encoding.UTF8.GetBytes(value);
-        int count = bytes.Length;
-        if (count > maxBytes)
+        catch
         {
-            count = maxBytes;
-            // Avoid splitting a multi-byte UTF-8 sequence when truncating.
-            while (count > 0 && (bytes[count] & 0xC0) == 0x80)
-                count--;
+            if (ex is OutOfMemoryException) return "Out of memory";
+            try { return ex.GetType().Name; }
+            catch { return "Unhandled engine exception"; }
         }
-        if (count > 0)
-        {
-            fixed (byte* src = bytes)
-            {
-                Buffer.MemoryCopy(src, buf, maxBytes, count);
-            }
-        }
-        buf[count] = 0;
-        return count;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ome_version")]
@@ -113,7 +101,7 @@ public static unsafe class NativeExports
         try { return FfmpegMovieDecoderFactory.NativeAbiVersion; }
         catch (Exception ex)
         {
-            _lastError = EngineSession.FormatBoundedError(ex.ToString());
+            _lastError = FormatExceptionSafe(ex);
             return 0;
         }
     }
@@ -136,8 +124,11 @@ public static unsafe class NativeExports
         }
         catch (Exception ex)
         {
-            _lastError = EngineSession.FormatBoundedError(ex.ToString());
-            WriteUtf8Safe(ex.Message, outJson, outCap);
+            string formatted = FormatExceptionSafe(ex);
+            _lastError = formatted;
+            string? msg = null;
+            try { msg = ex.Message; } catch { }
+            WriteUtf8Safe(string.IsNullOrEmpty(msg) ? formatted : msg, outJson, outCap);
             return -1;
         }
     }
@@ -178,7 +169,7 @@ public static unsafe class NativeExports
             }
             catch (Exception ex)
             {
-                string formatted = EngineSession.FormatBoundedError(ex.ToString());
+                string formatted = FormatExceptionSafe(ex);
                 _lastError = formatted;
                 WriteUtf8Safe(formatted, outErr, outErrCap);
                 return -1;
@@ -252,9 +243,9 @@ public static unsafe class NativeExports
         }
         catch (Exception ex)
         {
-            string formatted = EngineSession.FormatBoundedError(ex.ToString());
+            string formatted = FormatExceptionSafe(ex);
             _lastError = formatted;
-            s.SetLastError(formatted);
+            try { s.SetLastError(formatted); } catch { }
             return -2;
         }
         finally
@@ -404,6 +395,15 @@ public static unsafe class NativeExports
         EngineSession? s = TryAcquireSession();
         if (s == null) return;
         try { s.ResetGpuTextures(); } catch { }
+        finally { ReleaseSession(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_trim_memory")]
+    public static void TrimMemory(int level)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.TrimMemory(level); } catch { }
         finally { ReleaseSession(); }
     }
 
@@ -591,7 +591,8 @@ public static unsafe class NativeExports
                 fixed (byte* remote = Encoding.UTF8.GetBytes(url + '\0'), data = buffer)
                 {
                     int code = fetch(remote, data, buffer.Length, &length, (nint)progress);
-                    return (code, buffer[..length]);
+                    int safeLen = Math.Clamp(length, 0, buffer.Length);
+                    return (code, buffer[..safeLen]);
                 }
             });
             WriteUtf8Safe(runId, output, cap);
@@ -632,7 +633,8 @@ public static unsafe class NativeExports
                         byte[] urls = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Url)) + '\0');
                         byte[] paths = Encoding.UTF8.GetBytes(string.Join('\0', downloads.Select(item => item.Path)) + '\0');
                         var error = new byte[512];
-                        var batch = stackalloc SwitchDownload[downloads.Length];
+                        var batchArr = new SwitchDownload[downloads.Length];
+                        fixed (SwitchDownload* batch = batchArr)
                         fixed (byte* err = error, remote = urls, local = paths)
                         {
                             int urlOffset = 0, pathOffset = 0;

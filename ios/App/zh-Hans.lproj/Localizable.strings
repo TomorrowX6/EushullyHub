@@ -143,6 +143,9 @@
 "Latch on press" = "按下时切换锁定";
 "Open the game menu while playing to read or change values." = "游玩时打开游戏菜单即可读取或修改数值。";
 "Modifier presets" = "修改预设";
+"Party & characters" = "队伍角色修改";
+"Character" = "选择角色";
+"Character ID: #%lld" = "角色编号: #%lld";
 "Read" = "读取";
 "Write" = "写入";
 "Custom global variable" = "自定义全局变量";

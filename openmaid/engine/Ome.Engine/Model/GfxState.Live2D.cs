@@ -414,7 +414,7 @@ public sealed partial class GfxState
                 MocMeshDraw draw = draws[m];
                 MocMesh mesh = draw.Mesh;
                 uint alpha = (uint)System.Math.Clamp((int)(draw.Opacity * 255f), 0, 255);
-                Vector3 color = draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
+                Vector3 color = (uint)draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
                 uint argb = alpha << 24 | Channel(color.X) << 16 | Channel(color.Y) << 8 | Channel(color.Z);
                 IReadOnlyList<int> indices = mesh.Indices;
                 IReadOnlyList<float> uvs = mesh.Uvs;
@@ -466,9 +466,12 @@ public sealed partial class GfxState
                     {
                         for (int i = 0; i + 2 < indexCount; i += 3)
                         {
-                            FramePolygonVertex a = transformed[indexArray[i]];
-                            FramePolygonVertex b = transformed[indexArray[i + 1]];
-                            FramePolygonVertex c = transformed[indexArray[i + 2]];
+                            int ia = indexArray[i], ib = indexArray[i + 1], ic = indexArray[i + 2];
+                            if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
+                                continue;
+                            FramePolygonVertex a = transformed[ia];
+                            FramePolygonVertex b = transformed[ib];
+                            FramePolygonVertex c = transformed[ic];
                             // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
                             if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
                             vertices.Add(a);
@@ -480,9 +483,12 @@ public sealed partial class GfxState
                     {
                         for (int i = 0; i + 2 < indexCount; i += 3)
                         {
-                            FramePolygonVertex a = transformed[indices[i]];
-                            FramePolygonVertex b = transformed[indices[i + 1]];
-                            FramePolygonVertex c = transformed[indices[i + 2]];
+                            int ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+                            if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
+                                continue;
+                            FramePolygonVertex a = transformed[ia];
+                            FramePolygonVertex b = transformed[ib];
+                            FramePolygonVertex c = transformed[ic];
                             // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
                             if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
                             vertices.Add(a);
@@ -493,7 +499,7 @@ public sealed partial class GfxState
                 }
 
                 FramePolygonBlend blend = mesh.Blend == MocBlend.Additive ? FramePolygonBlend.Additive : FramePolygonBlend.Alpha;
-                long texture = draw.Texture < Live2DTextureCount ? slot.Textures[draw.Texture] : -1;
+                long texture = (uint)draw.Texture < Live2DTextureCount ? slot.Textures[draw.Texture] : -1;
                 meshes[m] = new Live2DMeshRenderState(new FramePolygonGeometry(vertices.ToArray(), blend), texture);
             }
         }

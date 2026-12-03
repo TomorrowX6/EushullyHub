@@ -45,9 +45,8 @@ void eushully_font_set_prefer_sc(int prefer_sc) {
     __atomic_store_n(&g_prefer_sc, prefer_sc ? 1 : 0, __ATOMIC_RELEASE);
 }
 
-void eushully_font_reset_memory_slots(void) {
-    if (!g_ft || !g_font_mtx) return;
-    SDL_LockMutex(g_font_mtx);
+static void reset_memory_slots_locked(void) {
+    if (!g_ft) return;
     int start = (g_base_slot_count >= 4 && g_base_slot_count <= MAX_FONT_SLOTS) ? g_base_slot_count : 4;
     for (int i = start; i < MAX_FONT_SLOTS; i++) {
         if (g_slots[i].active) {
@@ -57,6 +56,12 @@ void eushully_font_reset_memory_slots(void) {
         }
     }
     g_slot_count = start;
+}
+
+void eushully_font_reset_memory_slots(void) {
+    if (!g_font_mtx) return;
+    SDL_LockMutex(g_font_mtx);
+    reset_memory_slots_locked();
     SDL_UnlockMutex(g_font_mtx);
 }
 
@@ -290,15 +295,25 @@ static void probe_oem_cjk_dir_into_slot(int slot, const char* dir, int prefer_sc
 }
 
 int eushully_font_init(const char* font_dirs_colon) {
+    if (!g_font_mtx) {
+        g_font_mtx = SDL_CreateMutex();
+        if (!g_font_mtx) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[font_ft] SDL_CreateMutex failed");
+            return -1;
+        }
+    }
+    SDL_LockMutex(g_font_mtx);
     if (g_ft) {
-        eushully_font_reset_memory_slots();
+        reset_memory_slots_locked();
+        SDL_UnlockMutex(g_font_mtx);
         return 0;
     }
     if (FT_Init_FreeType(&g_ft) != 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[font_ft] FT_Init_FreeType failed");
+        g_ft = NULL;
+        SDL_UnlockMutex(g_font_mtx);
         return -1;
     }
-    g_font_mtx = SDL_CreateMutex();
     memset(g_slots, 0, sizeof(g_slots));
     g_slot_count = 4;
     g_base_slot_count = 4;
@@ -385,11 +400,13 @@ int eushully_font_init(const char* font_dirs_colon) {
         g_slots[1].active = 0;
     }
     g_base_slot_count = g_slot_count;
+    SDL_UnlockMutex(g_font_mtx);
     return 0;
 }
 
 void eushully_font_shutdown(void) {
-    if (g_font_mtx) SDL_LockMutex(g_font_mtx);
+    if (!g_font_mtx) return;
+    SDL_LockMutex(g_font_mtx);
     for (int i = 0; i < MAX_FONT_SLOTS; i++) {
         if (g_slots[i].active) {
             if (g_slots[i].face) FT_Done_Face(g_slots[i].face);
@@ -404,16 +421,18 @@ void eushully_font_shutdown(void) {
         FT_Done_FreeType(g_ft);
         g_ft = NULL;
     }
-    if (g_font_mtx) {
-        SDL_UnlockMutex(g_font_mtx);
-        SDL_DestroyMutex(g_font_mtx);
-        g_font_mtx = NULL;
-    }
+    SDL_UnlockMutex(g_font_mtx);
+    // Keep g_font_mtx allocated for process lifetime so a lingering engine thread after
+    // ome_destroy()'s 5s timeout never locks a destroyed mutex.
 }
 
 int eushully_font_register_memory(const char* face_name, const uint8_t* data, int len) {
-    if (!g_ft || !data || len <= 0) return -1;
+    if (!g_font_mtx || !data || len <= 0) return -1;
     SDL_LockMutex(g_font_mtx);
+    if (!g_ft) {
+        SDL_UnlockMutex(g_font_mtx);
+        return -1;
+    }
 
     int reuse_slot = -1;
     int start = (g_base_slot_count >= 4 && g_base_slot_count <= MAX_FONT_SLOTS) ? g_base_slot_count : 4;
@@ -535,7 +554,7 @@ int eushully_font_rasterize(
 ) {
     (void)font_face_utf8;
     (void)weight;
-    if (!g_ft || pixel_height <= 0 || !out_cov || out_cov_cap <= 0) return 0;
+    if (!g_font_mtx || pixel_height <= 0 || !out_cov || out_cov_cap <= 0) return 0;
 
     int aa = (antialias & 1) != 0;
     int prefer_sc = (antialias & 4)
@@ -543,6 +562,10 @@ int eushully_font_rasterize(
         : (__atomic_load_n(&g_prefer_sc, __ATOMIC_ACQUIRE) != 0);
 
     SDL_LockMutex(g_font_mtx);
+    if (!g_ft) {
+        SDL_UnlockMutex(g_font_mtx);
+        return 0;
+    }
     FT_UInt glyph_index = 0;
     int slot_idx = select_slot_with_glyph(font_id, prefer_sc, unicode_scalar, &glyph_index);
     if (slot_idx < 0) {
@@ -601,17 +624,24 @@ int eushully_font_rasterize(
 
     FT_GlyphSlot slot = face->glyph;
     FT_Bitmap* bm = &slot->bitmap;
+    if (bm->width > (unsigned)out_cov_cap || bm->rows > (unsigned)out_cov_cap ||
+        (uint64_t)bm->width * (uint64_t)bm->rows > (uint64_t)out_cov_cap) {
+        SDL_UnlockMutex(g_font_mtx);
+        return 0;
+    }
     int w = (int)bm->width;
     int h = (int)bm->rows;
-    if (w * h > out_cov_cap) {
+    if (w > 0 && h > 0 && !bm->buffer) {
         SDL_UnlockMutex(g_font_mtx);
         return 0;
     }
 
     if (w > 0 && h > 0) {
+        size_t abs_pitch = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(int64_t)bm->pitch);
         if (bm->pixel_mode == FT_PIXEL_MODE_MONO) {
             for (int y = 0; y < h; y++) {
-                const uint8_t* row = bm->buffer + y * bm->pitch;
+                size_t src_y = bm->pitch >= 0 ? (size_t)y : (size_t)(h - 1 - y);
+                const uint8_t* row = bm->buffer + src_y * abs_pitch;
                 uint8_t* dst = out_cov + (size_t)y * (size_t)w;
                 for (int x = 0; x < w; x++) {
                     int bit = (row[x >> 3] >> (7 - (x & 7))) & 1;
@@ -620,7 +650,8 @@ int eushully_font_rasterize(
             }
         } else if (bm->pixel_mode == FT_PIXEL_MODE_GRAY) {
             for (int y = 0; y < h; y++) {
-                const uint8_t* row = bm->buffer + y * bm->pitch;
+                size_t src_y = bm->pitch >= 0 ? (size_t)y : (size_t)(h - 1 - y);
+                const uint8_t* row = bm->buffer + src_y * abs_pitch;
                 uint8_t* dst = out_cov + (size_t)y * (size_t)w;
                 for (int x = 0; x < w; x++) {
                     dst[x] = (uint8_t)(((unsigned)row[x] * 16u + 127u) / 255u);

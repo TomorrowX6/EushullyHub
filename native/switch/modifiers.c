@@ -23,6 +23,17 @@ const SwitchPreset *switch_presets(const char *id, int *count)
     return first;
 }
 
+const SwitchCharacterSpec *switch_character_spec(const char *id)
+{
+    if (!id || !*id)
+        return NULL;
+    for (size_t i = 0; i < sizeof(char_specs) / sizeof(*char_specs); ++i) {
+        if (!strcmp(id, char_specs[i].id))
+            return &char_specs[i];
+    }
+    return NULL;
+}
+
 int switch_modifier_speed(const char *root, const char *game)
 {
     int speed;

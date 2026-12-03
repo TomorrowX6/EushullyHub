@@ -743,7 +743,7 @@ public sealed class GraphicsPerformanceTests
     }
 
     [Fact]
-    public void Graphics_LoadSurface_ExhaustedOomRetryPropagatesAndPreservesExistingSlot()
+    public void Graphics_LoadSurface_ExhaustedOomRetryGracefullyPreservesExistingSlot()
     {
         var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "OOM.AGF"]));
         long oomId = catalog.EnumerateAssets().Single(a => a.Asset.Name == "OOM.AGF").PackedId;
@@ -758,8 +758,8 @@ public sealed class GraphicsPerformanceTests
         Assert.True(graphics.TryGetSurfaceSize(5, out var before));
         Assert.Equal((4, 4), before);
 
-        // Both attempts throw OOM -> recovers once, retries once, then propagates OOM without zeroing slot 5.
-        Assert.Throws<OutOfMemoryException>(() => graphics.LoadSurface(5, oomId, -1));
+        // Both attempts throw OOM -> recovers once, retries once, degrades gracefully without crashing VM or zeroing slot 5.
+        Assert.Null(graphics.LoadSurface(5, oomId, -1));
         Assert.Equal(1, pressureCalls);
         Assert.Equal(2, store.Attempts);
         Assert.True(graphics.TryGetSurfaceSize(5, out var after));
@@ -842,7 +842,394 @@ public sealed class GraphicsPerformanceTests
         Assert.False(graphics.TryGetSurfaceSize(7, out _));
     }
 
+    [Fact]
+    public void FrameDescription_ClearAndNonTransitionLowerFrame_DropsRetainedTransitionItems()
+    {
+        var clock = new FrameClock();
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(32, 32));
+        graphics.CreateSurface(1, 8, 8);
+        graphics.FillSurfaceRect(new SurfaceRectFill(1, 0, 0, 8, 8, 255, 0xff0000));
+        graphics.State.BindDraw(10, 1, 0, 0, 8, 8, 0, 0);
+
+        // Capture source into render-target slot 10, swap live object to surface 2, and start a crossfade.
+        graphics.CreateSurface(10, 32, 32, kind: 1);
+        graphics.State.SelectRenderTarget(10);
+        graphics.PresentFrame();
+        graphics.State.SelectRenderTarget(-1);
+        graphics.CreateSurface(2, 8, 8);
+        graphics.FillSurfaceRect(new SurfaceRectFill(2, 0, 0, 8, 8, 255, 0x00ff00));
+        graphics.State.BindDraw(10, 2, 0, 0, 8, 8, 0, 0);
+        graphics.StartSurfaceCrossfade(10, 11, intervalArgument: 10, forceEndpoint: false);
+
+        clock.Advance(0.05);
+        FrameDescription transitionFrame = graphics.LowerFrame(clock.NowMs);
+        FrameScreenTransition? screen = transitionFrame.ScreenTransition;
+        Assert.NotNull(screen);
+        Assert.NotEmpty(screen.Source);
+        Assert.NotEmpty(screen.Target);
+
+        // Clearing the finished frame drops all item references immediately.
+        transitionFrame.Clear();
+        Assert.Empty(transitionFrame.Items);
+        Assert.Null(transitionFrame.ScreenTransition);
+        Assert.Empty(screen.Source);
+        Assert.Empty(screen.Target);
+
+        // Finalize the transition (terminal frame) and lower two normal frames so both double-buffers clear their
+        // transition slots.
+        clock.Advance(1.0);
+        Assert.True(graphics.ForceScreenTransition());
+        FrameDescription terminal = graphics.LowerFrame(clock.NowMs);
+        Assert.NotNull(terminal.ScreenTransition);
+        terminal.Clear();
+
+        FrameDescription normal1 = graphics.LowerFrame(clock.NowMs);
+        FrameDescription normal2 = graphics.LowerFrame(clock.NowMs);
+        Assert.Null(normal1.ScreenTransition);
+        Assert.Null(normal2.ScreenTransition);
+        Assert.Empty(screen.Source);
+        Assert.Empty(screen.Target);
+    }
+
+    [Fact]
+    public void Graphics_GpuResidentStaticTexture_SkipsCpuDecodeOnDisplayAndDecodesForCpuDrawObjectRange()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "MAP.AGF"]));
+        AssetEntry mapAsset = catalog.EnumerateAssets().Single(a => a.Asset.Name == "MAP.AGF").Asset;
+        long mapId = mapAsset.PackedId;
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["MAP.AGF"] = PngWriter.Write(SolidImage(16, 12, 0x336699)),
+        });
+
+        var clock = new FrameClock();
+        var gpuIndex = new FakeGpuStaticTextureIndex();
+        var graphics = new Graphics(new ResourceMap(catalog, store), clock, new Sys4LogicalCanvas(32, 32))
+        {
+            DeferDecodeOnLoad = true,
+        };
+        graphics.AttachGpuStaticTextureIndex(gpuIndex);
+
+        Assert.Null(graphics.LoadSurface(10, mapId, -1));
+        Assert.Equal((16, 12), graphics.SurfaceSize(10));
+        Assert.Equal(0, graphics.DecodedImageCount);
+        Assert.Equal(0, store.ReadAllCount("MAP.AGF")); // Only probed via stream header!
+
+        // Mark MAP.AGF as already uploaded on GPU VRAM.
+        gpuIndex.MarkResident(mapAsset.PackedId, -1, 16, 12);
+        graphics.State.BindDraw(100, 10, 0, 0, 16, 12, 0, 0);
+
+        FrameDescription frame = graphics.LowerFrame(clock.NowMs);
+        FrameItem item = Assert.Single(frame.Items);
+        Assert.Null(item.Pixels);
+        Assert.False(item.Dynamic);
+        Assert.Equal(mapAsset.PackedId, item.AssetId);
+        Assert.Equal(16, item.TextureWidth);
+        Assert.Equal(12, item.TextureHeight);
+        Assert.Equal(0, graphics.DecodedImageCount);
+        Assert.Equal(0, store.ReadAllCount("MAP.AGF"));
+
+        // CPU render-target publication (DrawObjectRange) must still decode full pixels on demand.
+        var rt = new RgbaImage(16, 12, new byte[16 * 12 * 4]);
+        int drawn = graphics.DrawObjectRange(rt, graphics.State.SnapshotVisibleObjects(clock.NowMs), 100, 1);
+        Assert.Equal(1, drawn);
+        Assert.Equal([0x33, 0x66, 0x99, 255], rt.Pixels[..4]);
+        Assert.Equal(1, store.ReadAllCount("MAP.AGF"));
+
+        // ForgetDecodedImages must invalidate GPU static textures as well.
+        graphics.ForgetDecodedImages();
+        Assert.Equal(1, gpuIndex.Invalidations);
+        Assert.False(gpuIndex.TryGetResidentStaticTexture(mapAsset.PackedId, -1, out _, out _));
+    }
+
+    [Fact]
+    public void Graphics_DeferDecodeOnLoad_ProbesCompressedAgfAndStillRefusesInvalidHeader()
+    {
+        byte[] validAgf = BuildTestAgf(48, 36);
+        byte[] invalidPayload = "NOT_AN_IMAGE_HEADER_AT_ALL_012345678901234567890123456"u8.ToArray();
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.AGF", "VALID.AGF", "BAD.AGF"]));
+        Dictionary<string, long> ids = catalog.EnumerateAssets()
+            .ToDictionary(a => a.Asset.Name, a => (long)a.PackedId);
+
+        var store = new RawStreamAssetStore(new Dictionary<string, byte[]>
+        {
+            ["VALID.AGF"] = validAgf,
+            ["BAD.AGF"] = invalidPayload,
+        });
+        var graphics = new Graphics(new ResourceMap(catalog, store, allowBmpAsAgf: true), new FrameClock(),
+                                    new Sys4LogicalCanvas(64, 64))
+        {
+            DeferDecodeOnLoad = true,
+        };
+
+        // Valid compressed AGF: header + info section probed, exact dimensions recorded, 0 full decodes!
+        Assert.Null(graphics.LoadSurface(10, ids["VALID.AGF"], -1));
+        Assert.Equal((48, 36), graphics.SurfaceSize(10));
+        Assert.Equal(48 * 36 * 4, graphics.TextureMemory().Others);
+        Assert.Equal(0, graphics.DecodedImageCount);
+        Assert.Equal(0, store.ReadAllCount("VALID.AGF"));
+
+        // Invalid non-picture payload still produces AGE's refusal box and clears slot.
+        graphics.CreateSurface(11, 8, 8);
+        AgeBoxMessage? refusal = graphics.LoadSurface(11, ids["BAD.AGF"], -1);
+        Assert.NotNull(refusal);
+        Assert.Equal((0, 0), graphics.SurfaceSize(11));
+
+        // Lazy decode happens cleanly on first CPU pixel read / LowerFrame.
+        RgbaImage pixels = Assert.IsType<RgbaImage>(graphics.SurfacePixels(10));
+        Assert.Equal((48, 36), (pixels.Width, pixels.Height));
+        Assert.Equal([0x99, 0x66, 0x33, 0x80], pixels.Pixels[..4]);
+        Assert.Equal(1, store.ReadAllCount("VALID.AGF"));
+        Assert.Equal(1, graphics.DecodedImageCount);
+    }
+
+    [Fact]
+    public void ResourceAudioAssets_OomRetryAndStreamedBgm_AvoidManagedLohAllocation()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["ID0.WAV", "BGM001.WAV", "SE001.WAV"]));
+        Dictionary<string, long> ids = catalog.EnumerateAssets()
+            .ToDictionary(a => a.Asset.Name, a => (long)a.PackedId);
+        byte[] bgmBytes = new byte[4096];
+        bgmBytes[0] = (byte)'R'; bgmBytes[1] = (byte)'I'; bgmBytes[2] = (byte)'F'; bgmBytes[3] = (byte)'F';
+        byte[] sfxBytes = new byte[128];
+        sfxBytes[0] = 0x42;
+
+        // 1. Streaming BGM through IStreamedAudioDevice reads via Open() with 0 calls to ReadAll().
+        var streamStore = new RawStreamAssetStore(new Dictionary<string, byte[]>
+        {
+            ["BGM001.WAV"] = bgmBytes,
+            ["SE001.WAV"] = sfxBytes,
+        });
+        var streamAssets = new ResourceAudioAssets(new ResourceMap(catalog, streamStore));
+        var streamedDevice = new FakeStreamedAudioDevice();
+        var clock = new FrameClock();
+        var skip = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(0, false, 0, 0));
+        var audio = new Audio(streamedDevice, streamAssets, clock, skip, new AudioMixerSettings());
+        audio.PlayBgm(1);
+
+        Assert.Equal(1, streamedDevice.StreamedLoads);
+        Assert.Equal("BGM001.WAV", streamedDevice.LastStreamedName);
+        Assert.Equal(bgmBytes.Length, streamedDevice.LastStreamedBytes);
+        Assert.Equal(0, streamStore.ReadAllCount("BGM001.WAV"));
+
+        // 2. OOM on non-streamed audio read clears SFX cache, invokes recovery handler, and succeeds on retry.
+        var oomStore = new FlakyOomAudioStore(new Dictionary<string, byte[]>
+        {
+            ["BGM001.WAV"] = bgmBytes,
+            ["SE001.WAV"] = sfxBytes,
+        });
+        int recoveryCalls = 0;
+        var oomAssets = new ResourceAudioAssets(new ResourceMap(catalog, oomStore), onMemoryPressure: () => recoveryCalls++);
+        Assert.NotNull(oomAssets.SoundEffect(ids["SE001.WAV"]));
+        Assert.Equal(1, oomAssets.CachedSoundEffectCount);
+
+        oomStore.FailNextBgmOnce = true;
+        AudioClip? recoveredBgm = oomAssets.Bgm(1);
+        Assert.NotNull(recoveredBgm);
+        Assert.Equal(1, recoveryCalls);
+        Assert.Equal(0, oomAssets.CachedSoundEffectCount);
+    }
+
     // ---- helpers ----
+
+    private static byte[] BuildTestAgf(int w, int h)
+    {
+        byte[] info = new byte[0x38];
+        BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(0x14, 4), w);
+        BinaryPrimitives.WriteInt32LittleEndian(info.AsSpan(0x18, 4), h);
+        BinaryPrimitives.WriteInt16LittleEndian(info.AsSpan(0x1e, 2), 24);
+        byte[] packedInfo = LzssEncoder.EncodeOrVerbatim(info);
+
+        byte[] rawPixels = new byte[w * h * 3];
+        for (int i = 0; i < rawPixels.Length; i += 3)
+        {
+            rawPixels[i] = 0x33;
+            rawPixels[i + 1] = 0x66;
+            rawPixels[i + 2] = 0x99;
+        }
+        byte[] packedPixels = LzssEncoder.EncodeOrVerbatim(rawPixels);
+
+        byte[] rawAlpha = new byte[w * h];
+        Array.Fill(rawAlpha, (byte)0x80);
+        byte[] packedAlpha = LzssEncoder.EncodeOrVerbatim(rawAlpha);
+
+        using var ms = new MemoryStream();
+        using (var bw = new BinaryWriter(ms, System.Text.Encoding.ASCII, leaveOpen: true))
+        {
+            bw.Write("ACGF"u8);
+            bw.Write(2);
+            bw.Write(0);
+            bw.Write(info.Length);
+            bw.Write(0);
+            bw.Write(packedInfo.Length);
+            bw.Write(packedInfo);
+
+            bw.Write(0);
+            bw.Write(rawPixels.Length);
+            bw.Write(packedPixels.Length);
+            bw.Write(packedPixels);
+
+            byte[] acifHdr = new byte[0x24];
+            "ACIF"u8.CopyTo(acifHdr);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x10, 4), w);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x14, 4), h);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x1c, 4), rawAlpha.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(acifHdr.AsSpan(0x20, 4), packedAlpha.Length);
+            bw.Write(acifHdr);
+            bw.Write(packedAlpha);
+        }
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void Frame_VectorElement_OutOfRangeAndNegative_DoNotThrow()
+    {
+        var frame = new Ome.Engine.Vm.Frame();
+        frame.SetVectorElement(-1, 42);
+        frame.SetVectorElement(int.MinValue, 42);
+        frame.SetVectorElement(1 << 24, 42);
+        Assert.Equal(0, frame.VectorElement(-1));
+        Assert.Equal(0, frame.VectorElement(int.MinValue));
+        Assert.Equal(0, frame.VectorElement(1 << 24));
+    }
+
+    [Fact]
+    public void Graphics_DrawDecimalGlyphsToSurface_IntMinValue_DoesNotOverflow()
+    {
+        var clock = new FrameClock();
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(64, 64));
+        graphics.CreateSurface(0, 64, 64);
+        graphics.CreateSurface(1, 160, 16);
+        graphics.State.RegisterNumericGlyphStyle(0, 1, 0, 0, 8, 8, 0, 0);
+
+        Assert.True(graphics.DrawDecimalGlyphsToSurface(0, int.MinValue, 0, 0, 0, 12, 0));
+    }
+
+    [Fact]
+    public void Graphics_ClearSurfacePixelsAndAcquireWriteTarget_ReusesPrivateBufferInPlace()
+    {
+        var clock = new FrameClock();
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(32, 32));
+        graphics.CreateSurface(5, 16, 16);
+        graphics.FillSurfaceRect(new SurfaceRectFill(5, 0, 0, 16, 16, 255, 0x112233));
+
+        Assert.True(graphics.ClearSurfacePixels(5));
+        RgbaImage first = graphics.AcquireOrCreateWriteTarget(5, 16, 16, out bool inPlace1);
+        Assert.True(inPlace1);
+        Assert.All(first.Pixels, b => Assert.Equal((byte)0, b));
+        graphics.CommitPrivateWriteTarget(5, first, inPlace1);
+
+        RgbaImage second = graphics.AcquireOrCreateWriteTarget(5, 16, 16, out bool inPlace2);
+        Assert.True(inPlace2);
+        Assert.Same(first.Pixels, second.Pixels);
+        graphics.CommitPrivateWriteTarget(5, second, inPlace2);
+    }
+
+    [Fact]
+    public void TextManager_InvalidWaitIndicatorAndMissingSurface_DoNotThrow()
+    {
+        var clock = new FrameClock();
+        var skip = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(0, false, 0, 0));
+        var graphics = new Graphics(null, clock, new Sys4LogicalCanvas(64, 64));
+        var text = TextManager.Headless(graphics, skip);
+
+        text.DrawStringToSurface(77, 0, 0, "test", AdvTextStyle.Default);
+
+        var binding = new AdvTextLayoutPresentationBinding(1, 0x15, 100, 32, 200, 0, 0);
+        var layout = new AdvTextLayoutSnapshot(1, 0, 0, 64, 64, 64, 64, 0, 0);
+        text.BindAdvWaitIndicator(binding, layout);
+        text.ConfigureAdvWaitIndicator(new AdvWaitIndicatorConfig(1, 0, 0, -1, 0, 0, 8, 0, 1, 100));
+        Assert.Null(text.RetainedWaitIndicator(1));
+    }
+
+    private sealed class FakeGpuStaticTextureIndex : IGpuStaticTextureIndex
+    {
+        private readonly Dictionary<(int AssetId, long ColorKey), (int W, int H)> _entries = new();
+        public int Invalidations { get; private set; }
+
+        public void MarkResident(int assetId, long colorKey, int width, int height)
+            => _entries[(assetId, colorKey)] = (width, height);
+
+        public bool TryGetResidentStaticTexture(int assetId, long colorKey, out int width, out int height)
+        {
+            if (_entries.TryGetValue((assetId, colorKey), out var dims))
+            {
+                width = dims.W;
+                height = dims.H;
+                return true;
+            }
+            width = 0;
+            height = 0;
+            return false;
+        }
+
+        public void InvalidateStaticTextures()
+        {
+            Invalidations++;
+            _entries.Clear();
+        }
+    }
+
+    private sealed class RawStreamAssetStore(Dictionary<string, byte[]> files) : IAssetStore
+    {
+        private readonly Dictionary<string, int> _readAllCounts = new(StringComparer.OrdinalIgnoreCase);
+
+        public int ReadAllCount(string name) => _readAllCounts.GetValueOrDefault(name);
+
+        public Stream Open(AssetEntry entry) => new MemoryStream(files[entry.Name], writable: false);
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            _readAllCounts[entry.Name] = _readAllCounts.GetValueOrDefault(entry.Name) + 1;
+            return (byte[])files[entry.Name].Clone();
+        }
+    }
+
+    private sealed class FlakyOomAudioStore(Dictionary<string, byte[]> files) : IAssetStore
+    {
+        public bool FailNextBgmOnce { get; set; }
+
+        public Stream Open(AssetEntry entry) => new MemoryStream(files[entry.Name], writable: false);
+
+        public byte[] ReadAll(AssetEntry entry)
+        {
+            if (FailNextBgmOnce && entry.Name.StartsWith("BGM", StringComparison.OrdinalIgnoreCase))
+            {
+                FailNextBgmOnce = false;
+                throw new OutOfMemoryException("simulated audio LOH OOM");
+            }
+            return (byte[])files[entry.Name].Clone();
+        }
+    }
+
+    private sealed class FakeStreamedAudioDevice : IAudioDevice, IStreamedAudioDevice
+    {
+        public int StreamedLoads { get; private set; }
+        public string? LastStreamedName { get; private set; }
+        public int LastStreamedBytes { get; private set; }
+
+        public bool TryLoadStream(int channel, AudioBus bus, string name, AudioEncoding encoding, Stream stream, long byteLength)
+        {
+            int total = 0;
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = stream.Read(buf, 0, buf.Length)) > 0) total += n;
+            StreamedLoads++;
+            LastStreamedName = name;
+            LastStreamedBytes = total;
+            return total == byteLength;
+        }
+
+        public void Load(int channel, AudioBus bus, AudioClip clip) { }
+        public void Play(int channel, bool loop, float volumeDb, int playId) { }
+        public void Stop(int channel) { }
+        public void Unload(int channel) { }
+        public void SetPaused(int channel, bool paused) { }
+        public void SetVolume(int channel, float volumeDb) { }
+        public void SetBusVolume(AudioBus bus, float volumeDb) { }
+        public void SetBusMuted(AudioBus bus, bool muted) { }
+        public bool TryTakeEnded(out AudioChannelEnded ended) { ended = default; return false; }
+    }
 
     private static RgbaImage SolidImage(int width, int height, int rgb)
     {
@@ -869,8 +1256,9 @@ public sealed class GraphicsPerformanceTests
         private readonly Dictionary<string, int> _reads = new(StringComparer.OrdinalIgnoreCase);
 
         public int ReadCount(string name) => _reads.GetValueOrDefault(name);
+        public int ReadAllCount(string name) => _reads.GetValueOrDefault(name);
 
-        public Stream Open(AssetEntry entry) => new MemoryStream(ReadAll(entry));
+        public Stream Open(AssetEntry entry) => new MemoryStream(files[entry.Name], writable: false);
 
         public byte[] ReadAll(AssetEntry entry)
         {

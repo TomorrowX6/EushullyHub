@@ -152,11 +152,11 @@ public sealed partial class InputAndWaits
         finally
         {
             ResumeScriptAfterPresentation(scriptSuspended);
+            _scene.TransitionWaiting = false;
+            _foregroundTransitionWaitBypassed = false;
+            Interlocked.Exchange(ref _scene.TransitionStartedAtMs, -1);
+            _scene.ForegroundGfx = null;
         }
-        _scene.TransitionWaiting = false;
-        _foregroundTransitionWaitBypassed = false;
-        Interlocked.Exchange(ref _scene.TransitionStartedAtMs, -1);
-        _scene.ForegroundGfx = null;
         _timeline?.State("running", new() { ["transition_complete"] = true });
     }
 
@@ -190,9 +190,9 @@ public sealed partial class InputAndWaits
         finally
         {
             ResumeScriptAfterPresentation(scriptSuspended);
+            _scene.TransitionWaiting = false;
+            Interlocked.Exchange(ref _scene.TransitionStartedAtMs, -1);
         }
-        _scene.TransitionWaiting = false;
-        Interlocked.Exchange(ref _scene.TransitionStartedAtMs, -1);
         _timeline?.State("running", new() { ["screen_transition_complete"] = true });
     }
 }

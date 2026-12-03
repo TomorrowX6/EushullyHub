@@ -89,6 +89,8 @@ static _Atomic int g_needs_present = 0;
 static _Atomic int g_metrics_dirty = 0;
 static _Atomic int g_touch_cancel_requested = 0;
 static _Atomic int g_sdl_events_ready = 0;
+static _Atomic int g_pending_window_mode = -1;
+static _Atomic int g_pending_trim_level = 0;
 #define ATOMIC_LOAD_ACQ(v)       atomic_load_explicit(&(v), memory_order_acquire)
 #define ATOMIC_STORE_REL(v, val) atomic_store_explicit(&(v), (val), memory_order_release)
 #define ATOMIC_XCHG_ACQREL(v, val) atomic_exchange_explicit(&(v), (val), memory_order_acq_rel)
@@ -99,6 +101,8 @@ static volatile int g_needs_present = 0;
 static volatile int g_metrics_dirty = 0;
 static volatile int g_touch_cancel_requested = 0;
 static volatile int g_sdl_events_ready = 0;
+static volatile int g_pending_window_mode = -1;
+static volatile int g_pending_trim_level = 0;
 #define ATOMIC_LOAD_ACQ(v)       (v)
 #define ATOMIC_STORE_REL(v, val) ((v) = (val))
 static inline int win32_xchg_int(volatile int* p, int val) { int old = *p; *p = val; return old; }
@@ -542,21 +546,22 @@ static int sigaction_has_chained_handler(const struct sigaction* prev) {
 static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     int suppressed = atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) != 0;
 
-    // On SIGSEGV, ART and .NET NativeAOT raise recoverable faults (null checks, GC barriers,
-    // stack probes) and handle them internally before returning. Chain to prev FIRST so we
-    // never emit false-positive crash.log files on recovered SIGSEGV; if prev treats the
-    // fault as fatal it either calls abort() (SIGABRT -> logged below) or resets SIGSEGV
-    // away from prev before returning (detected and logged below).
-    if (sig == SIGSEGV) {
+    // On SIGSEGV and SIGFPE, ART and .NET NativeAOT raise recoverable hardware faults
+    // (null checks, divide-by-zero/overflow, GC barriers, stack probes) and handle them
+    // internally before returning. Chain to prev FIRST without mutating process-wide
+    // sigaction (avoiding multithreaded sigaction races). If prev recovers the fault it
+    // returns leaving crash_signal_handler installed; if fatal it either calls abort()
+    // (SIGABRT -> logged below) or replaces the handler (e.g. SIG_DFL / debuggerd) before
+    // returning (detected and logged below).
+    if (sig == SIGSEGV || sig == SIGFPE) {
         const struct sigaction* prev = NULL;
         for (size_t i = 0; i < NR_CRASH_SIGNALS; i++) {
-            if (g_crash_signals[i] == SIGSEGV) {
+            if (g_crash_signals[i] == sig) {
                 prev = &g_old_sigactions[i];
                 break;
             }
         }
         if (sigaction_has_chained_handler(prev)) {
-            (void)sigaction(SIGSEGV, prev, NULL);
             if (prev->sa_flags & SA_SIGINFO) {
                 prev->sa_sigaction(sig, info, ucontext);
             } else {
@@ -565,21 +570,14 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
             struct sigaction cur;
             memset(&cur, 0, sizeof(cur));
             int still_installed = 0;
-            if (sigaction(SIGSEGV, NULL, &cur) == 0) {
-                if (prev->sa_flags & SA_SIGINFO) {
-                    still_installed = ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == prev->sa_sigaction);
-                } else {
-                    still_installed = (!(cur.sa_flags & SA_SIGINFO) && cur.sa_handler == prev->sa_handler);
-                }
+            if (sigaction(sig, NULL, &cur) == 0) {
+                still_installed = ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crash_signal_handler);
             }
             if (still_installed) {
-                if (!suppressed && atomic_load_explicit(&g_suppress_crash_reports, memory_order_acquire) == 0) {
-                    (void)sigaction(SIGSEGV, &g_crash_sigaction, NULL);
-                }
                 return;
             }
-            // prev uninstalled itself (e.g. reset to SIG_DFL for fatal fault) and returned to die:
-            // record crash.log now before returning to the faulting instruction.
+            // prev uninstalled crash_signal_handler (e.g. reset to SIG_DFL / debuggerd for a fatal fault)
+            // and returned to die: record crash.log now before returning to the faulting instruction.
             if (!suppressed && atomic_exchange_explicit(&g_in_crash_handler, 1, memory_order_acq_rel) == 0) {
                 atomic_store_explicit(&g_crash_owner_thread, (uintptr_t)pthread_self(), memory_order_release);
                 uintptr_t fault_addr = info ? (uintptr_t)info->si_addr : 0u;
@@ -598,6 +596,10 @@ static void crash_signal_handler(int sig, siginfo_t* info, void* ucontext) {
             (void)poll(NULL, 0, 500);
             (void)poll(NULL, 0, 500);
         }
+        sigset_t unblock_re;
+        sigemptyset(&unblock_re);
+        sigaddset(&unblock_re, sig);
+        (void)sigprocmask(SIG_UNBLOCK, &unblock_re, NULL);
         signal(sig, SIG_DFL);
         raise(sig);
         _exit(128 + sig);
@@ -731,30 +733,21 @@ static void cb_cursor_warp(int x, int y) { (void)x; (void)y; }
 static void cb_window_set_mode(int windowed) {
 #if defined(__ANDROID__) || defined(EUSHULLY_IOS) || defined(__SWITCH__)
     (void)windowed;
-    // Android always runs fullscreen; avoid calling SDL window APIs from the engine background thread.
+    // Mobile/Switch always run fullscreen; avoid calling SDL window APIs from the engine background thread.
 #else
-    if (!g_window || g_headless) return;
-    SDL_SetWindowFullscreen(g_window, windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    // Defer SDL_SetWindowFullscreen to the main SDL thread (calling Xlib/Cocoa from ome-engine aborts).
+    ATOMIC_STORE_REL(g_pending_window_mode, windowed ? 1 : 0);
 #endif
 }
 
 static void cb_dialog_message(const char* title, const char* body, int is_error) {
+    // Invoked from the C# ome-engine background thread where SDL_ShowSimpleMessageBox is unsafe
+    // across X11, Cocoa, and Android/iOS Looper; always log safely instead.
     if (is_error) {
         LOGE("[dialog] %s: %s", title ? title : "", body ? body : "");
     } else {
         LOGI("[dialog] %s: %s", title ? title : "", body ? body : "");
     }
-#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS) && !defined(__SWITCH__)
-    // On Android this callback can be invoked from the C# ome-engine background thread where
-    // SDL_ShowSimpleMessageBox would crash JNI/Looper; log only on Android.
-    if (!g_headless && g_window) {
-        SDL_ShowSimpleMessageBox(
-            is_error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION,
-            title ? title : "EushullyHub",
-            body ? body : "",
-            g_window);
-    }
-#endif
 }
 
 static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_chars,
@@ -999,10 +992,13 @@ static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
     if (ev->type == SDL_APP_WILLENTERBACKGROUND) {
         ATOMIC_STORE_REL(g_app_paused, 1);
         ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
+        ATOMIC_STORE_REL(g_pending_trim_level, 1);
     } else if (ev->type == SDL_APP_DIDENTERFOREGROUND) {
         ATOMIC_STORE_REL(g_app_paused, 0);
         ATOMIC_STORE_REL(g_metrics_dirty, 1);
         ATOMIC_STORE_REL(g_needs_present, 1);
+    } else if (ev->type == SDL_APP_LOWMEMORY) {
+        ATOMIC_STORE_REL(g_pending_trim_level, 2);
     } else if (ev->type == SDL_APP_TERMINATING) {
         ATOMIC_STORE_REL(g_running, 0);
     }
@@ -1096,6 +1092,13 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_APP_WILLENTERBACKGROUND:
             ATOMIC_STORE_REL(g_app_paused, 1);
             cancel_touch_state(touch);
+            if (g_use_gpu) {
+                gpu_gl_flush_before_background();
+            }
+            ome_trim_memory(1);
+            return 0;
+        case SDL_APP_LOWMEMORY:
+            ome_trim_memory(2);
             return 0;
         case SDL_APP_DIDENTERFOREGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 0);
@@ -1524,12 +1527,16 @@ int eushully_sdl_main(int argc, char** argv) {
     ATOMIC_STORE_REL(g_quit_requested, 0);
     ATOMIC_STORE_REL(g_app_paused, 0);
     g_headless = 0;
+    g_use_gpu = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
     last_software_frame = NULL;
 #else
 int main(int argc, char** argv) {
+    g_use_gpu = 0;
 #endif
+    ATOMIC_STORE_REL(g_pending_window_mode, -1);
+    ATOMIC_STORE_REL(g_pending_trim_level, 0);
     OmeCreateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.code_page = 0;
@@ -1674,7 +1681,7 @@ int main(int argc, char** argv) {
     cbs.window_set_mode = cb_window_set_mode;
     cbs.dialog_message = cb_dialog_message;
     cbs.dialog_text_entry = cb_dialog_text_entry;
-    if (g_use_gpu) {
+    if (!g_headless && g_use_gpu) {
         cbs.gpu_tex_upload = gpu_gl_tex_upload;
         cbs.gpu_tex_delete = gpu_gl_tex_delete;
         cbs.gpu_submit_frame = gpu_gl_submit_frame;
@@ -1718,6 +1725,7 @@ int main(int argc, char** argv) {
         if (g_use_gpu) {
             gpu_gl_shutdown();
             if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
+            g_use_gpu = 0;
         }
         if (g_renderer) { SDL_DestroyRenderer(g_renderer); g_renderer = NULL; }
 #ifdef __SWITCH__
@@ -1791,6 +1799,8 @@ int main(int argc, char** argv) {
         char id[64] = {0};
         switch_modifier_profile(cfg.game_root, id, sizeof(id));
         switch_menu.presets = switch_presets(id, &switch_menu.preset_count);
+        switch_menu.char_spec = switch_character_spec(id);
+        switch_menu.char_index = -1;
     }
 #endif
     while (ATOMIC_LOAD_ACQ(g_running) && !is_quit_requested()) {
@@ -1800,6 +1810,10 @@ int main(int argc, char** argv) {
         drain_pending_touch_cancel(&touch);
 
         if (!g_headless && ATOMIC_LOAD_ACQ(g_app_paused)) {
+            int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
+            if (pending_trim > 0) {
+                ome_trim_memory(pending_trim);
+            }
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
                 if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
@@ -1811,6 +1825,23 @@ int main(int argc, char** argv) {
             last_present_ticks = SDL_GetPerformanceCounter();
             continue;
         }
+
+        {
+            int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
+            if (pending_trim > 0) {
+                ome_trim_memory(pending_trim);
+            }
+        }
+#if !defined(__ANDROID__) && !defined(EUSHULLY_IOS) && !defined(__SWITCH__)
+        if (!g_headless && g_window) {
+            int pending_mode = ATOMIC_XCHG_ACQREL(g_pending_window_mode, -1);
+            if (pending_mode >= 0) {
+                SDL_SetWindowFullscreen(g_window, pending_mode ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+                refresh_window_metrics();
+                ATOMIC_STORE_REL(g_needs_present, 1);
+            }
+        }
+#endif
 
         if (!g_headless && ATOMIC_XCHG_ACQREL(g_metrics_dirty, 0) != 0) {
             refresh_window_metrics();
@@ -1829,6 +1860,23 @@ int main(int argc, char** argv) {
 #endif
         drain_pending_touch_cancel(&touch);
         if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
+        // Re-check pause AFTER draining SDL_PollEvent so GLES work is never submitted after backgrounding.
+        if (!g_headless && ATOMIC_LOAD_ACQ(g_app_paused)) {
+            last_present_ticks = SDL_GetPerformanceCounter();
+            continue;
+        }
+        // Ensure GL context is current and healthy BEFORE ome_step_frame() runs GpuFrameSubmitter.
+        if (!g_headless && g_use_gpu) {
+            int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
+            if (rec < 0) {
+                ATOMIC_STORE_REL(g_needs_present, 1);
+                if (SDL_WaitEventTimeout(&ev, 16)) {
+                    if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
+                }
+                last_present_ticks = SDL_GetPerformanceCounter();
+                continue;
+            }
+        }
 
 #ifdef EUSHULLY_IOS
         if (!g_headless) eushully_ios_tick();
@@ -2064,16 +2112,15 @@ int main(int argc, char** argv) {
     }
 
     ATOMIC_STORE_REL(g_sdl_events_ready, 0);
-    if (!g_headless) {
-        SDL_DelEventWatch(lifecycle_event_watch, NULL);
-    }
 
     if (vm_fatal_error) {
         // Preserve the real VM fatal report; do not let shutdown signals overwrite it.
         restore_crash_signal_handlers();
     }
 
-    // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly
+    // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly.
+    // Keep lifecycle_event_watch registered through ome_destroy() so g_app_paused stays accurate on Android
+    // before the AAudio pause-lock guard below.
 #ifdef EUSHULLY_IOS
     last_software_frame = NULL;
 #endif
@@ -2089,12 +2136,16 @@ int main(int argc, char** argv) {
         eushully_audio_shutdown();
     }
 #endif
+    if (!g_headless) {
+        SDL_DelEventWatch(lifecycle_event_watch, NULL);
+    }
     if (g_use_gpu) {
         gpu_gl_shutdown();
         if (g_gl_ctx) {
             SDL_GL_DeleteContext(g_gl_ctx);
             g_gl_ctx = NULL;
         }
+        g_use_gpu = 0;
     }
     if (g_texture) {
         SDL_DestroyTexture(g_texture);

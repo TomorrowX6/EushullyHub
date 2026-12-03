@@ -550,7 +550,8 @@ public sealed partial class GfxState
         int digitCount = 1;
         for (int n = remaining / 10; n != 0; n /= 10) digitCount++;
 
-        for (int slot = digitCapacity - 1; slot >= 0; slot--)
+        int clampedCapacity = System.Math.Min(digitCapacity, 64);
+        for (int slot = clampedCapacity - 1; slot >= 0; slot--)
         {
             int digit = remaining % 10;
             int drawX;
@@ -558,19 +559,19 @@ public sealed partial class GfxState
 
             if ((flags & 0x2) != 0)
             {
-                draw = slot == digitCapacity - 1 || remaining != 0;
+                draw = slot == clampedCapacity - 1 || remaining != 0;
                 drawX = unchecked(x + destinationCellAdvance * slot
-                    - (digitCapacity - digitCount) * destinationCellAdvance / 2);
+                    - (clampedCapacity - digitCount) * destinationCellAdvance / 2);
             }
             else if ((flags & 0x4) != 0)
             {
                 digitCount--;
-                draw = slot == digitCapacity - 1 || remaining != 0;
+                draw = slot == clampedCapacity - 1 || remaining != 0;
                 drawX = unchecked(x + destinationCellAdvance * digitCount);
             }
             else
             {
-                draw = (flags & 0x1) != 0 || slot == digitCapacity - 1 || remaining != 0;
+                draw = (flags & 0x1) != 0 || slot == clampedCapacity - 1 || remaining != 0;
                 drawX = unchecked(x + destinationCellAdvance * slot);
             }
 

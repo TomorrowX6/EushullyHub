@@ -78,7 +78,7 @@ public sealed partial class Audio
     /// <summary>The name of the sound effect a resource id names, as an error box gives it (the id when it names
     /// none).</summary>
     public string SoundEffectName(long resourceId)
-        => _assets.SoundEffect(resourceId)?.Name
+        => _assets.SoundEffectName(resourceId)
            ?? resourceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The resource each sound effect channel holds, for a numbered save (0 for none).</summary>
@@ -91,12 +91,41 @@ public sealed partial class Audio
     {
         if (!IsSoundEffectChannel(channel)) return;
         _soundEffectResourceIds[channel] = resourceId;
+        _scene.DelayedStarts[channel] = null;
+        if (_device is IStreamedAudioDevice streamed && _assets.TryOpenLargeSoundEffectStream(resourceId) is { } assetStream)
+        {
+            bool ok;
+            string assetName;
+            using (assetStream)
+            {
+                assetName = assetStream.Name;
+                ok = streamed.TryLoadStream(channel, AudioBus.SoundEffect, assetStream.Name,
+                                            assetStream.Encoding, assetStream.Stream, assetStream.ByteLength);
+            }
+            if (!ok)
+            {
+                _assets.RecoverMemoryPressure();
+                if (_assets.TryOpenLargeSoundEffectStream(resourceId) is { } retryStream)
+                {
+                    using (retryStream)
+                    {
+                        ok = streamed.TryLoadStream(channel, AudioBus.SoundEffect, retryStream.Name,
+                                                    retryStream.Encoding, retryStream.Stream, retryStream.ByteLength);
+                    }
+                }
+            }
+            string? streamedName = ok ? assetName : null;
+            _soundEffectNames[channel] = streamedName;
+            _timeline?.Event("sfx-load", new() { ["resource"] = resourceId, ["channel"] = channel, ["file"] = streamedName });
+            if (ok) ClearChannelPlaying(channel);
+            else UnloadChannel(channel);
+            return;
+        }
         AudioClip? clip = _assets.SoundEffect(resourceId);
         _soundEffectNames[channel] = clip?.Name;
-        _scene.DelayedStarts[channel] = null;
         _timeline?.Event("sfx-load", new() { ["resource"] = resourceId, ["channel"] = channel, ["file"] = clip?.Name });
         if (clip == null) return;
-        _playing[channel] = false;
+        ClearChannelPlaying(channel);
         _device.Load(channel, AudioBus.SoundEffect, clip);
     }
 

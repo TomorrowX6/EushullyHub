@@ -493,6 +493,11 @@ public sealed partial class VirtualMachine
         if (!_scene.D2D.Brushes.TryGetValue(brushId, out var brush))
             return StepResult.Next;
 
+        if (!float.IsFinite(cx) || !float.IsFinite(cy) || !float.IsFinite(rx) || !float.IsFinite(ry))
+            return StepResult.Next;
+        if (!float.IsFinite(strokeW)) strokeW = 0f;
+        strokeW = Math.Clamp(strokeW, 0f, 256f);
+
         BitmapBrushData? bitmap = ResolveBitmapBrush(brush);
         bool stroked = strokeW > 0f;
         float halfStroke = stroked ? strokeW * 0.5f : 0f;
@@ -507,45 +512,53 @@ public sealed partial class VirtualMachine
         int w = Math.Clamp((int)MathF.Ceiling(outerRx * 2f) + 2, 2, 2048);
         int h = Math.Clamp((int)MathF.Ceiling(outerRy * 2f) + 2, 2, 2048);
 
-        byte[] rgba = new byte[w * h * 4];
+        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
+        try
+        {
+            _graphics.CreateSurface(slot, w, h);
+        }
+        catch (OutOfMemoryException)
+        {
+            return StepResult.Next;
+        }
         float invOuterRx = 1f / outerRx;
         float invOuterRy = 1f / outerRy;
         float invInnerRx = hasHole ? 1f / innerRx : 0f;
         float invInnerRy = hasHole ? 1f / innerRy : 0f;
         float lcx = cx - left;
         float lcy = cy - top;
-        for (int py = 0; py < h; py++)
+        _graphics.MutateSurfaceBytes(slot, (sw, sh, rgba) =>
         {
-            float dy = py + 0.5f - lcy;
-            float ny = dy * invOuterRy;
-            float ny2 = ny * ny;
-            if (ny2 > 1f) continue;
-            float iny2 = hasHole ? (dy * invInnerRy) * (dy * invInnerRy) : 2f;
-            int row = py * w * 4;
-            for (int px = 0; px < w; px++)
+            for (int py = 0; py < sh; py++)
             {
-                float dx = px + 0.5f - lcx;
-                float nx = dx * invOuterRx;
-                float d2 = nx * nx + ny2;
-                if (d2 > 1f) continue;
-                if (hasHole)
+                float dy = py + 0.5f - lcy;
+                float ny = dy * invOuterRy;
+                float ny2 = ny * ny;
+                if (ny2 > 1f) continue;
+                float iny2 = hasHole ? (dy * invInnerRy) * (dy * invInnerRy) : 2f;
+                int row = py * sw * 4;
+                for (int px = 0; px < sw; px++)
                 {
-                    float inx = dx * invInnerRx;
-                    if (inx * inx + iny2 < 1f) continue;
+                    float dx = px + 0.5f - lcx;
+                    float nx = dx * invOuterRx;
+                    float d2 = nx * nx + ny2;
+                    if (d2 > 1f) continue;
+                    if (hasHole)
+                    {
+                        float inx = dx * invInnerRx;
+                        if (inx * inx + iny2 < 1f) continue;
+                    }
+                    SampleBrush(brush, MathF.Sqrt(d2), left + px, top + py, bitmap,
+                                out byte r, out byte g, out byte b, out byte al);
+                    int idx = row + px * 4;
+                    rgba[idx] = r;
+                    rgba[idx + 1] = g;
+                    rgba[idx + 2] = b;
+                    rgba[idx + 3] = al;
                 }
-                SampleBrush(brush, MathF.Sqrt(d2), left + px, top + py, bitmap,
-                            out byte r, out byte g, out byte b, out byte al);
-                int idx = row + px * 4;
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = al;
             }
-        }
-
-        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
-        _graphics.CreateSurface(slot, w, h);
-        _graphics.ReplaceSurfacePixels(slot, w, h, rgba);
+            return true;
+        }, updateSize: false, requestPresentation: false);
         Gfx.BindDraw(gfxObj, slot, 0, 0, w, h, left, top);
         return StepResult.Next;
     }
@@ -623,7 +636,8 @@ public sealed partial class VirtualMachine
         long gfxObj = Read(a[0]);
         int brushId = unchecked((int)Read(a[1]));
         int count = Math.Clamp(unchecked((int)Read(a[4])), 0, 1024);
-        float strokeW = MathF.Max(1f, ReadFloat(a[5]));
+        float rawStrokeW = ReadFloat(a[5]);
+        float strokeW = float.IsFinite(rawStrokeW) ? Math.Clamp(rawStrokeW, 1f, 256f) : 1f;
         if (count < 2 || !_scene.D2D.Brushes.TryGetValue(brushId, out var brush))
             return StepResult.Next;
 
@@ -634,53 +648,67 @@ public sealed partial class VirtualMachine
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
         for (int i = 0; i < count; i++)
         {
-            xs[i] = ReadFloatAtAddress(xBase, i);
-            ys[i] = ReadFloatAtAddress(yBase, i);
-            if (xs[i] < minX) minX = xs[i];
-            if (xs[i] > maxX) maxX = xs[i];
-            if (ys[i] < minY) minY = ys[i];
-            if (ys[i] > maxY) maxY = ys[i];
+            float xv = ReadFloatAtAddress(xBase, i);
+            float yv = ReadFloatAtAddress(yBase, i);
+            if (!float.IsFinite(xv) || !float.IsFinite(yv)) return StepResult.Next;
+            xs[i] = xv;
+            ys[i] = yv;
+            if (xv < minX) minX = xv;
+            if (xv > maxX) maxX = xv;
+            if (yv < minY) minY = yv;
+            if (yv > maxY) maxY = yv;
         }
 
         int pad = (int)MathF.Ceiling(strokeW) + 2;
         int left = (int)MathF.Floor(minX) - pad;
         int top = (int)MathF.Floor(minY) - pad;
-        int w = Math.Clamp((int)MathF.Ceiling(maxX - minX) + pad * 2, 2, 2048);
-        int h = Math.Clamp((int)MathF.Ceiling(maxY - minY) + pad * 2, 2, 2048);
-        byte[] rgba = new byte[w * h * 4];
-        BitmapBrushData? bitmap = ResolveBitmapBrush(brush);
-        int halfThick = Math.Max(0, (int)MathF.Round(strokeW * 0.5f));
-
-        for (int i = 0; i < count - 1; i++)
+        double spanW = Math.Ceiling((double)maxX - minX) + pad * 2.0;
+        double spanH = Math.Ceiling((double)maxY - minY) + pad * 2.0;
+        int w = (int)Math.Clamp(spanW, 2.0, 2048.0);
+        int h = (int)Math.Clamp(spanH, 2.0, 2048.0);
+        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
+        try
         {
-            float x0 = xs[i] - left, y0 = ys[i] - top;
-            float x1 = xs[i + 1] - left, y1 = ys[i + 1] - top;
-            int steps = Math.Max(1, (int)MathF.Ceiling(MathF.Max(MathF.Abs(x1 - x0), MathF.Abs(y1 - y0))));
-            for (int s = 0; s <= steps; s++)
+            _graphics.CreateSurface(slot, w, h);
+        }
+        catch (OutOfMemoryException)
+        {
+            return StepResult.Next;
+        }
+        BitmapBrushData? bitmap = ResolveBitmapBrush(brush);
+        int halfThick = Math.Clamp((int)MathF.Round(strokeW * 0.5f), 0, 128);
+
+        _graphics.MutateSurfaceBytes(slot, (sw, sh, rgba) =>
+        {
+            for (int i = 0; i < count - 1; i++)
             {
-                float t = (float)s / steps;
-                int cx = (int)MathF.Round(x0 + (x1 - x0) * t);
-                int cy = (int)MathF.Round(y0 + (y1 - y0) * t);
-                for (int dy = -halfThick; dy <= halfThick; dy++)
+                float x0 = xs[i] - left, y0 = ys[i] - top;
+                float x1 = xs[i + 1] - left, y1 = ys[i + 1] - top;
+                double dist = Math.Max(Math.Abs((double)x1 - x0), Math.Abs((double)y1 - y0));
+                int steps = (int)Math.Clamp(Math.Ceiling(dist), 1.0, 4096.0);
+                for (int s = 0; s <= steps; s++)
                 {
-                    int py = cy + dy;
-                    if ((uint)py >= (uint)h) continue;
-                    for (int dx = -halfThick; dx <= halfThick; dx++)
+                    float t = (float)s / steps;
+                    int cx = (int)MathF.Round(x0 + (x1 - x0) * t);
+                    int cy = (int)MathF.Round(y0 + (y1 - y0) * t);
+                    for (int dy = -halfThick; dy <= halfThick; dy++)
                     {
-                        int px = cx + dx;
-                        if ((uint)px >= (uint)w) continue;
-                        SampleBrush(brush, t, left + px, top + py, bitmap,
-                                    out byte r, out byte g, out byte b, out byte al);
-                        int idx = (py * w + px) * 4;
-                        rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = al;
+                        int py = cy + dy;
+                        if ((uint)py >= (uint)sh) continue;
+                        for (int dx = -halfThick; dx <= halfThick; dx++)
+                        {
+                            int px = cx + dx;
+                            if ((uint)px >= (uint)sw) continue;
+                            SampleBrush(brush, t, left + px, top + py, bitmap,
+                                        out byte r, out byte g, out byte b, out byte al);
+                            int idx = (py * sw + px) * 4;
+                            rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = al;
+                        }
                     }
                 }
             }
-        }
-
-        int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
-        _graphics.CreateSurface(slot, w, h);
-        _graphics.ReplaceSurfacePixels(slot, w, h, rgba);
+            return true;
+        }, updateSize: false, requestPresentation: false);
         Gfx.BindDraw(gfxObj, slot, 0, 0, w, h, left, top);
         return StepResult.Next;
     }

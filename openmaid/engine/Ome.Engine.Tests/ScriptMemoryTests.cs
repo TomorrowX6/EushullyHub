@@ -112,6 +112,25 @@ public class ScriptMemoryTests
         Assert.Empty(loaded.Floats);
     }
 
+    [Fact]
+    public void HighGlobalAddressesUpToSixteenMillionStayInPagedStorage()
+    {
+        Assert.True(ScriptMemory.PagedIntegerBank.PageCapacity >= 0x1000000);
+        var memory = new ScriptMemory();
+        int[] highAddresses = [0x8DC258, 0x8DC25F, 0x903CB0, 0xF45D8D];
+        for (int i = 0; i < highAddresses.Length; i++)
+            memory.SetInteger(highAddresses[i], 1000 + i);
+
+        for (int i = 0; i < highAddresses.Length; i++)
+            Assert.Equal(1000 + i, memory.Integer(highAddresses[i]));
+
+        memory.ZeroIntegerRange(0x8DC258, 8);
+        Assert.Equal(0, memory.Integer(0x8DC258));
+        Assert.Equal(0, memory.Integer(0x8DC25F));
+        Assert.Equal(1002, memory.Integer(0x903CB0));
+        Assert.Equal(1003, memory.Integer(0xF45D8D));
+    }
+
     /// <summary>Layout 3's six sections (docs/sys4-format-notes.md, the six counts): the floats are written and come
     /// back only on a build that keeps them, and the string pointers never.</summary>
     [Theory]

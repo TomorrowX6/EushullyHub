@@ -231,25 +231,37 @@ public static class XMeshDecoder
             }
         }
 
+        private const int MaxFrameDepth = 64;
+        private int _frameDepth;
+
         private void ParseFrameBody(FrameNode frame)
         {
-            while (true)
+            if (++_frameDepth > MaxFrameDepth)
+                throw new XMeshFormatException("X mesh Frame nesting exceeds maximum depth.");
+            try
             {
-                Token token = NextSkippingSeparators();
-                if (token.Kind == TokenKind.CloseBrace) return;
-                if (token.Kind == TokenKind.OpenBrace) { SkipBody(); continue; }   // a reference to another frame
-                if (token.Kind != TokenKind.Name) throw Error(token, "a data object in a Frame");
-                if (token.Text == "FrameTransformMatrix")
+                while (true)
                 {
-                    if (Peek().Kind == TokenKind.Name) Next();
-                    Expect(TokenKind.OpenBrace);
-                    var m = new float[16];
-                    for (int index = 0; index < 16; index++) m[index] = Float();
-                    frame.Matrix = new Matrix4x4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
-                                                 m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
-                    SkipBody();
+                    Token token = NextSkippingSeparators();
+                    if (token.Kind == TokenKind.CloseBrace) return;
+                    if (token.Kind == TokenKind.OpenBrace) { SkipBody(); continue; }   // a reference to another frame
+                    if (token.Kind != TokenKind.Name) throw Error(token, "a data object in a Frame");
+                    if (token.Text == "FrameTransformMatrix")
+                    {
+                        if (Peek().Kind == TokenKind.Name) Next();
+                        Expect(TokenKind.OpenBrace);
+                        var m = new float[16];
+                        for (int index = 0; index < 16; index++) m[index] = Float();
+                        frame.Matrix = new Matrix4x4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+                                                     m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+                        SkipBody();
+                    }
+                    else ParseObject(token.Text, frame, topLevel: false);
                 }
-                else ParseObject(token.Text, frame, topLevel: false);
+            }
+            finally
+            {
+                _frameDepth--;
             }
         }
 
@@ -347,7 +359,7 @@ public static class XMeshDecoder
         {
             Token token = NumberToken();
             if (!int.TryParse(token.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count)
-                || count < 0 || count > 10_000_000)
+                || count < 0 || count > 1_000_000)
                 throw Error(token, $"a count of {what}");
             return count;
         }

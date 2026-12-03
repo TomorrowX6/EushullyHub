@@ -143,6 +143,9 @@
 "Latch on press" = "押すたびに切り替える";
 "Open the game menu while playing to read or change values." = "プレイ中にゲームメニューを開くと値を読み取ったり変更したりできます。";
 "Modifier presets" = "変更プリセット";
+"Party & characters" = "パーティ・キャラ改造";
+"Character" = "キャラクター";
+"Character ID: #%lld" = "キャラID: #%lld";
 "Read" = "読み取る";
 "Write" = "書き込む";
 "Custom global variable" = "カスタムグローバル変数";

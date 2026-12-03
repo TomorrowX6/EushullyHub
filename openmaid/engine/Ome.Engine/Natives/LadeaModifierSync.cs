@@ -21,8 +21,23 @@ public static class LadeaModifierSync
     public const int MuskInfluenceAddr = 0x4D2CE;
     public const long MaxTotalInfluence = 40;
 
+    // Character permanent stat bonus table (100 chars x 18 cols) and cached field HP/MP/TP tables
+    // (CALCREVISE.BIN copies unit max HP/MP/TP into 0x20984/0x20a4c/0x20b14; RECOVER/CHMENU read 0x20920/0x209e8/0x20ab0).
+    public const int MaxCharId = 99;
+    public const int BonusStride = 18;
+    public const int PermanentBonusBase = 0x20C40;
+    public const int CharCurHpBase = 0x20920;
+    public const int CharMaxHpBase = 0x20984;
+    public const int CharCurMpBase = 0x209E8;
+    public const int CharMaxMpBase = 0x20A4C;
+    public const int CharCurTpBase = 0x20AB0;
+    public const int CharMaxTpBase = 0x20B14;
+    public const long MaxCachedHp = 9999;
+    public const long MaxCachedMpTp = 999;
+
     /// <summary>
-    /// Writes an integer global in <c>ladea</c>, enforcing coupled town-influence and Goddess-Gauge bounds.
+    /// Writes an integer global in <c>ladea</c>, enforcing coupled town-influence and Goddess-Gauge bounds,
+    /// and synchronizing cached field Max/Cur HP/MP/TP when any character's permanent HP/MP/TP bonus is edited.
     /// </summary>
     public static void WriteGlobalInt(ScriptMemory mem, int addr, long value)
     {
@@ -46,7 +61,63 @@ public static class LadeaModifierSync
             return;
         }
 
+        if (TryDecodePermanentResourceBonus(addr, out int charId, out int col))
+        {
+            WritePermanentResourceBonus(mem, addr, charId, col, value);
+            return;
+        }
+
         mem.SetInteger(addr, value);
+    }
+
+    private static bool TryDecodePermanentResourceBonus(int addr, out int charId, out int col)
+    {
+        long offset = (long)addr - PermanentBonusBase;
+        if (offset >= BonusStride && offset < (long)(MaxCharId + 1) * BonusStride)
+        {
+            int c = (int)(offset % BonusStride);
+            if (c is 0 or 1 or 2)
+            {
+                charId = (int)(offset / BonusStride);
+                col = c;
+                return true;
+            }
+        }
+        charId = 0;
+        col = 0;
+        return false;
+    }
+
+    private static void WritePermanentResourceBonus(ScriptMemory mem, int addr, int charId, int col, long value)
+    {
+        long oldBonus = mem.Integer(addr);
+        mem.SetInteger(addr, value);
+        long delta = mem.Integer(addr) - oldBonus;
+        if (delta == 0)
+            return;
+
+        (int maxAddr, int curAddr, long cap) = col switch
+        {
+            0 => (CharMaxHpBase + charId, CharCurHpBase + charId, MaxCachedHp),
+            1 => (CharMaxMpBase + charId, CharCurMpBase + charId, MaxCachedMpTp),
+            _ => (CharMaxTpBase + charId, CharCurTpBase + charId, MaxCachedMpTp),
+        };
+
+        long oldMax = mem.Integer(maxAddr);
+        if (oldMax <= 0 && !mem.Integers.ContainsKey(maxAddr))
+            return;
+
+        long newMax = Math.Clamp(oldMax + delta, 0L, cap);
+        mem.SetInteger(maxAddr, newMax);
+
+        long cur = mem.Integer(curAddr);
+        if (cur > 0)
+        {
+            long newCur = delta > 0
+                ? Math.Min(newMax, cur + delta)
+                : Math.Min(cur, newMax);
+            mem.SetInteger(curAddr, newCur);
+        }
     }
 
     private static void WriteFactionInfluence(ScriptMemory mem, int addr, long value)

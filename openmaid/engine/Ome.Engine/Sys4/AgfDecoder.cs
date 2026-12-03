@@ -32,6 +32,112 @@ public static class AgfDecoder
         Interlocked.Exchange(ref s_alphaScratch, null);
     }
 
+    /// <summary>
+    /// Probes an AGF, BMP, or PNG image's dimensions by reading only its outer header and (for AGF) its small
+    /// information section (typically 56–1,080 bytes), avoiding full RGBA LOH decoding during <c>LoadSurface</c>.
+    /// </summary>
+    public static bool TryProbeDimensions(
+        ReadOnlySpan<byte> initialHeader, Stream stream, bool allowBmpAsAgf, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        // PNG: 8-byte signature + 4-byte IHDR length + "IHDR" + big-endian width (4) + height (4) = 24 bytes.
+        if (initialHeader.Length >= 24
+            && initialHeader[0] == 0x89 && initialHeader[1] == (byte)'P'
+            && initialHeader[2] == (byte)'N' && initialHeader[3] == (byte)'G'
+            && initialHeader[4] == 0x0d && initialHeader[5] == 0x0a
+            && initialHeader[6] == 0x1a && initialHeader[7] == 0x0a
+            && initialHeader[12] == (byte)'I' && initialHeader[13] == (byte)'H'
+            && initialHeader[14] == (byte)'D' && initialHeader[15] == (byte)'R')
+        {
+            int w = BinaryPrimitives.ReadInt32BigEndian(initialHeader.Slice(16, 4));
+            int h = BinaryPrimitives.ReadInt32BigEndian(initialHeader.Slice(20, 4));
+            if (w > 0 && h > 0 && (long)w * h <= int.MaxValue / 4)
+            {
+                width = w;
+                height = h;
+                return true;
+            }
+            return false;
+        }
+        // BMP: 14-byte file header + >=40-byte BITMAPINFOHEADER.
+        if (initialHeader.Length >= 2 && initialHeader[0] == (byte)'B' && initialHeader[1] == (byte)'M')
+        {
+            if (!allowBmpAsAgf || initialHeader.Length < 30) return false;
+            int dibSize = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(14, 4));
+            if (dibSize < 40) return false;
+            int w = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(18, 4));
+            int rawH = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(22, 4));
+            ushort bpp = BinaryPrimitives.ReadUInt16LittleEndian(initialHeader.Slice(28, 2));
+            if (w <= 0 || rawH == 0 || rawH == int.MinValue || bpp is not (1 or 4 or 8 or 24 or 32))
+                return false;
+            int h = Math.Abs(rawH);
+            if ((long)w * h > int.MaxValue / 4) return false;
+            width = w;
+            height = h;
+            return true;
+        }
+        // AGF: 24-byte outer header + small compressed/uncompressed info section containing width/height/bpp.
+        if (initialHeader.Length < OuterHeaderSize) return false;
+        if (!(initialHeader[..4].SequenceEqual("ACGF"u8) || BinaryPrimitives.ReadUInt32LittleEndian(initialHeader) == 0))
+            return false;
+        int type = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(4, 4));
+        if (type is not (1 or 2)) return false;
+        int infoSize = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(0x0c, 4));
+        int infoPacked = BinaryPrimitives.ReadInt32LittleEndian(initialHeader.Slice(0x14, 4));
+        if (infoSize < 0x20 || infoPacked <= 0 || infoSize > SmallArrayPoolMaxBytes || infoPacked > SmallArrayPoolMaxBytes)
+            return false;
+        if (infoSize != infoPacked && infoSize > (long)infoPacked * 9)
+            return false;
+
+        byte[] packedBuf = ArrayPool<byte>.Shared.Rent(infoPacked);
+        byte[]? expandedBuf = null;
+        try
+        {
+            int already = Math.Min(infoPacked, Math.Max(0, initialHeader.Length - OuterHeaderSize));
+            if (already > 0)
+                initialHeader.Slice(OuterHeaderSize, already).CopyTo(packedBuf);
+            if (already < infoPacked)
+            {
+                int remaining = infoPacked - already;
+                int got = stream.ReadAtLeast(packedBuf.AsSpan(already, remaining), remaining, throwOnEndOfStream: false);
+                if (got < remaining) return false;
+            }
+            ReadOnlySpan<byte> info;
+            if (infoSize == infoPacked)
+            {
+                info = packedBuf.AsSpan(0, infoSize);
+            }
+            else
+            {
+                expandedBuf = ArrayPool<byte>.Shared.Rent(infoSize);
+                Span<byte> target = expandedBuf.AsSpan(0, infoSize);
+                try
+                {
+                    LzssDecoder.DecodeInto(packedBuf.AsSpan(0, infoPacked), target, "AGF probe");
+                }
+                catch (InvalidDataException)
+                {
+                    return false;
+                }
+                info = target;
+            }
+            int w = BinaryPrimitives.ReadInt32LittleEndian(info.Slice(0x14, 4));
+            int h = BinaryPrimitives.ReadInt32LittleEndian(info.Slice(0x18, 4));
+            int bpp = BinaryPrimitives.ReadInt16LittleEndian(info.Slice(0x1e, 2));
+            if (w <= 0 || h <= 0 || bpp is not (4 or 8 or 24 or 32) || (long)w * h > int.MaxValue / 4)
+                return false;
+            width = w;
+            height = h;
+            return true;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(packedBuf);
+            if (expandedBuf != null) ArrayPool<byte>.Shared.Return(expandedBuf);
+        }
+    }
+
     public static RgbaImage Decode(IAssetStore store, AssetEntry entry, bool allowBmpAsAgf = false)
         => Decode(store.ReadAll(entry), entry.Name, allowBmpAsAgf);
 
@@ -128,10 +234,11 @@ public static class AgfDecoder
                 }
             }
 
-            int sourceRowBytes = checked((checked(width * sourceBpp) + 7) / 8);
-            int sourceStride = checked((sourceRowBytes + 3) & ~3);
-            if ((long)sourceStride * height > pixels.Length)
+            long sourceRowBytesLong = ((long)width * sourceBpp + 7L) / 8L;
+            long sourceStrideLong = (sourceRowBytesLong + 3L) & ~3L;
+            if (sourceStrideLong <= 0 || sourceStrideLong > int.MaxValue || sourceStrideLong * height > pixels.Length)
                 throw new InvalidDataException($"{name}: pixel section is shorter than its bitmap stride");
+            int sourceStride = (int)sourceStrideLong;
 
             var rgba = new byte[checked((int)pixelCount * 4)];
             Span<uint> dstPixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());

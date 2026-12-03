@@ -82,8 +82,10 @@ class EushullyActivity : SDLActivity() {
     private var cursorOverlay: VirtualCursorOverlayView? = null
     private var floatingOverlay: FloatingModifierOverlay? = null
     private var gamepadConfigDialog: AlertDialog? = null
+    private val textEntryLock = Any()
     private var textEntryDialog: AlertDialog? = null
-    @Volatile private var textEntryLatch: CountDownLatch? = null
+    private var textEntryLatch: CountDownLatch? = null
+    private var destroying = false
     private var exitConfirmDialog: Dialog? = null
     private var pendingRightClickRelease: Runnable? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
@@ -207,11 +209,59 @@ class EushullyActivity : SDLActivity() {
         reloadGamepadProfile()
     }
 
+    override fun onPause() {
+        pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
+        pendingRightClickRelease = null
+        if (exitRequested) {
+            GamepadBridge.clearLocalVirtualInputState()
+        } else {
+            runCatching { GamepadBridge.nativeClearVirtualInputs() }
+        }
+        super.onPause()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val trimLevel = when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 2
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 1
+            else -> 0
+        }
+        if (trimLevel > 0) {
+            EushullyBridge.trimMemorySafe(trimLevel)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && !isFinishing && !isDestroyed) {
             applyImmersiveFullscreen()
         }
+    }
+
+    private fun dismissTextEntryAndUnblock(markDestroying: Boolean) {
+        val dlgToDismiss: AlertDialog?
+        val latchToRelease: CountDownLatch?
+        synchronized(textEntryLock) {
+            if (markDestroying) destroying = true
+            dlgToDismiss = textEntryDialog
+            textEntryDialog = null
+            latchToRelease = textEntryLatch
+            textEntryLatch = null
+        }
+        if (dlgToDismiss != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                try { if (dlgToDismiss.isShowing) dlgToDismiss.dismiss() } catch (_: Throwable) {}
+            } else {
+                mainHandler.post {
+                    try { if (dlgToDismiss.isShowing) dlgToDismiss.dismiss() } catch (_: Throwable) {}
+                }
+            }
+        }
+        latchToRelease?.countDown()
     }
 
     override fun onDestroy() {
@@ -233,10 +283,7 @@ class EushullyActivity : SDLActivity() {
         } else {
             GamepadBridge.nativeClearVirtualInputs()
         }
-        try { if (textEntryDialog?.isShowing == true) textEntryDialog?.dismiss() } catch (_: Throwable) {}
-        textEntryDialog = null
-        textEntryLatch?.countDown()
-        textEntryLatch = null
+        dismissTextEntryAndUnblock(markDestroying = true)
         try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
         exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
@@ -442,6 +489,7 @@ class EushullyActivity : SDLActivity() {
             setOnClickListener {
                 if (exitRequested) return@setOnClickListener
                 exitRequested = true
+                dismissTextEntryAndUnblock(markDestroying = false)
                 if (exitConfirmDialog === dialog) {
                     exitConfirmDialog = null
                 }
@@ -666,20 +714,30 @@ class EushullyActivity : SDLActivity() {
         val latch = CountDownLatch(1)
         val done = AtomicBoolean(false)
         val result = AtomicReference<String?>(null)
-        textEntryLatch = latch
+        synchronized(textEntryLock) {
+            if (destroying || exitRequested || isFinishing || isDestroyed) {
+                return null
+            }
+            textEntryLatch = latch
+        }
 
         fun complete(value: String?) {
             if (done.compareAndSet(false, true)) {
                 result.set(value)
-                if (textEntryLatch === latch) {
-                    textEntryLatch = null
+                synchronized(textEntryLock) {
+                    if (textEntryLatch === latch) {
+                        textEntryLatch = null
+                    }
                 }
                 latch.countDown()
             }
         }
 
         val posted = mainHandler.post {
-            if (isFinishing || isDestroyed || exitRequested) {
+            val aborted = synchronized(textEntryLock) {
+                destroying || exitRequested || isFinishing || isDestroyed || textEntryLatch !== latch
+            }
+            if (aborted) {
                 complete(null)
                 return@post
             }
@@ -714,7 +772,8 @@ class EushullyActivity : SDLActivity() {
                 )
             }
 
-            try { if (textEntryDialog?.isShowing == true) textEntryDialog?.dismiss() } catch (_: Throwable) {}
+            val prevDlg = synchronized(textEntryLock) { textEntryDialog }
+            try { if (prevDlg?.isShowing == true) prevDlg.dismiss() } catch (_: Throwable) {}
             val builder = AlertDialog.Builder(uiCtx)
                 .setTitle(resolvedTitle)
                 .setView(container)
@@ -743,8 +802,10 @@ class EushullyActivity : SDLActivity() {
                 }
             }
             dlg.setOnDismissListener {
-                if (textEntryDialog === dlg) {
-                    textEntryDialog = null
+                synchronized(textEntryLock) {
+                    if (textEntryDialog === dlg) {
+                        textEntryDialog = null
+                    }
                 }
                 complete(null)
                 if (!exitRequested && !isFinishing && !isDestroyed) {
@@ -757,7 +818,13 @@ class EushullyActivity : SDLActivity() {
                 }
             }
 
-            textEntryDialog = dlg
+            synchronized(textEntryLock) {
+                if (destroying || exitRequested || isFinishing || isDestroyed || textEntryLatch !== latch) {
+                    complete(null)
+                    return@post
+                }
+                textEntryDialog = dlg
+            }
             try {
                 dlg.show()
                 UiKit.tintAlertDialog(dlg, desc.accentColor)
@@ -765,8 +832,10 @@ class EushullyActivity : SDLActivity() {
                 edit.requestFocus()
             } catch (e: Throwable) {
                 Log.w(TAG, "Failed to show text entry dialog", e)
-                if (textEntryDialog === dlg) {
-                    textEntryDialog = null
+                synchronized(textEntryLock) {
+                    if (textEntryDialog === dlg) {
+                        textEntryDialog = null
+                    }
                 }
                 complete(null)
             }
@@ -791,6 +860,7 @@ class EushullyActivity : SDLActivity() {
     }
 
     private fun openGamepadConfigDialog() {
+        if (isFinishing || isDestroyed) return
         val desc = GameCatalog.descriptorFor(this, gameId)
         val ctx = ContextThemeWrapper(
             AppSettings.wrapThemeContext(this),
@@ -833,9 +903,13 @@ class EushullyActivity : SDLActivity() {
                 gamepadView?.setProfile(saved)
             }
             .setNegativeButton(R.string.cancel, null)
-            .show()
-        UiKit.tintAlertDialog(dlg, desc.accentColor)
-        gamepadConfigDialog = dlg
+            .create()
+        try {
+            dlg.show()
+            UiKit.tintAlertDialog(dlg, desc.accentColor)
+            gamepadConfigDialog = dlg
+        } catch (_: WindowManager.BadTokenException) {
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

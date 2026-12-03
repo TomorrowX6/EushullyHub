@@ -4,6 +4,12 @@ using Ome.Engine.Sys4;
 
 namespace Ome.Engine.Natives;
 
+/// <summary>An open audio asset stream for zero-LOH streaming into an <see cref="IStreamedAudioDevice"/>.</summary>
+public readonly record struct AudioAssetStream(string Name, AudioEncoding Encoding, Stream Stream, long ByteLength) : IDisposable
+{
+    public void Dispose() => Stream.Dispose();
+}
+
 /// <summary>Where the audio native finds a sound: native's three resolvers (docs/asset-resolution-re.md). Each answers
 /// null for a sound the game does not have or that cannot be read.</summary>
 public interface IAudioAssets
@@ -16,6 +22,19 @@ public interface IAudioAssets
 
     /// <summary>A sound effect by its packed resource id (op 0xb4).</summary>
     AudioClip? SoundEffect(long resourceId);
+
+    /// <summary>Optionally opens a BGM track as a stream for <see cref="IStreamedAudioDevice"/> hosts to avoid large
+    /// managed LOH allocations on uncompressed WAV BGMs.</summary>
+    AudioAssetStream? TryOpenBgmStream(long trackId) => null;
+
+    /// <summary>Optionally opens an oversized non-cached sound effect as a stream for <see cref="IStreamedAudioDevice"/>.</summary>
+    AudioAssetStream? TryOpenLargeSoundEffectStream(long resourceId) => null;
+
+    /// <summary>Resolves a sound effect's filename for error reporting without reading its payload.</summary>
+    string? SoundEffectName(long resourceId) => SoundEffect(resourceId)?.Name;
+
+    /// <summary>Clears cached audio assets and notifies host memory-pressure recovery before retrying a failed read.</summary>
+    void RecoverMemoryPressure() { }
 }
 
 /// <summary>No sounds: every lookup answers null.</summary>
@@ -45,12 +64,14 @@ public sealed class ResourceAudioAssets : IAudioAssets
     private readonly ByteBudgetCache<int, AudioClip> _sfxCache;
     private readonly int _maxCachedSoundEffectBytes;
     private readonly object _sfxCacheLock = new();
+    private Action? _onMemoryPressure;
 
     public ResourceAudioAssets(
         ResourceMap resources,
         Action<string>? warn = null,
         long soundEffectCacheBudgetBytes = DefaultSoundEffectCacheBudgetBytes,
-        int maxCachedSoundEffectBytes = MaxCachedSoundEffectBytes)
+        int maxCachedSoundEffectBytes = MaxCachedSoundEffectBytes,
+        Action? onMemoryPressure = null)
     {
         ArgumentNullException.ThrowIfNull(resources);
         ArgumentOutOfRangeException.ThrowIfNegative(soundEffectCacheBudgetBytes);
@@ -59,7 +80,11 @@ public sealed class ResourceAudioAssets : IAudioAssets
         _warn = warn;
         _sfxCache = new ByteBudgetCache<int, AudioClip>(soundEffectCacheBudgetBytes);
         _maxCachedSoundEffectBytes = maxCachedSoundEffectBytes;
+        _onMemoryPressure = onMemoryPressure;
     }
+
+    /// <summary>Registers a memory-pressure recovery handler invoked once before retrying an OOM audio read.</summary>
+    public void SetMemoryPressureHandler(Action? handler) => _onMemoryPressure = handler;
 
     public long CachedSoundEffectBytes
     {
@@ -79,6 +104,23 @@ public sealed class ResourceAudioAssets : IAudioAssets
     public AudioClip? Bgm(long trackId) => Read(_resources.ResolveBgm(trackId));
 
     public AudioClip? Voice(long voiceId) => Read(_resources.ResolveVoice(voiceId));
+
+    public AudioAssetStream? TryOpenBgmStream(long trackId) => TryOpenStream(_resources.ResolveBgm(trackId));
+
+    public string? SoundEffectName(long resourceId) => _resources.ResolveSoundEffect(resourceId)?.Name;
+
+    public void RecoverMemoryPressure()
+    {
+        ClearSoundEffectCache();
+        _onMemoryPressure?.Invoke();
+    }
+
+    public AudioAssetStream? TryOpenLargeSoundEffectStream(long resourceId)
+    {
+        AssetEntry? asset = _resources.ResolveSoundEffect(resourceId);
+        if (asset == null || asset.Size <= _maxCachedSoundEffectBytes) return null;
+        return TryOpenStream(asset);
+    }
 
     public AudioClip? SoundEffect(long resourceId)
     {
@@ -109,6 +151,26 @@ public sealed class ResourceAudioAssets : IAudioAssets
         return clip;
     }
 
+    private AudioAssetStream? TryOpenStream(AssetEntry? asset)
+    {
+        if (asset == null) return null;
+        try
+        {
+            (string name, Stream stream, long byteLength) = _resources.OpenAudioStream(asset);
+            if (byteLength <= 0 || byteLength > int.MaxValue)
+            {
+                stream.Dispose();
+                return null;
+            }
+            return new AudioAssetStream(name, EncodingOf(name), stream, byteLength);
+        }
+        catch (Exception e)
+        {
+            _warn?.Invoke($"audio open failed {asset.Name}: {e.Message}");
+            return null;
+        }
+    }
+
     private AudioClip? Read(AssetEntry? asset)
     {
         if (asset == null) return null;
@@ -116,6 +178,22 @@ public sealed class ResourceAudioAssets : IAudioAssets
         {
             AudioPayload payload = _resources.ReadAudio(asset);
             return new AudioClip(payload.Name, payload.Bytes, EncodingOf(payload.Name));
+        }
+        catch (OutOfMemoryException)
+        {
+            ClearSoundEffectCache();
+            try { _onMemoryPressure?.Invoke(); }
+            catch (OutOfMemoryException) { }
+            try
+            {
+                AudioPayload payload = _resources.ReadAudio(asset);
+                return new AudioClip(payload.Name, payload.Bytes, EncodingOf(payload.Name));
+            }
+            catch (Exception e)
+            {
+                _warn?.Invoke($"audio read failed {asset.Name}: {e.Message}");
+                return null;
+            }
         }
         catch (Exception e)
         {

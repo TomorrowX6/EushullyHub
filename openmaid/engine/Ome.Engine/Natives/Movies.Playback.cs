@@ -14,6 +14,9 @@ public sealed partial class Movies
                                             bool Looped = false);
 
     // Taken by the frame service, published by the engine thread.
+    // Video frames coalesce per playbackId in _latestFrames so an engine-thread stall never piles up hundreds of LOH
+    // RGBA arrays; _serviced carries only bounded lifecycle events (Looped / Complete).
+    private readonly ConcurrentDictionary<long, Serviced> _latestFrames = new();
     private readonly ConcurrentQueue<Serviced> _serviced = new();
 
     // Staged by the engine thread, taken by the frame service.
@@ -97,7 +100,7 @@ public sealed partial class Movies
             if (frameWasAlreadySeen) audio?.Update();
             if (movie.Decoder.TryTakeFrame(out var frame))
             {
-                _serviced.Enqueue(new(playbackId, movie.Name, movie.AssetId, frame));
+                _latestFrames[playbackId] = new(playbackId, movie.Name, movie.AssetId, frame);
                 serviced = true;
                 if (_frameSeen.Add(playbackId))
                 {
@@ -135,6 +138,14 @@ public sealed partial class Movies
     /// playbacks it saw end, in the order it took them.</summary>
     public void PublishServiced()
     {
+        if (!_latestFrames.IsEmpty)
+        {
+            foreach (long playbackId in _latestFrames.Keys)
+            {
+                if (_latestFrames.TryRemove(playbackId, out Serviced latest) && latest.Frame is { } latestFrame)
+                    PublishFrame(latest.PlaybackId, latest.Name!, latest.AssetId, latestFrame);
+            }
+        }
         while (_serviced.TryDequeue(out Serviced item))
         {
             if (item.Frame is { } frame) PublishFrame(item.PlaybackId, item.Name!, item.AssetId, frame);
@@ -148,12 +159,14 @@ public sealed partial class Movies
         foreach (var (playbackId, _) in _opened)
         {
             if (!_opened.TryRemove(playbackId, out var movie)) continue;
+            if (_feeds.Remove(playbackId, out var priorAudio)) priorAudio.Dispose();
+            _frameSeen.Remove(playbackId);
+            _latestFrames.TryRemove(playbackId, out _);
             if (_playing.Remove(playbackId, out var prior)) prior.Decoder.Dispose();
             _playing[playbackId] = movie;
             MovieAudioRoute route = RouteOf(movie.MovieFlags);
             if (movie.Decoder.AudioInfo != null && _sound != null)
             {
-                if (_feeds.Remove(playbackId, out var priorAudio)) priorAudio.Dispose();
                 _feeds[playbackId] = new MovieAudioFeed(movie.Decoder, route, _sound);
             }
             _completionNotified.Remove(playbackId);
@@ -195,6 +208,7 @@ public sealed partial class Movies
     private void Stop(long playbackId)
     {
         _requestedRates.TryRemove(playbackId, out _);
+        _latestFrames.TryRemove(playbackId, out _);
         if (_feeds.Remove(playbackId, out var audio)) audio.Dispose();
         if (_opened.TryRemove(playbackId, out var opened)) opened.Decoder.Dispose();
         if (_playing.Remove(playbackId, out var movie))
@@ -210,6 +224,8 @@ public sealed partial class Movies
     /// stream.</summary>
     public void Shutdown()
     {
+        _latestFrames.Clear();
+        while (_serviced.TryDequeue(out _)) { }
         foreach (var audio in _feeds.Values) audio.Dispose();
         _feeds.Clear();
         foreach (var movie in _opened.Values) movie.Decoder.Dispose();

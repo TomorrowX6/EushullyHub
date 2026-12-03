@@ -107,8 +107,8 @@ public sealed partial class InputAndWaits
         finally
         {
             ResumeScriptAfterPresentation(scriptSuspended);
+            _scene.Sleeping = false;
         }
-        _scene.Sleeping = false;
         _timeline?.State("running", new() { ["sleep_complete"] = true });
     }
 

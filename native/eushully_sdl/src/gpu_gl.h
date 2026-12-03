@@ -15,9 +15,11 @@ void gpu_gl_shutdown(void);
 void gpu_gl_handle_context_lost(void);
 int  gpu_gl_check_context_lost(void);
 void gpu_gl_mark_context_lost(void);
+void gpu_gl_flush_before_background(void);
 
 // OmeHostCallbacks GPU hooks (invoked on the main SDL thread with active GL context).
-void gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
+// gpu_gl_tex_upload returns 1 on success, 0 on GL/OOM/context failure.
+int  gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
 void gpu_gl_tex_delete(uint64_t tex_id);
 void gpu_gl_submit_frame(const OmeGpuFrame* frame);
 

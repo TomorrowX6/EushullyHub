@@ -183,14 +183,23 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
         saveFiles = saveDir.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
         val speedStr = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(this, gameId))
+        val charSpec = PartyModifierCatalog.findByGameId(gameId)
         val presetCount = descriptor.modifierPresets.size
 
         findViewById<TextView>(R.id.mod_target_title)?.text = descriptor.localizedTitle(this)
-        findViewById<TextView>(R.id.mod_target_summary)?.text = tr(
-            "默认倍速：$speedStr · 预设：$presetCount 项",
-            "既定速度：$speedStr · プリセット：$presetCount 件",
-            "Speed: $speedStr · Presets: $presetCount"
-        )
+        findViewById<TextView>(R.id.mod_target_summary)?.text = if (charSpec != null) {
+            tr(
+                "默认倍速：$speedStr · 预设：$presetCount 项 · 角色：${charSpec.characters.size} 名",
+                "既定速度：$speedStr · プリセット：$presetCount 件 · キャラ：${charSpec.characters.size} 名",
+                "Speed: $speedStr · Presets: $presetCount · Party: ${charSpec.characters.size}"
+            )
+        } else {
+            tr(
+                "默认倍速：$speedStr · 预设：$presetCount 项",
+                "既定速度：$speedStr · プリセット：$presetCount 件",
+                "Speed: $speedStr · Presets: $presetCount"
+            )
+        }
 
         findViewById<Button>(R.id.btn_mod_full_unlock)?.text =
             "${tr("默认倍速", "既定速度", "Speed")} ($speedStr)"
@@ -269,11 +278,28 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
     private fun showPresetsDialog() {
         val sb = StringBuilder()
-        if (descriptor.modifierPresets.isNotEmpty()) {
-            descriptor.modifierPresets.forEach { p ->
+        val charSpec = PartyModifierCatalog.findByGameId(gameId)
+        val globalPresets = if (charSpec != null) {
+            descriptor.modifierPresets.filterNot { charSpec.coversAddress(it.address) }
+        } else {
+            descriptor.modifierPresets
+        }
+        if (globalPresets.isNotEmpty()) {
+            globalPresets.forEach { p ->
                 sb.append("• ${p.label(this)}\n")
             }
             sb.append("\n")
+        }
+        if (charSpec != null) {
+            sb.append(
+                tr(
+                    "队伍角色全属性修改 (${charSpec.characters.size} 名角色 + 自定义编号 #${charSpec.minCharId}–#${charSpec.maxCharId})：\n",
+                    "パーティ全員ステータス改造 (${charSpec.characters.size} 名 + 任意ID #${charSpec.minCharId}–#${charSpec.maxCharId})：\n",
+                    "Full Party Character Modifier (${charSpec.characters.size} chars + custom #${charSpec.minCharId}–#${charSpec.maxCharId}):\n"
+                )
+            )
+            sb.append("• ").append(charSpec.stats.joinToString(" / ") { it.label(this) }).append("\n")
+            sb.append("• ").append(charSpec.characters.joinToString("、") { it.name(this) }).append("\n\n")
         }
         sb.append(
             tr(
