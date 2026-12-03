@@ -87,11 +87,11 @@ public static class Sys4Loader
             int argc = table.Argc(op);
             if (argc < 0)
             {
-                // Translation patch repackers (e.g. mai/sc/) append new strings past T1/T2/T3 (>= F8)
-                // and leave the original inline string pool orphaned between the final bytecode
-                // terminator (0x01/0x02/0x05) and F8. Native AGE stops at control-flow terminators
-                // and never decodes orphaned dead string bytes.
-                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09)
+                // Translation patch repackers (e.g. mai/sc/ and ZodGame CN patches) append new
+                // strings past T1/T2/T3 (>= F8) and leave the original inline string pool orphaned
+                // between the final bytecode terminator (0x01/0x02/0x05/0x09/0x8c) and F8. Native
+                // AGE stops at control-flow terminators and never decodes orphaned dead string bytes.
+                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09 or 0x8c)
                     break;
                 throw new Sys4OpcodeDecodeException(
                     Sys4OpcodeDecodeFailure.OpcodeAbsentFromAbi, table.AbiId, engineRevision,
@@ -100,7 +100,7 @@ public static class Sys4Loader
             int baseI = i + 1;
             if (baseI + 2 * argc > codeEnd)
             {
-                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09)
+                if (hasAppendedStrings && lastOp is 0x01 or 0x02 or 0x05 or 0x09 or 0x8c)
                     break;
                 throw new Sys4OpcodeDecodeException(
                     Sys4OpcodeDecodeFailure.TruncatedOperands, table.AbiId, engineRevision,

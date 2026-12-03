@@ -827,8 +827,8 @@ object GameCatalog {
             monogram = "幻燐2",
             releaseYear = 2003,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
-            hasChinese = false,
+            hasOnlineChinesePack = true,
+            hasChinese = true,
             modifierPresets = listOf(
                 ModifierPreset("军资金 (迪尔)", "軍資金 (ディル)", "Military Funds (Dil)", 0x1E9FA, 1, longArrayOf(100000, 1000000, 9999999)),
                 ModifierPreset("经过周数 (0起)", "経過週数 (0起算)", "Elapsed Weeks (0-based)", 0x4455, 1, longArrayOf(0, 10, 50)),

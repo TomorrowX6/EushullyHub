@@ -50,4 +50,32 @@ public class Sys4LoaderTests
         Assert.Throws<InvalidDataException>(() =>
             Sys4Loader.Parse(Synthetic(1, [0x2, 0x80000000u], f7: 1), table, "BAD.BIN"));
     }
+
+    [Fact]
+    public void OrphanedInlineStringsAfterUnconditionalJumpAreIgnoredWhenAppendedStringsExist()
+    {
+        var table = OpcodeTableJson.LoadEmbedded("SYS3309");
+        // Layout mimicking repacked genrin2 RITEMES.BIN:
+        // [0..2]: op 0x6f (message/text taking 1 string operand) pointing to appended string at dword 8 (>= F8=7)
+        // [3..5]: op 0x8c (unconditional jmp) jumping back to dword 0
+        // [6]: orphaned dead inline Shift-JIS string dword (0x0371397d, not a valid opcode) before F8=7
+        // [7]: T1 table (empty, f7=0) / appended string pool start at dword 8 ("OK\0" XOR 0xFF)
+        uint[] body =
+        [
+            0x6fu, 2u, 8u,      // 0..2: string-consuming op referencing appended string at offset 8 (>= F8=7)
+            0x8cu, 0u, 0u,      // 3..5: unconditional jmp 0
+            0x0371397du,        // 6: orphaned inline string bytes before F8
+            0xffffffffu,        // 7: padding / table boundary
+            0xffffb4b0u,        // 8: "OK\0\0" XOR 0xFF = ~0x00004b4f = 0xffffb4b0
+        ];
+        var data = Synthetic(f8: 7, body);
+        System.Text.Encoding.ASCII.GetBytes("SYS3309 ").CopyTo(data, 0);
+        BitConverter.GetBytes(7).CopyTo(data, 8 + 10 * 4); // F10 (T2 offset)
+        BitConverter.GetBytes(7).CopyTo(data, 8 + 12 * 4); // F12 (T3 offset)
+
+        var script = Sys4Loader.Parse(data, table, "RITEMES.BIN");
+        Assert.Equal(2, script.Instructions.Count);
+        Assert.Equal(0x8c, script.Instructions[1].Opcode);
+        Assert.Equal("OK", script.Strings[8]);
+    }
 }
