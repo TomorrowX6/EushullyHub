@@ -203,6 +203,12 @@ public sealed class AgercMap
     public AgercCallResult Call(string export, int[] cells)
     {
         ArgumentNullException.ThrowIfNull(cells);
+        return Call(export, cells.AsSpan());
+    }
+
+    /// <summary>Span overload of <see cref="Call(string, int[])"/> avoiding per-call buffer allocations.</summary>
+    public AgercCallResult Call(string export, Span<int> cells)
+    {
         if (ShellExports.Contains(export))
             return new(AgercCallStatus.ShellExport, Detail: $"{export} is the shell's, which the port's menus stand for");
         if (string.Equals(export, NameLengthExportName, StringComparison.Ordinal))
@@ -240,7 +246,7 @@ public sealed class AgercMap
     private static int Copy(Cells cells, int[] table)
     {
         if (cells.Length < table.Length) throw new CellPastEnd(cells.Length);
-        for (int i = 0; i < table.Length; i++) table[i] = cells[i];
+        cells.Slice(0, table.Length).CopyTo(table);
         return 0;
     }
 
@@ -249,7 +255,7 @@ public sealed class AgercMap
     private static int CopyLenient(Cells cells, int[] table)
     {
         int n = Math.Min(cells.Length, table.Length);
-        for (int i = 0; i < n; i++) table[i] = cells[i];
+        cells.Slice(0, n).CopyTo(table);
         return 0;
     }
 
@@ -412,7 +418,7 @@ public sealed class AgercMap
                 _toY = toY;
                 _radius = radius;
                 _radiusSquared = radius * radius;
-                int[] buf = new int[8];
+                Span<int> buf = stackalloc int[8];
                 int res = FindClash(new Cells(buf));
                 hitPoly = buf[0];
                 return res;
@@ -900,17 +906,21 @@ public sealed class AgercMap
     // ---- the cells ----
 
     // The script's cells as the export sees them: a read or write past them is native's export running past its copy.
-    private sealed class Cells(int[] values)
+    private readonly ref struct Cells(Span<int> values)
     {
-        public int Length => values.Length;
+        private readonly Span<int> _values = values;
+
+        public int Length => _values.Length;
+
+        public Span<int> Slice(int start, int length) => _values.Slice(start, length);
 
         public int this[int index]
         {
-            get => index < values.Length ? values[index] : throw new CellPastEnd(index);
+            get => index < _values.Length ? _values[index] : throw new CellPastEnd(index);
             set
             {
-                if (index >= values.Length) throw new CellPastEnd(index);
-                values[index] = value;
+                if (index >= _values.Length) throw new CellPastEnd(index);
+                _values[index] = value;
             }
         }
     }

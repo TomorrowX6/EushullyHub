@@ -54,7 +54,7 @@ public sealed record NativeSaveIdentity(
     public NativeSaveIdentity WithCatalogTitleBytes(ReadOnlySpan<byte> rawTitleBytes)
         => WithAdditionalGameIds(DecodeAlternateGameIds(rawTitleBytes));
 
-    /// <summary>Decodes raw catalog title bytes as strict CP932, replacing CP932, and strict CP936 (GBK),
+    /// <summary>Decodes raw catalog title bytes as strict CP932, replacing CP932, strict CP936 (GBK), and strict UTF-8,
     /// returning every distinct non-empty interpretation.</summary>
     public static IReadOnlyList<string> DecodeAlternateGameIds(ReadOnlySpan<byte> rawTitleBytes)
     {
@@ -63,7 +63,7 @@ public sealed record NativeSaveIdentity(
         if (rawTitleBytes.IsEmpty) return [];
 
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        var results = new List<string>(3);
+        var results = new List<string>(4);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         void TryAdd(Encoding encoding, ReadOnlySpan<byte> bytes)
         {
@@ -77,6 +77,7 @@ public sealed record NativeSaveIdentity(
         TryAdd(Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback), rawTitleBytes);
         TryAdd(Encoding.GetEncoding(932, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback), rawTitleBytes);
         TryAdd(Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback), rawTitleBytes);
+        TryAdd(new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true), rawTitleBytes);
         return results;
     }
 
@@ -203,6 +204,8 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
             string path = Path.Combine(_root, name);
             if (!File.Exists(path)) continue;
             string target = path + suffix;
+            for (int n = 1; File.Exists(target); n++)
+                target = $"{path}{suffix}-{n}";
             File.Move(path, target);
             moved.Add(Path.GetFileName(target));
         }
@@ -250,18 +253,36 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
         string temporary = Path.Combine(_root, SharedTemporaryFileName);
         string primary = Path.Combine(_root, SharedFileName);
         string backup = Path.Combine(_root, SharedBackupFileName);
-        WriteThrough(temporary, encoded);
-        if (File.Exists(backup)) File.Delete(backup);
-        if (File.Exists(primary)) File.Move(primary, backup);
-        File.Move(temporary, primary);
+        CommitWithBackup(temporary, primary, backup, encoded);
     }
 
     public ReadTextDatabaseSnapshot? LoadReadText()
     {
-        string path = Path.Combine(_root, ReadTextFileName);
-        return File.Exists(path)
-            ? ReadTextDatabaseCodec.Decode(File.ReadAllBytes(path), _identity)
-            : null;
+        string primary = Path.Combine(_root, ReadTextFileName);
+        string backup = Path.Combine(_root, ReadTextBackupFileName);
+        if (!File.Exists(primary))
+            return File.Exists(backup) ? LoadReadTextFile(backup) : null;
+
+        try
+        {
+            return LoadReadTextFile(primary);
+        }
+        catch (Exception primaryError) when (
+            primaryError is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (!File.Exists(backup)) throw;
+            try
+            {
+                return LoadReadTextFile(backup);
+            }
+            catch (Exception backupError) when (
+                backupError is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                throw new InvalidDataException(
+                    "Both RT.DAT and RT.BAK failed read-text validation.",
+                    new AggregateException(primaryError, backupError));
+            }
+        }
     }
 
     public void SaveReadText(ReadTextDatabaseSnapshot snapshot)
@@ -273,10 +294,7 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
         string temporary = Path.Combine(_root, ReadTextTemporaryFileName);
         string primary = Path.Combine(_root, ReadTextFileName);
         string backup = Path.Combine(_root, ReadTextBackupFileName);
-        WriteThrough(temporary, encoded);
-        if (File.Exists(backup)) File.Delete(backup);
-        if (File.Exists(primary)) File.Move(primary, backup);
-        File.Move(temporary, primary);
+        CommitWithBackup(temporary, primary, backup, encoded);
     }
 
     public NativeSaveDocument? LoadNumbered(int slot)
@@ -390,6 +408,26 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
         NativeSaveDocument document = NativeSaveContainerCodec.Decode(File.ReadAllBytes(path));
         _identity.Validate(document.Metadata);
         return document;
+    }
+
+    private ReadTextDatabaseSnapshot LoadReadTextFile(string path)
+        => ReadTextDatabaseCodec.Decode(File.ReadAllBytes(path), _identity);
+
+    /// <summary>
+    /// Crash-safe rotation: write and fsync the new payload to <paramref name="temporary"/>, copy any existing
+    /// <paramref name="primary"/> to <paramref name="backup"/> via a temp file + atomic move while
+    /// <paramref name="primary"/> remains intact on disk, then atomically replace <paramref name="primary"/>.
+    /// </summary>
+    private static void CommitWithBackup(string temporary, string primary, string backup, ReadOnlySpan<byte> encoded)
+    {
+        WriteThrough(temporary, encoded);
+        if (File.Exists(primary))
+        {
+            string backupTemporary = backup + ".tmp";
+            File.Copy(primary, backupTemporary, overwrite: true);
+            File.Move(backupTemporary, backup, overwrite: true);
+        }
+        File.Move(temporary, primary, overwrite: true);
     }
 
     private static bool TryDelete(string path)

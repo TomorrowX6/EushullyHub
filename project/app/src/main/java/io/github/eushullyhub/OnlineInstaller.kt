@@ -13,9 +13,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -63,6 +66,14 @@ object OnlineInstaller {
     private const val USER_AGENT = "EushullyHub/1.0 (Android)"
     private const val STAGING_BASE_ONLY_MARKER = ".staging_base_only_v2"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+    private val SAFE_GAME_ID_REGEX = Regex("^[a-z0-9_-]+$")
+
+    private fun isSafeManifestRelPath(p: String): Boolean {
+        if (p.isEmpty() || p.startsWith("/") || p.endsWith("/") || p.contains("\\") || p.contains('\u0000')) {
+            return false
+        }
+        return p.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
 
     fun cdnUrlForGame(gameId: String): String? {
         val clean = gameId.trim().lowercase(Locale.ROOT)
@@ -104,13 +115,14 @@ object OnlineInstaller {
             url = fileUrl,
             partFile = partFile,
             expectedSize = entry.size,
-            checkAbort = ::checkAbort
+            checkAbort = ::checkAbort,
+            activeConnections = null
         ) { done, _ ->
             onProgress(done.coerceAtMost(entry.size), entry.size, "download")
         }
         checkAbort()
         onProgress(entry.size, entry.size, "verify")
-        val actualSha = sha256Hex(partFile)
+        val actualSha = sha256Hex(partFile, ::checkAbort)
         if (actualSha != entry.sha256) {
             partFile.delete()
             throw IOException("SHA-256 mismatch for ${entry.path}")
@@ -188,10 +200,10 @@ object OnlineInstaller {
             val size = obj.getLong("size")
             val sha = obj.getString("sha256").trim().lowercase(Locale.ROOT)
             val extract = obj.optBoolean("extract", false)
-            if (path.isEmpty() || path.startsWith("/") || path.contains("..") || path.contains("\\")) {
+            if (!isSafeManifestRelPath(path)) {
                 throw IOException("Unsafe manifest path: $path")
             }
-            if (key.isEmpty() || key.startsWith("/") || key.contains("..") || key.contains("\\")) {
+            if (!isSafeManifestRelPath(key)) {
                 throw IOException("Unsafe manifest key: $key")
             }
             if (size < 0L || !SHA256_REGEX.matches(sha)) {
@@ -211,17 +223,33 @@ object OnlineInstaller {
         cancelled: AtomicBoolean,
         onProgress: (OnlineInstallProgress) -> Unit
     ): File {
-        val cdnBase = cdnUrlForGame(gameId)
+        val cleanGameId = gameId.trim().lowercase(Locale.ROOT)
+        if (!SAFE_GAME_ID_REGEX.matches(cleanGameId)) {
+            throw IOException("Invalid game ID: $gameId")
+        }
+        val cdnBase = cdnUrlForGame(cleanGameId)
             ?: throw IOException("Online install is not available for $gameId yet")
+
+        fun checkAbort() {
+            if (cancelled.get()) throw InstallCancelledException()
+            if (paused.get()) throw InstallPausedException()
+        }
+
+        checkAbort()
         val manifest = fetchManifest(cdnBase)
+        checkAbort()
         val baseFiles = baseInstallEntries(manifest)
         val baseTotalBytes = baseInstallTotalBytes(manifest)
         AppSettings.setCachedBaseGameSize(context, cdnBase, baseTotalBytes)
 
         val gamesDir = AppStorage.gamesDir(context)
         gamesDir.mkdirs()
+        val gamesCanonPrefix = gamesDir.canonicalPath + File.separator
 
-        val staging = File(gamesDir, ".staging_${manifest.baseName}")
+        val staging = File(gamesDir, ".staging_$cleanGameId")
+        if (!staging.canonicalPath.startsWith(gamesCanonPrefix)) {
+            throw IOException("Unsafe staging directory: ${staging.path}")
+        }
         sanitizeLegacyStagingIfNeeded(staging, baseFiles)
         val existingStagedBytes = if (staging.isDirectory) {
             staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -239,11 +267,6 @@ object OnlineInstaller {
         val stagingMarker = File(staging, STAGING_BASE_ONLY_MARKER)
         if (!stagingMarker.isFile) {
             stagingMarker.writeText("base_only=2\n")
-        }
-
-        fun checkAbort() {
-            if (cancelled.get()) throw InstallCancelledException()
-            if (paused.get()) throw InstallPausedException()
         }
 
         val totalBytes = baseTotalBytes
@@ -289,6 +312,19 @@ object OnlineInstaller {
         val pool = Executors.newFixedThreadPool(concurrency)
         val failure = AtomicReference<Throwable?>(null)
         val stopWorkers = AtomicBoolean(false)
+        val activeConnections = Collections.synchronizedSet(HashSet<HttpURLConnection>())
+        val abortDispatched = AtomicBoolean(false)
+
+        fun triggerImmediateAbort() {
+            if (abortDispatched.compareAndSet(false, true)) {
+                stopWorkers.set(true)
+                pool.shutdownNow()
+                val snapshot = synchronized(activeConnections) { activeConnections.toList() }
+                for (c in snapshot) {
+                    runCatching { c.disconnect() }
+                }
+            }
+        }
 
         // Phase 1: Download & SHA-256 verify all base-game entries concurrently.
         // Zip bundles (e.g. official_patch.zip) are staged as verified archives here and extracted
@@ -309,6 +345,7 @@ object OnlineInstaller {
                                 if (stopWorkers.get()) throw InstallCancelledException()
                                 checkAbort()
                             },
+                            activeConnections = activeConnections,
                             onFileProgress = { bytesInFile, delta, phase ->
                                 fileBytesMap[entry.path] = bytesInFile.coerceAtMost(entry.size)
                                 reportProgress(entry.path, phase, delta, force = phase != "download")
@@ -325,23 +362,48 @@ object OnlineInstaller {
                     }
                 }
             }
+            var idx = 0
+            while (idx < futures.size) {
+                if (paused.get() || cancelled.get() || stopWorkers.get()) {
+                    triggerImmediateAbort()
+                    break
+                }
+                try {
+                    futures[idx].get(100L, TimeUnit.MILLISECONDS)
+                    idx++
+                } catch (_: TimeoutException) {
+                    // Re-check abort flags promptly so Pause/Cancel interrupts immediately.
+                } catch (_: Throwable) {
+                    idx++
+                }
+            }
+            if (paused.get() || cancelled.get() || stopWorkers.get()) {
+                triggerImmediateAbort()
+            }
             for (f in futures) {
                 try {
-                    f.get()
+                    f.get(2000L, TimeUnit.MILLISECONDS)
                 } catch (_: Throwable) {
                 }
             }
         } finally {
-            pool.shutdownNow()
+            triggerImmediateAbort()
         }
 
+        if (cancelled.get()) {
+            staging.deleteRecursively()
+            throw InstallCancelledException()
+        }
+        if (paused.get()) {
+            throw InstallPausedException()
+        }
         failure.get()?.let { err ->
-            if (cancelled.get()) {
+            if (err is InstallCancelledException) {
                 staging.deleteRecursively()
-                throw InstallCancelledException()
+                throw err
             }
-            if (paused.get() || err is InstallPausedException) {
-                throw InstallPausedException()
+            if (err is InstallPausedException) {
+                throw err
             }
             throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
         }
@@ -380,12 +442,27 @@ object OnlineInstaller {
             }
         }
 
-        val finalDir = File(gamesDir, gameId)
+        if (GameCatalog.isGameProcessRunning(context) && AppSettings.getRunningGameId(context) == cleanGameId) {
+            val lctx = AppSettings.wrapThemeContext(context)
+            throw IOException(
+                GamepadBridge.tr(
+                    lctx,
+                    "该游戏正在后台运行，请先退出游戏后再完成安装",
+                    "このゲームは実行中です。インストールを完了する前にゲームを終了してください",
+                    "This game is currently running. Please exit the game before finishing installation."
+                )
+            )
+        }
+
+        val finalDir = File(gamesDir, cleanGameId)
+        if (!finalDir.canonicalPath.startsWith(gamesCanonPrefix)) {
+            throw IOException("Unsafe install directory: ${finalDir.path}")
+        }
         var backupOld: File? = null
         if (finalDir.exists()) {
-            val candidate = File(gamesDir, ".import_old_${System.currentTimeMillis()}_$gameId")
+            val candidate = File(gamesDir, ".import_old_${System.currentTimeMillis()}_$cleanGameId")
             if (!finalDir.renameTo(candidate)) {
-                throw IOException("Cannot back up existing $gameId; existing installation preserved")
+                throw IOException("Cannot back up existing $cleanGameId; existing installation preserved")
             }
             backupOld = candidate
         }
@@ -445,6 +522,7 @@ object OnlineInstaller {
         staging: File,
         entry: OnlineManifestEntry,
         checkAbort: () -> Unit,
+        activeConnections: MutableSet<HttpURLConnection>?,
         onFileProgress: (bytesInFile: Long, deltaBytes: Long, phase: String) -> Unit
     ): Boolean {
         val target = safeChild(staging, entry.path)
@@ -457,14 +535,14 @@ object OnlineInstaller {
         }
         if (entry.extract && pendingZip.isFile && pendingZip.length() == entry.size) {
             onFileProgress(entry.size, 0L, "verify")
-            if (sha256Hex(pendingZip) == entry.sha256) {
+            if (sha256Hex(pendingZip, checkAbort) == entry.sha256) {
                 return false
             }
             pendingZip.delete()
         }
         if (!entry.extract && target.isFile && target.length() == entry.size) {
             onFileProgress(entry.size, 0L, "verify")
-            if (sha256Hex(target) == entry.sha256) {
+            if (sha256Hex(target, checkAbort) == entry.sha256) {
                 return true
             }
         }
@@ -480,14 +558,15 @@ object OnlineInstaller {
             url = fileUrl,
             partFile = partFile,
             expectedSize = entry.size,
-            checkAbort = checkAbort
+            checkAbort = checkAbort,
+            activeConnections = activeConnections
         ) { done, delta ->
             onFileProgress(done, delta, "download")
         }
 
         checkAbort()
         onFileProgress(entry.size, 0L, "verify")
-        val actualSha = sha256Hex(partFile)
+        val actualSha = sha256Hex(partFile, checkAbort)
         if (actualSha != entry.sha256) {
             partFile.delete()
             throw IOException("SHA-256 mismatch for ${entry.path}")
@@ -507,6 +586,7 @@ object OnlineInstaller {
         partFile: File,
         expectedSize: Long,
         checkAbort: () -> Unit,
+        activeConnections: MutableSet<HttpURLConnection>?,
         onBytes: (doneInFile: Long, deltaBytes: Long) -> Unit
     ) {
         var lastErr: Exception? = null
@@ -529,6 +609,8 @@ object OnlineInstaller {
             var conn: HttpURLConnection? = null
             try {
                 conn = openConnection(url, readTimeoutMs = 30_000)
+                activeConnections?.add(conn)
+                checkAbort()
                 if (existing > 0L) {
                     conn.setRequestProperty("Range", "bytes=$existing-")
                 }
@@ -594,12 +676,27 @@ object OnlineInstaller {
                 throw e
             } catch (e: InstallCancelledException) {
                 throw e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                checkAbort()
+                throw InstallCancelledException()
             } catch (e: Exception) {
                 checkAbort()
                 lastErr = e
-                if (attempt < 4) Thread.sleep(1500L * (attempt + 1))
+                if (attempt < 4) {
+                    try {
+                        Thread.sleep(1500L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        checkAbort()
+                        throw InstallCancelledException()
+                    }
+                }
             } finally {
-                conn?.disconnect()
+                conn?.let { c ->
+                    activeConnections?.remove(c)
+                    runCatching { c.disconnect() }
+                }
             }
         }
         throw IOException("Download failed for $url: ${lastErr?.message}", lastErr)
@@ -615,7 +712,8 @@ object OnlineInstaller {
                 checkAbort()
                 val entry = zis.nextEntry ?: break
                 val name = entry.name.replace('\\', '/').trimStart('/')
-                if (name.isEmpty() || name.contains("..")) {
+                val segments = name.trimEnd('/').split('/')
+                if (name.isEmpty() || segments.any { it == ".." || it == "." }) {
                     zis.closeEntry()
                     continue
                 }
@@ -666,11 +764,12 @@ object OnlineInstaller {
         return out
     }
 
-    private fun sha256Hex(file: File): String {
+    private fun sha256Hex(file: File, checkAbort: () -> Unit = {}): String {
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(256 * 1024)
         FileInputStream(file).use { fis ->
             while (true) {
+                checkAbort()
                 val n = fis.read(buf)
                 if (n < 0) break
                 md.update(buf, 0, n)

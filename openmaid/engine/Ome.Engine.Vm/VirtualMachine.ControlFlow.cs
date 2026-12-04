@@ -224,7 +224,7 @@ public sealed partial class VirtualMachine
             // Op 0x7c also clears the current hotspot hit (ctx+0xc6f8) and keeps the hovered record: the
             // next poll leaves it, and only a pointer move hits it again.
             bool hitCleared;
-            hitCleared = _scene.InteractiveFrame?.Hotspots.InvalidateHit() == true;
+            hitCleared = _scene.InteractiveFrame?.HotspotsOrNull?.InvalidateHit() == true;
             if (hitCleared) _waits.WakeInputCallbackService();
             if (hiddenWindow && WaitInHiddenWindow(resumePc, resumesTextWait) is >= 0 and int handlerB)
                 return StepResult.Jump(handlerB);
@@ -250,8 +250,7 @@ public sealed partial class VirtualMachine
             return StepResult.Halt;
         }
 
-        int visits = _cur.CoroutineYieldVisits.GetValueOrDefault(pc);
-        _cur.CoroutineYieldVisits[pc] = visits + 1;
+        int visits = _cur.RecordCoroutineYieldVisit(pc);
         // First visit must enter setup even if out retained this same terminal from a prior scene: it returns
         // -1, which no instruction has, so the setup's `call *out` calls nothing. Every later visit returns
         // the scene loop head and exits the bounded loop.

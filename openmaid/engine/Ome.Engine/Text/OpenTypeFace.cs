@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Ome.Engine.Text;
@@ -251,7 +253,7 @@ public sealed class OpenTypeFace
             if (Os2Version >= 2 && os2.Length >= 92) DefaultChar = U16(os2, 90);
         }
         if (Table(bytes, "post") is { Length: >= 16 } post) PostFixedPitch = U32(post, 12) != 0;
-        HasCffOutlines = Table(bytes, "glyf") == null && Table(bytes, "CFF ") != null;
+        HasCffOutlines = !TryGetTable("glyf", out _, out _) && TryGetTable("CFF ", out _, out _);
         if (Table(bytes, "fvar") is { Length: >= 16 } fvar)
         {
             IsVariable = true;
@@ -725,32 +727,170 @@ public sealed class OpenTypeFace
                     return width >= minimum || height >= minimum;
                 });
             }
-            if (face.Table(face._bytes, "CFF ") is { } cff) return new OutlineInk((glyph, _) => CffDraws(cff, glyph));
+            if (face.TryGetTable("CFF ", out uint cffOffset, out uint cffLength))
+            {
+                CffCharStringsLocator locator = ReadOrGetCffLocator(face._bytes, cffOffset, cffLength);
+                return new OutlineInk((glyph, _) => CffDraws(face._bytes, locator, glyph));
+            }
             // CFF2 and anything else: assume the glyph draws.
             return new OutlineInk((_, _) => true);
         }
 
-        private static bool CffDraws(byte[] cff, int glyph)
+        private const int MaxCffTopDictBytes = 1024 * 1024;
+        private const int MaxCffCharstringBytes = 1024 * 1024;
+
+        private readonly record struct CffCharStringsLocator(
+            bool AssumeDraws,
+            int GlyphCount,
+            int OffSize,
+            long OffsetsStart,
+            long DataBase,
+            long TableEnd);
+
+        // Share parsed CFF CharStrings header metadata across TTC faces backed by the same FontBytes instance
+        // without ever loading the 15-20 MiB CFF table into a managed LOH byte[].
+        private static readonly ConditionalWeakTable<FontBytes, ConcurrentDictionary<(uint Offset, uint Length), CffCharStringsLocator>>
+            CffLocatorCache = new();
+
+        private static CffCharStringsLocator ReadOrGetCffLocator(FontBytes bytes, uint cffOffset, uint cffLength)
+        {
+            ConcurrentDictionary<(uint Offset, uint Length), CffCharStringsLocator> perSource =
+                CffLocatorCache.GetOrCreateValue(bytes);
+            return perSource.GetOrAdd((cffOffset, cffLength),
+                key => ReadCffLocator(bytes, key.Offset, key.Length));
+        }
+
+        private static CffCharStringsLocator ReadCffLocator(FontBytes bytes, uint cffOffset, uint cffLength)
         {
             try
             {
-                int at = cff[2];
-                at = SkipIndex(cff, at);                        // Name INDEX
-                (int topStart, int topEnd, at) = FirstIndexEntry(cff, at);   // Top DICT INDEX
-                int charStrings = -1;
-                ParseDict(cff, topStart, topEnd, (op, operands) =>
+                return bytes.ReadWith(reader =>
                 {
-                    if (op == 17 && operands.Count > 0) charStrings = (int)operands[^1];
+                    if (cffLength < 4) return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+                    long tableStart = cffOffset;
+                    long tableEnd = tableStart + cffLength;
+
+                    byte[] header = reader.Read(tableStart, 4);
+                    int hdrSize = header[2];
+                    if (hdrSize < 4 || hdrSize > cffLength)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+
+                    // Skip Name INDEX (reads only a few bytes).
+                    long topDictIndexAt = SkipIndex(reader, tableStart, cffLength, hdrSize);
+
+                    // Read Top DICT INDEX entry 0 (typically a few hundred bytes).
+                    (long topStart, long topEnd) = ReadIndexEntryBounds(reader, tableStart, cffLength, topDictIndexAt, 0);
+                    long topLen = topEnd - topStart;
+                    if (topLen < 0 || topLen > MaxCffTopDictBytes)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+                    byte[] topDict = topLen == 0 ? [] : reader.Read(tableStart + topStart, (int)topLen);
+
+                    long charStrings = -1;
+                    ParseDict(topDict, 0, topDict.Length, (op, operands) =>
+                    {
+                        if (op == 17 && operands.Count > 0) charStrings = (long)operands[^1];
+                    });
+                    if (charStrings < 0 || charStrings + 2 > cffLength)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+
+                    byte[] csCountBytes = reader.Read(tableStart + charStrings, 2);
+                    int glyphCount = U16(csCountBytes, 0);
+                    if (glyphCount == 0)
+                        return new CffCharStringsLocator(false, 0, 0, 0, 0, tableEnd);
+                    if (charStrings + 3 > cffLength)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+
+                    int csOffSize = reader.Read(tableStart + charStrings + 2, 1)[0];
+                    if (csOffSize is < 1 or > 4)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+
+                    long offsetsStart = tableStart + charStrings + 3;
+                    long dataBase = offsetsStart + (long)(glyphCount + 1) * csOffSize - 1;
+                    if (dataBase > tableEnd)
+                        return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+
+                    return new CffCharStringsLocator(false, glyphCount, csOffSize, offsetsStart, dataBase, tableEnd);
                 });
-                if (charStrings < 0) return true;
-                if (IndexEntry(cff, charStrings, glyph) is not { } entry) return false;
-                return CharstringDraws(cff, entry.Start, entry.End);
             }
             catch (Exception error) when (error is IndexOutOfRangeException or ArgumentOutOfRangeException
-                                              or InvalidDataException)
+                                              or InvalidDataException or OverflowException)
+            {
+                return new CffCharStringsLocator(true, 0, 0, 0, 0, 0);
+            }
+        }
+
+        private static bool CffDraws(FontBytes bytes, CffCharStringsLocator locator, int glyph)
+        {
+            if (locator.AssumeDraws) return true;
+            if (glyph < 0 || glyph >= locator.GlyphCount) return false;
+            try
+            {
+                return bytes.ReadWith(reader =>
+                {
+                    byte[] pair = reader.Read(locator.OffsetsStart + (long)glyph * locator.OffSize, locator.OffSize * 2);
+                    long startOff = UnsignedOffset(pair, 0, locator.OffSize);
+                    long endOff = UnsignedOffset(pair, locator.OffSize, locator.OffSize);
+                    long start = locator.DataBase + startOff;
+                    long end = locator.DataBase + endOff;
+                    if (startOff < 1 || endOff < startOff || end > locator.TableEnd) return true;
+                    long length = end - start;
+                    if (length == 0) return false;
+                    if (length > MaxCffCharstringBytes) return true;
+                    byte[] charstring = reader.Read(start, (int)length);
+                    return CharstringDraws(charstring, 0, charstring.Length);
+                });
+            }
+            catch (Exception error) when (error is IndexOutOfRangeException or ArgumentOutOfRangeException
+                                              or InvalidDataException or OverflowException)
             {
                 return true;
             }
+        }
+
+        private static long SkipIndex(FontBytes reader, long tableStart, uint tableLength, long at)
+        {
+            if (at < 0 || at + 2 > tableLength) throw new InvalidDataException("Truncated CFF INDEX.");
+            int count = U16(reader.Read(tableStart + at, 2), 0);
+            if (count == 0) return at + 2;
+            if (at + 3 > tableLength) throw new InvalidDataException("Truncated CFF INDEX offSize.");
+            int offSize = reader.Read(tableStart + at + 2, 1)[0];
+            if (offSize is < 1 or > 4) throw new InvalidDataException("Invalid CFF INDEX offSize.");
+            long lastOffsetAt = at + 3 + (long)count * offSize;
+            if (lastOffsetAt + offSize > tableLength) throw new InvalidDataException("Truncated CFF INDEX offsets.");
+            long last = UnsignedOffset(reader.Read(tableStart + lastOffsetAt, offSize), 0, offSize);
+            if (last < 1) throw new InvalidDataException("Invalid CFF INDEX final offset.");
+            long next = at + 3 + (long)(count + 1) * offSize + last - 1;
+            if (next < at || next > tableLength) throw new InvalidDataException("CFF INDEX exceeds table.");
+            return next;
+        }
+
+        private static (long Start, long End) ReadIndexEntryBounds(
+            FontBytes reader, long tableStart, uint tableLength, long at, int index)
+        {
+            if (at < 0 || at + 2 > tableLength) throw new InvalidDataException("Truncated CFF INDEX.");
+            int count = U16(reader.Read(tableStart + at, 2), 0);
+            if (index < 0 || index >= count) throw new InvalidDataException("Empty CFF INDEX.");
+            if (at + 3 > tableLength) throw new InvalidDataException("Truncated CFF INDEX offSize.");
+            int offSize = reader.Read(tableStart + at + 2, 1)[0];
+            if (offSize is < 1 or > 4) throw new InvalidDataException("Invalid CFF INDEX offSize.");
+            long pairAt = at + 3 + (long)index * offSize;
+            if (pairAt + offSize * 2 > tableLength) throw new InvalidDataException("Truncated CFF INDEX entry offsets.");
+            byte[] pair = reader.Read(tableStart + pairAt, offSize * 2);
+            long startOff = UnsignedOffset(pair, 0, offSize);
+            long endOff = UnsignedOffset(pair, offSize, offSize);
+            long baseAt = at + 3 + (long)(count + 1) * offSize - 1;
+            long start = baseAt + startOff;
+            long end = baseAt + endOff;
+            if (startOff < 1 || endOff < startOff || end > tableLength)
+                throw new InvalidDataException("CFF INDEX entry lies outside table.");
+            return (start, end);
+        }
+
+        private static long UnsignedOffset(byte[] data, int at, int size)
+        {
+            long value = 0;
+            for (int i = 0; i < size; i++) value = (value << 8) | data[at + i];
+            return value;
         }
 
         private static bool CharstringDraws(byte[] data, int start, int end)
@@ -797,38 +937,6 @@ public sealed class OpenTypeFace
             return false;
         }
 
-        private static int SkipIndex(byte[] data, int at)
-        {
-            int count = U16(data, at);
-            if (count == 0) return at + 2;
-            int offSize = data[at + 2];
-            int last = Offset(data, at + 3 + count * offSize, offSize);
-            return at + 3 + (count + 1) * offSize + last - 1;
-        }
-
-        private static (int Start, int End, int Next) FirstIndexEntry(byte[] data, int at)
-        {
-            (int Start, int End) entry = IndexEntry(data, at, 0) ?? throw new InvalidDataException("Empty CFF INDEX.");
-            return (entry.Start, entry.End, SkipIndex(data, at));
-        }
-
-        private static (int Start, int End)? IndexEntry(byte[] data, int at, int index)
-        {
-            int count = U16(data, at);
-            if (index >= count) return null;
-            int offSize = data[at + 2];
-            int baseAt = at + 3 + (count + 1) * offSize - 1;
-            return (baseAt + Offset(data, at + 3 + index * offSize, offSize),
-                    baseAt + Offset(data, at + 3 + (index + 1) * offSize, offSize));
-        }
-
-        private static int Offset(byte[] data, int at, int size)
-        {
-            int value = 0;
-            for (int i = 0; i < size; i++) value = value << 8 | data[at + i];
-            return value;
-        }
-
         private static void ParseDict(byte[] data, int start, int end, Action<int, List<double>> visit)
         {
             var operands = new List<double>();
@@ -862,6 +970,8 @@ public sealed class OpenTypeFace
     private abstract class FontBytes
     {
         public abstract byte[] Read(long offset, int length);
+
+        public virtual T ReadWith<T>(Func<FontBytes, T> action) => action(this);
     }
 
     private sealed class ArrayBytes(byte[] data) : FontBytes
@@ -890,10 +1000,13 @@ public sealed class OpenTypeFace
     private sealed class PathBytes(string path) : FontBytes
     {
         public override byte[] Read(long offset, int length)
+            => ReadWith(reader => reader.Read(offset, length));
+
+        public override T ReadWith<T>(Func<FontBytes, T> action)
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                                               FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
-            return new StreamBytes(stream).Read(offset, length);
+            return action(new StreamBytes(stream));
         }
     }
 }

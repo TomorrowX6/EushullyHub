@@ -23,6 +23,9 @@ public sealed partial class Graphics
     // Scratch for one leaf's corners: where each lands and the light it gets, reused leaf to leaf.
     private Vector4[] _leafClip = [];
     private Vector3[] _leafLight = [];
+    // Reusable scratch for batched 3D scene effect lowering (snow depths & batched triangle vertices).
+    private float[] _snowDepth = [];
+    private readonly List<FramePolygonVertex> _scene3DVertices = new();
 
     /// <summary>Whether a walk has an effect to draw at op 0x325's first handle: the rain's rings.</summary>
     private bool HasFirstHandleEffects => _scene3D.Rain is { Drops.Count: > 0 };
@@ -40,7 +43,8 @@ public sealed partial class Graphics
     /// with its first handle plus its count, which leaves a group whose handle is past that undrawn. Native calls it for
     /// hidden objects too, which puts a group in the same place among the visible ones.
     /// </summary>
-    private struct SceneEffectWalk(Graphics graphics, bool draws, int viewportWidth, int viewportHeight)
+    private struct SceneEffectWalk(Graphics graphics, bool draws, int viewportWidth, int viewportHeight,
+                                   bool allowGpuResident = false)
     {
         private bool _firstPending = draws && graphics.HasFirstHandleEffects;
         private bool _secondPending = draws && graphics.HasSecondHandleEffects;
@@ -58,7 +62,7 @@ public sealed partial class Graphics
             }
             if (_secondPending && handle >= second)
             {
-                graphics.LowerSecondHandleEffects(items);
+                graphics.LowerSecondHandleEffects(items, allowGpuResident);
                 _secondPending = false;
             }
         }
@@ -99,23 +103,25 @@ public sealed partial class Graphics
 
     /// <summary>display_scene_effects_at_handle@0x44f7a0 at op 0x325's second handle: the rain's streaks, the snow, then
     /// the leaves.</summary>
-    private void LowerSecondHandleEffects(List<FrameItem> items)
+    private void LowerSecondHandleEffects(List<FrameItem> items, bool allowGpuResident)
     {
         LowerRain(items, rings: false);
-        LowerSnow(items);
+        LowerSnow(items, allowGpuResident);
         LowerLeaves(items);
     }
 
     /// <summary>
-    /// The leaves where they are, one polygon item each in index order, as leaf_effect_draw_all@0x471e50 draws them:
-    /// world = scale · yaw-pitch-roll · translation; every material colour times (1, 1, 1, sin(π(5 - y)/5)); Direct3D 9's
-    /// fixed-function lighting; counter-clockwise triangles on screen culled; the alpha blend; no depth test.
+    /// The leaves where they are, batched into one polygon item in exact index order, as leaf_effect_draw_all@0x471e50
+    /// draws them: world = scale · yaw-pitch-roll · translation; every material colour times (1, 1, 1, sin(π(5 - y)/5));
+    /// Direct3D 9's fixed-function lighting; counter-clockwise triangles on screen culled; the alpha blend; no depth test.
     /// </summary>
     private void LowerLeaves(List<FrameItem> items)
     {
         if (_scene3D.Leaf is not { } effect || !EffectsDrawable) return;
         Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
         Vector3 ambient = Rgb(_scene3D.AmbientArgb ?? 0);
+        List<FramePolygonVertex> corners = _scene3DVertices;
+        corners.Clear();
         foreach (Scene3DLeaf leaf in effect.Leaves)
         {
             if (effect.Meshes[leaf.Mesh].Geometry is not { TriangleCount: > 0 } mesh) continue;
@@ -125,13 +131,14 @@ public sealed partial class Graphics
             // leaf_particle_draw@0x471c80: the angle in floats, as native's single-precision x87 computes it.
             float fade = (float)Math.Sin((Scene3DLeafEffect.Height - leaf.Position.Y) * Scene3DLeafEffect.NativePi
                                          / Scene3DLeafEffect.Height);
-            if (LowerLeaf(mesh, world, world * viewProjection, ambient, fade) is { } geometry)
-                items.Add(FrameItem.PolygonItem(geometry, 1f));
+            AppendLeafVertices(mesh, world, world * viewProjection, ambient, fade, corners);
         }
+        if (corners.Count > 0)
+            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend), 1f));
     }
 
-    private FramePolygonGeometry? LowerLeaf(XMesh mesh, Matrix4x4 world, Matrix4x4 clipFromMesh, Vector3 ambient,
-                                            float fade)
+    private void AppendLeafVertices(XMesh mesh, Matrix4x4 world, Matrix4x4 clipFromMesh, Vector3 ambient,
+                                    float fade, List<FramePolygonVertex> corners)
     {
         XMeshVertex[] vertices = mesh.VertexArray;
         if (_leafClip.Length < vertices.Length)
@@ -151,30 +158,21 @@ public sealed partial class Graphics
         int[] indices = mesh.IndexArray;
         int[] triangleMaterials = mesh.TriangleMaterialArray;
         XMeshMaterial[] materials = mesh.MaterialArray;
-        Span<bool> kept = mesh.TriangleCount <= 4096 ? stackalloc bool[mesh.TriangleCount] : new bool[mesh.TriangleCount];
-        int keptCount = 0;
         for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
         {
-            kept[triangle] = Faces(_leafClip[indices[triangle * 3]], _leafClip[indices[triangle * 3 + 1]],
-                                   _leafClip[indices[triangle * 3 + 2]]);
-            if (kept[triangle]) keptCount++;
-        }
-        if (keptCount == 0) return null;
-
-        var corners = new FramePolygonVertex[keptCount * 3];
-        int at = 0;
-        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
-        {
-            if (!kept[triangle]) continue;
+            int i0 = indices[triangle * 3];
+            int i1 = indices[triangle * 3 + 1];
+            int i2 = indices[triangle * 3 + 2];
+            if (!Faces(_leafClip[i0], _leafClip[i1], _leafClip[i2])) continue;
             XMeshMaterial material = materials[triangleMaterials[triangle]];
-            for (int corner = 0; corner < 3; corner++)
-            {
-                int vertex = indices[triangle * 3 + corner];
-                (float x, float y) = Screen(_leafClip[vertex]);
-                corners[at++] = new FramePolygonVertex(x, y, LitColor(material, _leafLight[vertex], fade, _scene3D.LeafColorArgb), 0, 0);
-            }
+            uint leafColor = _scene3D.LeafColorArgb;
+            (float x0, float y0) = Screen(_leafClip[i0]);
+            (float x1, float y1) = Screen(_leafClip[i1]);
+            (float x2, float y2) = Screen(_leafClip[i2]);
+            corners.Add(new FramePolygonVertex(x0, y0, LitColor(material, _leafLight[i0], fade, leafColor), 0, 0));
+            corners.Add(new FramePolygonVertex(x1, y1, LitColor(material, _leafLight[i1], fade, leafColor), 0, 0));
+            corners.Add(new FramePolygonVertex(x2, y2, LitColor(material, _leafLight[i2], fade, leafColor), 0, 0));
         }
-        return new FramePolygonGeometry(corners, _scene3D.EffectBlend);
     }
 
     // The light a corner gets, before the material: the ambient colour plus each directional light's diffuse times
@@ -235,7 +233,8 @@ public sealed partial class Graphics
         if (_scene3D.Rain is not { } effect || !EffectsDrawable) return;
         Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
         uint rgb = (_scene3D.AmbientArgb ?? 0) & 0xffffff;
-        var corners = new List<FramePolygonVertex>();
+        List<FramePolygonVertex> corners = _scene3DVertices;
+        corners.Clear();
         foreach (Scene3DRainDrop drop in effect.Drops)
         {
             if (drop.Rippling != rings) continue;
@@ -243,7 +242,6 @@ public sealed partial class Graphics
                                      * Matrix4x4.CreateFromYawPitchRoll(drop.Rotation.X, drop.Rotation.Y, drop.Rotation.Z)
                                      * Matrix4x4.CreateTranslation(drop.Position) * viewProjection;
             uint argb = UnitByte(Scene3DRainEffect.Alpha(drop)) << 24 | rgb;
-            corners.Clear();
             if (rings)
             {
                 for (int segment = 0; segment < Scene3DRainEffect.RingSegments; segment++)
@@ -251,9 +249,9 @@ public sealed partial class Graphics
                               corners);
             }
             else LowerLine(Scene3DRainEffect.StreakTop, Scene3DRainEffect.StreakBottom, clipFromDrop, argb, corners);
-            if (corners.Count > 0)
-                items.Add(FrameItem.PolygonItem(new FramePolygonGeometry([.. corners], _scene3D.EffectBlend), 1f));
         }
+        if (corners.Count > 0)
+            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend), 1f));
     }
 
     // A line as Direct3D 9 draws one, a pixel thick: the part of it inside the depth range, then a parallelogram that
@@ -307,18 +305,26 @@ public sealed partial class Graphics
     /// the centre, projected, with the slot's whole texture times (1, 1, 1, alpha) (<see cref="Scene3DSnowEffect.Alpha"/>),
     /// one polygon item a flake. A flake outside the depth range is not drawn.
     /// </summary>
-    private void LowerSnow(List<FrameItem> items)
+    private void LowerSnow(List<FrameItem> items, bool allowGpuResident)
     {
         if (_scene3D.Snow is not { } effect || effect.Flakes.Count == 0 || !EffectsDrawable)
             return;
         Matrix4x4 view = _scene3D.EffectView,
                   projection = Projection(_screenWidth, _screenHeight, _scene3D.EffectProjection);
-        var depth = new float[effect.Flakes.Count];
-        for (int index = 0; index < depth.Length; index++)
-            depth[index] = Vector4.Transform(new Vector4(effect.Flakes[index].Position, 1f), view).Z;
-        effect.SortFarthestFirst(depth);
-        SurfaceTexture? texture = ResolveSurfaceTexture(effect.TextureSlot,
-                                                        _surfaceResources.GetValueOrDefault(effect.TextureSlot));
+        int flakeCount = effect.Flakes.Count;
+        if (_snowDepth.Length < flakeCount) _snowDepth = new float[flakeCount];
+        for (int index = 0; index < flakeCount; index++)
+            _snowDepth[index] = Vector4.Transform(new Vector4(effect.Flakes[index].Position, 1f), view).Z;
+        effect.SortFarthestFirst(_snowDepth);
+        long resId = _surfaceResources.GetValueOrDefault(effect.TextureSlot);
+        ResolvedFrameTexture? texture = allowGpuResident
+            ? ResolveDisplaySurfaceTexture(effect.TextureSlot, resId, -1)
+            : ResolveSurfaceTexture(effect.TextureSlot, resId) is { } cpu
+                ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
+                                           cpu.Image.Width, cpu.Image.Height)
+                : null;
+        List<FramePolygonVertex> corners = _scene3DVertices;
+        corners.Clear();
         foreach (Scene3DSnowFlake flake in effect.Flakes)
         {
             Vector4 centre = Vector4.Transform(new Vector4(flake.Position, 1f), view);
@@ -330,10 +336,12 @@ public sealed partial class Graphics
             uint argb = UnitByte(effect.Alpha(flake)) << 24 | 0xffffff;
             FramePolygonVertex v0 = Vertex(topLeft, 0, 0), v1 = Vertex(topRight, 1, 0);
             FramePolygonVertex v2 = Vertex(bottomLeft, 0, 1), v3 = Vertex(bottomRight, 1, 1);
-            var geometry = new FramePolygonGeometry([v0, v1, v2, v1, v3, v2], _scene3D.EffectBlend);
-            items.Add(texture is { } image
-                ? FrameItem.PolygonItem(geometry, 1f, image.Image, image.AssetId, image.IsDynamic, effect.TextureSlot, -1)
-                : FrameItem.PolygonItem(geometry, 1f));
+            corners.Add(v0);
+            corners.Add(v1);
+            corners.Add(v2);
+            corners.Add(v1);
+            corners.Add(v3);
+            corners.Add(v2);
 
             Vector4 Corner(float x, float y) => Vector4.Transform(new Vector4(x, y, centre.Z, 1f), projection);
 
@@ -342,6 +350,14 @@ public sealed partial class Graphics
                 (float x, float y) = Screen(clip);
                 return new FramePolygonVertex(x, y, argb, u, v);
             }
+        }
+        if (corners.Count > 0)
+        {
+            var geometry = new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend);
+            items.Add(texture is { } image
+                ? FrameItem.PolygonItem(geometry, 1f, image.Image, image.AssetId, image.IsDynamic,
+                                        effect.TextureSlot, -1, second: null, image.Width, image.Height)
+                : FrameItem.PolygonItem(geometry, 1f));
         }
     }
 

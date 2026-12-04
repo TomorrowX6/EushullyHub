@@ -944,14 +944,14 @@ static void set_gl_attributes(void) {
 }
 
 // Returns 0 if GL context is healthy, 1 if context was lost and successfully recovered, -1 on recovery failure.
-static int recover_gpu_context_if_lost(int force_recover) {
+static int recover_gpu_context_if_lost(int force_recover, int deep_validate) {
     if (!g_use_gpu || g_headless || !g_window) return 0;
 
     if (!force_recover) {
         if (SDL_GL_GetCurrentContext() == NULL && g_gl_ctx != NULL) {
             (void)SDL_GL_MakeCurrent(g_window, g_gl_ctx);
         }
-        if (!gpu_gl_check_context_lost()) {
+        if (!(deep_validate ? gpu_gl_validate_context() : gpu_gl_check_context_lost())) {
             return 0;
         }
     }
@@ -986,19 +986,41 @@ static int recover_gpu_context_if_lost(int force_recover) {
     return 1;
 }
 
+static void request_pending_trim(int level) {
+#if !defined(_WIN32)
+    int cur = atomic_load_explicit(&g_pending_trim_level, memory_order_acquire);
+    while (cur < level &&
+           !atomic_compare_exchange_weak_explicit(
+               &g_pending_trim_level, &cur, level,
+               memory_order_acq_rel, memory_order_acquire)) {
+    }
+#else
+    if (g_pending_trim_level < level) {
+        g_pending_trim_level = level;
+    }
+#endif
+}
+
 static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
     (void)userdata;
     if (!ev) return 1;
     if (ev->type == SDL_APP_WILLENTERBACKGROUND) {
         ATOMIC_STORE_REL(g_app_paused, 1);
         ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
-        ATOMIC_STORE_REL(g_pending_trim_level, 1);
+        request_pending_trim(1);
+#ifdef EUSHULLY_IOS
+        // Flush GL immediately while still inside UIKit's applicationDidEnterBackground: on the main thread
+        // to avoid gpus_ReturnNotPermittedKillClient when iOS revokes GPU access after returning.
+        if (g_use_gpu) {
+            gpu_gl_flush_before_background();
+        }
+#endif
     } else if (ev->type == SDL_APP_DIDENTERFOREGROUND) {
         ATOMIC_STORE_REL(g_app_paused, 0);
         ATOMIC_STORE_REL(g_metrics_dirty, 1);
         ATOMIC_STORE_REL(g_needs_present, 1);
     } else if (ev->type == SDL_APP_LOWMEMORY) {
-        ATOMIC_STORE_REL(g_pending_trim_level, 2);
+        request_pending_trim(2);
     } else if (ev->type == SDL_APP_TERMINATING) {
         ATOMIC_STORE_REL(g_running, 0);
     }
@@ -1089,23 +1111,33 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_APP_TERMINATING:
             ATOMIC_STORE_REL(g_running, 0);
             return 0;
-        case SDL_APP_WILLENTERBACKGROUND:
+        case SDL_APP_WILLENTERBACKGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 1);
             cancel_touch_state(touch);
+#ifndef EUSHULLY_IOS
             if (g_use_gpu) {
                 gpu_gl_flush_before_background();
             }
-            ome_trim_memory(1);
+#endif
+            int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
+            if (pending_trim > 0) {
+                ome_trim_memory(pending_trim);
+            }
             return 0;
-        case SDL_APP_LOWMEMORY:
-            ome_trim_memory(2);
+        }
+        case SDL_APP_LOWMEMORY: {
+            int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
+            if (pending_trim > 0) {
+                ome_trim_memory(pending_trim);
+            }
             return 0;
+        }
         case SDL_APP_DIDENTERFOREGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 0);
             ATOMIC_STORE_REL(g_metrics_dirty, 0);
             refresh_window_metrics();
             if (g_use_gpu) {
-                (void)recover_gpu_context_if_lost(/*force_recover=*/0);
+                (void)recover_gpu_context_if_lost(/*force_recover=*/0, /*deep_validate=*/1);
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
             ome_request_redraw();
@@ -1138,7 +1170,7 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
                 ATOMIC_STORE_REL(g_metrics_dirty, 0);
                 refresh_window_metrics();
                 if (g_use_gpu && ev->window.event == SDL_WINDOWEVENT_RESTORED) {
-                    (void)recover_gpu_context_if_lost(/*force_recover=*/0);
+                    (void)recover_gpu_context_if_lost(/*force_recover=*/0, /*deep_validate=*/1);
                 }
                 ATOMIC_STORE_REL(g_needs_present, 1);
                 ome_request_redraw();
@@ -1421,6 +1453,24 @@ void eushully_ios_canvas_size(int *width, int *height) {
 #endif
 
 #ifdef __SWITCH__
+typedef struct {
+    int pending[2];
+    Uint64 deadline[2];
+    int x[2];
+    int y[2];
+} SwitchDeferredMouseRelease;
+
+static SwitchDeferredMouseRelease g_switch_deferred_release = {0};
+
+static void switch_flush_deferred_releases(void) {
+    for (int btn = 0; btn < 2; btn++) {
+        if (g_switch_deferred_release.pending[btn]) {
+            g_switch_deferred_release.pending[btn] = 0;
+            ome_input_mouse_button(btn, 0, g_switch_deferred_release.x[btn], g_switch_deferred_release.y[btn]);
+        }
+    }
+}
+
 static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidTouchScreenState* previous_touch,
                         int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
     padUpdate(pad);
@@ -1431,11 +1481,13 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         ((down & HidNpadButton_Plus) || ((held & chord) == chord && (down & chord)));
     if (opening) {
         menu->pending_shoulder = 0;
+        switch_flush_deferred_releases();
         ome_set_ctrl_skip(menu->latched_skip);
         cancel_touch_state(touch);
         switch_menu_open(menu);
     }
     if (menu->page != IN_GAME || menu->wait_release) {
+        switch_flush_deferred_releases();
         hidGetTouchScreenStates(previous_touch, 1);
         *last_update = now;
         if (switch_menu_input(menu, down, held))
@@ -1443,6 +1495,15 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         if (opening || down)
             ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
+    }
+
+    int deferred_fired = 0;
+    for (int btn = 0; btn < 2; btn++) {
+        if (g_switch_deferred_release.pending[btn] && now >= g_switch_deferred_release.deadline[btn]) {
+            g_switch_deferred_release.pending[btn] = 0;
+            ome_input_mouse_button(btn, 0, g_switch_deferred_release.x[btn], g_switch_deferred_release.y[btn]);
+            deferred_fired = 1;
+        }
     }
 
     u64 new_shoulder = down & chord;
@@ -1497,12 +1558,43 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         ome_set_ctrl_skip(menu->latched_skip);
     if (down & wheel_up) ome_input_mouse_wheel(120);
     if (down & wheel_down) ome_input_mouse_wheel(-120);
-    if (down & click)
+    if (down & click) {
+        if (g_switch_deferred_release.pending[0]) {
+            g_switch_deferred_release.pending[0] = 0;
+            ome_input_mouse_button(0, 0, g_switch_deferred_release.x[0], g_switch_deferred_release.y[0]);
+        }
         ome_input_mouse_button(0, 1, delayed_down & click ? delayed_x : *cursor_x, delayed_down & click ? delayed_y : *cursor_y);
-    if (up & click) ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
-    if (down & right_click)
+    }
+    if (up & click) {
+        if (down & click) {
+            // Defer synthetic quick-tap release ~50 ms so raw mouse polling scripts (op 0x108) observe the press.
+            g_switch_deferred_release.pending[0] = 1;
+            g_switch_deferred_release.deadline[0] = now + 50;
+            g_switch_deferred_release.x[0] = *cursor_x;
+            g_switch_deferred_release.y[0] = *cursor_y;
+        } else {
+            g_switch_deferred_release.pending[0] = 0;
+            ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
+        }
+    }
+    if (down & right_click) {
+        if (g_switch_deferred_release.pending[1]) {
+            g_switch_deferred_release.pending[1] = 0;
+            ome_input_mouse_button(1, 0, g_switch_deferred_release.x[1], g_switch_deferred_release.y[1]);
+        }
         ome_input_mouse_button(1, 1, delayed_down & right_click ? delayed_x : *cursor_x, delayed_down & right_click ? delayed_y : *cursor_y);
-    if (up & right_click) ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
+    }
+    if (up & right_click) {
+        if (down & right_click) {
+            g_switch_deferred_release.pending[1] = 1;
+            g_switch_deferred_release.deadline[1] = now + 50;
+            g_switch_deferred_release.x[1] = *cursor_x;
+            g_switch_deferred_release.y[1] = *cursor_y;
+        } else {
+            g_switch_deferred_release.pending[1] = 0;
+            ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
+        }
+    }
     if ((delayed_down & (click | right_click)) && (delayed_x != *cursor_x || delayed_y != *cursor_y))
         ome_input_pointer_move(*cursor_x, *cursor_y);
     if (dx || dy || ((down | up) & (click | right_click))) {
@@ -1510,10 +1602,12 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
-    return ((down | up) & (skip | wheel_up | wheel_down)) != 0;
+    return deferred_fired || g_switch_deferred_release.pending[0] || g_switch_deferred_release.pending[1]
+        || ((down | up) & (skip | wheel_up | wheel_down)) != 0;
 }
 
 int eushully_switch_engine_main(int argc, char** argv) {
+    memset(&g_switch_deferred_release, 0, sizeof(g_switch_deferred_release));
     g_headless = 0;
     g_use_gpu = 0;
     g_canvas_w = 800;
@@ -1656,7 +1750,7 @@ int main(int argc, char** argv) {
     }
 
     eushully_font_init(cfg.font_dirs);
-    eushully_font_set_prefer_sc(cfg.code_page == 936 ? 1 : 0);
+    eushully_font_set_prefer_sc((cfg.code_page == 936 || cfg.code_page == 65001) ? 1 : 0);
     if (!g_headless) {
         eushully_audio_init();
     }
@@ -1867,7 +1961,7 @@ int main(int argc, char** argv) {
         }
         // Ensure GL context is current and healthy BEFORE ome_step_frame() runs GpuFrameSubmitter.
         if (!g_headless && g_use_gpu) {
-            int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
+            int rec = recover_gpu_context_if_lost(/*force_recover=*/0, /*deep_validate=*/0);
             if (rec < 0) {
                 ATOMIC_STORE_REL(g_needs_present, 1);
                 if (SDL_WaitEventTimeout(&ev, 16)) {
@@ -1982,17 +2076,18 @@ int main(int argc, char** argv) {
             int pointer_y = g_viewport.y + cursor_y * g_viewport.h / g_canvas_h;
 #endif
             if (g_use_gpu) {
-                int rec = recover_gpu_context_if_lost(/*force_recover=*/0);
+                int rec = recover_gpu_context_if_lost(/*force_recover=*/0, /*deep_validate=*/0);
                 if (rec == 0) {
                     if (gpu_gl_present(g_draw_w, g_draw_h, g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h) != 0) {
-                        if (recover_gpu_context_if_lost(/*force_recover=*/1) != 0) {
+                        if (recover_gpu_context_if_lost(/*force_recover=*/1, /*deep_validate=*/0) != 0) {
                             skip_clear_present = 1;
                         }
                     } else {
                         SDL_ClearError();
                         SDL_GL_SwapWindow(g_window);
                         const char* swap_err = SDL_GetError();
-                        int swap_lost = (swap_err && swap_err[0] != '\0' &&
+                        int has_swap_err = (swap_err && swap_err[0] != '\0');
+                        int swap_lost = (has_swap_err &&
                             (strstr(swap_err, "EGL_CONTEXT_LOST") != NULL ||
                              strstr(swap_err, "0x300e") != NULL ||
                              strstr(swap_err, "0x300E") != NULL ||
@@ -2001,8 +2096,8 @@ int main(int argc, char** argv) {
                         if (swap_lost) {
                             gpu_gl_mark_context_lost();
                         }
-                        if (swap_lost || gpu_gl_check_context_lost()) {
-                            if (recover_gpu_context_if_lost(/*force_recover=*/1) != 0) {
+                        if (swap_lost || (has_swap_err ? gpu_gl_validate_context() : gpu_gl_check_context_lost())) {
+                            if (recover_gpu_context_if_lost(/*force_recover=*/1, /*deep_validate=*/0) != 0) {
                                 skip_clear_present = 1;
                             }
                         }

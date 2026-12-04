@@ -37,6 +37,7 @@ static const char *const translations[][3] = {
     {"Auto", "自動", "自动"},
     {"Japanese / CP932", "日本語 / CP932", "日文 / CP932"},
     {"Chinese / CP936", "中国語 / CP936", "简中 / CP936"},
+    {"UTF-8", "UTF-8", "UTF-8"},
     {"Storage", "ストレージ", "存储"},
     {"Storage and cache", "ストレージとキャッシュ", "存储与缓存"},
     {"Installed games", "インストール済みゲーム", "已安装游戏"},

@@ -120,7 +120,7 @@ public sealed class LineEndCharacters
     public bool Contains(GlyphRasterRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (Sys4TextEncoding.ActiveCodePage == 936 || Sys4TextEncoding.IsWordMaiActive)
+        if (Sys4TextEncoding.ActiveCodePage is 936 or 65001 || Sys4TextEncoding.IsWordMaiActive)
         {
             if (_unicodeScalars.Contains(request.UnicodeScalar)) return true;
             return (_codes.Count > 0 || _unicodeScalars.Count > 0)

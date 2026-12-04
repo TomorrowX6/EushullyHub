@@ -26,7 +26,8 @@ typedef struct {
     const SwitchCharacterSpec *char_spec;
     int char_index; // -1 = presets mode, 0..character_count-1 = party character mode
     int64_t value;
-    bool live_enabled, skip_enabled, value_known;
+    int64_t char_level;
+    bool live_enabled, skip_enabled, value_known, char_level_known;
     const char *status;
 } SwitchMenu;
 

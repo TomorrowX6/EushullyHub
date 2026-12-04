@@ -9,6 +9,8 @@ namespace Ome.Engine.Text;
 public sealed class RetainedAdvTextLayoutPresentation
 {
     private readonly List<AdvRetainedGlyphPlacement> _glyphs = new();
+    // Per-row horizontal extent (MinLeft, MaxRight) across non-ruby placements, maintained incrementally so RowOffset is O(1).
+    private readonly Dictionary<int, (int MinLeft, int MaxRight)> _rowExtents = new();
     // The glyphs each run's source text has in the source layout (localization spec §8), in drawing order, and for
     // each run the drawn glyph count after it and its source glyphs' end.
     private readonly List<AdvRetainedGlyphPlacement> _sourceGlyphs = new();
@@ -53,7 +55,11 @@ public sealed class RetainedAdvTextLayoutPresentation
         ArgumentNullException.ThrowIfNull(records);
         int first = _glyphs.Count;
         foreach (AdvRetainedGlyphRecord record in records)
-            _glyphs.Add(new AdvRetainedGlyphPlacement(record, layoutOriginX, layoutOriginY));
+        {
+            var placement = new AdvRetainedGlyphPlacement(record, layoutOriginX, layoutOriginY);
+            _glyphs.Add(placement);
+            RecordRowExtent(placement);
+        }
         if (records.Count > 0) _lastAppendedIsRuby = false;
         AddSourceRun(records, layoutOriginX, layoutOriginY);
         return first;
@@ -95,7 +101,9 @@ public sealed class RetainedAdvTextLayoutPresentation
             bool chained = chainEveryRubyRecord ? isRuby[index] : _lastAppendedIsRuby;
             AdvRetainedGlyphRecord record = records[index] with { PublicationChainFlag = chained ? 1 : 0 };
             flagged[index] = record;
-            _glyphs.Add(new AdvRetainedGlyphPlacement(record, layoutOriginX, layoutOriginY) { Row = rows?[index] ?? 0 });
+            var placement = new AdvRetainedGlyphPlacement(record, layoutOriginX, layoutOriginY) { Row = rows?[index] ?? 0 };
+            _glyphs.Add(placement);
+            RecordRowExtent(placement);
             _lastAppendedIsRuby = !chainEveryRubyRecord && isRuby[index];
         }
         AddSourceRun(sourceRecords ?? flagged, layoutOriginX, layoutOriginY);
@@ -493,14 +501,28 @@ public sealed class RetainedAdvTextLayoutPresentation
     /// vector ends with. A row that has a glyph extends past the pending record's left, so the glyphs' own offset leaves
     /// it out.
     /// </summary>
+    private void RecordRowExtent(AdvRetainedGlyphPlacement placement)
+    {
+        if (placement.Record.PublicationChainFlag != 0) return;
+        if (_rowExtents.TryGetValue(placement.Row, out var extent))
+        {
+            _rowExtents[placement.Row] = (
+                Math.Min(extent.MinLeft, placement.Record.Left),
+                Math.Max(extent.MaxRight, placement.Record.Right));
+        }
+        else
+        {
+            _rowExtents[placement.Row] = (placement.Record.Left, placement.Record.Right);
+        }
+    }
+
     public int RowOffset(AdvTextRowAlignment alignment, int row, int? pendingLeft = null)
     {
         int left = alignment.StartLeft, right = alignment.StartRight;
-        foreach (AdvRetainedGlyphPlacement glyph in _glyphs)
+        if (_rowExtents.TryGetValue(row, out var extent))
         {
-            if (glyph.Record.PublicationChainFlag != 0 || glyph.Row != row) continue;
-            left = Math.Min(left, glyph.Record.Left);
-            right = Math.Max(right, glyph.Record.Right);
+            left = Math.Min(left, extent.MinLeft);
+            right = Math.Max(right, extent.MaxRight);
         }
         if (pendingLeft is int pending)
         {

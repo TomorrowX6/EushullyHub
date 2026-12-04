@@ -103,6 +103,10 @@ public sealed partial class Graphics
     /// <summary>The 3D scene the scripts have set.</summary>
     public Scene3DState Scene3D => _scene3D;
 
+    /// <summary>Whether the 3D scene has at least one active drawable effect (rain, snow, or leaves).</summary>
+    public bool HasActiveScene3DEffects
+        => _screenWidth > 0 && _screenHeight > 0 && (HasFirstHandleEffects || HasSecondHandleEffects);
+
     /// <summary>Op 0x329: load a catalog file into a mesh slot. Native releases the slot's mesh first, whether or not
     /// the load then succeeds. False when the file is no text Direct3D .X mesh (<see cref="XMeshDecoder"/>);
     /// <paramref name="name"/> is then the file native's error names. With no catalog (a headless run) every load
@@ -163,6 +167,7 @@ public sealed partial class Graphics
     {
         _scene3D.Camera = (eye, target);
         if (CameraHandsEffectsTheView) HandEffectsTheTransforms();
+        if (HasActiveScene3DEffects) RequestPresentation();
     }
 
     /// <summary>AGE 4.43B's op 0x33d (gfx_set_projection_fov_near_far@0x48a5a0): the device's projection, a field of
@@ -173,10 +178,15 @@ public sealed partial class Graphics
     {
         _scene3D.Projection = new Scene3DProjection(fieldOfViewDegrees, near, far);
         HandEffectsTheTransforms();
+        if (HasActiveScene3DEffects) RequestPresentation();
     }
 
     /// <summary>Op 0x32d: the ambient light colour (0xAARRGGBB).</summary>
-    public void SetAmbientLight(uint argb) => _scene3D.AmbientArgb = argb;
+    public void SetAmbientLight(uint argb)
+    {
+        _scene3D.AmbientArgb = argb;
+        if (HasActiveScene3DEffects) RequestPresentation();
+    }
 
     /// <summary>Op 0x32e: set a light and enable it. Native normalizes the direction.</summary>
     public void SetLight(int index, int type, (float X, float Y, float Z) position,
@@ -185,13 +195,22 @@ public sealed partial class Graphics
         float length = MathF.Sqrt(direction.X * direction.X + direction.Y * direction.Y + direction.Z * direction.Z);
         if (length > 0) direction = (direction.X / length, direction.Y / length, direction.Z / length);
         _scene3D.SetLight(index, new Scene3DLight(type, position, direction, diffuseArgb, range));
+        if (HasActiveScene3DEffects) RequestPresentation();
     }
 
     /// <summary>Op 0x32f: disable a light.</summary>
-    public void DisableLight(int index) => _scene3D.SetLight(index, null);
+    public void DisableLight(int index)
+    {
+        _scene3D.SetLight(index, null);
+        if (HasActiveScene3DEffects) RequestPresentation();
+    }
 
     /// <summary>Op 0x325: the two handles the frame walk draws the effects at.</summary>
-    public void SetEffectHandles(long first, long second) => _scene3D.EffectHandles = (first, second);
+    public void SetEffectHandles(long first, long second)
+    {
+        _scene3D.EffectHandles = (first, second);
+        if (HasActiveScene3DEffects) RequestPresentation();
+    }
 
     /// <summary>Op 0x33f: the effects' blend mode and the leaves' colour (<see cref="Scene3DState.EffectBlendMode"/>).
     /// </summary>
@@ -199,19 +218,26 @@ public sealed partial class Graphics
     {
         _scene3D.EffectBlendMode = blendMode;
         _scene3D.LeafColorArgb = leafColorArgb;
+        if (HasActiveScene3DEffects) RequestPresentation();
     }
 
     /// <summary>Op 0x324: release the display's three effect objects. The two handles stay.</summary>
     public void ReleaseEffects()
     {
+        bool hadEffects = _scene3D.Rain != null || _scene3D.Snow != null || _scene3D.Leaf != null;
         _scene3D.Rain = null;
         _scene3D.Snow = null;
         _scene3D.Leaf = null;
+        if (hadEffects) RequestPresentation();
     }
 
     /// <summary>gfx_setup_3d_transforms_and_lights@0x486260, as a screen-mode switch runs it: the display hands its
     /// effects the projection, the camera's view and the world again (<see cref="Scene3DState.EffectView"/>).</summary>
-    public void SetUpDeviceTransforms() => HandEffectsTheTransforms();
+    public void SetUpDeviceTransforms()
+    {
+        HandEffectsTheTransforms();
+        if (HasActiveScene3DEffects) RequestPresentation();
+    }
 
     // display_scene_effects_set_transforms: the display keeps the device's projection and view (and the identity world)
     // for its effects.
@@ -248,6 +274,7 @@ public sealed partial class Graphics
     public void SetRainEffect(long drops)
     {
         _scene3D.Rain = new Scene3DRainEffect(drops, GameRandom);
+        RequestPresentation();
         _timeline?.Event("rain-effect", new() { ["drops"] = drops });
     }
 
@@ -260,6 +287,7 @@ public sealed partial class Graphics
         if (PixelShaderLevel <= 0) return true;
         if (!_surfaceImages.ContainsKey(textureSlot) && !_surfaceResources.ContainsKey(textureSlot)) return false;
         _scene3D.Snow = new Scene3DSnowEffect(flakes, textureSlot, speed, option, GameRandom);
+        RequestPresentation();
         _timeline?.Event("snow-effect", new() { ["flakes"] = flakes, ["texture"] = textureSlot });
         return true;
     }
@@ -277,6 +305,7 @@ public sealed partial class Graphics
             else (empty ??= new List<int>()).Add(slot);
         }
         _scene3D.Leaf = new Scene3DLeafEffect(count, meshes, GameRandom);
+        RequestPresentation();
         _timeline?.Event("leaf-effect", new() { ["leaves"] = count, ["meshes"] = meshes.Count });
         return empty ?? (IReadOnlyList<int>)System.Array.Empty<int>();
     }

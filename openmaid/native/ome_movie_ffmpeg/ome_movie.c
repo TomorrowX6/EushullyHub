@@ -61,11 +61,13 @@ struct ome_movie {
     AVRational audio_time_base;
     int audio_input_eof;
     int audio_decoder_draining;
+    int audio_swr_draining;
     int audio_decoder_eof;
     int audio_frame_pending;
     int audio_seek_preroll;
     int64_t decoded_audio_sample_count;
     int64_t audio_fallback_origin_ms;
+    int64_t last_audio_pts_ms;
     int audio_sample_rate;
 
     int64_t timeline_origin_ms;
@@ -203,11 +205,24 @@ static int determine_duration(ome_movie *movie, AVStream *stream, int64_t *out_d
         int64_t candidate = rescale_ms_down(stream->duration, stream->time_base);
         if (candidate > best_duration_ms) best_duration_ms = candidate;
     }
+    for (unsigned int index = 0; index < movie->video_format->nb_streams; index++) {
+        const AVStream *candidate_stream = movie->video_format->streams[index];
+        enum AVMediaType type = candidate_stream->codecpar->codec_type;
+        if (type != AVMEDIA_TYPE_VIDEO && type != AVMEDIA_TYPE_AUDIO) continue;
+        if (candidate_stream->duration != AV_NOPTS_VALUE && candidate_stream->duration > 0) {
+            int64_t candidate = rescale_ms_down(candidate_stream->duration, candidate_stream->time_base);
+            if (candidate > best_duration_ms) best_duration_ms = candidate;
+        }
+    }
     if (movie->video_format->duration != AV_NOPTS_VALUE && movie->video_format->duration > 0) {
         int64_t candidate = av_rescale_q_rnd(movie->video_format->duration,
             (AVRational){1, AV_TIME_BASE}, (AVRational){1, 1000},
             AV_ROUND_DOWN | AV_ROUND_PASS_MINMAX);
         if (candidate > best_duration_ms) best_duration_ms = candidate;
+    }
+    if (best_duration_ms > 0) {
+        *out_duration_ms = best_duration_ms;
+        return 0;
     }
 
     int64_t first = AV_NOPTS_VALUE;
@@ -400,11 +415,13 @@ static int seek_audio_for_decode(ome_movie *movie, int64_t position_ms) {
     if (movie->audio_frame != NULL) av_frame_unref(movie->audio_frame);
     movie->audio_input_eof = 0;
     movie->audio_decoder_draining = 0;
+    movie->audio_swr_draining = 0;
     movie->audio_decoder_eof = 0;
     movie->audio_frame_pending = 0;
     movie->audio_seek_preroll = position_ms > 0;
     movie->decoded_audio_sample_count = 0;
     movie->audio_fallback_origin_ms = position_ms;
+    movie->last_audio_pts_ms = position_ms > 0 ? position_ms : 0;
     swr_close(movie->swr);
     movie->swr_ready = 0;
     result = swr_init(movie->swr);
@@ -848,6 +865,48 @@ int32_t OME_MOVIE_CALL ome_movie_decode_audio(ome_movie *movie,
     if (movie->audio_decoder_eof) return OME_MOVIE_EOF;
 
     for (;;) {
+        if (movie->audio_swr_draining) {
+            if (movie->swr == NULL || !movie->swr_ready) {
+                movie->audio_decoder_eof = 1;
+                return OME_MOVIE_EOF;
+            }
+            int delayed = swr_get_out_samples(movie->swr, 0);
+            if (delayed < 0) {
+                set_error(movie, "size stereo PCM drain", delayed);
+                return OME_MOVIE_ERROR;
+            }
+            if (delayed == 0) {
+                movie->audio_decoder_eof = 1;
+                return OME_MOVIE_EOF;
+            }
+            *out_frame_count = delayed;
+            if (stereo == NULL || frame_capacity < (size_t)delayed) {
+                return OME_MOVIE_BUFFER_TOO_SMALL;
+            }
+            uint8_t *output[1] = {(uint8_t *)stereo};
+            int out_cap = frame_capacity > (size_t)INT_MAX ? INT_MAX : (int)frame_capacity;
+            int flushed = swr_convert(movie->swr, output, out_cap, NULL, 0);
+            if (flushed < 0) {
+                set_error(movie, "flush stereo PCM conversion", flushed);
+                return OME_MOVIE_ERROR;
+            }
+            if (flushed == 0) {
+                movie->audio_decoder_eof = 1;
+                return OME_MOVIE_EOF;
+            }
+            int64_t pts_ms = movie->audio_fallback_origin_ms
+                + av_rescale_q_rnd(movie->decoded_audio_sample_count,
+                (AVRational){1, movie->audio_sample_rate}, (AVRational){1, 1000},
+                AV_ROUND_DOWN | AV_ROUND_PASS_MINMAX);
+            if (pts_ms < movie->last_audio_pts_ms) pts_ms = movie->last_audio_pts_ms;
+            if (pts_ms < 0) pts_ms = 0;
+            *out_pts_ms = pts_ms;
+            *out_frame_count = flushed;
+            movie->last_audio_pts_ms = pts_ms;
+            movie->decoded_audio_sample_count += flushed;
+            return OME_MOVIE_FRAME;
+        }
+
         if (movie->audio_frame_pending) {
             int swr_rc = ensure_audio_swr(movie, movie->audio_frame);
             if (swr_rc < 0) {
@@ -860,34 +919,44 @@ int32_t OME_MOVIE_CALL ome_movie_decode_audio(ome_movie *movie,
                 return OME_MOVIE_ERROR;
             }
             *out_frame_count = required;
-            if (stereo == NULL || frame_capacity < (size_t)required)
+            if (stereo == NULL || (required > 0 && frame_capacity < (size_t)required))
                 return OME_MOVIE_BUFFER_TOO_SMALL;
 
             int64_t timestamp = movie->audio_frame->best_effort_timestamp;
             if (timestamp == AV_NOPTS_VALUE) timestamp = movie->audio_frame->pts;
+            int64_t pts_ms;
             if (timestamp == AV_NOPTS_VALUE) {
-                *out_pts_ms = movie->audio_fallback_origin_ms
+                pts_ms = movie->audio_fallback_origin_ms
                     + av_rescale_q_rnd(movie->decoded_audio_sample_count,
                     (AVRational){1, movie->audio_sample_rate}, (AVRational){1, 1000},
                     AV_ROUND_DOWN | AV_ROUND_PASS_MINMAX);
             } else {
-                *out_pts_ms = rescale_ms_down(timestamp, movie->audio_time_base)
-                              - movie->timeline_origin_ms;
+                pts_ms = rescale_ms_down(timestamp, movie->audio_time_base)
+                         - movie->timeline_origin_ms;
             }
-            if (*out_pts_ms < 0) *out_pts_ms = 0;
+            if (pts_ms < 0) pts_ms = 0;
 
-            uint8_t *output[1] = {(uint8_t *)stereo};
-            int converted = swr_convert(movie->swr, output, (int)frame_capacity,
-                (const uint8_t **)movie->audio_frame->extended_data,
-                movie->audio_frame->nb_samples);
-            if (converted < 0) {
-                set_error(movie, "convert MPEG audio to stereo PCM", converted);
-                return OME_MOVIE_ERROR;
+            int converted = 0;
+            if (movie->audio_frame->nb_samples > 0) {
+                uint8_t *output[1] = {(uint8_t *)stereo};
+                int out_cap = frame_capacity > (size_t)INT_MAX ? INT_MAX : (int)frame_capacity;
+                converted = swr_convert(movie->swr, output, out_cap,
+                    (const uint8_t **)movie->audio_frame->extended_data,
+                    movie->audio_frame->nb_samples);
+                if (converted < 0) {
+                    set_error(movie, "convert MPEG audio to stereo PCM", converted);
+                    return OME_MOVIE_ERROR;
+                }
             }
-            *out_frame_count = converted;
-            movie->decoded_audio_sample_count += converted;
             movie->audio_frame_pending = 0;
             av_frame_unref(movie->audio_frame);
+            if (converted == 0) {
+                continue;
+            }
+            *out_pts_ms = pts_ms;
+            *out_frame_count = converted;
+            movie->last_audio_pts_ms = pts_ms;
+            movie->decoded_audio_sample_count += converted;
             return OME_MOVIE_FRAME;
         }
 
@@ -898,6 +967,10 @@ int32_t OME_MOVIE_CALL ome_movie_decode_audio(ome_movie *movie,
             continue;
         }
         if (result == AVERROR_EOF) {
+            if (movie->swr != NULL && movie->swr_ready && !movie->audio_swr_draining) {
+                movie->audio_swr_draining = 1;
+                continue;
+            }
             movie->audio_decoder_eof = 1;
             return OME_MOVIE_EOF;
         }

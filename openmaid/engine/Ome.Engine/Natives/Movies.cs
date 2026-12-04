@@ -210,6 +210,33 @@ public sealed partial class Movies : IGraphicsMovies, ISurfaceListener
     /// (<see cref="MovieSurfaceRegistry.End"/>), so this does nothing for it.</summary>
     public void MarkCompleted(long playbackId) => _surfaces.Complete(playbackId);
 
+    /// <summary>Cancel a modal playback and immediately unbind its surface, stop its decoder/audio, and reset the
+    /// surface to opaque black (used by SYS3 op 0x1c0, which plays directly on primary surface slot 0 with no
+    /// subsequent release-surface opcode).</summary>
+    public void CancelAndUnbind(long playbackId)
+    {
+        MaskPlayback? mask = RemoveMask(playbackId);
+        if (mask != null) PublishMaskTerminal(mask);
+        bool unbound = _surfaces.End(playbackId, out MovieSurfaceBinding binding, out _);
+        RequestStop(playbackId);
+        if (!unbound) return;
+        int slot = binding.SurfaceSlot;
+        if (mask != null) ForgetMaskSurface(slot, playbackId);
+        if (_graphics.SurfacePixels(slot) is { Width: > 0, Height: > 0 } pixels)
+            _graphics.FillSurfaceRect(new SurfaceRectFill(slot, 0, 0, pixels.Width, pixels.Height, 255, 0));
+        else if (_graphics.TryGetSurfaceSize(slot, out var size) && size.W > 0 && size.H > 0)
+            _graphics.FillSurfaceRect(new SurfaceRectFill(slot, 0, 0, size.W, size.H, 255, 0));
+        _graphics.RequestPresentation();
+        _timeline?.Event("movie-stop", new()
+        {
+            ["resource"] = binding.ResourceId,
+            ["playback"] = playbackId,
+            ["surface"] = slot,
+            ["cancelled"] = true,
+        });
+        _wake();
+    }
+
     private bool StartMovie(AssetEntry asset, long resourceId, int surfaceSlot, long movieFlags,
                             bool modal, long initialPositionMs, long startDelayMs,
                             long? presentationDurationMs, MaskPlayback? mask,

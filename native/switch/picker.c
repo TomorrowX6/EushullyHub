@@ -75,7 +75,7 @@ typedef struct {
     unsigned revision;
 } Hub;
 
-static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936"};
+static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936", "UTF-8"};
 static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
 static Framebuffer framebuffer;
 enum { SEARCH_CHARACTERS = 64 };
@@ -183,12 +183,12 @@ static const char *system_name(const SwitchGame *game)
 
 static const char *encoding_name(int codepage)
 {
-    return codepage_names[codepage == 932 ? 1 : codepage == 936 ? 2 : 0];
+    return codepage_names[codepage == 932 ? 1 : codepage == 936 ? 2 : codepage == 65001 ? 3 : 0];
 }
 
 static bool change_encoding(const char *game, int *current)
 {
-    int codepage = *current == 0 ? 932 : *current == 932 ? 936 : 0;
+    int codepage = *current == 0 ? 932 : *current == 932 ? 936 : *current == 936 ? 65001 : 0;
     if (!switch_set_encoding(EUSHULLY_SD_ROOT, game, codepage))
         return false;
     *current = codepage;
@@ -596,8 +596,13 @@ static int detect_translation(const char *name)
     char path[PATH_MAX];
     snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", name);
     int encoding = switch_get_encoding(EUSHULLY_SD_ROOT, name);
-    return switch_has_translation(path, encoding) ||
-        (encoding == 0 && switch_detect_codepage(path) == 936);
+    if (switch_has_translation(path, encoding))
+        return 1;
+    if (encoding == 0) {
+        int detected = switch_detect_codepage(path);
+        return detected == 936 || detected == 65001;
+    }
+    return 0;
 }
 
 static void identify_game(SwitchGame *game)
@@ -1398,9 +1403,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         }
         if (redraw) {
             draw_hub(&view, &hub, notice);
+            eushully_switch_video_present(surface);
             redraw = 0;
         }
-        eushully_switch_video_present(surface);
         SDL_Delay(16);
     }
 quit_ui:

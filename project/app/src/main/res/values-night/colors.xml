@@ -32,4 +32,5 @@
     <color name="tone_danger_fg">#FF9C92</color>
     <color name="tone_primary_bg">#2B3568</color>
     <color name="tone_primary_fg">#C3CCFF</color>
+    <color name="favorite_star_active">#FFC947</color>
 </resources>

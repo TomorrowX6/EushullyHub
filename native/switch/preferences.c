@@ -58,7 +58,7 @@ SwitchColors switch_colors(int theme, int palette)
 
 static int valid_codepage(int codepage)
 {
-    return codepage == 0 || codepage == 932 || codepage == 936;
+    return codepage == 0 || codepage == 932 || codepage == 936 || codepage == 65001;
 }
 
 static int make_dir(const char *path)

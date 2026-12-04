@@ -174,9 +174,12 @@ public sealed partial class SavesAndSettings
         bool readTextSkip = _profile.ReadMessageSkipEnabled;
         try
         {
-            text.WriteSettings(store);
-            skipAndAuto.WriteSettings(store);
-            store.SaveReadTextSkip(readTextSkip);
+            store.RunBatch(() =>
+            {
+                text.WriteSettings(store);
+                skipAndAuto.WriteSettings(store);
+                store.SaveReadTextSkip(readTextSkip);
+            });
             return null;
         }
         catch (Exception error) when (IsRecoverablePersistenceError(error))

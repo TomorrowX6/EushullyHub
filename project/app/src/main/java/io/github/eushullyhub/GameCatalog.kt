@@ -901,7 +901,7 @@ object GameCatalog {
     fun hasChineseTranslation(context: Context, game: InstalledGame): Boolean {
         return if (game.isInstalled) {
             val cp = game.effectiveCodePage(context)
-            game.hasMaiPatch || cp == 936 || (cp == 0 && game.hasChinesePatchHint)
+            game.hasMaiPatch || cp == 936 || ((cp == 0 || cp == 65001) && game.hasChinesePatchHint)
         } else {
             game.descriptor.hasChinese || game.descriptor.hasOnlineChinesePack
         }

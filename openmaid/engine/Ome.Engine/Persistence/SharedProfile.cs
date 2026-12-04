@@ -351,10 +351,16 @@ public sealed class SharedProfile
     private uint[] _reservedTail = new uint[SharedProfilePayloadCodec.ReservedTailDwordCount];
     private readonly object _catalogUnlockLock = new();
     private readonly HashSet<uint> _unlockedCatalogResources = new();
+    private readonly Dictionary<int, uint> _unlockCipherCache = new();
     private int _baseCatalogSlotCount;
     private readonly int[] _appendCatalogSlotCounts = new int[SharedProfilePayloadCodec.ExtendedSelectorCount];
     private bool _catalogUnlocksDirty;
     private uint _accumulatedPlaySeconds;
+    private bool _readTextDirty = true;
+    private long _savedReadTextVersion = -1;
+    private INativeDatStore? _readTextSyncedStore;
+
+    internal int UnlockCipherComputeCount { get; private set; }
 
     public IReadOnlyDictionary<int, uint> IntegerCells => _integerCells;
     public IReadOnlyDictionary<int, string> StringCells => _stringCells;
@@ -485,11 +491,25 @@ public sealed class SharedProfile
         }
         try
         {
-            ReadText.Load(store);
+            if (ReadText.Load(store))
+            {
+                _readTextDirty = false;
+                _savedReadTextVersion = ReadText.MutationVersion;
+                _readTextSyncedStore = store;
+            }
+            else
+            {
+                _readTextDirty = true;
+                _savedReadTextVersion = -1;
+                _readTextSyncedStore = null;
+            }
         }
         catch (Exception error) when (IsRecoverableLoadError(error))
         {
             ReadText.Clear();
+            _readTextDirty = true;
+            _savedReadTextVersion = -1;
+            _readTextSyncedStore = null;
             failures.Add(new SharedProfileLoadFailure(NativeProfileFile.ReadText, error));
         }
         return failures;
@@ -516,6 +536,18 @@ public sealed class SharedProfile
             _accumulatedPlaySeconds = document.Metadata.AccumulatedPlaySeconds;
         }
         bool readTextLoaded = ReadText.Load(store);
+        if (readTextLoaded)
+        {
+            _readTextDirty = false;
+            _savedReadTextVersion = ReadText.MutationVersion;
+            _readTextSyncedStore = store;
+        }
+        else
+        {
+            _readTextDirty = true;
+            _savedReadTextVersion = -1;
+            _readTextSyncedStore = null;
+        }
         return document is not null || readTextLoaded;
     }
 
@@ -537,7 +569,14 @@ public sealed class SharedProfile
             _catalogUnlocksDirty = false;
         }
         _accumulatedPlaySeconds = accumulatedPlaySeconds;
-        ReadText.Save(store);
+        long readTextVersion = ReadText.MutationVersion;
+        if (_readTextDirty || readTextVersion != _savedReadTextVersion || !ReferenceEquals(_readTextSyncedStore, store))
+        {
+            ReadText.Save(store);
+            _readTextDirty = false;
+            _savedReadTextVersion = readTextVersion;
+            _readTextSyncedStore = store;
+        }
     }
 
     public SharedProfilePayload Snapshot()
@@ -587,6 +626,9 @@ public sealed class SharedProfile
     {
         ClearSharedPayload();
         ReadText.Clear();
+        _readTextDirty = true;
+        _savedReadTextVersion = -1;
+        _readTextSyncedStore = null;
         ReadMessageSkipEnabled = false;
         _accumulatedPlaySeconds = 0;
     }
@@ -599,6 +641,7 @@ public sealed class SharedProfile
             _extendedSelectorCounts = Array.Empty<uint>();
             _extendedValues = Array.Empty<uint>();
             _unlockedCatalogResources.Clear();
+            _unlockCipherCache.Clear();
             _baseCatalogSlotCount = 0;
             Array.Clear(_appendCatalogSlotCounts);
             _catalogUnlocksDirty = false;
@@ -640,12 +683,16 @@ public sealed class SharedProfile
         if (encoded.Count < 2 || encoded[1] == 0) return;
         uint exponent = encoded[0] ^ CatalogPrivateExponentMask;
         uint modulus = encoded[1];
+        bool canonicalKeys = exponent == CanonicalCatalogPrivateExponent && modulus == CanonicalCatalogModulus;
         for (int index = 0; index < count && encodedOffset + index + 2 < encoded.Count; index++)
         {
             uint cipher = encoded[encodedOffset + index + 2];
             if (cipher == 0) continue;
             uint plain = ModularPow(cipher, exponent, modulus);
-            if (unchecked((ushort)plain) != CatalogUnlockStamp(index)) continue;
+            ushort stamp = CatalogUnlockStamp(index);
+            if (unchecked((ushort)plain) != stamp) continue;
+            if (canonicalKeys && plain == stamp && cipher < modulus)
+                _unlockCipherCache.TryAdd(index, cipher);
             _unlockedCatalogResources.Add(unchecked(((uint)selector << 24) | (uint)index));
         }
     }
@@ -675,10 +722,15 @@ public sealed class SharedProfile
         {
             int selector = (int)(id >> 24);
             int index = (int)(id & 0x00ff_ffff);
-            uint cipher = ModularPow(
-                CatalogUnlockStamp(index),
-                CanonicalCatalogPublicExponent,
-                CanonicalCatalogModulus);
+            if (!_unlockCipherCache.TryGetValue(index, out uint cipher))
+            {
+                cipher = ModularPow(
+                    CatalogUnlockStamp(index),
+                    CanonicalCatalogPublicExponent,
+                    CanonicalCatalogModulus);
+                _unlockCipherCache[index] = cipher;
+                UnlockCipherComputeCount++;
+            }
             if (selector == 0)
             {
                 if (index < _baseCatalogSlotCount) catalog[index + 2] = cipher;

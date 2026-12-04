@@ -22,6 +22,8 @@ final class RuntimeGamepad: UIView {
     private var haptics: CHHapticEngine?
     private var sticks: [String: (PadAxisMode, CGPoint, Int32)] = [:]
     private var joy: [Int32: Float] = [:]
+    private var joyPov: Int32 = -1
+    private var pendingRightClickWorkItem: DispatchWorkItem?
     private var lastTick = CACurrentMediaTime()
     private var lastScroll = 0.0
     private var running = true
@@ -272,6 +274,7 @@ final class RuntimeGamepad: UIView {
         let active = GCController.controllers().first { $0.extendedGamepad != nil }
         if active !== controller {
             release(prefix: "physical:")
+            setJoyPov(-1)
             stopRumble()
             controller = active
             controllerNeedsNeutral = true
@@ -295,25 +298,61 @@ final class RuntimeGamepad: UIView {
             setAction("physical:" + name, profile.binding(for: name), down: button?.isPressed == true)
         }
         if profile.dpad == .joystick {
-            let directions = [pad.dpad.up, pad.dpad.down, pad.dpad.left, pad.dpad.right]
-            for (name, button) in zip(["↑", "↓", "←", "→"], directions) {
-                if controllerNeedsNeutral { return }
-                setAction("physical:" + name, profile.binding(for: name), down: button.isPressed)
-            }
-        } else if profile.dpad == .arrows {
-            let direction = point(pad.dpad)
-            let threshold = profile.deadZone
-            let directions: [(String, CGFloat)] = [
-                ("↑", -direction.y), ("↓", direction.y),
-                ("←", -direction.x), ("→", direction.x)
+            let directions: [(String, Bool)] = [
+                ("↑", pad.dpad.up.isPressed),
+                ("↓", pad.dpad.down.isPressed),
+                ("←", pad.dpad.left.isPressed),
+                ("→", pad.dpad.right.isPressed)
             ]
-            for (name, value) in directions {
+            var povUp = false, povDown = false, povLeft = false, povRight = false
+            for (name, isDown) in directions {
                 if controllerNeedsNeutral { return }
-                setAction("physical:" + name, profile.binding(for: name),
-                          down: value > 0.4 && value >= threshold)
+                let action = profile.binding(for: name)
+                if action.kind != .none {
+                    setAction("physical:" + name, action, down: isDown)
+                } else {
+                    setAction("physical:" + name, action, down: false)
+                    switch name {
+                    case "↑": povUp = isDown
+                    case "↓": povDown = isDown
+                    case "←": povLeft = isDown
+                    case "→": povRight = isDown
+                    default: break
+                    }
+                }
             }
+            let dx = (povRight ? 1 : 0) - (povLeft ? 1 : 0)
+            let dy = (povDown ? 1 : 0) - (povUp ? 1 : 0)
+            let pov: Int32
+            switch (dx, dy) {
+            case (0, -1): pov = 0
+            case (1, -1): pov = 4500
+            case (1, 0): pov = 9000
+            case (1, 1): pov = 13500
+            case (0, 1): pov = 18000
+            case (-1, 1): pov = 22500
+            case (-1, 0): pov = 27000
+            case (-1, -1): pov = 31500
+            default: pov = -1
+            }
+            setJoyPov(pov)
         } else {
-            setStick("physical:dpad", profile.dpad, point(pad.dpad), axisIndex: 0)
+            setJoyPov(-1)
+            if profile.dpad == .arrows {
+                let direction = point(pad.dpad)
+                let threshold = profile.deadZone
+                let directions: [(String, CGFloat)] = [
+                    ("↑", -direction.y), ("↓", direction.y),
+                    ("←", -direction.x), ("→", direction.x)
+                ]
+                for (name, value) in directions {
+                    if controllerNeedsNeutral { return }
+                    setAction("physical:" + name, profile.binding(for: name),
+                              down: value > 0.4 && value >= threshold)
+                }
+            } else {
+                setStick("physical:dpad", profile.dpad, point(pad.dpad), axisIndex: 0)
+            }
         }
         setStick("physical:left", profile.stick, point(pad.leftThumbstick), axisIndex: 0)
         setStick("physical:right", profile.rightStick, point(pad.rightThumbstick), axisIndex: 2)
@@ -330,12 +369,25 @@ final class RuntimeGamepad: UIView {
         sticks = sticks.filter { !$0.key.hasPrefix(prefix) }
     }
 
+    private func setJoyPov(_ pov: Int32) {
+        guard joyPov != pov else { return }
+        joyPov = pov
+        ome_input_joy_pov(pov)
+    }
+
     @objc private func releaseAllInputs() {
         controllerNeedsNeutral = true
         stopRumble()
+        if let pending = pendingRightClickWorkItem {
+            pending.cancel()
+            pendingRightClickWorkItem = nil
+            let (x, y) = cursorPixels()
+            ome_input_mouse_button(1, 0, x, y)
+        }
         release(prefix: "")
         for axis in joy.keys { ome_input_joy_axis(axis, 0) }
         joy.removeAll()
+        setJoyPov(-1)
         cursorVisible = false
         cursor.isHidden = true
     }
@@ -370,8 +422,19 @@ final class RuntimeGamepad: UIView {
     }
 
     func rightClick() {
-        send(.mouse(1), down: true)
-        send(.mouse(1), down: false)
+        pendingRightClickWorkItem?.cancel()
+        pendingRightClickWorkItem = nil
+        let (x, y) = cursorPixels()
+        ome_input_pointer_move(x, y)
+        ome_input_mouse_button(1, 1, x, y)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingRightClickWorkItem = nil
+            guard self.running else { return }
+            ome_input_mouse_button(1, 0, x, y)
+        }
+        pendingRightClickWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.055, execute: work)
     }
 
     func screenshot() {

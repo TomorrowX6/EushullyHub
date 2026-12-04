@@ -161,8 +161,17 @@ struct GamePatches {
                 try perform(operation)
             }
         } catch {
-            for operation in undo.reversed() { try perform(operation) }
-            try? manager.removeItem(at: rollback)
+            var allRestored = true
+            for operation in undo.reversed() {
+                do {
+                    try perform(operation)
+                } catch {
+                    allRestored = false
+                }
+            }
+            if allRestored {
+                try? manager.removeItem(at: rollback)
+            }
             throw error
         }
         try? manager.removeItem(at: rollback)

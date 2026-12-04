@@ -216,6 +216,7 @@
     <string name="encoding_auto">自動</string>
     <string name="encoding_sjis">日本語 (Shift-JIS)</string>
     <string name="encoding_gbk">中国語 (GBK)</string>
+    <string name="encoding_utf8">UTF-8</string>
     <string name="encoding_cn_patch">中国語</string>
 
     <!-- In-game menu -->
@@ -251,4 +252,12 @@
     <string name="error_report_share">エラーレポートを共有</string>
     <string name="error_report_empty_toast">エラーログはありません</string>
     <string name="update_available_message">EushullyHub %1$s が利用可能です</string>
+
+    <!-- Favorites -->
+    <string name="action_favorite">お気に入り</string>
+    <string name="action_unfavorite">お気に入り解除</string>
+    <string name="favorite_added_toast">お気に入りに追加しました</string>
+    <string name="favorite_removed_toast">お気に入りから削除しました</string>
+    <string name="launcher_section_favorites">お気に入り</string>
+    <string name="launcher_section_all_games">すべてのゲーム</string>
 </resources>

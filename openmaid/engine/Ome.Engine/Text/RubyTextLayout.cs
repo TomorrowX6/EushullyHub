@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Ome.Engine.Model;
 
@@ -18,8 +19,6 @@ public static class RubyTextLayout
 
     /// <summary>The ruby LOGFONT's initial height (lfHeight -8, lfWidth -4).</summary>
     public const int DefaultSize = 8;
-
-    private static readonly Encoding Cp932 = CreateCp932();
 
     /// <summary>The ruby font's height for op 0x197's size: the build adjusts it as it does the primary font's
     /// (<see cref="FontSizeRule"/>; 4.24J's text_set_ruby_font_size@0x415c40 takes a pixel off an odd size and 32).
@@ -69,22 +68,59 @@ public static class RubyTextLayout
         ArgumentNullException.ThrowIfNull(ruby);
         var shares = new List<string>(rows.Count);
         if (rows.Count == 0) return shares;
-        int[] glyphBytes = baseText.EnumerateRunes().Select(rune => Cp932.GetByteCount(rune.ToString())).ToArray();
-        byte[] rubyBytes = Cp932.GetBytes(ruby);
-        int rubyAt = 0;
+        if (rows.Count == 1)
+        {
+            shares.Add(ruby);
+            return shares;
+        }
+
+        int[] baseCells = baseText.EnumerateRunes().Select(rune => CharacterCells.HalfCells(rune.Value)).ToArray();
+        var rubyRunes = new List<(int CharStart, int CharLength, int HalfCells)>();
+        int totalRubyCells = 0;
+        int charPos = 0;
+        while (charPos < ruby.Length)
+        {
+            if (Rune.DecodeFromUtf16(ruby.AsSpan(charPos), out Rune rune, out int charsConsumed) == OperationStatus.Done)
+            {
+                int halfCells = CharacterCells.HalfCells(rune.Value);
+                rubyRunes.Add((charPos, charsConsumed, halfCells));
+                totalRubyCells += halfCells;
+                charPos += charsConsumed;
+            }
+            else
+            {
+                rubyRunes.Add((charPos, 1, 1));
+                totalRubyCells += 1;
+                charPos += 1;
+            }
+        }
+
+        int rubyRuneIndex = 0;
+        int consumedRubyCells = 0;
         for (int index = 0; index < rows.Count; index++)
         {
-            int rubyLeft = rubyBytes.Length - rubyAt;
-            int take = rubyLeft;
-            if (index < rows.Count - 1)
+            int startChar = rubyRuneIndex < rubyRunes.Count ? rubyRunes[rubyRuneIndex].CharStart : ruby.Length;
+            if (index == rows.Count - 1)
             {
-                AdvTextRow row = rows[index];
-                int rowBytes = SumBytes(glyphBytes, row.FirstGlyph, row.GlyphCount);
-                int baseLeft = SumBytes(glyphBytes, row.FirstGlyph, glyphBytes.Length - row.FirstGlyph);
-                if (baseLeft > 0) take = rubyLeft * rowBytes / baseLeft / 2 * 2;
+                shares.Add(ruby[startChar..]);
+                break;
             }
-            shares.Add(Cp932.GetString(rubyBytes, rubyAt, take));
-            rubyAt += take;
+
+            int rubyLeft = totalRubyCells - consumedRubyCells;
+            AdvTextRow row = rows[index];
+            int rowCells = SumBytes(baseCells, row.FirstGlyph, row.GlyphCount);
+            int baseLeft = SumBytes(baseCells, row.FirstGlyph, baseCells.Length - row.FirstGlyph);
+            int targetCells = baseLeft > 0 ? rubyLeft * rowCells / baseLeft / 2 * 2 : rubyLeft;
+
+            int takenCells = 0;
+            while (rubyRuneIndex < rubyRunes.Count && takenCells + rubyRunes[rubyRuneIndex].HalfCells <= targetCells)
+            {
+                takenCells += rubyRunes[rubyRuneIndex].HalfCells;
+                rubyRuneIndex++;
+            }
+            int endChar = rubyRuneIndex < rubyRunes.Count ? rubyRunes[rubyRuneIndex].CharStart : ruby.Length;
+            shares.Add(ruby[startChar..endChar]);
+            consumedRubyCells += takenCells;
         }
         return shares;
     }
@@ -146,8 +182,8 @@ public static class RubyTextLayout
         int gap = 0, overhang = 0;
         if (difference > 0)
         {
-            int bytes = Cp932.GetByteCount(ruby);
-            int divisor = rules.HalfWidthAwareSpacing ? (bytes + 3) >> 1 : bytes / 2 + 1;
+            int halfCells = CharacterCells.HalfCells(ruby);
+            int divisor = rules.HalfWidthAwareSpacing ? (halfCells + 3) >> 1 : halfCells / 2 + 1;
             gap = (int)((uint)difference / (uint)divisor);
         }
         else
@@ -221,7 +257,7 @@ public static class RubyTextLayout
             }
             int chain = rules.ChainEveryRubyRecord || index > 0 ? 1 : 0;
             records.Add(new AdvRetainedGlyphRecord(chain, x, y, right, checked(y + mask.CellHeight)));
-            bool singleByte = requests[index].Cp932Code is < 0x100;
+            bool singleByte = CharacterCells.HalfCells(requests[index]) == 1;
             x = checked(right + (rules.HalfWidthAwareSpacing && singleByte ? gap / 2 : gap));
         }
         return records;
@@ -245,6 +281,4 @@ public static class RubyTextLayout
             total += glyphBytes[index];
         return total;
     }
-
-    private static Encoding CreateCp932() => Sys4.Sys4TextEncoding.Replacing;
 }

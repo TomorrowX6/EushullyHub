@@ -1,9 +1,11 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Text;
 using Ome.Engine.Model;
 
 namespace Ome.Engine.Sys4;
 
-/// <summary>Result of byte-level script string-pool codepage detection (CP932 Shift-JIS vs CP936 GBK).</summary>
+/// <summary>Result of byte-level script string-pool codepage detection (CP932 Shift-JIS vs CP936 GBK vs CP65001 UTF-8).</summary>
 public readonly record struct CodePageDetectionResult(
     int CodePage,
     int ScriptsInspected,
@@ -13,7 +15,10 @@ public readonly record struct CodePageDetectionResult(
     int GbkCommonCount,
     int SjisInvalidCount,
     int GbkInvalidCount,
-    string Reason);
+    string Reason,
+    long Utf8Score = 0,
+    int Utf8MultiByteCount = 0,
+    int Utf8InvalidCount = 0);
 
 /// <summary>
 /// Detects whether an AGE SYS3/SYS4 game's script string pools are encoded in CP932 (Shift-JIS, Japanese)
@@ -32,10 +37,14 @@ public static class ScriptCodePageDetector
     {
         public long SjisScore;
         public long GbkScore;
+        public long Utf8Score;
         public int SjisKanaCount;
         public int GbkCommonCount;
+        public int Utf8MultiByteCount;
+        public int Utf8CjkCount;
         public int SjisInvalidCount;
         public int GbkInvalidCount;
+        public int Utf8InvalidCount;
         public int NonAsciiUnits;
     }
 
@@ -155,7 +164,7 @@ public static class ScriptCodePageDetector
         }
 
         // 3. Weak tiebreaker: raw SYS4INI.BIN / SYS3INI.BIN header title bytes when scripts had negligible CJK text.
-        if (acc.SjisKanaCount + acc.GbkCommonCount < 8 && !string.IsNullOrEmpty(sys4IniPath))
+        if (acc.SjisKanaCount + acc.GbkCommonCount + acc.Utf8MultiByteCount < 8 && !string.IsNullOrEmpty(sys4IniPath))
         {
             byte[]? titleBytes = TryReadSys4IniTitleBytes(sys4IniPath);
             if (titleBytes is { Length: > 0 })
@@ -187,7 +196,7 @@ public static class ScriptCodePageDetector
                 inspected++;
         }
 
-        if (acc.SjisKanaCount + acc.GbkCommonCount < 8 && !fallbackTitleBytes.IsEmpty)
+        if (acc.SjisKanaCount + acc.GbkCommonCount + acc.Utf8MultiByteCount < 8 && !fallbackTitleBytes.IsEmpty)
             ScoreRawString(fallbackTitleBytes, ref acc);
 
         return FinalizeResult(acc, inspected);
@@ -334,6 +343,46 @@ public static class ScriptCodePageDetector
             acc.GbkScore -= 8;
             i++;
         }
+
+        // Pass 3: Score as CP65001 (UTF-8).
+        for (int i = 0; i < bytes.Length;)
+        {
+            byte b = bytes[i];
+            if (b < 0x80)
+            {
+                i++;
+                continue;
+            }
+            if (Rune.DecodeFromUtf8(bytes[i..], out Rune rune, out int consumed) == OperationStatus.Done && consumed >= 2)
+            {
+                int cp = rune.Value;
+                acc.Utf8MultiByteCount++;
+                acc.NonAsciiUnits++;
+                if (cp is (>= 0x4E00 and <= 0x9FFF) or (>= 0x3400 and <= 0x4DBF) or (>= 0xF900 and <= 0xFAFF) or (>= 0x20000 and <= 0x2FA1F))
+                {
+                    acc.Utf8Score += 6;
+                    acc.Utf8CjkCount++;
+                }
+                else if (cp is (>= 0x3040 and <= 0x30FF) or (>= 0xFF61 and <= 0xFF9F))
+                {
+                    acc.Utf8Score += 6;
+                }
+                else if (cp is (>= 0x3000 and <= 0x303F) or (>= 0xFF01 and <= 0xFF60) or (>= 0x2010 and <= 0x203F) or (>= 0xFE30 and <= 0xFE4F))
+                {
+                    acc.Utf8Score += 4;
+                    acc.Utf8CjkCount++;
+                }
+                else
+                {
+                    acc.Utf8Score += 3;
+                }
+                i += consumed;
+                continue;
+            }
+            acc.Utf8InvalidCount++;
+            acc.Utf8Score -= 12;
+            i++;
+        }
     }
 
     private static bool InspectScriptBlob(
@@ -426,17 +475,27 @@ public static class ScriptCodePageDetector
     private static CodePageDetectionResult FinalizeResult(in ScoreAccumulator acc, int inspected)
     {
         long sjisPositive = Math.Max(0L, acc.SjisScore);
-        bool chooseGbk = acc.GbkCommonCount >= 4
+        long gbkPositive = Math.Max(0L, acc.GbkScore);
+        bool chooseUtf8 = acc.Utf8MultiByteCount >= 4
+            && acc.Utf8Score > 0
+            && acc.Utf8InvalidCount * 20 <= acc.Utf8MultiByteCount
+            && (acc.SjisInvalidCount > 0 || acc.GbkInvalidCount > 0
+                || acc.Utf8Score > Math.Max(sjisPositive, gbkPositive) * 3 / 2);
+
+        bool chooseGbk = !chooseUtf8
+            && acc.GbkCommonCount >= 4
             && acc.GbkScore > 0
             && acc.GbkScore > sjisPositive * 3 / 2
             && acc.GbkCommonCount > acc.SjisKanaCount * 2;
 
-        int codePage = chooseGbk ? 936 : 932;
-        string reason = chooseGbk
-            ? "gbk-dominant"
-            : acc.SjisKanaCount > 0 || acc.SjisScore > 0
-                ? "sjis-dominant"
-                : "default-cp932";
+        int codePage = chooseUtf8 ? 65001 : chooseGbk ? 936 : 932;
+        string reason = chooseUtf8
+            ? "utf8-dominant"
+            : chooseGbk
+                ? "gbk-dominant"
+                : acc.SjisKanaCount > 0 || acc.SjisScore > 0
+                    ? "sjis-dominant"
+                    : "default-cp932";
 
         return new CodePageDetectionResult(
             codePage,
@@ -447,7 +506,10 @@ public static class ScriptCodePageDetector
             acc.GbkCommonCount,
             acc.SjisInvalidCount,
             acc.GbkInvalidCount,
-            reason);
+            reason,
+            acc.Utf8Score,
+            acc.Utf8MultiByteCount,
+            acc.Utf8InvalidCount);
     }
 
     private static bool IsNonScriptBin(string fileName)

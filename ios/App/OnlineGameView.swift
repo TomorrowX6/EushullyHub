@@ -19,7 +19,8 @@ struct OnlineTermsView: View {
     let accept: () -> Void
 
     var body: some View {
-        let terms = OnlineTerms.all[locale.identifier] ?? OnlineTerms.all["en"]
+        let languageKey = locale.languageCode == "zh" ? "zh-Hans" : locale.languageCode == "ja" ? "ja" : "en"
+        let terms = OnlineTerms.all[languageKey] ?? OnlineTerms.all["en"]
         NavigationView {
             ScrollView {
                 if let terms {
@@ -175,12 +176,15 @@ struct OnlineGameDetailView: View {
     @Environment(\.locale) private var locale
     @AppStorage(OnlineInstallModel.enabledKey) private var enabled = false
     @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @ObservedObject var model: OnlineInstallModel
     let game: HubCatalogGame
     let storage: LibraryStorage
     let reload: () -> Void
     @State private var terms = false
     @State private var confirmingCancel = false
+    private var favoriteKey: String { HubFavorites.key(catalog: game, game: nil) }
+    private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
 
     var body: some View {
         ScrollView {
@@ -204,6 +208,17 @@ struct OnlineGameDetailView: View {
         .background(HubTheme.background.ignoresSafeArea())
         .navigationTitle(game.title(for: locale))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    favoriteIDsRaw = HubFavorites.toggled(favoriteKey, in: favoriteIDsRaw)
+                } label: {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .foregroundColor(isFavorite ? .orange : HubTheme.primary)
+                }
+                .accessibilityLabel(isFavorite ? Text("Remove Favorite") : Text("Favorite"))
+            }
+        }
         .sheet(isPresented: $terms) { OnlineTermsView { enabled = true } }
         .confirmationDialog("Cancel download?", isPresented: $confirmingCancel, titleVisibility: .visible) {
             Button("Discard download", role: .destructive) { model.cancel(game, storage: storage) }

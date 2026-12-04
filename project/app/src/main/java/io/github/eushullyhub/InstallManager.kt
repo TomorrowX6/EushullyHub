@@ -108,6 +108,21 @@ object InstallManager {
         if (state is InstallState.Installing) return
         val appCtx = context.applicationContext
         val lctx = AppSettings.wrapThemeContext(appCtx)
+        if (GameCatalog.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == gameId) {
+            mainHandler.post {
+                Toast.makeText(
+                    lctx,
+                    GamepadBridge.tr(
+                        lctx,
+                        "该游戏正在后台运行，请先退出游戏后再重新安装",
+                        "このゲームは実行中です。再インストール前にゲームを終了してください",
+                        "This game is currently running. Please exit the game before reinstalling."
+                    ),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
         val desc = GameCatalog.descriptorFor(lctx, gameId)
         val title = "${lctx.getString(R.string.notif_title_base_online)} · ${desc.localizedTitle(lctx)}"
         val initialText = lctx.getString(R.string.online_fetching_manifest)

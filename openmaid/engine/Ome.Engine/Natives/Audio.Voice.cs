@@ -207,7 +207,7 @@ public sealed partial class Audio
         DispatchVoice(voice, clip, playbackVariant, muted, duck: true, scale);
     }
 
-    private void DispatchVoice(int voice, AudioClip clip, int playbackVariant, bool muted, bool duck, int? scale = null)
+    private void DispatchVoice(int voice, AudioClip clip, int playbackVariant, bool muted, bool duck, int? scale = null, bool loop = false)
     {
         // voice_bgm_duck_begin reads sound:MusicFadeOnVoicePlaying and its volume (percent) at each voice start; the
         // 設定 dialog's ｻｳﾝﾄﾞ page sets both. It ducks whenever op 0x1cf bit 0 is clear, muted voices included; a
@@ -222,7 +222,7 @@ public sealed partial class Audio
         _voiceChannelLevels[voice] = muted ? 0 : ScaledLevel(scale);
         _voiceChannelMuted[voice] = muted;
         _device.Load(_voiceBase + voice, AudioBus.Voice, clip);
-        PlayChannel(_voiceBase + voice, loop: false, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
+        PlayChannel(_voiceBase + voice, loop: loop, NativeAudioVolume.ToDecibels(_voiceChannelLevels[voice]));
     }
 
     // Ops 0xb5/0xba on a voice channel: the voice the channel holds plays again from its start at its level, so a muted
@@ -292,7 +292,9 @@ public sealed partial class Audio
                 ["file"] = request.Clip.Name, ["playback_variant"] = playbackVariant, ["voice"] = voice,
             });
             // voice_play_indexed_asset reads the volume flag as it starts the voice.
-            DispatchVoice(voice, request.Clip, playbackVariant, muted: false, duck: !background, ArmedScale(voice));
+            // Zero-delay background voices loop seamlessly on the device without silence gaps or re-decoding.
+            DispatchVoice(voice, request.Clip, playbackVariant, muted: false, duck: !background, ArmedScale(voice),
+                          loop: background && request.DelayMs == 0);
             if (!background)
             {
                 // Release the one-shot scheduled clip reference so finished voice payloads are not pinned in RAM.

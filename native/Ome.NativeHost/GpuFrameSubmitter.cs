@@ -25,6 +25,188 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     // power-of-two buckets in ArrayPool<byte>.Shared on the render thread).
     private const int MaxRetainedColorKeyScratchBytes = 6 * 1024 * 1024;
     private const int ColorKeyScratchGranularity = 256 * 1024;
+    // Floor for dynamic VRAM budget shrinking on GL_OUT_OF_MEMORY recovery.
+    private const long MinDynamicTextureBudgetBytes = 32L << 20;
+
+    private readonly record struct GpuTexKey(int AssetId, long ColorKey, long DynamicKey, bool IsDynamic);
+
+    private sealed class GpuTextureCache
+    {
+        private sealed class Entry(GpuTexKey key, CachedGpuTex value, long bytes, long lastUse)
+        {
+            public readonly GpuTexKey Key = key;
+            public CachedGpuTex Value = value;
+            public long Bytes = bytes;
+            public long LastUse = lastUse;
+            public Entry? Prev;
+            public Entry? Next;
+        }
+
+        private readonly Dictionary<GpuTexKey, Entry> _entries = new();
+        private readonly Action<GpuTexKey, CachedGpuTex> _dropped;
+        private Entry? _head;
+        private Entry? _tail;
+        private long _clock;
+        private long _frameStart = long.MaxValue;
+
+        public GpuTextureCache(long budgetBytes, Action<GpuTexKey, CachedGpuTex> dropped)
+        {
+            BudgetBytes = Math.Max(0, budgetBytes);
+            _dropped = dropped;
+        }
+
+        public long BudgetBytes { get; set; }
+        public long Bytes { get; private set; }
+        public int Count => _entries.Count;
+
+        public void BeginFrame() => _frameStart = _clock + 1;
+
+        public bool TryGet(GpuTexKey key, out CachedGpuTex value)
+        {
+            if (_entries.TryGetValue(key, out Entry? entry))
+            {
+                entry.LastUse = ++_clock;
+                MoveToTail(entry);
+                value = entry.Value;
+                return true;
+            }
+            value = null!;
+            return false;
+        }
+
+        public void Set(GpuTexKey key, CachedGpuTex value, long bytes)
+        {
+            if (_entries.TryGetValue(key, out Entry? entry))
+            {
+                Bytes += bytes - entry.Bytes;
+                entry.Value = value;
+                entry.Bytes = bytes;
+                entry.LastUse = ++_clock;
+                MoveToTail(entry);
+                return;
+            }
+            var created = new Entry(key, value, bytes, ++_clock);
+            _entries[key] = created;
+            AppendTail(created);
+            Bytes += bytes;
+        }
+
+        public void Remove(GpuTexKey key)
+        {
+            if (_entries.Remove(key, out Entry? entry))
+            {
+                Unlink(entry);
+                Drop(entry);
+            }
+        }
+
+        public void RemoveWhere(Func<GpuTexKey, bool> match)
+        {
+            if (_entries.Count == 0) return;
+            Entry? dropHead = null;
+            Entry? dropTail = null;
+            for (Entry? node = _head; node != null;)
+            {
+                Entry? next = node.Next;
+                if (match(node.Key))
+                {
+                    Unlink(node);
+                    _entries.Remove(node.Key);
+                    Bytes -= node.Bytes;
+                    if (dropTail == null) dropHead = dropTail = node;
+                    else
+                    {
+                        dropTail.Next = node;
+                        dropTail = node;
+                    }
+                    node.Next = null;
+                }
+                node = next;
+            }
+            for (Entry? node = dropHead; node != null;)
+            {
+                Entry? next = node.Next;
+                node.Next = null;
+                _dropped(node.Key, node.Value);
+                node = next;
+            }
+        }
+
+        public void Clear()
+        {
+            if (_entries.Count == 0) return;
+            Entry? dropHead = _head;
+            _entries.Clear();
+            _head = null;
+            _tail = null;
+            Bytes = 0;
+            for (Entry? node = dropHead; node != null;)
+            {
+                Entry? next = node.Next;
+                node.Prev = null;
+                node.Next = null;
+                _dropped(node.Key, node.Value);
+                node = next;
+            }
+        }
+
+        public void Trim()
+        {
+            while (Bytes > BudgetBytes && _head is { } oldest && oldest.LastUse < _frameStart)
+            {
+                Unlink(oldest);
+                _entries.Remove(oldest.Key);
+                Drop(oldest);
+            }
+        }
+
+        public long EvictLruBytes(long targetFreeBytes)
+        {
+            long freed = 0;
+            while (freed < targetFreeBytes && _head is { } oldest && oldest.LastUse < _frameStart)
+            {
+                Unlink(oldest);
+                _entries.Remove(oldest.Key);
+                freed += oldest.Bytes;
+                Drop(oldest);
+            }
+            return freed;
+        }
+
+        private void AppendTail(Entry entry)
+        {
+            entry.Prev = _tail;
+            entry.Next = null;
+            if (_tail != null) _tail.Next = entry;
+            else _head = entry;
+            _tail = entry;
+        }
+
+        private void Unlink(Entry entry)
+        {
+            Entry? prev = entry.Prev;
+            Entry? next = entry.Next;
+            if (prev != null) prev.Next = next;
+            else _head = next;
+            if (next != null) next.Prev = prev;
+            else _tail = prev;
+            entry.Prev = null;
+            entry.Next = null;
+        }
+
+        private void MoveToTail(Entry entry)
+        {
+            if (ReferenceEquals(entry, _tail)) return;
+            Unlink(entry);
+            AppendTail(entry);
+        }
+
+        private void Drop(Entry entry)
+        {
+            Bytes -= entry.Bytes;
+            _dropped(entry.Key, entry.Value);
+        }
+    }
 
     private sealed class CachedGpuTex
     {
@@ -39,8 +221,11 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 
     private readonly OmeHostCallbacks _cbs;
     private readonly Action? _onMemoryPressure;
-    private readonly ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex> _textures;
+    private readonly long _initialBudgetBytes;
+    private readonly GpuTextureCache _textures;
     private readonly ConcurrentDictionary<(int AssetId, long ColorKey), (int Width, int Height)> _residentStaticTextures = new();
+    private readonly ConcurrentQueue<int> _releasedDynamicSlots = new();
+    private readonly HashSet<long> _pendingReleasedSlots = new();
     private ulong _nextTexId = 1;
     private volatile bool _disposed;
     private byte[]? _colorKeyScratch;
@@ -65,11 +250,12 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     {
         _cbs = cbs;
         _onMemoryPressure = onMemoryPressure;
-        _textures = new ByteBudgetCache<(int AssetId, long ColorKey, long DynamicKey), CachedGpuTex>(
-            textureBudgetBytes,
+        _initialBudgetBytes = Math.Max(0, textureBudgetBytes);
+        _textures = new GpuTextureCache(
+            _initialBudgetBytes,
             (key, cached) =>
             {
-                if (key.DynamicKey == 0)
+                if (!key.IsDynamic)
                     _residentStaticTextures.TryRemove((key.AssetId, key.ColorKey), out _);
                 if (_cbs.GpuTexDelete != null && cached.TexId != 0)
                     _cbs.GpuTexDelete(cached.TexId);
@@ -98,11 +284,17 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         _residentStaticTextures.Clear();
     }
 
+    public void OnDynamicSurfaceReleased(int slot)
+    {
+        if (!_disposed)
+            _releasedDynamicSlots.Enqueue(slot);
+    }
+
     public void ForgetStaticTextures()
     {
         long targetGen = Volatile.Read(ref _invalidateGen);
         _residentStaticTextures.Clear();
-        _textures.RemoveWhere(key => key.DynamicKey == 0);
+        _textures.RemoveWhere(key => !key.IsDynamic);
         Interlocked.Exchange(ref _colorKeyScratch, null);
         Volatile.Write(ref _appliedInvalidateGen, targetGen);
     }
@@ -121,6 +313,18 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 
         if (Volatile.Read(ref _appliedInvalidateGen) != Volatile.Read(ref _invalidateGen))
             ForgetStaticTextures();
+
+        if (!_releasedDynamicSlots.IsEmpty)
+        {
+            _pendingReleasedSlots.Clear();
+            while (_releasedDynamicSlots.TryDequeue(out int releasedSlot))
+                _pendingReleasedSlots.Add(releasedSlot);
+            if (_pendingReleasedSlots.Count > 0)
+            {
+                _textures.RemoveWhere(key => key.IsDynamic && _pendingReleasedSlots.Contains(key.DynamicKey));
+                _pendingReleasedSlots.Clear();
+            }
+        }
 
         _hadResidentMiss = false;
         // Always advance the cache frame boundary (even on AppendLayers frames) so VRAM never grows past budget.
@@ -531,7 +735,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 
     private bool TryResolveResidentStaticTexture(int assetId, long colorKey, out ulong texId, out int width, out int height)
     {
-        var key = (assetId, colorKey, 0L);
+        var key = new GpuTexKey(assetId, colorKey, 0L, IsDynamic: false);
         if (_textures.TryGet(key, out CachedGpuTex? cached) && cached.TexId != 0 && cached.Width > 0 && cached.Height > 0)
         {
             texId = cached.TexId;
@@ -547,15 +751,29 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         return false;
     }
 
+    private bool UploadPixelsWithVramRecovery(ulong texId, RgbaImage source, long colorKey, bool isUpdate, long texBytes)
+    {
+        if (UploadPixels(texId, source, colorKey, isUpdate))
+            return true;
+        // GL_OUT_OF_MEMORY recovery: shrink budget dynamically (down to safe floor), evict 50% of LRU VRAM, retry ONCE.
+        long minBudget = Math.Min(_initialBudgetBytes, MinDynamicTextureBudgetBytes);
+        _textures.BudgetBytes = Math.Max(minBudget, _textures.BudgetBytes / 2);
+        long targetFree = Math.Max(_textures.Bytes / 2, texBytes);
+        if (_textures.EvictLruBytes(targetFree) > 0 && UploadPixels(texId, source, colorKey, isUpdate))
+            return true;
+        _hadResidentMiss = true;
+        return false;
+    }
+
     private ulong ResolveTexture(RgbaImage source, int assetId, long colorKey, bool dynamic, long dynamicKey)
     {
-        var key = (assetId, colorKey, dynamic ? dynamicKey : 0L);
+        var key = new GpuTexKey(assetId, colorKey, dynamic ? dynamicKey : 0L, dynamic);
         long texBytes = (long)source.Width * source.Height * 4;
 
         if (!_textures.TryGet(key, out CachedGpuTex? cached))
         {
             ulong texId = _nextTexId++;
-            if (!UploadPixels(texId, source, colorKey, isUpdate: false))
+            if (!UploadPixelsWithVramRecovery(texId, source, colorKey, isUpdate: false, texBytes))
                 return 0;
             try
             {
@@ -584,10 +802,11 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         bool sameDims = cached.Width == source.Width && cached.Height == source.Height;
         if (!sameDims || (dynamic && !cached.IsFrom(source.Pixels)))
         {
-            if (!UploadPixels(cached.TexId, source, colorKey, isUpdate: sameDims))
+            if (!UploadPixelsWithVramRecovery(cached.TexId, source, colorKey, isUpdate: sameDims, texBytes))
             {
                 if (!dynamic)
                     _residentStaticTextures.TryRemove((assetId, colorKey), out _);
+                _textures.Remove(key);
                 return 0;
             }
             cached.SourcePixels.SetTarget(source.Pixels);

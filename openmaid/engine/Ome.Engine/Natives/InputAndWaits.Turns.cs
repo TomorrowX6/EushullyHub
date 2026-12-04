@@ -38,6 +38,10 @@ public sealed partial class InputAndWaits
     private readonly Queue<Request> _requests = new();
     private int _workQueued;                       // 1: a request, input or a movie's frame waits for the engine thread
 
+    /// <summary>True when a front-end frame turn, queued input/request/movie frame, or modal hold awaits the engine thread.</summary>
+    public bool HasPendingYieldWork
+        => _turnRequested || Volatile.Read(ref _workQueued) != 0 || !_frontendModalRelease.IsSet;
+
     /// <summary>
     /// Run <paramref name="engine"/>, the interpreter's run, with this thread as the engine thread: until it returns, the
     /// front end's frame turns and requests wait for this thread. The requests still queued when it returns run here.
@@ -87,6 +91,7 @@ public sealed partial class InputAndWaits
         {
             // A turn the front end stopped waiting for may be lowering: its frame is the one to take.
             while (_turn == TurnState.Started) Monitor.Wait(_turnLock);
+            if (_published != null) return TakePublishedLocked(out late);
             if (_engineThreadId == 0)
             {
                 PumpMessages();

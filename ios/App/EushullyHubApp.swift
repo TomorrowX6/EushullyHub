@@ -32,6 +32,7 @@ struct LauncherView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @AppStorage("hub.gameSort") private var sortMode = HubGameSort.catalog.rawValue
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
     @AppStorage("hub.onboardingComplete") private var onboardingComplete = false
     @StateObject private var onlineInstall = OnlineInstallModel()
@@ -126,20 +127,28 @@ struct LauncherView: View {
                             }
                         }.frame(maxWidth: .infinity).padding(12).modifier(HubCard())
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
-                            ForEach(visibleGames) { entry in
-                                NavigationLink {
-                                    switch entry {
-                                    case .installed(let game):
-                                        GameDetailView(game: game, storage: storage) { Task { await reload() } }
-                                    case .catalogued(let game):
-                                        OnlineGameDetailView(model: onlineInstall, game: game, storage: storage) {
-                                            Task { await reload() }
-                                        }
+                        let partitioned = HubFavorites.partition(visibleGames, rawIDs: favoriteIDsRaw)
+                        if partitioned.favorites.isEmpty {
+                            gameGrid(visibleGames)
+                        } else {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "star.fill").font(.caption).foregroundColor(.orange)
+                                    Text("My Favorites").font(.subheadline.bold()).foregroundColor(HubTheme.primary)
+                                    Spacer()
+                                    Text(partitioned.favorites.count.formatted()).font(.caption).foregroundColor(HubTheme.secondary)
+                                }
+                                gameGrid(partitioned.favorites)
+                            }
+                            if !partitioned.others.isEmpty {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack(spacing: 6) {
+                                        Text("All Games").font(.subheadline.bold()).foregroundColor(HubTheme.primary)
+                                        Spacer()
+                                        Text(partitioned.others.count.formatted()).font(.caption).foregroundColor(HubTheme.secondary)
                                     }
-                                } label: {
-                                    gameCard(entry)
-                                }.buttonStyle(.plain)
+                                    gameGrid(partitioned.others)
+                                }
                             }
                         }
                     }
@@ -230,6 +239,25 @@ struct LauncherView: View {
         DispatchQueue.main.async { isImporting = true }
     }
 
+    private func gameGrid(_ entries: [HubLibraryEntry]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
+            ForEach(entries) { entry in
+                NavigationLink {
+                    switch entry {
+                    case .installed(let game):
+                        GameDetailView(game: game, storage: storage) { Task { await reload() } }
+                    case .catalogued(let game):
+                        OnlineGameDetailView(model: onlineInstall, game: game, storage: storage) {
+                            Task { await reload() }
+                        }
+                    }
+                } label: {
+                    gameCard(entry)
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
     private func gameCard(_ game: HubLibraryEntry) -> some View {
         HStack(spacing: 16) {
             GameArtwork(catalog: game.catalog)
@@ -297,11 +325,28 @@ struct LauncherView: View {
 }
 
 struct GameArtwork: View {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
     let catalog: HubCatalogGame?
+
+    private var image: UIImage? {
+        guard let path = catalog?.artworkURL?.path else { return nil }
+        let key = path as NSString
+        if let cached = Self.cache.object(forKey: key) {
+            return cached
+        }
+        guard let decoded = UIImage(contentsOfFile: path) else { return nil }
+        Self.cache.setObject(decoded, forKey: key)
+        return decoded
+    }
 
     var body: some View {
         Group {
-            if let url = catalog?.artworkURL, let icon = UIImage(contentsOfFile: url.path) {
+            if let icon = image {
                 Image(uiImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: "gamecontroller.fill").font(.title2)
@@ -361,6 +406,7 @@ struct HubSettingsView: View {
                         Text("Automatic").tag(0)
                         Text("Japanese (CP932)").tag(932)
                         Text("Simplified Chinese (CP936)").tag(936)
+                        Text("UTF-8").tag(65001)
                     }
                     Picker("Game speed", selection: $speed) {
                         Text("1×").tag(1.0)
@@ -390,9 +436,12 @@ private struct GameDetailView: View {
     private var saves: URL { storage.saveFolder(for: game) }
     private var saveFiles: URL { storage.saveFilesFolder(for: game) }
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
+    @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @State private var playing = false
     @State private var error: String?
     @State private var confirmingRemove = false
+    private var favoriteKey: String { HubFavorites.key(catalog: game.catalog, game: game) }
+    private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
 
     var body: some View {
         ScrollView {
@@ -432,6 +481,17 @@ private struct GameDetailView: View {
         .background(HubTheme.background.ignoresSafeArea())
         .navigationTitle(game.title(for: locale))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    favoriteIDsRaw = HubFavorites.toggled(favoriteKey, in: favoriteIDsRaw)
+                } label: {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .foregroundColor(isFavorite ? .orange : HubTheme.primary)
+                }
+                .accessibilityLabel(isFavorite ? Text("Remove Favorite") : Text("Favorite"))
+            }
+        }
         .confirmationDialog("Uninstall game", isPresented: $confirmingRemove, titleVisibility: .visible) {
             Button("Uninstall game", role: .destructive) {
                 Task {
@@ -663,7 +723,8 @@ private struct SaveFilesView: View {
                 let fm = FileManager.default
                 try storage.prepareSaveFolder(for: game)
                 try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-                try fm.copyItem(at: source, to: directory.appendingPathComponent(source.lastPathComponent))
+                let destination = try ManagedFiles.destination(source.lastPathComponent, under: directory)
+                try ManagedFiles.replaceFile(at: destination, with: source)
             }.value
             await refresh()
         } catch { self.error = error.localizedDescription }

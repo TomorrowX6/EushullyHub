@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -48,6 +49,23 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private enum class ApplyResult { APPLIED, WIN_ONLY, LEGACY_BUNDLED_CN, UNMANAGED_MAI_CN }
 
+    private data class BackupFileItem(
+        val file: File,
+        val relativePath: String,
+        val sizeBytes: Long
+    )
+
+    private data class ModSnapshot(
+        val gameRoot: File?,
+        val backedUpFiles: List<BackupFileItem>,
+        val addedCount: Int,
+        val hasMai: Boolean,
+        val hasCnMarker: Boolean,
+        val hasCnInstalled: Boolean,
+        val isLegacyBundled: Boolean,
+        val isUnmanagedMai: Boolean
+    )
+
     private lateinit var gameId: String
     private lateinit var descriptor: GameDescriptor
     private var gameRoot: File? = null
@@ -55,9 +73,13 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     private lateinit var titleView: TextView
     private lateinit var summaryView: TextView
     private lateinit var emptyView: TextView
-    private var backedUpFiles: List<File> = emptyList()
+    private var backedUpFiles: List<BackupFileItem> = emptyList()
+    private var latestSnapshot: ModSnapshot? = null
     private lateinit var adapter: BackupAdapter
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ModManagerIO").apply { isDaemon = true }
+    }
+    private val refreshGeneration = AtomicInteger(0)
     @Volatile
     private var activeCancelFlag: AtomicBoolean? = null
     private var activeProgressDialog: Dialog? = null
@@ -72,7 +94,6 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
         gameId = intent.getStringExtra(GameHubActivity.EXTRA_GAME_ID) ?: GameCatalog.ID_BG0
         descriptor = GameCatalog.descriptorFor(this, gameId)
-        gameRoot = GameList.findInstalledById(this, gameId)?.gameRoot
         title = "${descriptor.localizedTitle(this)} · ${getString(R.string.mod_mgr_activity_title)}"
 
         listView = findViewById(R.id.mod_mgr_version_list)
@@ -134,6 +155,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onDestroy() {
+        refreshGeneration.incrementAndGet()
         activeCancelFlag?.set(true)
         activeCancelFlag = null
         try { if (activeProgressDialog?.isShowing == true) activeProgressDialog?.dismiss() } catch (_: Throwable) {}
@@ -170,32 +192,76 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun refresh() {
         titleView.text = descriptor.localizedTitle(this)
-        val bdir = backupDir()
-        backedUpFiles = listBackedUpFiles(bdir)
+        val gen = refreshGeneration.incrementAndGet()
+        val appCtx = applicationContext
+        val currentRoot = gameRoot
+        try {
+            ioExecutor.execute {
+                val snapshot = runCatching {
+                    val root = currentRoot ?: GameList.findInstalledById(AppSettings.wrapThemeContext(appCtx), gameId)?.gameRoot
+                    val bdir = root?.let { File(it, BACKUP_DIR_NAME) }
+                    val rawBackups = listBackedUpFiles(bdir)
+                    val items = rawBackups.map { f ->
+                        val rel = if (bdir != null) f.relativeTo(bdir).path else f.name
+                        BackupFileItem(f, rel, f.length())
+                    }
+                    val added = readAddedManifest(bdir)
+                    val hasMai = root?.let { GameList.detectMaiPatch(it) } == true
+                    val hasCnMarker = root?.let { File(it, CN_MARKER).isFile } == true
+                    val hasCnInstalled = root?.let { GameList.detectChinesePatchHint(it, hasMai) } == true
+                    val isLegacyBundled = if (root != null && !hasMai && hasCnMarker) {
+                        val preserve = bdir != null && File(bdir, PRESERVE_CN_MARKER).isFile
+                        preserve || (rawBackups.isEmpty() && added.isEmpty())
+                    } else {
+                        false
+                    }
+                    val isUnmanagedMai = if (root != null && hasMai) {
+                        added.none {
+                            val low = it.lowercase(Locale.ROOT)
+                            low == "word.mai" || low.endsWith("/word.mai") || low.startsWith("mai/sc/")
+                        }
+                    } else {
+                        false
+                    }
+                    ModSnapshot(
+                        gameRoot = root,
+                        backedUpFiles = items,
+                        addedCount = added.size,
+                        hasMai = hasMai,
+                        hasCnMarker = hasCnMarker,
+                        hasCnInstalled = hasCnInstalled,
+                        isLegacyBundled = isLegacyBundled,
+                        isUnmanagedMai = isUnmanagedMai
+                    )
+                }.getOrNull() ?: return@execute
 
-        val addedCount = readAddedManifest(bdir).size
-        val hasMai = gameRoot?.let { GameList.detectMaiPatch(it) } == true
-        val hasCnMarker = gameRoot?.let { File(it, CN_MARKER).isFile } == true
-        val hasCnInstalled = hasMai || hasCnMarker
-        val totalTouched = backedUpFiles.size + addedCount
-        summaryView.text = when {
-            hasCnInstalled -> getString(R.string.mod_mgr_status_cn_installed)
-            totalTouched > 0 -> getString(R.string.mod_mgr_status_files, totalTouched)
-            else -> getString(R.string.mod_mgr_status_none)
-        }
-
-        if (backedUpFiles.isEmpty()) {
-            val emptyText = if (hasCnInstalled) {
-                getString(R.string.mod_mgr_status_cn_installed)
-            } else {
-                getString(R.string.mod_mgr_empty)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || refreshGeneration.get() != gen) return@runOnUiThread
+                    gameRoot = snapshot.gameRoot
+                    latestSnapshot = snapshot
+                    backedUpFiles = snapshot.backedUpFiles
+                    val totalTouched = snapshot.backedUpFiles.size + snapshot.addedCount
+                    summaryView.text = when {
+                        snapshot.hasCnInstalled -> getString(R.string.mod_mgr_status_cn_installed)
+                        totalTouched > 0 -> getString(R.string.mod_mgr_status_files, totalTouched)
+                        else -> getString(R.string.mod_mgr_status_none)
+                    }
+                    if (snapshot.backedUpFiles.isEmpty()) {
+                        val emptyText = if (snapshot.hasCnInstalled) {
+                            getString(R.string.mod_mgr_status_cn_installed)
+                        } else {
+                            getString(R.string.mod_mgr_empty)
+                        }
+                        UiKit.bindEmptyState(emptyView, R.drawable.ic_extension, emptyText)
+                        emptyView.visibility = View.VISIBLE
+                    } else {
+                        emptyView.visibility = View.GONE
+                    }
+                    adapter.notifyDataSetChanged()
+                }
             }
-            UiKit.bindEmptyState(emptyView, R.drawable.ic_extension, emptyText)
-            emptyView.visibility = View.VISIBLE
-        } else {
-            emptyView.visibility = View.GONE
+        } catch (_: RejectedExecutionException) {
         }
-        adapter.notifyDataSetChanged()
     }
 
     private fun isLegacyBundledNonMaiCn(root: File): Boolean {
@@ -309,13 +375,14 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun onOnlineCnPatchClicked(cdnBase: String) {
-        val root = gameRoot ?: return
+        if (gameRoot == null) return
         if (blockIfGameRunning()) return
-        if (isLegacyBundledNonMaiCn(root)) {
+        val snap = latestSnapshot
+        if (snap?.isLegacyBundled == true) {
             showLegacyBundledCnDialog()
             return
         }
-        if (isUnmanagedMaiCn(root)) {
+        if (snap?.isUnmanagedMai == true) {
             showUnmanagedMaiCnDialog()
             return
         }
@@ -444,7 +511,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                         cancelBtn?.isEnabled = false
                     }
                 }
-                val applyResult = applyStagedPatchDir(extractDir, root)
+                val applyResult = applyStagedPatchDir(extractDir, root, isOnlineCnPatch = true)
                 stage.deleteRecursively()
                 runOnUiThread {
                     safeDismissActiveProgress(dlg)
@@ -616,7 +683,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
-    private fun applyStagedPatchDir(stage: File, root: File): ApplyResult {
+    private fun applyStagedPatchDir(stage: File, root: File, isOnlineCnPatch: Boolean = false): ApplyResult {
         val payloadRoot = unwrapPatchDir(stage, root)
         var hasMaiPatch = GameList.detectMaiPatch(payloadRoot)
         var hasCnMarkerFile = false
@@ -633,7 +700,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (hasWinHookOnly && !hasBinOrAgf && !hasMaiPatch) {
             return ApplyResult.WIN_ONLY
         }
-        val patchLooksGbk = !hasMaiPatch && (hasCnMarkerFile || GameList.sampleLooksGbk(payloadRoot))
+        val patchLooksGbk = !hasMaiPatch && (isOnlineCnPatch || hasCnMarkerFile || GameList.sampleLooksGbk(payloadRoot))
         val wasLegacyBundled = isLegacyBundledNonMaiCn(root)
         if (wasLegacyBundled && (hasMaiPatch || patchLooksGbk)) {
             return ApplyResult.LEGACY_BUNDLED_CN
@@ -822,13 +889,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         if (blockIfGameRunning()) return
         val root = gameRoot ?: return
         val bdir = backupDir() ?: return
-        val currentBackups = listBackedUpFiles(bdir)
-        val added = readAddedManifest(bdir)
-        val hasMai = GameList.detectMaiPatch(root)
-        val hasCnMarker = File(root, CN_MARKER).isFile
-        val hasRestoreRecords = currentBackups.isNotEmpty() || added.isNotEmpty()
-        if (!hasRestoreRecords && !hasMai) {
-            if (hasCnMarker) {
+        val snap = latestSnapshot ?: return
+        val hasRestoreRecords = snap.backedUpFiles.isNotEmpty() || snap.addedCount > 0
+        if (!hasRestoreRecords && !snap.hasMai) {
+            if (snap.hasCnMarker) {
                 AlertDialog.Builder(this)
                     .setTitle(R.string.mod_mgr_restore_backup)
                     .setMessage(R.string.mod_mgr_legacy_bundled_cn_hint)
@@ -939,17 +1003,15 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
 
     private inner class BackupAdapter : BaseAdapter() {
         override fun getCount(): Int = backedUpFiles.size
-        override fun getItem(position: Int): File = backedUpFiles[position]
+        override fun getItem(position: Int): BackupFileItem = backedUpFiles[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(this@ModManagerActivity)
                 .inflate(R.layout.list_item_entry, parent, false)
-            val f = getItem(position)
-            val bdir = backupDir()
-            val rel = if (bdir != null) f.relativeTo(bdir).path else f.name
-            view.findViewById<TextView>(R.id.title).text = rel
-            view.findViewById<TextView>(R.id.meta).text = OnlineInstaller.formatSize(f.length())
+            val item = getItem(position)
+            view.findViewById<TextView>(R.id.title).text = item.relativePath
+            view.findViewById<TextView>(R.id.meta).text = OnlineInstaller.formatSize(item.sizeBytes)
             UiKit.bindChips(view, listOf(UiKit.Chip(getString(R.string.mod_mgr_tag_backup), UiKit.Tone.WARNING)))
             return view
         }

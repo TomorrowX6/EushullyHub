@@ -24,7 +24,7 @@ An implemented opcode's **control** facts (Lua scripting spec §7.1) say whether
 - **soukai1:** 254 opcodes in 174 scripts / 1064526 instructions; catalog `S4IC413`, scripts `SYS4413`, artifact `build/games/soukai1/catalog-opcode-coverage.json`
 - **soukai2:** 277 opcodes in 86 scripts / 442424 instructions; catalog `S4IC424`, scripts `SYS4424`, artifact `build/games/soukai2/catalog-opcode-coverage.json`
 - **fukan:** 342 opcodes in 1531 scripts / 2841312 instructions; catalog `S4IC472`, scripts `SYS4472`, artifact `build/games/fukan/catalog-opcode-coverage.json`
-- **tenmei:** 343 opcodes in 605 scripts / 2303692 instructions; catalog `S4IC482`, scripts `SYS4482`, artifact `build/games/tenmei/catalog-opcode-coverage.json`
+- **tenmei:** 344 opcodes in 605 scripts / 2303692 instructions; catalog `S4IC482`, scripts `SYS4482`, artifact `build/games/tenmei/catalog-opcode-coverage.json`
 - **labyrinth:** 366 opcodes in 609 scripts / 2588187 instructions; catalog `S4IC485`, scripts `SYS4485`, artifact `build/games/labyrinth/catalog-opcode-coverage.json`
 - **bg2:** 254 opcodes in 567 scripts / 1500000 instructions; catalog `S3IC288`, scripts `SYS3288`, artifact `build/games/bg2/catalog-opcode-coverage.json`
 - **genrin2:** 254 opcodes in 572 scripts / 1620397 instructions; catalog `S3IC309`, scripts `SYS3309`, artifact `build/games/genrin2/catalog-opcode-coverage.json`
@@ -52,8 +52,8 @@ Each selected revision currently resolves one complete observed snapshot directl
 - **SYS4424-eien** (revision-layer): 267 members; parents=`SYS4424`; evidence=catalog-corpus `build/games/eien/catalog-opcode-coverage.json`; S4IC424 / SYS4424 complete decoded corpus snapshot (Eien no Senki)
 - **SYS4424-soukai2** (revision-layer): 277 members; parents=`SYS4424`; evidence=catalog-corpus `build/games/soukai2/catalog-opcode-coverage.json`; S4IC424 / SYS4424 complete decoded corpus snapshot (Soukai no Valkyrie)
 - **SYS4472** (complete-observed-snapshot): 342 members; parents=none; evidence=catalog-corpus `build/games/fukan/catalog-opcode-coverage.json`; S4IC472 / SYS4472 complete decoded corpus snapshot (Fukan no Gracesta, AGE 4.72)
-- **SYS4482** (complete-observed-snapshot): 343 members; parents=none; evidence=catalog-corpus `build/games/tenmei/catalog-opcode-coverage.json`; S4IC482 / SYS4482 complete decoded corpus snapshot (Tenmei no Conquista, AGE 4.82J)
-- **SYS4485** (complete-observed-snapshot): 366 members; parents=none; evidence=catalog-corpus `build/games/labyrinth/catalog-opcode-coverage.json`; S4IC485 / SYS4485 complete decoded corpus snapshot (Amayui Labyrinth Meister, AGE 4.85S)
+- **SYS4482** (complete-observed-snapshot): 344 members; parents=none; evidence=catalog-corpus `build/games/tenmei/catalog-opcode-coverage.json`; S4IC482 / SYS4482 complete decoded corpus snapshot (Tenmei no Conquista, AGE 4.82J)
+- **SYS4485** (complete-observed-snapshot): 367 members; parents=none; evidence=catalog-corpus `build/games/labyrinth/catalog-opcode-coverage.json`; S4IC485 / SYS4485 complete decoded corpus snapshot (Amayui Labyrinth Meister, AGE 4.85S)
 - **SYS3288** (complete-observed-snapshot): 254 members; parents=none; evidence=catalog-corpus `build/games/bg2/catalog-opcode-coverage.json`; S3IC288 / SYS3288 complete decoded corpus snapshot (Ikusa Megami 2, AGE 3.37C)
 - **SYS3309** (complete-observed-snapshot): 254 members; parents=none; evidence=catalog-corpus `build/games/genrin2/catalog-opcode-coverage.json`; S3IC309 / SYS3309 complete decoded corpus snapshot (Genrin no Hime Shogun II, AGE 3.09H)
 - **SYS3321** (complete-observed-snapshot): 254 members; parents=none; evidence=catalog-corpus `build/games/kuutei/catalog-opcode-coverage.json`; S3IC321 / SYS3321 complete decoded corpus snapshot (Kuutei Senki, AGE 3.21F)
@@ -3415,8 +3415,8 @@ At the next retained presentation boundary, native renders both ranges to scratc
 Operands are command_handle, target_surface, range_start, range_count, start_length, start_angle_degrees, end_length, end_angle_degrees, delay_ms, and duration_ms. The command replaces the ordinary record at command_handle with native retained record type 3/mode 0. At the next foreground presentation boundary, SYS4433 linearly interpolates Length and Angle, supplies Width/Height from the target surface, renders the selected object range through its directional effect at the command handle's z position, and clears the command's active flag at completion. The complete Kamidori catalog has 34 calls in 11 scripts; all use local variables for the two endpoint pairs. Story code demonstrates ordinary degree values such as +90/-90 and can interpolate through 1800 degrees for a multi-turn effect. SYS4422 does not install dispatch slot 0x250 in the inspected Himegari executable.
 
 ### 0x251 `queue-radial-blur-range-transition` (u00422FF0, argc 12)
-- **observed by:** amayui (SYS4450), arterial (SYS4438), fukan (SYS4472), kamidori (SYS4433), koukaku (SYS4443), ladea (SYS4445), rhapsody (SYS4446), sankai (SYS4448)
-- **ABI applicability:** upstream catalog framing is available; proven revision `SYS4433`, `SYS4438`, `SYS4443`, `SYS4445`, `SYS4446`, `SYS4448`, `SYS4450`, `SYS4472`
+- **observed by:** amayui (SYS4450), arterial (SYS4438), fukan (SYS4472), kamidori (SYS4433), koukaku (SYS4443), ladea (SYS4445), rhapsody (SYS4446), sankai (SYS4448), tenmei (SYS4482)
+- **ABI applicability:** upstream catalog framing is available; proven revision `SYS4433`, `SYS4438`, `SYS4443`, `SYS4445`, `SYS4446`, `SYS4448`, `SYS4450`, `SYS4472`, `SYS4482`
 - **semantic status:** investigated
 - **summary:** Queue a timed radial-blur post-effect over a retained-object range.
 - **operand access:** `1` read · `2` read · `3` read · `4` read · `5` read · `6` read · `7` read · `8` read · `9` read · `10` read · `11` read · `12` read

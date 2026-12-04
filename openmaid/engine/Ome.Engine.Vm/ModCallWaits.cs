@@ -91,6 +91,15 @@ internal sealed class ModCallWaits(IInputAndWaits inner, VirtualMachine vm) : II
         inner.PlayModalMovieToSurface(resourceId, surfaceSlot, movieFlags);
     }
 
+    public void PlayModalMovieToSurface(long resourceId, int surfaceSlot, long movieFlags, bool stopAndUnbindOnCancel)
+    {
+        Refuse(nameof(PlayModalMovieToSurface));
+        if (inner is InputAndWaits inputWaits)
+            inputWaits.PlayModalMovieToSurface(resourceId, surfaceSlot, movieFlags, stopAndUnbindOnCancel);
+        else
+            inner.PlayModalMovieToSurface(resourceId, surfaceSlot, movieFlags);
+    }
+
     public void CancelNextModalMovie() => inner.CancelNextModalMovie();
 
     // ---- presentation and screen transitions ----

@@ -29,6 +29,21 @@ public sealed class Sys4AssetCatalog
 {
     private const int ArchiveNameSize = 256;
     private const int RecordSize = 80;
+    private static readonly Encoding Cp932 = CreateEncoding(932);
+    private static readonly Encoding StrictCp932 = CreateStrictEncoding(932);
+    private static readonly Encoding StrictCp936 = CreateStrictEncoding(936);
+
+    private static Encoding CreateEncoding(int codePage)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(codePage);
+    }
+
+    private static Encoding CreateStrictEncoding(int codePage)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(codePage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    }
 
     private readonly Dictionary<string, AssetEntry> _byName;
     private readonly Dictionary<string, (int Start, int End)> _sceneRanges;
@@ -67,7 +82,9 @@ public sealed class Sys4AssetCatalog
         Archives = archives;
         RawSlots = rawSlots;
         Files = rawSlots.Where(r => !r.IsPlaceholder).ToArray();
-        _byName = Files.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
+        _byName = new Dictionary<string, AssetEntry>(Files.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (AssetEntry entry in Files)
+            _byName.TryAdd(entry.Name, entry);
         _sceneRanges = BuildSceneRanges(Files);
         StartupSettings = startupSettings;
         Fonts = fonts;
@@ -330,7 +347,7 @@ public sealed class Sys4AssetCatalog
             for (int k = start; k < i; k++)
                 if (files[k].Name.Length == 10 && files[k].Name.StartsWith("SC", StringComparison.OrdinalIgnoreCase)
                     && files[k].Name.EndsWith(".BIN", StringComparison.OrdinalIgnoreCase)
-                    && files[k].Name.AsSpan(2, 4).ToString().All(char.IsDigit))
+                    && IsAllDigits(files[k].Name.AsSpan(2, 4)))
                 {
                     ranges[Path.GetFileNameWithoutExtension(files[k].Name)] = (start, i - 1);
                     break;
@@ -338,6 +355,13 @@ public sealed class Sys4AssetCatalog
             start = i;
         }
         return ranges;
+    }
+
+    private static bool IsAllDigits(ReadOnlySpan<char> span)
+    {
+        for (int i = 0; i < span.Length; i++)
+            if (!char.IsDigit(span[i])) return false;
+        return true;
     }
 
     private static byte[] ReadRawCStringBytes(ReadOnlySpan<byte> bytes)
@@ -351,18 +375,16 @@ public sealed class Sys4AssetCatalog
     {
         int zero = bytes.IndexOf((byte)0);
         if (zero >= 0) bytes = bytes[..zero];
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        return Encoding.GetEncoding(932).GetString(bytes);
+        if (bytes.IsEmpty) return "";
+        return Ascii.IsValid(bytes) ? Encoding.ASCII.GetString(bytes) : Cp932.GetString(bytes);
     }
 
     private static string? TryDecodeStrictGbk(ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty) return "";
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         try
         {
-            return Encoding.GetEncoding(936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)
-                .GetString(bytes);
+            return StrictCp936.GetString(bytes);
         }
         catch (DecoderFallbackException)
         {
@@ -377,17 +399,20 @@ public sealed class Sys4AssetCatalog
     internal static bool IsLikelyTranslatedTitle(ReadOnlySpan<byte> rawBytes)
     {
         if (rawBytes.IsEmpty) return false;
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        Encoding strictCp932 = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
         string cp932Text;
         try
         {
-            cp932Text = strictCp932.GetString(rawBytes);
+            cp932Text = StrictCp932.GetString(rawBytes);
         }
         catch (DecoderFallbackException)
         {
             return true;
         }
+
+        var acc = default(ScriptCodePageDetector.ScoreAccumulator);
+        ScriptCodePageDetector.ScoreRawString(rawBytes, ref acc);
+        if (acc.Utf8InvalidCount == 0 && acc.Utf8CjkCount > 0 && acc.Utf8Score > acc.SjisScore)
+            return true;
 
         string? gbk = TryDecodeStrictGbk(rawBytes);
         bool gbkHasCjk = false;
@@ -404,8 +429,6 @@ public sealed class Sys4AssetCatalog
         }
         if (!gbkHasCjk) return false;
 
-        var acc = default(ScriptCodePageDetector.ScoreAccumulator);
-        ScriptCodePageDetector.ScoreRawString(rawBytes, ref acc);
         if (acc.GbkCommonCount > 0 && acc.GbkScore > acc.SjisScore)
             return true;
 

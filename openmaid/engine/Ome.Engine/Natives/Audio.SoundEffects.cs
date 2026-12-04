@@ -121,10 +121,15 @@ public sealed partial class Audio
             else UnloadChannel(channel);
             return;
         }
+        bool hadSound = _soundEffectNames[channel] != null || _playing[channel];
         AudioClip? clip = _assets.SoundEffect(resourceId);
         _soundEffectNames[channel] = clip?.Name;
         _timeline?.Event("sfx-load", new() { ["resource"] = resourceId, ["channel"] = channel, ["file"] = clip?.Name });
-        if (clip == null) return;
+        if (clip == null)
+        {
+            if (hadSound) UnloadChannel(channel);
+            return;
+        }
         ClearChannelPlaying(channel);
         _device.Load(channel, AudioBus.SoundEffect, clip);
     }

@@ -216,6 +216,7 @@
     <string name="encoding_auto">自动</string>
     <string name="encoding_sjis">日文 (Shift-JIS)</string>
     <string name="encoding_gbk">中文 (GBK)</string>
+    <string name="encoding_utf8">UTF-8</string>
     <string name="encoding_cn_patch">中文</string>
 
     <!-- In-game menu -->
@@ -251,4 +252,12 @@
     <string name="error_report_share">分享错误报告</string>
     <string name="error_report_empty_toast">暂无错误日志</string>
     <string name="update_available_message">EushullyHub %1$s 已发布</string>
+
+    <!-- Favorites -->
+    <string name="action_favorite">收藏</string>
+    <string name="action_unfavorite">取消收藏</string>
+    <string name="favorite_added_toast">已添加到我的收藏</string>
+    <string name="favorite_removed_toast">已取消收藏</string>
+    <string name="launcher_section_favorites">我的收藏</string>
+    <string name="launcher_section_all_games">全部游戏</string>
 </resources>

@@ -60,6 +60,10 @@ public sealed class Sys4RegIniStore
     private readonly int[] _routeValues = [0, 0, 1, 1, 1];
     private IniDocument? _document;
     private readonly SettingsRules _rules;
+    private int _batchDepth;
+    private bool _batchDirty;
+
+    internal int WriteCount { get; private set; }
 
     /// <param name="settingsRules">The engine build's bound keys (<see cref="SettingsRules"/>). Null means
     /// <see cref="SettingsRules.LoaderKeys"/>.</param>
@@ -233,13 +237,50 @@ public sealed class Sys4RegIniStore
         }
     }
 
+    /// <summary>Defers disk writes made inside <paramref name="batch"/> into a single atomic flush at exit.</summary>
+    public void RunBatch(Action batch)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        lock (_lock)
+        {
+            _batchDepth++;
+            bool succeeded = false;
+            try
+            {
+                batch();
+                succeeded = true;
+            }
+            finally
+            {
+                _batchDepth--;
+                if (_batchDepth == 0)
+                {
+                    bool shouldFlush = _batchDirty && succeeded;
+                    _batchDirty = false;
+                    if (shouldFlush) FlushLocked();
+                }
+            }
+        }
+    }
+
     private void WriteLocked()
+    {
+        if (_batchDepth > 0)
+        {
+            _batchDirty = true;
+            return;
+        }
+        FlushLocked();
+    }
+
+    private void FlushLocked()
     {
         string? directory = Path.GetDirectoryName(_path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         string temporary = _path + ".$tmp";
         File.WriteAllText(temporary, _document!.SerializeCanonical(BoundKeys()), Cp932);
         File.Move(temporary, _path, overwrite: true);
+        WriteCount++;
     }
 
     /// <summary>

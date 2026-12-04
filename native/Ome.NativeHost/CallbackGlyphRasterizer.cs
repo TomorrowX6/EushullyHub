@@ -16,9 +16,10 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private readonly OmeHostCallbacks _cbs;
     private readonly Action<int, string> _log;
     private readonly object _gate = new();
+    private const int MaxScratchCovBytes = 1024 * 1024;
     private readonly Dictionary<string, (int FontId, OpenTypeFace? Face)> _gameFonts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, byte[]> _faceUtf8Cache = new(StringComparer.Ordinal);
-    private readonly byte[] _scratchCov = new byte[256 * 256];
+    private byte[] _scratchCov = new byte[256 * 256];
     private Func<string, IReadOnlyList<string>?>? _languageFonts;
 
     public GlyphRasterizerBackendInfo BackendInfo { get; } = new(
@@ -97,7 +98,9 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private FontProbeMetrics MeasureCore(string faceName, int pixelHeight, int width, int weight, ushort code)
     {
         byte[] bytes = code <= 0xff ? [(byte)code] : [(byte)(code >> 8), (byte)code];
-        string text = Sys4TextEncoding.Replacing.GetString(bytes);
+        string text = Sys4TextEncoding.ActiveCodePage == 65001
+            ? Sys4TextEncoding.DecodeCp932Bytes(bytes)
+            : Sys4TextEncoding.Replacing.GetString(bytes);
         int scalar = text.Length > 0 && Rune.DecodeFromUtf16(text, out Rune rune, out _) == OperationStatus.Done
             ? rune.Value
             : ' ';
@@ -114,7 +117,8 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private (GlyphMask Mask, OpenTypeFace? Face, bool SimulatedBold) Realize(GlyphRasterRequest request)
     {
         var (natural, face) = RasterizeNatural(request);
-        bool simulated = request.Weight >= 700;
+        // FreeType applies FT_GlyphSlot_Embolden for weight >= 600; only synthesize bold when no native rasterizer ran.
+        bool simulated = _cbs.FontRasterize == null && request.Weight >= 700;
         return (GdiGlyphRealization.Draw(natural, face, request, simulated), face, simulated);
     }
 
@@ -139,7 +143,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         }
 
         byte[] faceUtf8 = GetFaceUtf8(request.FontFace);
-        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage == 936;
+        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
         // Bit 0: antialias, Bit 1: prefer SC fallback when embedded GameFont misses a glyph, Bit 2: explicit flag present
         int rasterFlags = (request.Antialias ? 1 : 0) | (preferSc ? 2 : 0) | 4;
         int w = 0, h = 0, ox = 0, oy = 0, advX = 0, asc = 0, desc = 0;
@@ -154,7 +158,27 @@ internal sealed unsafe class CallbackGlyphRasterizer :
                 pCov, _scratchCov.Length);
         }
 
-        if (ok == 0 || w < 0 || h < 0 || (long)w * h > _scratchCov.Length)
+        if (ok == -2 && w > 0 && h > 0)
+        {
+            long required = (long)w * h;
+            if (required > _scratchCov.Length && required <= MaxScratchCovBytes)
+            {
+                int nextCap = (int)Math.Min(MaxScratchCovBytes, Math.Max(required, (long)_scratchCov.Length * 2));
+                _scratchCov = new byte[nextCap];
+                w = h = ox = oy = advX = asc = desc = 0;
+                fixed (byte* pFace = faceUtf8)
+                fixed (byte* pCov = _scratchCov)
+                {
+                    ok = _cbs.FontRasterize(
+                        fontId, pFace, request.PixelHeight, request.Weight,
+                        request.UnicodeScalar, rasterFlags,
+                        &w, &h, &ox, &oy, &advX, &asc, &desc,
+                        pCov, _scratchCov.Length);
+                }
+            }
+        }
+
+        if (ok <= 0 || w < 0 || h < 0 || (long)w * h > _scratchCov.Length)
         {
             int fallbackAdv = request.UnicodeScalar >= 0x80 ? request.PixelHeight : Math.Max(1, request.PixelHeight / 2);
             return (new GlyphMask(0, 0, 0, 0, 0, fallbackAdv, 0, fallbackAdv, request.PixelHeight,
@@ -202,7 +226,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
             return entry.FontId;
         }
         face = null;
-        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage == 936;
+        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
         bool isSerif = faceName.Contains("明朝", StringComparison.OrdinalIgnoreCase)
             || faceName.Contains("Mincho", StringComparison.OrdinalIgnoreCase)
             || faceName.Contains("Serif", StringComparison.OrdinalIgnoreCase)

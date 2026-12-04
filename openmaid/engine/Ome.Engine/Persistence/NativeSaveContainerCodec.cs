@@ -86,6 +86,7 @@ public static class NativeSaveContainerCodec
     private static readonly Encoding ShiftJis = CreateShiftJis();
     private static readonly Encoding ShiftJisReplacing = CreateShiftJisReplacing();
     private static readonly Encoding GbkStrict = CreateGbkStrict();
+    private static readonly Encoding Utf8Strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static byte[] Encode(
         ReadOnlySpan<byte> payload,
@@ -327,23 +328,7 @@ public static class NativeSaveContainerCodec
         if (terminator < 0)
             throw new InvalidDataException("Native save game id is not NUL-terminated.");
         ReadOnlySpan<byte> rawGameId = gameIdBytes[..terminator];
-        string gameId;
-        try
-        {
-            gameId = ShiftJis.GetString(rawGameId);
-        }
-        catch (DecoderFallbackException shiftJisError)
-        {
-            // Chinese-patched PC installs write GBK (CP936) titles into the save header.
-            try
-            {
-                gameId = GbkStrict.GetString(rawGameId);
-            }
-            catch (DecoderFallbackException)
-            {
-                throw new InvalidDataException("Native save game id is not valid Shift-JIS.", shiftJisError);
-            }
-        }
+        string gameId = DecodeHeaderGameId(rawGameId);
 
         ReadOnlySpan<byte> systemTime = header[0x108..0x118];
         var timestamp = new NativeSystemTime(
@@ -434,6 +419,34 @@ public static class NativeSaveContainerCodec
     {
         if (multiplier == 0 || (multiplier & 1) == 0)
             throw new InvalidDataException("Native save multiplier must be a nonzero odd value.");
+    }
+
+    private static string DecodeHeaderGameId(ReadOnlySpan<byte> rawGameId)
+    {
+        try
+        {
+            return ShiftJis.GetString(rawGameId);
+        }
+        catch (DecoderFallbackException shiftJisError)
+        {
+            // Translated installs may write UTF-8 or GBK (CP936) titles into the save header.
+            // Check strict UTF-8 before GBK because UTF-8 multi-byte sequences have strict framing and
+            // would otherwise frequently decode as GBK mojibake.
+            try
+            {
+                return Utf8Strict.GetString(rawGameId);
+            }
+            catch (DecoderFallbackException) { }
+
+            try
+            {
+                return GbkStrict.GetString(rawGameId);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new InvalidDataException("Native save game id is not valid Shift-JIS, UTF-8, or GBK.", shiftJisError);
+            }
+        }
     }
 
     private static Encoding CreateShiftJis()

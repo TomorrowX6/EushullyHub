@@ -28,6 +28,8 @@ public sealed class Scene3DSnowEffect
     public const float SizeSmallest = 0.03f, SizeLargest = 0.06f;
 
     private Scene3DSnowFlake[] _flakes;
+    private int[] _snowOrder = [];
+    private Scene3DSnowFlake[] _snowScratch = [];
 
     internal Scene3DSnowEffect(long count, int textureSlot, float speed, long option, CrtRandom random)
     {
@@ -66,12 +68,14 @@ public sealed class Scene3DSnowEffect
     /// comparison (<c>snow_flake_compare_depth@0x49bbe0</c>) and its <c>qsort</c>.</summary>
     internal void SortFarthestFirst(float[] depth)
     {
-        var order = new int[_flakes.Length];
-        for (int index = 0; index < order.Length; index++) order[index] = index;
-        MsvcQsort.Sort(order, (a, b) => CompareDepth(depth[a], depth[b]));
-        var sorted = new Scene3DSnowFlake[_flakes.Length];
-        for (int index = 0; index < order.Length; index++) sorted[index] = _flakes[order[index]];
-        _flakes = sorted;
+        int count = _flakes.Length;
+        if (count < 2) return;
+        if (_snowOrder.Length < count) _snowOrder = new int[count];
+        if (_snowScratch.Length != count) _snowScratch = new Scene3DSnowFlake[count];
+        for (int index = 0; index < count; index++) _snowOrder[index] = index;
+        MsvcQsort.SortSnowOrder(_snowOrder.AsSpan(0, count), depth);
+        for (int index = 0; index < count; index++) _snowScratch[index] = _flakes[_snowOrder[index]];
+        (_flakes, _snowScratch) = (_snowScratch, _flakes);
     }
 
     /// <summary>Native's comparison: ceil(d) + floor(d), truncated, where d is b's depth less a's as a float; above 0

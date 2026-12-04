@@ -67,11 +67,54 @@ static bool prompt_integer(int language, const char *guide, int64_t initial, boo
     return true;
 }
 
+static bool char_spec_covers_address(const SwitchCharacterSpec *spec, int address)
+{
+    if (!spec)
+        return false;
+    for (int i = 0; i < spec->stat_count; ++i) {
+        const SwitchCharStat *st = &spec->stats[i];
+        if (st->stride <= 0)
+            continue;
+        int delta = address - st->base_address;
+        if (delta % st->stride != 0)
+            continue;
+        int char_id = delta / st->stride;
+        if (char_id >= spec->min_char_id && char_id <= spec->max_char_id)
+            return true;
+    }
+    return false;
+}
+
+static int visible_preset_count(const SwitchMenu *menu)
+{
+    int count = 0;
+    for (int i = 0; i < menu->preset_count; ++i) {
+        if (!char_spec_covers_address(menu->char_spec, menu->presets[i].address))
+            ++count;
+    }
+    return count;
+}
+
+static const SwitchPreset *visible_preset_at(const SwitchMenu *menu, int index)
+{
+    if (index < 0)
+        return NULL;
+    int seen = 0;
+    for (int i = 0; i < menu->preset_count; ++i) {
+        if (!char_spec_covers_address(menu->char_spec, menu->presets[i].address)) {
+            if (seen == index)
+                return &menu->presets[i];
+            ++seen;
+        }
+    }
+    return NULL;
+}
+
 static int modifier_row_count(const SwitchMenu *menu)
 {
     if (menu->char_spec && menu->char_index >= 0)
         return menu->char_spec->stat_count;
-    return menu->preset_count + 1;
+    return visible_preset_count(menu) + 1;
 }
 
 static int modifier_address(const SwitchMenu *menu, int row)
@@ -81,7 +124,22 @@ static int modifier_address(const SwitchMenu *menu, int row)
         const SwitchCharStat *st = &menu->char_spec->stats[row];
         return st->base_address + ch->id * st->stride;
     }
-    return row ? menu->presets[row - 1].address : menu->address;
+    const SwitchPreset *preset = row ? visible_preset_at(menu, row - 1) : NULL;
+    return preset ? preset->address : menu->address;
+}
+
+static void read_char_level(SwitchMenu *menu)
+{
+    menu->char_level = 0;
+    menu->char_level_known = false;
+    if (menu->char_spec && menu->char_index >= 0 && menu->char_spec->level_base) {
+        const SwitchCharacter *ch = &menu->char_spec->characters[menu->char_index];
+        int64_t lv = 0;
+        if (ome_read_global_int(menu->char_spec->level_base + ch->id, &lv) == 0 && lv > 0) {
+            menu->char_level = lv;
+            menu->char_level_known = true;
+        }
+    }
 }
 
 static void read_variable(SwitchMenu *menu)
@@ -98,6 +156,7 @@ static void write_variable(SwitchMenu *menu, int address, int64_t value)
         menu->value = ome_read_global_int(address, &read_back) == 0 ? read_back : value;
         menu->value_known = true;
         menu->status = "Value updated";
+        read_char_level(menu);
     } else
         menu->status = "Could not write this variable";
 }
@@ -113,6 +172,7 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
         menu->char_index = cur - 1;
         menu->focus = 0;
         menu->quick = 0;
+        read_char_level(menu);
         read_variable(menu);
         return;
     }
@@ -127,11 +187,13 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
         if (confirm)
             write_variable(menu, modifier_address(menu, menu->focus), st->values[menu->quick]);
     } else if (menu->focus) {
-        const SwitchPreset *preset = &menu->presets[menu->focus - 1];
-        if (delta)
-            menu->quick = (menu->quick + delta + preset->value_count) % preset->value_count;
-        if (confirm)
-            write_variable(menu, preset->address, preset->values[menu->quick]);
+        const SwitchPreset *preset = visible_preset_at(menu, menu->focus - 1);
+        if (preset) {
+            if (delta)
+                menu->quick = (menu->quick + delta + preset->value_count) % preset->value_count;
+            if (confirm)
+                write_variable(menu, preset->address, preset->values[menu->quick]);
+        }
     } else {
         if (down & HidNpadButton_X) {
             int64_t address;
@@ -145,8 +207,10 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
                 write_variable(menu, menu->address, value);
         }
     }
-    if (down & HidNpadButton_Y)
+    if (down & HidNpadButton_Y) {
+        read_char_level(menu);
         read_variable(menu);
+    }
 }
 
 bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
@@ -228,6 +292,7 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
             menu->focus = menu->quick = 0;
             menu->char_index = -1;
             menu->page = MODIFIER_MENU;
+            read_char_level(menu);
             read_variable(menu);
         }
         break;
@@ -292,9 +357,8 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
             if (menu->char_index >= 0) {
                 const SwitchCharacter *ch = &menu->char_spec->characters[menu->char_index];
                 const char *cname = menu->language == UI_JA ? ch->ja : menu->language == UI_ZH ? ch->zh : ch->en;
-                int64_t lv = 0;
-                if (menu->char_spec->level_base && ome_read_global_int(menu->char_spec->level_base + ch->id, &lv) == 0 && lv > 0)
-                    snprintf(tab, sizeof(tab), "L/R: %s Lv.%" PRId64 " (%d/%d)", cname, lv, menu->char_index + 1, menu->char_spec->character_count);
+                if (menu->char_level_known && menu->char_level > 0)
+                    snprintf(tab, sizeof(tab), "L/R: %s Lv.%" PRId64 " (%d/%d)", cname, menu->char_level, menu->char_index + 1, menu->char_spec->character_count);
                 else
                     snprintf(tab, sizeof(tab), "L/R: %s (%d/%d)", cname, menu->char_index + 1, menu->char_spec->character_count);
             } else {
@@ -313,7 +377,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
                 const SwitchCharStat *st = &menu->char_spec->stats[i];
                 row_label = menu->language == UI_JA ? st->ja : menu->language == UI_ZH ? st->zh : st->en;
             } else {
-                const SwitchPreset *preset = i ? &menu->presets[i - 1] : NULL;
+                const SwitchPreset *preset = i ? visible_preset_at(menu, i - 1) : NULL;
                 row_label = !preset ? "Custom global integer" :
                     menu->language == UI_JA ? preset->ja : menu->language == UI_ZH ? preset->zh : preset->en;
             }
@@ -329,12 +393,17 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
         else
             snprintf(value, sizeof(value), "%s", switch_tr(menu->language, "Current: unavailable"));
         if ((menu->char_spec && menu->char_index >= 0) || menu->focus) {
-            size_t used = strlen(value);
-            int64_t qv = (menu->char_spec && menu->char_index >= 0)
-                ? menu->char_spec->stats[menu->focus].values[menu->quick]
-                : menu->presets[menu->focus - 1].values[menu->quick];
-            snprintf(number, sizeof(number), "%" PRId64, qv);
-            snprintf(value + used, sizeof(value) - used, switch_tr(menu->language, "    /    Quick value: %s"), number);
+            const SwitchPreset *preset = (menu->char_spec && menu->char_index >= 0)
+                ? NULL
+                : visible_preset_at(menu, menu->focus - 1);
+            if ((menu->char_spec && menu->char_index >= 0) || preset) {
+                size_t used = strlen(value);
+                int64_t qv = (menu->char_spec && menu->char_index >= 0)
+                    ? menu->char_spec->stats[menu->focus].values[menu->quick]
+                    : preset->values[menu->quick];
+                snprintf(number, sizeof(number), "%" PRId64, qv);
+                snprintf(value + used, sizeof(value) - used, switch_tr(menu->language, "    /    Quick value: %s"), number);
+            }
         }
         label(renderer, menu, value, 325, 457, accent);
         if (menu->status)

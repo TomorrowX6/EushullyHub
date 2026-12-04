@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using Ome.Engine.Model;
@@ -106,11 +107,38 @@ public static class NativeTextHistoryCodec
             writer.Write(unchecked((int)record.Flags));
         }
 
-        using var strings = new MemoryStream();
-        foreach (AdvTextHistoryRecord record in history.Records)
+        using var strings = new MemoryStream(checked(history.Records.Count + 64));
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(256);
+        try
         {
-            strings.Write(NativeEncoding.GetBytes(record.Text ?? ""));
-            strings.WriteByte(0);
+            foreach (AdvTextHistoryRecord record in history.Records)
+            {
+                string text = record.Text ?? string.Empty;
+                if (text.Length != 0)
+                {
+                    int nul = text.IndexOf('\0');
+                    ReadOnlySpan<char> chars = nul < 0 ? text.AsSpan() : text.AsSpan(0, nul);
+                    if (!chars.IsEmpty)
+                    {
+                        int maxBytes = NativeEncoding.GetMaxByteCount(chars.Length);
+                        if (maxBytes > buffer.Length)
+                        {
+                            byte[] next = ArrayPool<byte>.Shared.Rent(maxBytes);
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            buffer = next;
+                        }
+                        int written = NativeEncoding.GetBytes(chars, buffer);
+                        int rawNul = buffer.AsSpan(0, written).IndexOf((byte)0);
+                        if (rawNul >= 0) written = rawNul;
+                        if (written > 0) strings.Write(buffer, 0, written);
+                    }
+                }
+                strings.WriteByte(0);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
         while ((strings.Length & 3) != 0) strings.WriteByte(0);
         byte[] blob = strings.ToArray();

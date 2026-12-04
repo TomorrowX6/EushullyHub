@@ -154,6 +154,8 @@ public sealed partial class InputAndWaits
             reasons |= PresentationReason.RetainedMutation;
         if ((gfxReasons & GfxPresentationReason.ContinuousChannel) != 0)
             reasons |= PresentationReason.ContinuousChannel;
+        if (_graphics.HasActiveScene3DEffects)
+            reasons |= PresentationReason.ContinuousChannel;
         if ((gfxReasons & GfxPresentationReason.DiscreteSourceCell) != 0)
             reasons |= PresentationReason.DiscreteSourceCell;
         return reasons;

@@ -9,11 +9,15 @@ internal static class SwitchZip
     {
         private static readonly Encoding Cp932 = CodePagesEncodingProvider.Instance.GetEncoding(932,
             EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
+        private static readonly Encoding Cp936 = CodePagesEncodingProvider.Instance.GetEncoding(936,
+            EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
 
         public override string GetString(byte[] bytes, int index, int count)
         {
             try { return base.GetString(bytes, index, count); }
-            catch (DecoderFallbackException) { return Cp932.GetString(bytes, index, count); }
+            catch (DecoderFallbackException) { }
+            try { return Cp932.GetString(bytes, index, count); }
+            catch (DecoderFallbackException) { return Cp936.GetString(bytes, index, count); }
         }
     }
 
@@ -56,13 +60,21 @@ internal static class SwitchZip
     internal static void Extract(string source, string stage, long maxBytes, int maxEntries,
         Action<long, long>? progress = null) => ReadPayload(source, stage, maxBytes, maxEntries, progress);
 
-    internal static bool ContainsSaves(string source, long maxBytes, int maxEntries) =>
-        ReadPayload(source, null, maxBytes, maxEntries, null);
-
-    private static bool ReadPayload(string source, string? stage, long maxBytes, int maxEntries,
-        Action<long, long>? progress)
+    internal static bool ContainsSaves(string source, long maxBytes, int maxEntries)
     {
         using var archive = ZipFile.Open(source, ZipArchiveMode.Read, EntryNames);
+        var (entries, _) = ValidateEntries(archive, maxBytes, maxEntries);
+        foreach (var (_, name, file) in entries)
+        {
+            if (file && !name.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static (List<(ZipArchiveEntry Entry, string Name, bool File)> Entries, long TotalBytes)
+        ValidateEntries(ZipArchive archive, long maxBytes, int maxEntries)
+    {
         if (archive.Entries.Count > maxEntries)
             throw SwitchZip.UserError(new InvalidDataException("Too many archive entries."));
         var paths = new Dictionary<string, (string Name, bool File)>(StringComparer.OrdinalIgnoreCase);
@@ -70,11 +82,12 @@ internal static class SwitchZip
         long total = 0;
         foreach (var entry in archive.Entries)
         {
-            bool file = !entry.FullName.EndsWith('/');
+            string fullName = entry.FullName.Replace('\\', '/');
+            bool file = !fullName.EndsWith('/');
             int type = (entry.ExternalAttributes >> 16) & 0xf000;
             if (type != 0 && type != (file ? 0x8000 : 0x4000))
                 throw SwitchZip.UserError(new InvalidDataException("Unsupported archive entry type."));
-            var name = SafeRelativePath(file ? entry.FullName : entry.FullName[..^1]);
+            var name = SafeRelativePath(file ? fullName : fullName[..^1]);
             for (int index = name.IndexOf('/'); index >= 0; index = name.IndexOf('/', index + 1))
             {
                 var parent = name[..index];
@@ -90,6 +103,14 @@ internal static class SwitchZip
             total += entry.Length;
             entries.Add((entry, name, file));
         }
+        return (entries, total);
+    }
+
+    private static bool ReadPayload(string source, string? stage, long maxBytes, int maxEntries,
+        Action<long, long>? progress)
+    {
+        using var archive = ZipFile.Open(source, ZipArchiveMode.Read, EntryNames);
+        var (entries, total) = ValidateEntries(archive, maxBytes, maxEntries);
 
         byte[] buffer = new byte[65536];
         long done = 0;

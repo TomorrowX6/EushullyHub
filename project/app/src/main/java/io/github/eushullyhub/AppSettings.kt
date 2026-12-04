@@ -32,6 +32,7 @@ object AppSettings {
     private const val KEY_COLOR_PALETTE = "color_palette"
     private const val KEY_LANGUAGE = "app_language"
     private const val KEY_GAME_SORT = "game_sort"
+    private const val KEY_FAVORITE_GAME_IDS = "favorite_game_ids"
     private const val KEY_ONLINE_INSTALL = "online_install_enabled"
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
@@ -49,6 +50,7 @@ object AppSettings {
     private const val THEME_FILE_NAME = ".app_theme"
     private const val PALETTE_FILE_NAME = ".app_palette"
     private const val RUNNING_GAME_FILE_NAME = ".running_game_id"
+    private const val GAME_PREFS_DIR_NAME = ".game_prefs"
 
     const val THEME_AUTO = 0
     const val THEME_LIGHT = 1
@@ -286,6 +288,44 @@ object AppSettings {
         prefs(context).edit().putString(KEY_GAME_SORT, mode.key).apply()
     }
 
+    fun getFavoriteGameIds(context: Context): Set<String> {
+        val raw = try {
+            prefs(context).getStringSet(KEY_FAVORITE_GAME_IDS, null)
+        } catch (_: ClassCastException) {
+            null
+        } ?: return emptySet()
+        return raw.asSequence()
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    fun isGameFavorite(context: Context, gameId: String): Boolean {
+        if (gameId.isBlank()) return false
+        return gameId in getFavoriteGameIds(context)
+    }
+
+    fun setGameFavorite(context: Context, gameId: String, favorite: Boolean) {
+        if (gameId.isBlank()) return
+        val next = HashSet(getFavoriteGameIds(context))
+        val changed = if (favorite) next.add(gameId) else next.remove(gameId)
+        if (!changed) return
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, next).apply()
+    }
+
+    fun toggleFavoriteGame(context: Context, gameId: String): Boolean {
+        if (gameId.isBlank()) return false
+        val next = HashSet(getFavoriteGameIds(context))
+        val nowFavorite = if (next.contains(gameId)) {
+            next.remove(gameId)
+            false
+        } else {
+            next.add(gameId)
+            true
+        }
+        prefs(context).edit().putStringSet(KEY_FAVORITE_GAME_IDS, next).apply()
+        return nowFavorite
+    }
+
     fun isOnboardingComplete(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ONBOARDING_COMPLETE, false)
 
@@ -376,30 +416,90 @@ object AppSettings {
         prefs(context).edit().putLong(KEY_BASE_SIZE_PREFIX + clean, totalBytes).apply()
     }
 
+    // --- Cross-process atomic file-backed settings ---
+
+    private fun safePrefFileName(key: String): String {
+        val safe = key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (safe == key && safe.isNotEmpty() && safe != "." && safe != "..") return safe
+        val crc = java.util.zip.CRC32()
+        crc.update(key.toByteArray(Charsets.UTF_8))
+        val suffix = String.format(Locale.ROOT, "%08x", crc.value)
+        return "${safe.take(64)}_u$suffix"
+    }
+
+    private fun writeFileAtomically(target: File, value: String) {
+        val dir = target.parentFile ?: return
+        dir.mkdirs()
+        val tmp = File(dir, ".${target.name}.${android.os.Process.myPid()}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(value, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(value, Charsets.UTF_8)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    private fun writeGamePrefFile(context: Context, key: String, value: String) {
+        try {
+            val dir = File(context.applicationContext.filesDir, GAME_PREFS_DIR_NAME)
+            writeFileAtomically(File(dir, safePrefFileName(key)), value)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun readGamePrefFile(context: Context, key: String): String? {
+        return try {
+            val dir = File(context.applicationContext.filesDir, GAME_PREFS_DIR_NAME)
+            val f = File(dir, safePrefFileName(key))
+            if (f.isFile) f.readText(Charsets.UTF_8).trim() else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     // --- Script Encoding ---
 
     fun getDefaultCodePage(context: Context): Int =
         if (isAutoDetectEncodingEnabled(context)) 0 else prefs(context).getInt(KEY_DEFAULT_CP, 932)
 
-    fun getGameCodePage(context: Context, gameId: String): Int =
-        prefs(context).getInt(KEY_GAME_CP_PREFIX + gameId, getDefaultCodePage(context))
+    fun getGameCodePage(context: Context, gameId: String): Int {
+        val key = KEY_GAME_CP_PREFIX + gameId
+        val fromFile = readGamePrefFile(context, key)?.toIntOrNull()
+        if (fromFile != null) return fromFile
+        return prefs(context).getInt(key, getDefaultCodePage(context))
+    }
 
-    fun setGameCodePage(context: Context, gameId: String, cp: Int) =
-        prefs(context).edit().putInt(KEY_GAME_CP_PREFIX + gameId, cp).apply()
+    fun setGameCodePage(context: Context, gameId: String, cp: Int) {
+        val key = KEY_GAME_CP_PREFIX + gameId
+        writeGamePrefFile(context, key, cp.toString())
+        prefs(context).edit().putInt(key, cp).apply()
+    }
 
     // --- In-Game Modifier / Speed / Overlay ---
 
-    fun isFloatingModifierEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_FLOATING_MODIFIER, true)
+    fun isFloatingModifierEnabled(context: Context): Boolean {
+        val raw = readGamePrefFile(context, KEY_FLOATING_MODIFIER)
+        if (raw == "true") return true
+        if (raw == "false") return false
+        return prefs(context).getBoolean(KEY_FLOATING_MODIFIER, true)
+    }
 
     fun setFloatingModifierEnabled(context: Context, enabled: Boolean) {
+        writeGamePrefFile(context, KEY_FLOATING_MODIFIER, enabled.toString())
         prefs(context).edit().putBoolean(KEY_FLOATING_MODIFIER, enabled).apply()
     }
 
-    fun isCtrlOverlayEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_CTRL_OVERLAY, true)
+    fun isCtrlOverlayEnabled(context: Context): Boolean {
+        val raw = readGamePrefFile(context, KEY_CTRL_OVERLAY)
+        if (raw == "true") return true
+        if (raw == "false") return false
+        return prefs(context).getBoolean(KEY_CTRL_OVERLAY, true)
+    }
 
     fun setCtrlOverlayEnabled(context: Context, enabled: Boolean) {
+        writeGamePrefFile(context, KEY_CTRL_OVERLAY, enabled.toString())
         prefs(context).edit().putBoolean(KEY_CTRL_OVERLAY, enabled).apply()
     }
 
@@ -408,12 +508,16 @@ object AppSettings {
 
     fun getGameSpeedPercent(context: Context, gameId: String?): Int {
         val key = KEY_SPEED_PREFIX + (gameId?.ifBlank { "default" } ?: "default")
-        return clampGameSpeedPercent(prefs(context).getInt(key, DEFAULT_GAME_SPEED_PCT))
+        val raw = readGamePrefFile(context, key)?.toIntOrNull()
+            ?: prefs(context).getInt(key, DEFAULT_GAME_SPEED_PCT)
+        return clampGameSpeedPercent(raw)
     }
 
     fun setGameSpeedPercent(context: Context, gameId: String?, pct: Int) {
         val key = KEY_SPEED_PREFIX + (gameId?.ifBlank { "default" } ?: "default")
-        prefs(context).edit().putInt(key, clampGameSpeedPercent(pct)).apply()
+        val clamped = clampGameSpeedPercent(pct)
+        writeGamePrefFile(context, key, clamped.toString())
+        prefs(context).edit().putInt(key, clamped).apply()
     }
 
     fun formatGameSpeed(pct: Int, compact: Boolean = false): String {
@@ -449,7 +553,7 @@ object AppSettings {
     private fun writeRunningGameFile(context: Context, value: String) {
         try {
             val f = File(context.applicationContext.filesDir, RUNNING_GAME_FILE_NAME)
-            f.writeText(value, Charsets.UTF_8)
+            writeFileAtomically(f, value)
         } catch (_: Throwable) {
         }
     }

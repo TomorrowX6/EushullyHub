@@ -14,31 +14,78 @@ internal sealed class ExecFrame
     // the descendant returns so an intervening save can reproduce the native parent frame.
     public NativeSavedScriptFrame? RestoredSaveFrame;
     public int ReadMessageOffset = -1;                   // latest op-0x71 code DWORD coordinate
-    public readonly Frame Locals = new();
+    public readonly Frame Locals;
     public readonly List<int> CallStack = new();         // intra-script `call` (op 0x8f) returns
-    public readonly Dictionary<int, int> EmitSeen = new();
+    private Dictionary<int, int>? _emitSeen;
     // Op 0x7b's handler dword offsets (-1: none) are native per-depth state. The yield they serve, the op-0xcc mouse
     // callback and the op-0xd3..0xd5 timed sequence are engine-wide and live on the VM.
     public int CoroutineYieldHandlerA = -1;
     public int CoroutineYieldHandlerB = -1;
-    public readonly Dictionary<int, int> CoroutineYieldVisits = new(); // instruction index -> visits
-    public readonly int[] InputCallbackTargets = CreateFilled(-1, 32); // op 0xfb
+    private Dictionary<int, int>? _coroutineYieldVisits; // instruction index -> visits
+    private int[]? _inputCallbackTargets;                // op 0xfb (32 entries, lazy)
     public int PendingInputCallbackMask;                 // op 0xff snapshot consumed by op 0x100
     public int InputCallbackScanIndex;
     // AGE 4.38D's stepped callbacks (ops 0x102 to 0x105): a target for each action and step (native's 33 rows of
     // ten steps per frame; the idle row is the action count's, as op 0xfb's), the step this frame is at
     // (ctx+0x771b4), and how far op 0x104 scans, which op 0xff sets to the action count (ctx+0x772f4).
     public const int InputCallbackStepCount = 10;
-    public readonly int[] InputCallbackStepTargets = CreateFilled(-1, 33 * InputCallbackStepCount);
+    private const int InputCallbackStepTargetLength = 33 * InputCallbackStepCount;
+    private int[]? _inputCallbackStepTargets;
     public int InputCallbackStep;
     public int InputCallbackScanLimit;
-    public readonly HotspotRegistry Hotspots = new();
+    private HotspotRegistry? _hotspots;
     // 無視 after an interpreter error: native adds the frame's last decoded instruction length to its pc. A
     // waiting frame's native pc is already past the wait, so the port applies the dwords to the wait's successor.
     public int IgnoredDwords;
     // The script's hook table (Lua scripting spec §7.5), taken when the frame is entered; null for a script with none.
     public Ome.Engine.Modding.ScriptHooks? Hooks;
-    public ExecFrame(Script script, int pc) { Script = script; Pc = pc; }
+
+    public ExecFrame(Script script, int pc, Frame? sharedLocals = null)
+    {
+        Script = script;
+        Pc = pc;
+        Locals = sharedLocals ?? new Frame();
+    }
+
+    public HotspotRegistry Hotspots => _hotspots ??= new HotspotRegistry();
+    public HotspotRegistry? HotspotsOrNull => _hotspots;
+    public bool HasHotspotDefinitions => _hotspots is { HasDefinitions: true };
+    public bool AreHotspotsArmed => _hotspots is { Armed: true };
+
+    public int IncrementEmitSeen(int offset)
+    {
+        var seen = _emitSeen ??= new Dictionary<int, int>();
+        seen.TryGetValue(offset, out int count);
+        count++;
+        seen[offset] = count;
+        return count;
+    }
+
+    public void ClearEmitSeen() => _emitSeen?.Clear();
+
+    public int RecordCoroutineYieldVisit(int pc)
+    {
+        var visits = _coroutineYieldVisits ??= new Dictionary<int, int>();
+        int prior = visits.GetValueOrDefault(pc);
+        visits[pc] = prior + 1;
+        return prior;
+    }
+
+    public int GetInputCallbackTarget(int index)
+        => _inputCallbackTargets != null && (uint)index < (uint)_inputCallbackTargets.Length
+            ? _inputCallbackTargets[index]
+            : -1;
+
+    public void SetInputCallbackTarget(int index, int target)
+        => (_inputCallbackTargets ??= CreateFilled(-1, 32))[index] = target;
+
+    public int GetInputCallbackStepTarget(long entry)
+        => _inputCallbackStepTargets != null && entry >= 0 && entry < _inputCallbackStepTargets.Length
+            ? _inputCallbackStepTargets[entry]
+            : -1;
+
+    public void SetInputCallbackStepTarget(int index, int target)
+        => (_inputCallbackStepTargets ??= CreateFilled(-1, InputCallbackStepTargetLength))[index] = target;
 
     private static int[] CreateFilled(int value, int length)
     {

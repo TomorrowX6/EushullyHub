@@ -62,10 +62,14 @@ public sealed partial class InputAndWaits
     /// service movie: the next <see cref="PlayModalMovieToSurface"/> returns as cancelled at once.</summary>
     public void CancelNextModalMovie() => _scene.ModalMovieCancelPending = true;
 
-    /// <summary>Op 0x20f: play a movie to <paramref name="surfaceSlot"/> and park the engine thread until it reaches
-    /// its end or the player cancels it, which only a service movie allows (<see cref="MovieFlagBits.IsServiceMovie"/>).
-    /// The decoder stays asynchronous; the front end keeps publishing frames.</summary>
-    public void PlayModalMovieToSurface(long resourceId, int surfaceSlot, long movieFlags)
+    void IInputAndWaits.PlayModalMovieToSurface(long resourceId, int surfaceSlot, long movieFlags)
+        => PlayModalMovieToSurface(resourceId, surfaceSlot, movieFlags, stopAndUnbindOnCancel: false);
+
+    /// <summary>Op 0x20f (and SYS3 op 0x1c0): play a movie to <paramref name="surfaceSlot"/> and park the engine thread
+    /// until it reaches its end or the player cancels it, which only a service movie allows
+    /// (<see cref="MovieFlagBits.IsServiceMovie"/>). The decoder stays asynchronous; the front end keeps publishing frames.</summary>
+    public void PlayModalMovieToSurface(long resourceId, int surfaceSlot, long movieFlags,
+                                        bool stopAndUnbindOnCancel = false)
     {
         bool skippable = MovieFlagBits.IsServiceMovie(movieFlags);
         bool cancelAtStart = _scene.ModalMovieCancelPending && skippable;
@@ -93,10 +97,13 @@ public sealed partial class InputAndWaits
                 WaitAndTick(_frameSignal, 50);
             }
 
-            // Cancellation is a completed modal presentation from the script's perspective. The
-            // wrapper's following surface-release opcode performs the ordinary decoder teardown.
+            // Cancellation is a completed modal presentation from the script's perspective. SYS4 wrappers follow with
+            // surface-release teardown, while SYS3 op 0x1c0 plays directly on primary slot 0 and must unbind/stop now.
             if (_scene.ModalMovieCancelled)
-                _movies.MarkCompleted(playbackId);
+            {
+                if (stopAndUnbindOnCancel) _movies.CancelAndUnbind(playbackId);
+                else _movies.MarkCompleted(playbackId);
+            }
             _timeline?.State("running", new()
             {
                 ["modal_movie_complete"] = !_scene.ModalMovieCancelled,

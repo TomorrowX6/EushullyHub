@@ -46,6 +46,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 internal data class ErrorDialogButtonSpec(
@@ -94,6 +96,10 @@ internal object ErrorReportKit {
     private var activeStandaloneDialogOwner: WeakReference<Activity>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingCrashRetryRunnable: Runnable? = null
+    private val crashCheckGeneration = AtomicInteger(0)
+    private val scanExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ErrorReportScan").apply { isDaemon = true }
+    }
 
     private const val CRASH_RETRY_MAX_ATTEMPTS = 10
     private const val CRASH_RETRY_DELAY_MS = 150L
@@ -205,6 +211,7 @@ internal object ErrorReportKit {
     }
 
     fun cancelPendingCrashCheck() {
+        crashCheckGeneration.incrementAndGet()
         pendingCrashRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingCrashRetryRunnable = null
     }
@@ -228,6 +235,7 @@ internal object ErrorReportKit {
 
     private fun checkAndShowPendingCrashInternal(activity: Activity, remainingRetries: Int) {
         cancelPendingCrashCheck()
+        val gen = crashCheckGeneration.get()
 
         if (activity.isFinishing || activity.isDestroyed) return
         if (activeStandaloneDialog?.isShowing == true) return
@@ -245,12 +253,26 @@ internal object ErrorReportKit {
             return
         }
 
-        val (targetFile, newestEffectiveTime) = findPendingCrashFile(activity) ?: return
-        val now = System.currentTimeMillis()
-        val seenMtime = readSeenCrashMtime(activity)
-        writeSeenCrashMtime(activity, maxOf(seenMtime, now, minOf(newestEffectiveTime, now + 60_000L)))
-        val report = buildFromLogFile(activity, targetFile)
-        showReportDialog(activity, report)
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            if (crashCheckGeneration.get() != gen) return@execute
+            if (GameCatalog.isGameProcessRunning(appCtx)) return@execute
+            val pending = runCatching { findPendingCrashFile(appCtx) }.getOrNull() ?: return@execute
+            val (targetFile, newestEffectiveTime) = pending
+            val seenMtime = runCatching { readSeenCrashMtime(appCtx) }.getOrDefault(0L)
+            val report = runCatching { buildFromLogFile(appCtx, targetFile) }.getOrNull() ?: return@execute
+            mainHandler.post {
+                if (crashCheckGeneration.get() != gen) return@post
+                val targetActivity = actRef.get() ?: return@post
+                if (targetActivity.isFinishing || targetActivity.isDestroyed) return@post
+                if (activeStandaloneDialog?.isShowing == true) return@post
+                val now = System.currentTimeMillis()
+                val nextSeen = maxOf(seenMtime, now, minOf(newestEffectiveTime, now + 60_000L))
+                scanExecutor.execute { runCatching { writeSeenCrashMtime(appCtx, nextSeen) } }
+                showReportDialog(targetActivity, report)
+            }
+        }
     }
 
     fun showFromFile(activity: Activity, file: File) {

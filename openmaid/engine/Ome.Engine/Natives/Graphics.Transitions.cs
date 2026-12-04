@@ -21,7 +21,7 @@ public readonly record struct BackbufferPublicationPolicy(bool PreserveExistingP
 public readonly record struct LegacyScreenTransitionSnapshot(
     IReadOnlyList<RenderObject> Source, IReadOnlyList<RenderObject> Target, double Progress, long OverlayRgb,
     SurfacePatternTransitionRequest? Pattern = null, long Periods = 0, bool Mosaic = false,
-    LegacyTileReveal? Tiles = null, int TilesShown = 0);
+    LegacyTileReveal? Tiles = null, int TilesShown = 0, long? SourceOverlayRgb = null);
 
 // Publication and the whole-screen transition: what op 0x222 and op 0x20c publish (a render target's captured objects
 // and pixels, or the backbuffer's range and whether it keeps its pixels), and the 0x21/0x22/0x24/0x25 family's
@@ -108,6 +108,9 @@ public sealed partial class Graphics
     /// itself); bit 1 is a range present's (gfx_present_object_range: op 0x222).</summary>
     public void SetPresentClear(int flags) => _presentClear = flags;
 
+    /// <summary>Re-arms a pending backbuffer clear (e.g. when a GPU resident-miss retry must re-lower a clean frame).</summary>
+    public void RestoreBackbufferClearPending() => _scene.BackbufferClearPending = true;
+
     /// <summary>Native renders the terminal sample in the tick that ends an effect wait, and a render commits every
     /// channel it samples past its end: sample once on the engine thread, so the next burst starts from the committed
     /// endpoints.</summary>
@@ -187,7 +190,8 @@ public sealed partial class Graphics
                 }
                 else
                 {
-                    destination = new RgbaImage(current.Width, current.Height, ClonePixelBytes(current.Pixels));
+                    destination = new RgbaImage(current.Width, current.Height,
+                        AcquireCoWBuffer(targetSlot, current, copyPixels: true));
                     inPlace = false;
                 }
             }
@@ -208,16 +212,32 @@ public sealed partial class Graphics
         StepSceneEffects(_clock.NowMs);
 
         CommitWriteTarget(targetSlot, destination, inPlace);
-        IReadOnlyList<RenderObject> retained = visible
-            .Where(item => item.Handle >= firstHandle && item.Handle - firstHandle < count)
-            .ToArray();
+        int retainedCount = 0;
+        for (int i = 0; i < visible.Count; i++)
+        {
+            long h = visible[i].Handle;
+            if (h >= firstHandle && h - firstHandle < count) retainedCount++;
+        }
+        RenderObject[] retained = retainedCount == 0
+            ? System.Array.Empty<RenderObject>()
+            : new RenderObject[retainedCount];
+        if (retainedCount > 0)
+        {
+            int w = 0;
+            for (int i = 0; i < visible.Count; i++)
+            {
+                RenderObject item = visible[i];
+                if (item.Handle >= firstHandle && item.Handle - firstHandle < count)
+                    retained[w++] = item;
+            }
+        }
         _renderTargetSnapshots[targetSlot] = retained;
         _timeline?.Event("render-target-publish", new()
         {
             ["surface"] = targetSlot,
             ["first"] = firstHandle,
             ["count"] = count,
-            ["objects"] = retained.Count,
+            ["objects"] = retained.Length,
             ["rendered"] = rendered,
         });
     }
@@ -325,7 +345,7 @@ public sealed partial class Graphics
                 ["kind"] = "surface-white-fade",
                 ["surface"] = surface,
                 ["direction"] = "from-white",
-            }, overlayRgb: 0xffffff);
+            }, overlayRgb: 0, sourceOverlayRgb: 0xffffff);
     }
 
     /// <summary>The white fade: surface <paramref name="surface"/>'s captured objects fade to white.</summary>
@@ -435,10 +455,10 @@ public sealed partial class Graphics
         long start, long intervalArgument, bool forceEndpoint,
         Dictionary<string, object?> detail, long overlayRgb = 0, long? durationOverride = null,
         SurfacePatternTransitionRequest? pattern = null, long periodMs = 1, bool mosaic = false,
-        LegacyTileReveal? tiles = null)
+        LegacyTileReveal? tiles = null, long? sourceOverlayRgb = null)
     {
         long duration = durationOverride ?? LegacyScreenTransitionTiming.DurationMilliseconds(intervalArgument);
-        _scene.ScreenTransition = new ScreenTransition(source, target, start, duration, overlayRgb)
+        _scene.ScreenTransition = new ScreenTransition(source, target, start, duration, overlayRgb, sourceOverlayRgb)
         {
             Forced = forceEndpoint,
             Pattern = pattern,
@@ -526,7 +546,8 @@ public sealed partial class Graphics
             transition.Source, transition.Target, progress, transition.OverlayRgb,
             counting ? transition.Pattern : null, periods, counting && transition.Mosaic,
             counting ? transition.Tiles : null,
-            counting && transition.Tiles is { } tiles ? tiles.Shown(periods, transition.SkippedTiles) : 0);
+            counting && transition.Tiles is { } tiles ? tiles.Shown(periods, transition.SkippedTiles) : 0,
+            transition.SourceOverlayRgb);
         if (transition.Forced) _scene.ScreenTransition = null;
         return true;
     }
@@ -547,6 +568,7 @@ public sealed partial class Graphics
         public long StartMs { get; }
         public long DurationMs { get; set; }                             // a tile skip brings the end nearer
         public long OverlayRgb { get; }
+        public long? SourceOverlayRgb { get; }
         public bool Forced { get; set; }
         public SurfacePatternTransitionRequest? Pattern { get; init; }   // ops 0x26 to 0x28
         public bool Mosaic { get; init; }                                // op 0x36
@@ -555,13 +577,14 @@ public sealed partial class Graphics
         public long PeriodMs { get; init; } = 1;                         // the interval timer's period for those three
 
         public ScreenTransition(IReadOnlyList<RenderObject> source, IReadOnlyList<RenderObject> target,
-                                long startMs, long durationMs, long overlayRgb)
+                                long startMs, long durationMs, long overlayRgb, long? sourceOverlayRgb = null)
         {
             Source = source;
             Target = target;
             StartMs = startMs;
             DurationMs = durationMs;
             OverlayRgb = overlayRgb;
+            SourceOverlayRgb = sourceOverlayRgb;
         }
     }
 }

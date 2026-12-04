@@ -27,6 +27,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class LauncherActivity : ThemedActivity() {
@@ -49,13 +50,15 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var fabImport: ImageButton
 
     private var allGames: List<InstalledGame> = emptyList()
-    private var filteredGames: List<InstalledGame> = emptyList()
+    private var displayItems: List<AdapterItem> = emptyList()
+    private var lastRenderedFavoriteIds: Set<String> = emptySet()
     private lateinit var adapter: GameCardAdapter
     private var progressDialog: Dialog? = null
     private var onboardingLaunched = false
     private var availableRelease: String? = null
     private var storagePermissionPrompted = false
-    private var migratingStorage = false
+    @Volatile private var migratingStorage = false
+    private val migrationCheckInProgress = AtomicBoolean(false)
     private var searchBackCallback: Any? = null
     private var cachedRunningGameId: String? = null
     private var lastInstallingStateKey: String? = null
@@ -92,7 +95,7 @@ class LauncherActivity : ThemedActivity() {
         adapter = GameCardAdapter()
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, position, _ ->
-            val item = filteredGames.getOrNull(position) ?: return@setOnItemClickListener
+            val item = adapter.getGame(position) ?: return@setOnItemClickListener
             startActivity(Intent(this, GameHubActivity::class.java).apply {
                 putExtra(GameHubActivity.EXTRA_GAME_ID, item.descriptor.id)
             })
@@ -182,6 +185,10 @@ class LauncherActivity : ThemedActivity() {
     override fun onResume() {
         super.onResume()
         InstallManager.addListener(installListener)
+        val currentFavs = AppSettings.getFavoriteGameIds(this)
+        if (hasLoadedGames && currentFavs != lastRenderedFavoriteIds) {
+            applyFilter(searchInput.text?.toString().orEmpty())
+        }
         reloadGames()
         renderInstallState(InstallManager.state)
         renderUpdateBanner()
@@ -218,49 +225,71 @@ class LauncherActivity : ThemedActivity() {
             }
             return
         }
-        AppStorage.ensurePublicDirectories(this)
         if (migratingStorage || InstallManager.isInstalling()) return
-        if (!AppStorage.hasPrivateDataToMigrate(this)) return
-        migratingStorage = true
-        val dlg = InstallManager.showIndefiniteDialog(
-            this,
-            getString(R.string.storage_location),
-            GamepadBridge.tr(
-                this,
-                "正在将游戏与存档迁移至公共目录 EushullyHub…",
-                "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
-                "Migrating games and saves to EushullyHub shared folder..."
-            ),
-            UiKit.primaryColor(this)
-        )
+        if (!migrationCheckInProgress.compareAndSet(false, true)) return
         val appCtx = applicationContext
-        Thread({
-            val moved = try {
-                val count = AppStorage.migratePrivateToPublic(appCtx)
-                ErrorReportKit.markExistingCrashesSeen(appCtx)
-                count
-            } finally {
-                migratingStorage = false
-            }
-            runOnUiThread {
-                try { dlg.dismiss() } catch (_: Throwable) {}
-                if (!isFinishing && !isDestroyed) {
-                    reloadGames()
-                    if (moved > 0) {
-                        Toast.makeText(
-                            this,
-                            GamepadBridge.tr(
-                                this,
-                                "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
-                            ),
-                            Toast.LENGTH_LONG
-                        ).show()
+        try {
+            scanExecutor.execute {
+                val hasDataToMigrate = try {
+                    AppStorage.ensurePublicDirectories(appCtx)
+                    AppStorage.hasPrivateDataToMigrate(appCtx)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!hasDataToMigrate) {
+                    migrationCheckInProgress.set(false)
+                    return@execute
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling()) {
+                        migrationCheckInProgress.set(false)
+                        return@runOnUiThread
                     }
+                    migratingStorage = true
+                    val dlg = InstallManager.showIndefiniteDialog(
+                        this,
+                        getString(R.string.storage_location),
+                        GamepadBridge.tr(
+                            this,
+                            "正在将游戏与存档迁移至公共目录 EushullyHub…",
+                            "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
+                            "Migrating games and saves to EushullyHub shared folder..."
+                        ),
+                        UiKit.primaryColor(this)
+                    )
+                    Thread({
+                        val moved = try {
+                            val count = AppStorage.migratePrivateToPublic(appCtx)
+                            ErrorReportKit.markExistingCrashesSeen(appCtx)
+                            count
+                        } finally {
+                            migratingStorage = false
+                            migrationCheckInProgress.set(false)
+                        }
+                        runOnUiThread {
+                            try { dlg.dismiss() } catch (_: Throwable) {}
+                            if (!isFinishing && !isDestroyed) {
+                                reloadGames()
+                                if (moved > 0) {
+                                    Toast.makeText(
+                                        this,
+                                        GamepadBridge.tr(
+                                            this,
+                                            "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                            "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                            "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                                        ),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    }, "EushullyStorageMigration").apply { isDaemon = true }.start()
                 }
             }
-        }, "EushullyStorageMigration").start()
+        } catch (_: RejectedExecutionException) {
+            migrationCheckInProgress.set(false)
+        }
     }
 
     override fun onPause() {
@@ -370,7 +399,7 @@ class LauncherActivity : ThemedActivity() {
 
     private fun applyFilter(query: String) {
         val q = query.trim().lowercase()
-        filteredGames = if (q.isEmpty()) {
+        val filtered = if (q.isEmpty()) {
             allGames
         } else {
             allGames.filter { g ->
@@ -385,10 +414,36 @@ class LauncherActivity : ThemedActivity() {
                     transLabel.contains(q)
             }
         }
-        val showEmpty = filteredGames.isEmpty() && (hasLoadedGames || q.isNotEmpty())
+        displayItems = buildDisplayItems(filtered)
+        val showEmpty = displayItems.isEmpty() && (hasLoadedGames || q.isNotEmpty())
         searchEmpty.visibility = if (showEmpty) View.VISIBLE else View.GONE
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
         adapter.notifyDataSetChanged()
+    }
+
+    private fun buildDisplayItems(filtered: List<InstalledGame>): List<AdapterItem> {
+        val favoriteIds = AppSettings.getFavoriteGameIds(this)
+        lastRenderedFavoriteIds = favoriteIds
+        if (filtered.isEmpty()) return emptyList()
+        if (favoriteIds.isEmpty()) {
+            return filtered.map { AdapterItem.GameRow(it) }
+        }
+        val (favGames, otherGames) = filtered.partition { it.descriptor.id in favoriteIds }
+        if (favGames.isEmpty()) {
+            return filtered.map { AdapterItem.GameRow(it) }
+        }
+        val built = ArrayList<AdapterItem>(filtered.size + 2)
+        built.add(AdapterItem.SectionHeader(R.string.launcher_section_favorites, favGames.size, isFavorites = true))
+        for (game in favGames) {
+            built.add(AdapterItem.GameRow(game))
+        }
+        if (otherGames.isNotEmpty()) {
+            built.add(AdapterItem.SectionHeader(R.string.launcher_section_all_games, otherGames.size, isFavorites = false))
+            for (game in otherGames) {
+                built.add(AdapterItem.GameRow(game))
+            }
+        }
+        return built
     }
 
     private fun renderInstallState(st: InstallState) {
@@ -509,6 +564,23 @@ class LauncherActivity : ThemedActivity() {
         }
     }
 
+    private sealed class AdapterItem {
+        data class SectionHeader(
+            val titleRes: Int,
+            val count: Int,
+            val isFavorites: Boolean
+        ) : AdapterItem()
+
+        data class GameRow(val game: InstalledGame) : AdapterItem()
+    }
+
+    private class HeaderViewHolder(
+        val container: View,
+        val icon: ImageView,
+        val title: TextView,
+        val count: TextView
+    )
+
     private class RowViewHolder(
         val card: View,
         val iconFrame: View,
@@ -525,95 +597,147 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private inner class GameCardAdapter : BaseAdapter() {
-        override fun getCount(): Int = filteredGames.size
-        override fun getItem(position: Int): InstalledGame = filteredGames[position]
+        private val viewTypeGame = 0
+        private val viewTypeHeader = 1
+
+        override fun getViewTypeCount(): Int = 2
+
+        override fun getItemViewType(position: Int): Int = when (displayItems[position]) {
+            is AdapterItem.GameRow -> viewTypeGame
+            is AdapterItem.SectionHeader -> viewTypeHeader
+        }
+
+        override fun areAllItemsEnabled(): Boolean = false
+
+        override fun isEnabled(position: Int): Boolean =
+            displayItems.getOrNull(position) is AdapterItem.GameRow
+
+        override fun getCount(): Int = displayItems.size
+
+        override fun getItem(position: Int): Any = when (val item = displayItems[position]) {
+            is AdapterItem.GameRow -> item.game
+            is AdapterItem.SectionHeader -> getString(item.titleRes)
+        }
+
+        fun getGame(position: Int): InstalledGame? =
+            (displayItems.getOrNull(position) as? AdapterItem.GameRow)?.game
+
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view: View
-            val holder: RowViewHolder
-            if (convertView == null) {
-                view = LayoutInflater.from(this@LauncherActivity)
-                    .inflate(R.layout.launcher_item, parent, false)
-                holder = RowViewHolder(
-                    card = view.findViewById(R.id.card_container),
-                    iconFrame = view.findViewById(R.id.icon_frame),
-                    icon = view.findViewById(R.id.icon),
-                    title = view.findViewById(R.id.title),
-                    badge = view.findViewById(R.id.status_badge),
-                    translationBadge = view.findViewById(R.id.translation_badge)
-                )
-                view.tag = holder
-            } else {
-                view = convertView
-                holder = view.tag as RowViewHolder
-            }
+            when (val item = displayItems[position]) {
+                is AdapterItem.SectionHeader -> {
+                    val view: View
+                    val holder: HeaderViewHolder
+                    if (convertView != null && convertView.tag is HeaderViewHolder) {
+                        view = convertView
+                        holder = view.tag as HeaderViewHolder
+                    } else {
+                        view = LayoutInflater.from(this@LauncherActivity)
+                            .inflate(R.layout.launcher_section_header, parent, false)
+                        holder = HeaderViewHolder(
+                            container = view.findViewById(R.id.section_header_container),
+                            icon = view.findViewById(R.id.section_header_icon),
+                            title = view.findViewById(R.id.section_header_title),
+                            count = view.findViewById(R.id.section_header_count)
+                        )
+                        view.tag = holder
+                    }
+                    holder.icon.visibility = if (item.isFavorites) View.VISIBLE else View.GONE
+                    holder.title.setText(item.titleRes)
+                    holder.count.text = item.count.toString()
+                    val sidePad = UiKit.dpInt(this@LauncherActivity, 4)
+                    val topPad = UiKit.dpInt(this@LauncherActivity, if (item.isFavorites) 4 else 12)
+                    holder.container.setPaddingRelative(sidePad, topPad, sidePad, 0)
+                    return view
+                }
+                is AdapterItem.GameRow -> {
+                    val view: View
+                    val holder: RowViewHolder
+                    if (convertView != null && convertView.tag is RowViewHolder) {
+                        view = convertView
+                        holder = view.tag as RowViewHolder
+                    } else {
+                        view = LayoutInflater.from(this@LauncherActivity)
+                            .inflate(R.layout.launcher_item, parent, false)
+                        holder = RowViewHolder(
+                            card = view.findViewById(R.id.card_container),
+                            iconFrame = view.findViewById(R.id.icon_frame),
+                            icon = view.findViewById(R.id.icon),
+                            title = view.findViewById(R.id.title),
+                            badge = view.findViewById(R.id.status_badge),
+                            translationBadge = view.findViewById(R.id.translation_badge)
+                        )
+                        view.tag = holder
+                    }
 
-            val game = getItem(position)
-            val desc = game.descriptor
-            val runningId = cachedRunningGameId
-            val isInstalling = InstallManager.isInstallingForGame(desc.id)
-            val isRunning = game.isInstalled && runningId == desc.id
-            val night = UiKit.isNight(this@LauncherActivity)
+                    val game = item.game
+                    val desc = game.descriptor
+                    val runningId = cachedRunningGameId
+                    val isInstalling = InstallManager.isInstallingForGame(desc.id)
+                    val isRunning = game.isInstalled && runningId == desc.id
+                    val night = UiKit.isNight(this@LauncherActivity)
 
-            if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
-                holder.card.background = UiKit.accentCard(
-                    this@LauncherActivity, desc.accentColor, R.dimen.ui_radius_card, clickable = true
-                )
-                holder.boundAccent = desc.accentColor
-            }
+                    if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
+                        holder.card.background = UiKit.accentCard(
+                            this@LauncherActivity, desc.accentColor, R.dimen.ui_radius_card, clickable = true
+                        )
+                        holder.boundAccent = desc.accentColor
+                    }
 
-            val iconKey = if (desc.iconRes != 0) {
-                "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
-            } else {
-                "file:${desc.id}:${game.isInstalled}:${game.gameRoot?.absolutePath.orEmpty()}"
-            }
-            if (holder.boundIconKey != iconKey) {
-                UiKit.bindGameIcon(
-                    frame = holder.iconFrame,
-                    iconView = holder.icon,
-                    desc = desc,
-                    gameRoot = game.gameRoot,
-                    installed = game.isInstalled,
-                    radiusDp = 16f
-                )
-                holder.boundIconKey = iconKey
-            }
+                    val iconKey = if (desc.iconRes != 0) {
+                        "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
+                    } else {
+                        "file:${desc.id}:${game.isInstalled}:${game.gameRoot?.absolutePath.orEmpty()}"
+                    }
+                    if (holder.boundIconKey != iconKey) {
+                        UiKit.bindGameIcon(
+                            frame = holder.iconFrame,
+                            iconView = holder.icon,
+                            desc = desc,
+                            gameRoot = game.gameRoot,
+                            installed = game.isInstalled,
+                            radiusDp = 16f
+                        )
+                        holder.boundIconKey = iconKey
+                    }
 
-            val titleText = desc.localizedTitle(this@LauncherActivity)
-            if (holder.title.text != titleText) {
-                holder.title.text = titleText
-            }
+                    val titleText = desc.localizedTitle(this@LauncherActivity)
+                    if (holder.title.text != titleText) {
+                        holder.title.text = titleText
+                    }
 
-            val (statusLabel, statusTone) = when {
-                isInstalling -> getString(R.string.game_status_installing) to UiKit.Tone.INFO
-                isRunning -> getString(R.string.game_status_running) to UiKit.Tone.SUCCESS
-                game.isInstalled -> getString(R.string.game_status_installed) to UiKit.Tone.SUCCESS
-                else -> getString(R.string.game_status_not_installed) to UiKit.Tone.NEUTRAL
-            }
-            if (holder.badge.text != statusLabel) {
-                holder.badge.text = statusLabel
-            }
-            if (holder.boundChipTone != statusTone || holder.boundNight != night) {
-                UiKit.styleChip(holder.badge, statusTone, dot = true)
-                holder.boundChipTone = statusTone
-            }
+                    val (statusLabel, statusTone) = when {
+                        isInstalling -> getString(R.string.game_status_installing) to UiKit.Tone.INFO
+                        isRunning -> getString(R.string.game_status_running) to UiKit.Tone.SUCCESS
+                        game.isInstalled -> getString(R.string.game_status_installed) to UiKit.Tone.SUCCESS
+                        else -> getString(R.string.game_status_not_installed) to UiKit.Tone.NEUTRAL
+                    }
+                    if (holder.badge.text != statusLabel) {
+                        holder.badge.text = statusLabel
+                    }
+                    if (holder.boundChipTone != statusTone || holder.boundNight != night) {
+                        UiKit.styleChip(holder.badge, statusTone, dot = true)
+                        holder.boundChipTone = statusTone
+                    }
 
-            val hasChinese = GameCatalog.hasChineseTranslation(this@LauncherActivity, game)
-            val transLabel = getString(
-                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-            )
-            val transTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
-            if (holder.translationBadge.text != transLabel) {
-                holder.translationBadge.text = transLabel
-            }
-            if (holder.boundTranslationTone != transTone || holder.boundNight != night) {
-                UiKit.styleChip(holder.translationBadge, transTone, dot = false)
-                holder.boundTranslationTone = transTone
-            }
-            holder.boundNight = night
+                    val hasChinese = GameCatalog.hasChineseTranslation(this@LauncherActivity, game)
+                    val transLabel = getString(
+                        if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+                    )
+                    val transTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
+                    if (holder.translationBadge.text != transLabel) {
+                        holder.translationBadge.text = transLabel
+                    }
+                    if (holder.boundTranslationTone != transTone || holder.boundNight != night) {
+                        UiKit.styleChip(holder.translationBadge, transTone, dot = false)
+                        holder.boundTranslationTone = transTone
+                    }
+                    holder.boundNight = night
 
-            return view
+                    return view
+                }
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ int  gpu_gl_init(void);
 void gpu_gl_shutdown(void);
 void gpu_gl_handle_context_lost(void);
 int  gpu_gl_check_context_lost(void);
+int  gpu_gl_validate_context(void);
 void gpu_gl_mark_context_lost(void);
 void gpu_gl_flush_before_background(void);
 

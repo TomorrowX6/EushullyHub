@@ -14,15 +14,22 @@ namespace Ome.NativeHost;
 internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDevice, IShellDialogs
 {
     private const int HostDialogMaxUtf16Chars = 255;
+    private const int MaxTextEntryRetries = 32;
 
     private readonly OmeHostCallbacks _cbs;
     private readonly Action<int, string> _log;
     private GameTextEntry _textEntryRule = GameTextEntry.NameEntry;
+    private volatile bool _dialogsCancelled;
 
     public CallbackFrontEndDevices(OmeHostCallbacks cbs, Action<int, string> log)
     {
         _cbs = cbs;
         _log = log;
+    }
+
+    public void CancelPendingDialogs()
+    {
+        _dialogsCancelled = true;
     }
 
     public void SetTextEntryRule(GameTextEntry? rule)
@@ -58,7 +65,7 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
     public void ShowDiagnostic(DiagnosticBox box)
     {
         _log(0, $"[dialog] {box.Message.Caption}: {box.Message.Text}");
-        if (_cbs.DialogMessage != null)
+        if (!_dialogsCancelled && _cbs.DialogMessage != null)
         {
             byte[] title = Encoding.UTF8.GetBytes((box.Message.Caption ?? "EushullyHub") + "\0");
             byte[] body = Encoding.UTF8.GetBytes((box.Message.Text ?? "") + "\0");
@@ -74,7 +81,7 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
     public void ShowScriptError(ScriptErrorBox box)
     {
         _log(2, $"[script-error] {box.Message.Caption}: {box.Message.Text}");
-        if (_cbs.DialogMessage != null)
+        if (!_dialogsCancelled && _cbs.DialogMessage != null)
         {
             byte[] title = Encoding.UTF8.GetBytes((box.Message.Caption ?? "Script Error") + "\0");
             byte[] body = Encoding.UTF8.GetBytes((box.Message.Text ?? "") + "\0");
@@ -90,6 +97,11 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
     public void ShowTextEntry(TextEntry entry)
     {
         string initialText = entry.Request.CurrentText ?? "";
+        if (_dialogsCancelled)
+        {
+            entry.Answer(false, initialText);
+            return;
+        }
         GameTextEntry rule = _textEntryRule.WithMaxCharacters(entry.Request.MaxCharacters);
         if (_cbs.DialogTextEntry == null)
         {
@@ -101,9 +113,10 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
         string basePrompt = BuildTextEntryPrompt(rule);
         string currentPrompt = basePrompt;
         string currentText = initialText;
+        string? lastRejectedText = null;
         byte[] outBuf = new byte[1024];
 
-        while (entry.IsOpen)
+        for (int attempt = 0; entry.IsOpen && !_dialogsCancelled && attempt < MaxTextEntryRetries; attempt++)
         {
             byte[] promptBytes = Encoding.UTF8.GetBytes(currentPrompt + "\0");
             byte[] initialBytes = Encoding.UTF8.GetBytes(currentText + "\0");
@@ -117,7 +130,7 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
                 accepted = _cbs.DialogTextEntry(pPrompt, pInit, HostDialogMaxUtf16Chars, pOut, outBuf.Length);
             }
             if (!entry.IsOpen) return;
-            if (accepted == 0)
+            if (_dialogsCancelled || accepted == 0)
             {
                 entry.Answer(false, initialText);
                 return;
@@ -132,6 +145,15 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
                 return;
             }
 
+            // Guard against non-interactive host callbacks that echo the same rejected string forever.
+            if (lastRejectedText != null && string.Equals(entered, lastRejectedText, StringComparison.Ordinal))
+            {
+                _log(1, "[dialog] text entry returned unchanged rejected text; cancelling");
+                entry.Answer(false, initialText);
+                return;
+            }
+            lastRejectedText = entered;
+
             currentText = entered;
 #if EUSHULLY_SWITCH
             currentPrompt = $"{basePrompt} {(check.Error == FullwidthTextValidationError.TooLong ? 1 : 2)}";
@@ -141,6 +163,14 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
                 ? errorMsg
                 : $"{errorMsg}\n{basePrompt}";
 #endif
+        }
+
+        if (entry.IsOpen)
+        {
+            _log(1, _dialogsCancelled
+                ? "[dialog] text entry cancelled during shutdown"
+                : $"[dialog] text entry exceeded {MaxTextEntryRetries} retries; cancelling");
+            entry.Answer(false, initialText);
         }
     }
 
@@ -165,7 +195,9 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
             TextEntryLimit.FullwidthBytes =>
                 $"Full-width only / 仅限全角字符 (≤ {rule.MaxBytes / 2} chars / {rule.MaxBytes} bytes)",
             TextEntryLimit.Bytes =>
-                $"≤ {rule.MaxBytes} bytes (CP{Sys4TextEncoding.ActiveCodePage})",
+                Sys4TextEncoding.ActiveCodePage == 65001
+                    ? $"≤ {rule.MaxBytes} bytes (UTF-8)"
+                    : $"≤ {rule.MaxBytes} bytes (CP{Sys4TextEncoding.ActiveCodePage})",
             TextEntryLimit.Width =>
                 $"≤ {Math.Max(1, rule.MaxCharacters)} full-width chars",
             _ => "Enter text",

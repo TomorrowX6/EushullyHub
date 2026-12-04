@@ -29,6 +29,7 @@ using Script = Ome.Engine.Model.Script;
 /// 6. Chinese punctuation kinsoku under CP936/word.mai and proportional Latin widening under <c>AspectMode != 0</c>
 /// 7. <c>soukai1</c> (4.13C) cold reload restoring visible asset-backed unflagged surface slots over blank render targets
 /// </summary>
+[Collection("Sys4TextEncoding")]
 public sealed class EngineDeepFixesTests
 {
     private const int Imm = 0, Float = 1, Str = 2, GlobalInt = 3, GlobalFloat = 4;

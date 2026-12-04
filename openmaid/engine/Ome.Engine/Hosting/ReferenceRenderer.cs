@@ -78,9 +78,15 @@ public sealed class ReferenceRenderer
         FrameScreenTransition? screen = frame.ScreenTransition;
         if (screen != null || !frame.PreserveExistingPixels)
         {
-            System.Array.Clear(_pixels);
             if (frame.BackgroundRgb != 0)
-                FillQuad(0, 0, _width, _height, frame.BackgroundRgb, 1f);
+            {
+                FillOpaqueCanvas(frame.BackgroundRgb);
+                Perf?.RecordFillLayer();
+            }
+            else
+            {
+                System.Array.Clear(_pixels);
+            }
         }
         Perf?.RecordClear(PerformanceFrameLog.Timestamp() - phase);
         long allocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
@@ -190,8 +196,8 @@ public sealed class ReferenceRenderer
         if (_transitionSourcePixels.Length != _pixels.Length)
             _transitionSourcePixels = new byte[_pixels.Length];
         System.Buffer.BlockCopy(_pixels, 0, _transitionSourcePixels, 0, _pixels.Length);
-        System.Array.Clear(_pixels);
-        FillQuad(0, 0, _width, _height, screen.OverlayRgb, 1f);
+        FillOpaqueCanvas(screen.OverlayRgb);
+        Perf?.RecordFillLayer();
         DrawItems(screen.Target);
         if (screen.Patterned)
             LegacyScreenTransitionComposite.RevealTargetOverSource(
@@ -304,34 +310,26 @@ public sealed class ReferenceRenderer
                            PerformanceFrameLog.Timestamp() - rasterStarted);
     }
 
-    // Alpha-blend a solid tint (0xRRGGBB) rectangle over the buffer: the background and the transition overlay.
-    private void FillQuad(int dstX, int dstY, int w, int h, long tint, float alpha)
+    // Fill the entire canvas buffer with an opaque RGB (0xRRGGBB, alpha=255) color via vectorized uint fill.
+    private void FillOpaqueCanvas(long rgb)
     {
-        // The fill's alpha reaches the blend as an 8-bit value, as a sprite's fragment does.
-        int ia = SoftwareAffineRasterizer.FragmentUnorm(System.Math.Clamp(alpha, 0f, 1f) * 255);
-        if (ia == 0) return;
-        float opacity = ia / 255f, keep = 1 - opacity;
-        long rasterStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
-        int tr = (int)((tint >> 16) & 0xff), tg = (int)((tint >> 8) & 0xff), tb = (int)(tint & 0xff);
+        byte r = (byte)((rgb >> 16) & 0xff);
+        byte g = (byte)((rgb >> 8) & 0xff);
+        byte b = (byte)(rgb & 0xff);
+        if (System.BitConverter.IsLittleEndian)
+        {
+            uint packed = (uint)r | ((uint)g << 8) | ((uint)b << 16) | 0xff00_0000u;
+            MemoryMarshal.Cast<byte, uint>(_pixels.AsSpan()).Fill(packed);
+            return;
+        }
         byte[] dst = _pixels;
-        int dw = _width, dh = _height;
-        int x0 = System.Math.Max(0, -dstX), x1 = System.Math.Min(w, dw - dstX);
-        int y0 = System.Math.Max(0, -dstY), y1 = System.Math.Min(h, dh - dstY);
-        if (x1 <= x0 || y1 <= y0) return;
-        for (int y = y0; y < y1; y++)
-            for (int x = x0; x < x1; x++)
-            {
-                int dxp = dstX + x, dyp = dstY + y;
-                int di = (dyp * dw + dxp) * 4;
-                dst[di]     = SoftwareAffineRasterizer.Unorm(tr * opacity + dst[di] * keep);
-                dst[di + 1] = SoftwareAffineRasterizer.Unorm(tg * opacity + dst[di + 1] * keep);
-                dst[di + 2] = SoftwareAffineRasterizer.Unorm(tb * opacity + dst[di + 2] * keep);
-                dst[di + 3] = (byte)System.Math.Min(255, dst[di + 3] + ia);
-            }
-        Perf?.RecordFillLayer();
-        Perf?.RecordRaster(w, h, new Affine2D(1, 0, 0, 1, dstX, dstY),
-                           _width, _height, false, BlendKind.Alpha,
-                           PerformanceFrameLog.Timestamp() - rasterStarted);
+        for (int i = 0; i < dst.Length; i += 4)
+        {
+            dst[i] = r;
+            dst[i + 1] = g;
+            dst[i + 2] = b;
+            dst[i + 3] = 255;
+        }
     }
 
     // Make colour-key-matching texels transparent (native bakes the colour key at surface load).

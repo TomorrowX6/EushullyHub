@@ -181,11 +181,25 @@ public sealed partial class InputAndWaits
                             _clock.RealMillisecondsUntil(_graphics.ScreenTransitionDueAtMs ?? start + duration, 50));
             // Publish the exact target endpoint before the following surface releases/root reload.
             _graphics.ForceScreenTransition();
-            RequestSynchronizedPresentation();
-            // Do not let the VM release both source surfaces (or immediately reload SYSTEM4) until the
-            // main thread has actually published the terminal target frame.
-            while (!Stopping && _graphics.ScreenTransitionPending)
-                WaitAndTick(_frameSignal, 50);
+            bool waitForTerminalPublication = _synchronizeExplicitPresentation
+                && !(_skip.FastForwardActive
+                     && System.Diagnostics.Stopwatch.GetTimestamp() - _lastSynchronizedPresentationTimestamp
+                        < FastForwardPresentationInterval);
+            if (waitForTerminalPublication)
+            {
+                RequestSynchronizedPresentation();
+                // Do not let the VM release both source surfaces (or immediately reload SYSTEM4) until the
+                // main thread has actually published the terminal target frame.
+                while (!Stopping && _graphics.ScreenTransitionPending)
+                    WaitAndTick(_frameSignal, 50);
+            }
+            else
+            {
+                // Headless runs (no front-end frame turns) and throttled fast-forward transitions cannot block
+                // waiting for the compositor to consume the forced endpoint; consume it immediately.
+                _graphics.TrySnapshotScreenTransition(_clock.NowMs, out _);
+                RequestPresentation();
+            }
         }
         finally
         {

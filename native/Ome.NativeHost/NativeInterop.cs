@@ -141,7 +141,7 @@ public unsafe struct OmeCreateConfig
     public byte* SaveDir;
     public byte* GameId;
     public byte* FontDirs;
-    public int CodePage;       // 0 = Auto-detect (CP932 vs CP936), 932 = CP932 (Shift-JIS), 936 = CP936 (GBK Chinese patch)
+    public int CodePage;       // 0 = Auto-detect (CP932 / CP936 / UTF-8), 932 = CP932 (Shift-JIS), 936 = CP936 (GBK), 65001 = UTF-8
     public int Selftest;       // 1 = run built-in synthetic self-test scene
     public float InitialSpeed; // 1.0f default
 }

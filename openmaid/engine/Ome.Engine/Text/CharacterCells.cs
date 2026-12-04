@@ -17,6 +17,12 @@ public static class CharacterCells
     public static int HalfCells(int scalar)
     {
         if (scalar < 0x80) return 1;
+        if (Sys4.Sys4TextEncoding.ActiveCodePage == 65001)
+        {
+            if (Sys4.Sys4TextEncoding.TryGetRawCode(scalar, out int rawCode))
+                return rawCode <= 0xff ? 1 : 2;
+            return IsWide(scalar) ? 2 : 1;
+        }
         Span<char> chars = stackalloc char[2];
         if (!Rune.TryCreate(scalar, out Rune rune)) return 1;
         int length = rune.EncodeToUtf16(chars);

@@ -91,7 +91,7 @@ public sealed partial class VirtualMachine
         // script loops.
         if (o.Type == T_STR)
         {
-            _cur.EmitSeen.TryGetValue(off, out var c); c++; _cur.EmitSeen[off] = c;
+            int c = _cur.IncrementEmitSeen(off);
             if (c > _o.EmitCap)
             {
                 HaltReason = $"LOOP:line@0x{off:x}×{c}";

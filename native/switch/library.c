@@ -72,7 +72,7 @@ int switch_has_translation(const char *game_root, int codepage)
         ((find_path(mai, "sc", path, &info) && S_ISDIR(info.st_mode)) ||
          (find_path(mai, "word.mai", path, &info) && S_ISREG(info.st_mode) && info.st_size >= 65536)))
         return 1;
-    return codepage == 0 && find_path(game_root, "cn_patch.marker", path, &info) && S_ISREG(info.st_mode);
+    return (codepage == 0 || codepage == 65001) && find_path(game_root, "cn_patch.marker", path, &info) && S_ISREG(info.st_mode);
 }
 
 void switch_mark_duplicate_titles(SwitchGame *games, size_t count)

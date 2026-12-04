@@ -3,6 +3,7 @@
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -11,16 +12,43 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int safe_path(const char *path)
+static int normalize_safe_path(const char *path, char *out, size_t cap)
 {
-    if (!path || !path[0] || path[0] == '/' || strchr(path, '\\')) return 0;
-    while (*path) {
-        size_t length = strcspn(path, "/");
-        if (length == 2 && path[0] == '.' && path[1] == '.') return 0;
-        path += length;
-        if (*path == '/') path++;
+    if (!path || !path[0] || !out || cap == 0) return 0;
+    size_t len = 0;
+    for (const char *p = path; *p; ++p) {
+        if (len + 1 >= cap) return 0;
+        out[len++] = (*p == '\\') ? '/' : *p;
+    }
+    out[len] = '\0';
+    if (out[0] == '/' || (len >= 2 && out[1] == ':')) return 0;
+    const char *cursor = out;
+    while (*cursor) {
+        size_t length = strcspn(cursor, "/");
+        if (length == 2 && cursor[0] == '.' && cursor[1] == '.') return 0;
+        cursor += length;
+        if (*cursor == '/') cursor++;
     }
     return 1;
+}
+
+static int contains_ci(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            ++i;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int is_passphrase_error(const char *msg)
+{
+    return contains_ci(msg, "passphrase") || contains_ci(msg, "password") || contains_ci(msg, "encrypted");
 }
 
 static int extract(const char *source, const char *destination, const char *password,
@@ -47,10 +75,13 @@ static int extract(const char *source, const char *destination, const char *pass
         archive_read_support_filter_xz(reader);
     }
     if (password && *password) archive_read_add_passphrase(reader, password);
-    archive_write_disk_set_options(writer, ARCHIVE_EXTRACT_SECURE_SYMLINKS |
-        ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_NO_OVERWRITE);
+    const int base_extract_flags = ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_SECURE_NODOTDOT;
+    archive_write_disk_set_options(writer, base_extract_flags | ARCHIVE_EXTRACT_NO_OVERWRITE);
     if (archive_read_open_filename(reader, source, 64 * 1024) != ARCHIVE_OK) {
         message = archive_error_string(reader);
+        if (is_passphrase_error(message)) {
+            result = -2;
+        }
         goto done;
     }
 
@@ -60,23 +91,29 @@ static int extract(const char *source, const char *destination, const char *pass
         if (status == ARCHIVE_EOF) break;
         if (status != ARCHIVE_OK) {
             message = archive_error_string(reader);
+            if ((archive_format(reader) != 0 && archive_read_has_encrypted_entries(reader) > 0) ||
+                    is_passphrase_error(message)) {
+                result = -2;
+            }
             goto done;
         }
         const char *name = archive_entry_pathname(entry);
         int type = archive_entry_filetype(entry);
-        if (!safe_path(name) || (type != AE_IFREG && type != AE_IFDIR) ||
+        char normalized[PATH_MAX];
+        if (!normalize_safe_path(name, normalized, sizeof(normalized)) || (type != AE_IFREG && type != AE_IFDIR) ||
                 archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
             message = "Archive contains an unsafe path or unsupported entry";
             goto done;
         }
         char path[PATH_MAX];
-        int length = snprintf(path, sizeof(path), "%s/%s", resolved, name);
+        int length = snprintf(path, sizeof(path), "%s/%s", resolved, normalized);
         if (length < 0 || length >= (int)sizeof(path)) {
             message = "Archive entry path is too long";
             goto done;
         }
         archive_entry_set_pathname(entry, path);
         archive_entry_set_perm(entry, type == AE_IFDIR ? 0700 : 0600);
+        archive_write_disk_set_options(writer, type == AE_IFDIR ? base_extract_flags : (base_extract_flags | ARCHIVE_EXTRACT_NO_OVERWRITE));
         if (archive_write_header(writer, entry) != ARCHIVE_OK) {
             message = archive_error_string(writer);
             goto done;
@@ -93,7 +130,11 @@ static int extract(const char *source, const char *destination, const char *pass
             }
             if (status != ARCHIVE_EOF) {
                 message = archive_error_string(reader);
-                if (archive_entry_is_encrypted(entry)) result = -2;
+                if (archive_entry_is_encrypted(entry) ||
+                        (archive_format(reader) != 0 && archive_read_has_encrypted_entries(reader) > 0) ||
+                        is_passphrase_error(message)) {
+                    result = -2;
+                }
                 goto done;
             }
         }
@@ -134,7 +175,8 @@ void *eushully_zip_open(const char *destination)
 
 int eushully_zip_add(void *zip, const char *source, const char *name)
 {
-    if (!safe_path(name)) return -1;
+    char normalized[PATH_MAX];
+    if (!normalize_safe_path(name, normalized, sizeof(normalized))) return -1;
     int fd = open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
     int result = -1;
@@ -143,7 +185,7 @@ int eushully_zip_add(void *zip, const char *source, const char *name)
     if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) goto done;
     entry = archive_entry_new();
     if (!entry) goto done;
-    archive_entry_set_pathname(entry, name);
+    archive_entry_set_pathname(entry, normalized);
     archive_entry_set_filetype(entry, AE_IFREG);
     archive_entry_set_perm(entry, 0600);
     archive_entry_set_size(entry, info.st_size);

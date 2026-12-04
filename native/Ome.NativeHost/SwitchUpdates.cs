@@ -13,7 +13,7 @@ internal static class SwitchUpdates
         if (!IsCommit(commit))
             return (-1, "");
         (string Sha, long RunId)? build = null;
-        for (int page = 1; ; ++page)
+        for (int page = 1; page <= 3; ++page)
         {
             var (code, body) = fetch(Api + FormattableString.Invariant($"/actions/artifacts?name=EushullyHub-Switch&per_page=100&page={page}"));
             if (code != 200)
@@ -37,7 +37,7 @@ internal static class SwitchUpdates
                     if (build is null || id > build.Value.RunId)
                         build = (sha!, id);
                 }
-                if (artifacts.GetArrayLength() < 100)
+                if (build is not null || artifacts.GetArrayLength() < 100)
                     break;
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException)

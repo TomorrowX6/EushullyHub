@@ -1,8 +1,6 @@
 package io.github.eushullyhub
 
-import android.annotation.SuppressLint
 import android.app.AlertDialog
-import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -18,25 +16,25 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-@SuppressLint("MissingInflatedId")
 class GameModifierActivity : ThemedActivity(), GameAccentHost {
     companion object {
         const val EXTRA_GAME_ID = "EXTRA_GAME_ID"
     }
 
+    private data class PreviewRow(
+        val title: String,
+        val meta: String,
+        val chip: String,
+        val isParty: Boolean
+    )
+
     private var gameId: String = GameCatalog.ID_BG0
     private lateinit var descriptor: GameDescriptor
-    private lateinit var saveDir: File
-    private var saveFiles: List<File> = emptyList()
-    private lateinit var adapter: SavePreviewAdapter
+    private var previewRows: List<PreviewRow> = emptyList()
+    private lateinit var adapter: ModifierPreviewAdapter
     private var updatingSwitches = false
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
     override fun activeGameAccentColor(): Int =
         if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
@@ -64,12 +62,11 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
         gameId = intent.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() } ?: GameCatalog.ID_BG0
         descriptor = GameCatalog.descriptorFor(this, gameId)
-        saveDir = AppStorage.gameSaveDir(this, gameId)
 
         val modLabel = getString(R.string.action_game_modifier)
         title = "${descriptor.localizedTitle(this)} · $modLabel"
 
-        val listView = findViewById<ListView>(R.id.mod_save_list)
+        val listView = findViewById<ListView>(R.id.mod_preset_list)
         val header = layoutInflater.inflate(R.layout.game_modifier_header, listView, false)
         listView.addHeaderView(header, null, false)
 
@@ -100,52 +97,33 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             refreshHeader()
         }
 
-        val btnSpeed = header.findViewById<Button>(R.id.btn_mod_full_unlock)
-        val btnPresets = header.findViewById<Button>(R.id.btn_mod_global_save)
-        val btnSaves = header.findViewById<Button>(R.id.btn_mod_floating_cfg)
-        val btnEncoding = header.findViewById<Button>(R.id.btn_mod_switch_dir)
-        val btnFont = header.findViewById<Button>(R.id.btn_mod_font_size)
-        val btnScroll = header.findViewById<Button>(R.id.btn_mod_scrollbar)
-        val btnGamepad = header.findViewById<Button>(R.id.btn_mod_gamepad)
-
+        val btnSpeed = header.findViewById<Button>(R.id.btn_mod_speed)
+        val btnPresets = header.findViewById<Button>(R.id.btn_mod_presets)
         btnSpeed.text = tr("默认倍速", "既定速度", "Default Speed")
         btnPresets.text = tr("修改预设", "プリセット", "Presets")
-        btnSaves.text = getString(R.string.action_save_manager)
-        btnEncoding.text = getString(R.string.hub_boot_entry)
-        btnGamepad.text = getString(R.string.settings_gamepad)
-
-        // Hide xsystem4-only font/scrollbar row cleanly
-        (btnFont.parent as? View)?.visibility = View.GONE
-        btnScroll.visibility = View.GONE
-
-        for (btn in listOf(btnSpeed, btnPresets, btnSaves, btnEncoding, btnGamepad)) {
-            UiKit.styleTonalAccentButton(btn, accent)
-        }
+        UiKit.styleTonalAccentButton(btnSpeed, accent)
+        UiKit.styleTonalAccentButton(btnPresets, accent)
 
         btnSpeed.setOnClickListener { showSpeedConfigDialog() }
         btnPresets.setOnClickListener { showPresetsDialog() }
-        btnSaves.setOnClickListener {
-            startActivity(Intent(this, SaveManagerActivity::class.java).apply {
-                putExtra(GameHubActivity.EXTRA_GAME_ID, gameId)
-            })
-        }
-        btnEncoding.setOnClickListener { showEncodingDialog() }
-        btnGamepad.setOnClickListener {
-            startActivity(Intent(this, GamepadSettingsActivity::class.java).apply {
-                putExtra(GamepadSettingsActivity.EXTRA_GAME_ID, gameId)
-                putExtra(GamepadSettingsActivity.EXTRA_PROFILE_KEY, gameId)
-                putExtra(GamepadSettingsActivity.EXTRA_GAME_TITLE, descriptor.localizedTitle(this@GameModifierActivity))
-            })
-        }
 
-        adapter = SavePreviewAdapter()
+        adapter = ModifierPreviewAdapter()
         listView.adapter = adapter
         listView.setOnItemClickListener { _, _, pos, _ ->
             val index = pos - listView.headerViewsCount
-            if (index in saveFiles.indices) {
-                startActivity(Intent(this, SaveManagerActivity::class.java).apply {
-                    putExtra(GameHubActivity.EXTRA_GAME_ID, gameId)
-                })
+            val row = previewRows.getOrNull(index) ?: return@setOnItemClickListener
+            if (row.isParty) {
+                showPresetsDialog()
+            } else {
+                Toast.makeText(
+                    this,
+                    tr(
+                        "游戏内点击悬浮图标即可实时修改以上属性",
+                        "ゲーム中のフローティングアイコンからリアルタイムに変更できます",
+                        "Tap the floating icon in-game to edit live"
+                    ),
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
 
@@ -181,9 +159,13 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             updatingSwitches = false
         }
 
-        saveFiles = saveDir.walkTopDown().filter { it.isFile }.sortedByDescending { it.lastModified() }.toList()
         val speedStr = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(this, gameId))
         val charSpec = PartyModifierCatalog.findByGameId(gameId)
+        val globalPresets = if (charSpec != null) {
+            descriptor.modifierPresets.filterNot { charSpec.coversAddress(it.address) }
+        } else {
+            descriptor.modifierPresets
+        }
         val presetCount = descriptor.modifierPresets.size
 
         findViewById<TextView>(R.id.mod_target_title)?.text = descriptor.localizedTitle(this)
@@ -201,12 +183,40 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             )
         }
 
-        findViewById<Button>(R.id.btn_mod_full_unlock)?.text =
+        findViewById<Button>(R.id.btn_mod_speed)?.text =
             "${tr("默认倍速", "既定速度", "Speed")} ($speedStr)"
+
+        val rows = ArrayList<PreviewRow>(globalPresets.size + if (charSpec != null) 1 else 0)
+        if (charSpec != null) {
+            rows.add(
+                PreviewRow(
+                    title = tr(
+                        "队伍角色全属性修改 (${charSpec.characters.size} 名角色)",
+                        "パーティ全員ステータス改造 (${charSpec.characters.size} 名)",
+                        "Party Character Modifier (${charSpec.characters.size} chars)"
+                    ),
+                    meta = charSpec.stats.joinToString(" / ") { it.label(this) },
+                    chip = tr("队伍", "パーティ", "PARTY"),
+                    isParty = true
+                )
+            )
+        }
+        val presetChip = tr("预设", "プリセット", "PRESET")
+        for (p in globalPresets) {
+            rows.add(
+                PreviewRow(
+                    title = p.label(this),
+                    meta = p.quickValues.joinToString(" · "),
+                    chip = presetChip,
+                    isParty = false
+                )
+            )
+        }
+        previewRows = rows
 
         val emptyView = findViewById<TextView>(R.id.mod_empty_view)
         if (emptyView != null) {
-            if (saveFiles.isEmpty()) {
+            if (previewRows.isEmpty()) {
                 UiKit.bindEmptyState(
                     emptyView,
                     R.drawable.ic_tune,
@@ -316,49 +326,18 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             .also(::trackDialog)
     }
 
-    private fun showEncodingDialog() {
-        val options = arrayOf(
-            getString(R.string.encoding_auto),
-            getString(R.string.encoding_sjis),
-            getString(R.string.encoding_gbk)
-        )
-        val current = when (AppSettings.getGameCodePage(this, gameId)) {
-            932 -> 1
-            936 -> 2
-            else -> 0
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.encoding_dialog_title)
-            .setSingleChoiceItems(options, current) { dlg, which ->
-                val cp = when (which) {
-                    1 -> 932
-                    2 -> 936
-                    else -> 0
-                }
-                AppSettings.setGameCodePage(this, gameId, cp)
-                dlg.dismiss()
-                Toast.makeText(this, options[which], Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-            .also(::trackDialog)
-    }
-
-    private inner class SavePreviewAdapter : BaseAdapter() {
-        override fun getCount(): Int = saveFiles.size
-        override fun getItem(position: Int): File = saveFiles[position]
+    private inner class ModifierPreviewAdapter : BaseAdapter() {
+        override fun getCount(): Int = previewRows.size
+        override fun getItem(position: Int): PreviewRow = previewRows[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(this@GameModifierActivity)
                 .inflate(R.layout.list_item_entry, parent, false)
-            val f = getItem(position)
-            val rel = f.relativeTo(saveDir).path
-            view.findViewById<TextView>(R.id.title).text = rel
-            val kb = String.format(Locale.US, "%.1f KB", f.length() / 1024.0)
-            view.findViewById<TextView>(R.id.meta).text = "$kb · ${dateFormat.format(Date(f.lastModified()))}"
-            val ext = f.extension.uppercase(Locale.ROOT).ifEmpty { "DAT" }
-            UiKit.bindChips(view, listOf(UiKit.Chip(ext, UiKit.Tone.PRIMARY)))
+            val row = getItem(position)
+            view.findViewById<TextView>(R.id.title).text = row.title
+            view.findViewById<TextView>(R.id.meta).text = row.meta
+            UiKit.bindChips(view, listOf(UiKit.Chip(row.chip, UiKit.Tone.PRIMARY)))
             view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
             return view
         }

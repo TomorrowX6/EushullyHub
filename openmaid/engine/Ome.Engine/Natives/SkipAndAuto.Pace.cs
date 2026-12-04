@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Ome.Engine.Devices;
 
 namespace Ome.Engine.Natives;
@@ -32,7 +33,15 @@ public sealed partial class SkipAndAuto
     public void PagePassed() => _fastForwardPagePassed = true;
 
     /// <summary>After each op (both instruction loops): under fast-forward, sleep until the op's deadline.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PaceOp()
+    {
+        if (!_fastForward && !_fastForwardPagePassed && !_fastForwardPacing) return;
+        PaceOpSlow();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void PaceOpSlow()
     {
         bool page = _fastForwardPagePassed;
         _fastForwardPagePassed = false;

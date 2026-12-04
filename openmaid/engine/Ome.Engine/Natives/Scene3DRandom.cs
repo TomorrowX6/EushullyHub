@@ -28,8 +28,8 @@ internal static class MsvcQsort
     public static void Sort<T>(T[] items, Comparison<T> compare)
     {
         if (items.Length < 2) return;
-        var lowStack = new int[StackSize];
-        var highStack = new int[StackSize];
+        Span<int> lowStack = stackalloc int[StackSize];
+        Span<int> highStack = stackalloc int[StackSize];
         int stack = 0;
         int lo = 0, hi = items.Length - 1;
         while (true)
@@ -61,7 +61,7 @@ internal static class MsvcQsort
                     do high--; while (high > lo && compare(items[high], items[mid]) == 0);
                 if (high - lo >= hi - low)
                 {
-                    if (lo < high) Push(lo, high);
+                    if (lo < high) { lowStack[stack] = lo; highStack[stack] = high; stack++; }
                     if (low < hi)
                     {
                         lo = low;
@@ -70,7 +70,7 @@ internal static class MsvcQsort
                 }
                 else
                 {
-                    if (low < hi) Push(low, hi);
+                    if (low < hi) { lowStack[stack] = low; highStack[stack] = hi; stack++; }
                     if (lo < high)
                     {
                         hi = high;
@@ -82,14 +82,84 @@ internal static class MsvcQsort
             lo = lowStack[stack];
             hi = highStack[stack];
         }
+    }
 
-        void Push(int low, int high)
+    // Zero-allocation specialization for Scene3DSnowEffect.SortFarthestFirst (avoids per-frame delegate closure).
+    public static void SortSnowOrder(Span<int> items, ReadOnlySpan<float> depth)
+    {
+        if (items.Length < 2) return;
+        Span<int> lowStack = stackalloc int[StackSize];
+        Span<int> highStack = stackalloc int[StackSize];
+        int stack = 0;
+        int lo = 0, hi = items.Length - 1;
+        while (true)
         {
-            lowStack[stack] = low;
-            highStack[stack] = high;
-            stack++;
+            int size = hi - lo + 1;
+            if (size <= Cutoff) ShortSortSnow(items, lo, hi, depth);
+            else
+            {
+                int mid = lo + size / 2;
+                if (CompareSnow(items[lo], items[mid], depth) > 0) SwapSpan(items, lo, mid);
+                if (CompareSnow(items[lo], items[hi], depth) > 0) SwapSpan(items, lo, hi);
+                if (CompareSnow(items[mid], items[hi], depth) > 0) SwapSpan(items, mid, hi);
+                int low = lo, high = hi;
+                while (true)
+                {
+                    if (mid > low)
+                        do low++; while (low < mid && CompareSnow(items[low], items[mid], depth) <= 0);
+                    if (mid <= low)
+                        do low++; while (low <= hi && CompareSnow(items[low], items[mid], depth) <= 0);
+                    do high--; while (high > mid && CompareSnow(items[high], items[mid], depth) > 0);
+                    if (high < low) break;
+                    SwapSpan(items, low, high);
+                    if (mid == high) mid = low;
+                }
+                high++;
+                if (mid < high)
+                    do high--; while (high > mid && CompareSnow(items[high], items[mid], depth) == 0);
+                if (mid >= high)
+                    do high--; while (high > lo && CompareSnow(items[high], items[mid], depth) == 0);
+                if (high - lo >= hi - low)
+                {
+                    if (lo < high) { lowStack[stack] = lo; highStack[stack] = high; stack++; }
+                    if (low < hi)
+                    {
+                        lo = low;
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (low < hi) { lowStack[stack] = low; highStack[stack] = hi; stack++; }
+                    if (lo < high)
+                    {
+                        hi = high;
+                        continue;
+                    }
+                }
+            }
+            if (--stack < 0) return;
+            lo = lowStack[stack];
+            hi = highStack[stack];
         }
     }
+
+    private static int CompareSnow(int a, int b, ReadOnlySpan<float> depth)
+        => Scene3DSnowEffect.CompareDepth(depth[a], depth[b]);
+
+    private static void ShortSortSnow(Span<int> items, int lo, int hi, ReadOnlySpan<float> depth)
+    {
+        while (hi > lo)
+        {
+            int max = lo;
+            for (int at = lo + 1; at <= hi; at++)
+                if (CompareSnow(items[at], items[max], depth) > 0) max = at;
+            SwapSpan(items, max, hi);
+            hi--;
+        }
+    }
+
+    private static void SwapSpan(Span<int> items, int a, int b) => (items[a], items[b]) = (items[b], items[a]);
 
     // shortsort: the greatest of lo..hi to hi, then the same for one fewer.
     private static void ShortSort<T>(T[] items, int lo, int hi, Comparison<T> compare)

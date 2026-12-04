@@ -171,7 +171,18 @@ public sealed class OpenTypeFontFamilySource(InstalledFontIndex index) : IFontFa
     }
 
     public bool HasGlyph(string faceName, ushort code)
-        => _index.Family(faceName) is not { } family || GdiFontRules.HasCheckerGlyph(family.Regular.Face, code);
+    {
+        if (_index.Family(faceName) is not { } family) return true;
+        try
+        {
+            return GdiFontRules.HasCheckerGlyph(family.Regular.Face, code);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException
+                                      or UnauthorizedAccessException or OverflowException or ArgumentException)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>The directories a platform keeps installed fonts in, and the font files in them.</summary>

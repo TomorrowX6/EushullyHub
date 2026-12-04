@@ -413,7 +413,7 @@ public sealed partial class VirtualMachine
         }
         if (dst.Type == T_LPTR)
         {
-            VmAddress addr = Ga(_cur.Locals.P, (int)dst.Value);
+            VmAddress addr = _cur.Locals.GetPointer((int)dst.Value);
             if (addr.Space == VmAddressSpace.Global)
             {
                 _memory.ZeroIntegerRange(addr.Address, count);

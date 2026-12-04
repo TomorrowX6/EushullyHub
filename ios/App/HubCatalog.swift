@@ -77,4 +77,79 @@ enum HubLibraryEntry: Identifiable {
         if let catalog { terms += [catalog.id, catalog.titleEn, catalog.titleJa, catalog.titleZh, catalog.catalogTitle] }
         return terms
     }
+
+    var favoriteKey: String {
+        switch self {
+        case .installed(let game):
+            return HubFavorites.key(catalog: game.catalog, game: game)
+        case .catalogued(let game):
+            return HubFavorites.key(catalog: game, game: nil)
+        }
+    }
+}
+
+enum HubFavorites {
+    static let idsStorageKey = "hub.favoriteGameIDs"
+
+    private static func isBlank(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func key(catalog: HubCatalogGame?, game: InstalledGame?) -> String {
+        if let catalog { return "catalog:" + catalog.id }
+        if let game { return "local:" + game.id }
+        return ""
+    }
+
+    static func decode(_ raw: String) -> Set<String> {
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let array = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(array.filter { !isBlank($0) })
+    }
+
+    static func encode(_ ids: Set<String>) -> String {
+        let sorted = ids.filter { !isBlank($0) }.sorted()
+        guard !sorted.isEmpty,
+              let data = try? JSONEncoder().encode(sorted),
+              let text = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return text
+    }
+
+    static func contains(_ key: String, in raw: String) -> Bool {
+        guard !isBlank(key) else { return false }
+        return decode(raw).contains(key)
+    }
+
+    static func toggled(_ key: String, in raw: String) -> String {
+        guard !isBlank(key) else { return raw }
+        var ids = decode(raw)
+        if ids.contains(key) {
+            ids.remove(key)
+        } else {
+            ids.insert(key)
+        }
+        return encode(ids)
+    }
+
+    static func partition(_ entries: [HubLibraryEntry], rawIDs: String)
+        -> (favorites: [HubLibraryEntry], others: [HubLibraryEntry])
+    {
+        let ids = decode(rawIDs)
+        guard !ids.isEmpty else { return ([], entries) }
+        var favorites: [HubLibraryEntry] = []
+        var others: [HubLibraryEntry] = []
+        for entry in entries {
+            if ids.contains(entry.favoriteKey) {
+                favorites.append(entry)
+            } else {
+                others.append(entry)
+            }
+        }
+        return (favorites, others)
+    }
 }

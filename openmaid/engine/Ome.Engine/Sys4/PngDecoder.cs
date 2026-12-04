@@ -93,30 +93,110 @@ public static class PngDecoder
             if (columns > 0 && rows > 0) expected += rows * (1 + (columns * bitsPerPixel + 7) / 8);
         }
         if (expected > int.MaxValue) throw new InvalidDataException($"{name}: the image is too large");
-        byte[] raw = Inflate(idat.ToArray(), (int)expected, name);
 
         var rgba = new byte[checked(width * height * 4)];
-        int offset = 0;
         int bytesPerPixel = Math.Max(1, bitsPerPixel / 8);
-        foreach (var pass in passes)
+        idat.Position = 0;
+        long totalRead = 0;
+        try
         {
-            int columns = (int)Count(width, pass.X, pass.DX), rows = (int)Count(height, pass.Y, pass.DY);
-            if (columns == 0 || rows == 0) continue;
-            int stride = (columns * bitsPerPixel + 7) / 8;
-            var previous = new byte[stride];
-            var current = new byte[stride];
-            for (int row = 0; row < rows; row++)
+            using var zlib = new ZLibStream(idat, CompressionMode.Decompress, leaveOpen: true);
+            if (interlace == 0)
             {
-                byte filter = raw[offset];
-                Array.Copy(raw, offset + 1, current, 0, stride);
-                offset += 1 + stride;
-                Unfilter(filter, current, previous, bytesPerPixel, name);
-                int y = pass.Y + row * pass.DY;
-                for (int column = 0; column < columns; column++)
-                    Pixel(current, column, depth, colour, palette, transparency,
-                          rgba, (y * width + pass.X + column * pass.DX) * 4, name);
-                (previous, current) = (current, previous);
+                int stride = (width * bitsPerPixel + 7) / 8;
+                var previous = new byte[stride];
+                var current = new byte[stride];
+                if (colour == 6 && depth == 8)
+                {
+                    // Fast streaming 8-bit non-interlaced RGBA: unfilter row-by-row and copy directly into output.
+                    for (int row = 0; row < height; row++)
+                    {
+                        byte filter = ReadFilterByte(zlib, ref totalRead, expected, name);
+                        ReadExactBytes(zlib, current, stride, ref totalRead, expected, name);
+                        Unfilter(filter, current, previous, 4, name);
+                        Buffer.BlockCopy(current, 0, rgba, row * stride, stride);
+                        (previous, current) = (current, previous);
+                    }
+                }
+                else if (colour == 2 && depth == 8)
+                {
+                    // Fast streaming 8-bit non-interlaced RGB (with optional tRNS transparent key).
+                    bool hasTrns = transparency is { Length: >= 6 };
+                    int tr = hasTrns ? ((transparency![0] << 8) | transparency[1]) : -1;
+                    int tg = hasTrns ? ((transparency![2] << 8) | transparency[3]) : -1;
+                    int tb = hasTrns ? ((transparency![4] << 8) | transparency[5]) : -1;
+                    int dstRowStride = width * 4;
+                    for (int row = 0; row < height; row++)
+                    {
+                        byte filter = ReadFilterByte(zlib, ref totalRead, expected, name);
+                        ReadExactBytes(zlib, current, stride, ref totalRead, expected, name);
+                        Unfilter(filter, current, previous, 3, name);
+                        int dst = row * dstRowStride;
+                        if (!hasTrns)
+                        {
+                            for (int s = 0; s < stride; s += 3, dst += 4)
+                            {
+                                rgba[dst] = current[s];
+                                rgba[dst + 1] = current[s + 1];
+                                rgba[dst + 2] = current[s + 2];
+                                rgba[dst + 3] = 255;
+                            }
+                        }
+                        else
+                        {
+                            for (int s = 0; s < stride; s += 3, dst += 4)
+                            {
+                                byte r = current[s], g = current[s + 1], b = current[s + 2];
+                                rgba[dst] = r;
+                                rgba[dst + 1] = g;
+                                rgba[dst + 2] = b;
+                                rgba[dst + 3] = (r == tr && g == tg && b == tb) ? (byte)0 : (byte)255;
+                            }
+                        }
+                        (previous, current) = (current, previous);
+                    }
+                }
+                else
+                {
+                    for (int row = 0; row < height; row++)
+                    {
+                        byte filter = ReadFilterByte(zlib, ref totalRead, expected, name);
+                        ReadExactBytes(zlib, current, stride, ref totalRead, expected, name);
+                        Unfilter(filter, current, previous, bytesPerPixel, name);
+                        int rowOffset = row * width * 4;
+                        for (int column = 0; column < width; column++)
+                            Pixel(current, column, depth, colour, palette, transparency,
+                                  rgba, rowOffset + column * 4, name);
+                        (previous, current) = (current, previous);
+                    }
+                }
             }
+            else
+            {
+                foreach (var pass in passes)
+                {
+                    int columns = (int)Count(width, pass.X, pass.DX), rows = (int)Count(height, pass.Y, pass.DY);
+                    if (columns == 0 || rows == 0) continue;
+                    int stride = (columns * bitsPerPixel + 7) / 8;
+                    var previous = new byte[stride];
+                    var current = new byte[stride];
+                    for (int row = 0; row < rows; row++)
+                    {
+                        byte filter = ReadFilterByte(zlib, ref totalRead, expected, name);
+                        ReadExactBytes(zlib, current, stride, ref totalRead, expected, name);
+                        Unfilter(filter, current, previous, bytesPerPixel, name);
+                        int y = pass.Y + row * pass.DY;
+                        for (int column = 0; column < columns; column++)
+                            Pixel(current, column, depth, colour, palette, transparency,
+                                  rgba, (y * width + pass.X + column * pass.DX) * 4, name);
+                        (previous, current) = (current, previous);
+                    }
+                }
+            }
+        }
+        catch (InvalidDataException error) when (!error.Message.StartsWith(name, StringComparison.Ordinal))
+        {
+            throw new InvalidDataException($"{name}: the image data does not inflate: {error.Message}");
         }
         return new RgbaImage(width, height, rgba);
     }
@@ -131,50 +211,62 @@ public static class PngDecoder
 
     private static long Count(int size, int start, int step) => size <= start ? 0 : (size - start + step - 1) / step;
 
-    private static byte[] Inflate(byte[] compressed, int expected, string name)
+    private static byte ReadFilterByte(ZLibStream zlib, ref long totalRead, long expected, string name)
     {
-        var output = new byte[expected];
-        try
+        int b = zlib.ReadByte();
+        if (b < 0)
+            throw new InvalidDataException($"{name}: the image data is {totalRead} bytes, not {expected}");
+        totalRead++;
+        return (byte)b;
+    }
+
+    private static void ReadExactBytes(ZLibStream zlib, byte[] buffer, int count, ref long totalRead, long expected, string name)
+    {
+        int read = 0;
+        while (read < count)
         {
-            using var zlib = new ZLibStream(new MemoryStream(compressed), CompressionMode.Decompress);
-            int read = 0;
-            while (read < expected)
-            {
-                int count = zlib.Read(output, read, expected - read);
-                if (count == 0) throw new InvalidDataException($"{name}: the image data is {read} bytes, not {expected}");
-                read += count;
-            }
+            int n = zlib.Read(buffer, read, count - read);
+            if (n == 0)
+                throw new InvalidDataException($"{name}: the image data is {totalRead + read} bytes, not {expected}");
+            read += n;
         }
-        catch (InvalidDataException error) when (!error.Message.StartsWith(name, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException($"{name}: the image data does not inflate: {error.Message}");
-        }
-        return output;
+        totalRead += count;
     }
 
     private static void Unfilter(byte filter, byte[] line, byte[] previous, int bpp, string name)
     {
+        int len = line.Length;
         switch (filter)
         {
             case 0: return;
             case 1:
-                for (int i = bpp; i < line.Length; i++) line[i] += line[i - bpp];
+                for (int i = bpp; i < len; i++) line[i] += line[i - bpp];
                 return;
             case 2:
-                for (int i = 0; i < line.Length; i++) line[i] += previous[i];
+                for (int i = 0; i < len; i++) line[i] += previous[i];
                 return;
             case 3:
-                for (int i = 0; i < line.Length; i++)
-                    line[i] += (byte)(((i >= bpp ? line[i - bpp] : 0) + previous[i]) >> 1);
+            {
+                int head = Math.Min(bpp, len);
+                for (int i = 0; i < head; i++) line[i] += (byte)(previous[i] >> 1);
+                for (int i = bpp; i < len; i++) line[i] += (byte)((line[i - bpp] + previous[i]) >> 1);
                 return;
+            }
             case 4:
-                for (int i = 0; i < line.Length; i++)
+            {
+                int head = Math.Min(bpp, len);
+                for (int i = 0; i < head; i++) line[i] += previous[i];
+                for (int i = bpp; i < len; i++)
                 {
-                    int a = i >= bpp ? line[i - bpp] : 0, b = previous[i], c = i >= bpp ? previous[i - bpp] : 0;
-                    int p = a + b - c, pa = Math.Abs(p - a), pb = Math.Abs(p - b), pc = Math.Abs(p - c);
+                    int a = line[i - bpp], b = previous[i], c = previous[i - bpp];
+                    int p = a + b - c;
+                    int pa = p >= a ? p - a : a - p;
+                    int pb = p >= b ? p - b : b - p;
+                    int pc = p >= c ? p - c : c - p;
                     line[i] += (byte)(pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
                 }
                 return;
+            }
             default:
                 throw new InvalidDataException($"{name}: unknown row filter {filter}");
         }

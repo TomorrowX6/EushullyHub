@@ -4,6 +4,7 @@ using Ome.Engine.Model;
 using Ome.Engine.Sys4;
 using Xunit;
 
+[Collection("Sys4TextEncoding")]
 public class ScriptCodePageDetectorTests
 {
     private static readonly Encoding Cp932;
@@ -121,6 +122,52 @@ public class ScriptCodePageDetectorTests
         Assert.Equal(1, result.ScriptsInspected);
         Assert.True(result.GbkCommonCount > 20);
         Assert.True(result.GbkScore > result.SjisScore);
+    }
+
+    [Fact]
+    public void DetectsUtf8ChinesePatchScripts()
+    {
+        byte[] script = BuildRawScript(
+            Encoding.UTF8.GetBytes("开始游戏"),
+            Encoding.UTF8.GetBytes("读取存档"),
+            Encoding.UTF8.GetBytes("幻燐的姬将军2 UTF-8 汉化版"),
+            Encoding.UTF8.GetBytes("「欢迎来到游戏世界，请确认你的存档位置！」"));
+
+        CodePageDetectionResult result = ScriptCodePageDetector.DetectFromScripts([script], MinimalTable);
+
+        Assert.Equal(65001, result.CodePage);
+        Assert.Equal(1, result.ScriptsInspected);
+        Assert.Equal(0, result.Utf8InvalidCount);
+        Assert.True(result.Utf8MultiByteCount > 20);
+        Assert.Equal("utf8-dominant", result.Reason);
+    }
+
+    [Fact]
+    public void Sys4LoaderDecodesUtf8ScriptsAndRescuesUntranslatedShiftJisArchiveScripts()
+    {
+        int prev = Sys4TextEncoding.ActiveCodePage;
+        try
+        {
+            Sys4TextEncoding.SetActiveCodePage(65001);
+
+            byte[] utf8Blob = BuildRawScript(
+                Encoding.UTF8.GetBytes("「UTF-8 简体中文与繁體中文測試！」"),
+                Encoding.UTF8.GetBytes("HP 999 / MP 500"));
+            Script utf8Script = Sys4Loader.Parse(utf8Blob, MinimalTable, "SC000.BIN");
+            Assert.Contains("「UTF-8 简体中文与繁體中文測試！」", utf8Script.Strings.Values);
+            Assert.Contains("HP 999 / MP 500", utf8Script.Strings.Values);
+
+            byte[] sjisArchiveBlob = BuildRawScript(
+                Cp932.GetBytes("「これは未翻訳の日本語スクリプトです。」"),
+                Cp932.GetBytes("アイテムと周回ボーナス"));
+            Script sjisScript = Sys4Loader.Parse(sjisArchiveBlob, MinimalTable, "ARCH.BIN");
+            Assert.Contains("「これは未翻訳の日本語スクリプトです。」", sjisScript.Strings.Values);
+            Assert.Contains("アイテムと周回ボーナス", sjisScript.Strings.Values);
+        }
+        finally
+        {
+            Sys4TextEncoding.SetActiveCodePage(prev);
+        }
     }
 
     [Fact]

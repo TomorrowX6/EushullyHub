@@ -43,7 +43,6 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long GpuDecodedImageBudgetBytes       = 32L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 80L << 20;
     private const long SoftwarePreparedPixelBudgetBytes = 32L << 20;
-    private const long GpuTextureBudgetBytes            = 224L << 20;
     private const long ColorKeyedImageBudgetBytes       = 8L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
     private const long ScriptCacheBudgetBytes           = 16L << 20;
@@ -52,12 +51,22 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long GpuDecodedImageBudgetBytes       = 64L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
     private const long SoftwarePreparedPixelBudgetBytes = ReferenceRenderer.PreparedPixelBudgetBytes;
-    private const long GpuTextureBudgetBytes            = 256L << 20;
     private const long ColorKeyedImageBudgetBytes       = Graphics.ColorKeyedImageBudgetBytes;
     private const long DecodedAlphaMaskBudgetBytes      = Graphics.DecodedAlphaMaskBudgetBytes;
     private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
     private const int  MaxCachedScripts                 = Sys4ScriptProvider.DefaultMaxCachedScripts;
 #endif
+
+    private static long ResolveGpuTextureBudgetBytes()
+    {
+        long availableBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (availableBytes <= 0) return 160L << 20;
+        if (availableBytes <= (4L << 30)) return 96L << 20;
+        if (availableBytes <= (6L << 30)) return 160L << 20;
+        return 224L << 20;
+    }
+
+    private readonly long _gpuTextureBudgetBytes = ResolveGpuTextureBudgetBytes();
 
     private readonly OmeHostCallbacks _cbs;
     private readonly FrameClock _clock = FrameClock.StartRealTime();
@@ -93,6 +102,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private volatile string _lastError = "";
     private volatile bool _disposed;
     private volatile bool _redrawPending;
+    private volatile bool _redrawClearPending;
     private int _pendingTrimLevel;
 
     public int CanvasWidth => _canvas.Width;
@@ -164,6 +174,15 @@ internal sealed unsafe class EngineSession : IDisposable
     }
 #endif
 
+    private static int NormalizeExplicitCodePage(int codePage) => codePage switch
+    {
+        936 => 936,
+        65001 => 65001,
+        _ => 932,
+    };
+
+    private static string FormatCodePage(int codePage) => codePage == 65001 ? "UTF-8 (CP65001)" : $"CP{codePage}";
+
     private static string ResolveSaveSubdirectory(Sys4StartupSettings startupSettings)
     {
         try
@@ -190,10 +209,10 @@ internal sealed unsafe class EngineSession : IDisposable
         _frontEnd = new CallbackFrontEndDevices(cbs, Log);
 
         // Clear any leftover word.mai mapping from a previous session; real games resolve exact codepage below.
-        int codePage = cfg.CodePage == 936 ? 936 : 932;
+        int codePage = NormalizeExplicitCodePage(cfg.CodePage);
         Sys4TextEncoding.SetActiveCodePage(codePage);
         if (_selftest)
-            Log(0, $"[eushully] active text codepage = CP{Sys4TextEncoding.ActiveCodePage}");
+            Log(0, $"[eushully] active text codepage = {FormatCodePage(Sys4TextEncoding.ActiveCodePage)}");
 
         float initialSpeed = float.IsFinite(cfg.InitialSpeed) && cfg.InitialSpeed > 0f
             ? Math.Clamp(cfg.InitialSpeed, 0.05f, 8.0f)
@@ -221,8 +240,8 @@ internal sealed unsafe class EngineSession : IDisposable
                 : SoftwareDecodedImageBudgetBytes;
             if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
             {
-                _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
-                Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={decodedBudgetBytes >> 20} MiB)");
+                _gpuSubmitter = new GpuFrameSubmitter(_cbs, _gpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
+                Log(0, $"[render] GPU frame submitter enabled (texBudget={_gpuTextureBudgetBytes >> 20} MiB, decodedBudget={decodedBudgetBytes >> 20} MiB)");
             }
             else
             {
@@ -336,9 +355,9 @@ internal sealed unsafe class EngineSession : IDisposable
             string? wordMaiPath = FindFileCaseInsensitive(maiDir, "word.mai");
             if (wordMaiPath != null)
             {
-                if (cfg.CodePage == 936)
+                if (cfg.CodePage is 936 or 65001)
                 {
-                    Log(0, "[eushully] explicit CP936 requested; skipping mai/word.mai override");
+                    Log(0, $"[eushully] explicit {FormatCodePage(cfg.CodePage)} requested; skipping mai/word.mai override");
                 }
                 else
                 {
@@ -380,8 +399,8 @@ internal sealed unsafe class EngineSession : IDisposable
             : SoftwareDecodedImageBudgetBytes;
         if (_cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null)
         {
-            _gpuSubmitter = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
-            Log(0, $"[render] GPU frame submitter enabled (texBudget={GpuTextureBudgetBytes >> 20} MiB, decodedBudget={gameDecodedBudgetBytes >> 20} MiB)");
+            _gpuSubmitter = new GpuFrameSubmitter(_cbs, _gpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
+            Log(0, $"[render] GPU frame submitter enabled (texBudget={_gpuTextureBudgetBytes >> 20} MiB, decodedBudget={gameDecodedBudgetBytes >> 20} MiB)");
         }
         else
         {
@@ -393,7 +412,7 @@ internal sealed unsafe class EngineSession : IDisposable
         _assetStore = rawAssetStore;
         string bootName = selectedProfile.Profile.NaturalBootScript;
 
-        // Content-based CP932 vs CP936 auto-detection when CodePage == 0 (Auto) and no mai/word.mai is active.
+        // Content-based CP932 vs CP936 vs UTF-8 auto-detection when CodePage == 0 (Auto) and no mai/word.mai is active.
         // Must run BEFORE SharedProfile.LoadRecovering (SAVE.DAT string cells) and BEFORE loading bootScript!
         if (!wordMaiLoaded)
         {
@@ -403,17 +422,19 @@ internal sealed unsafe class EngineSession : IDisposable
                     catalog, rawAssetStore, opcodeTable, looseRoots, bootName, sys4IniPath);
                 codePage = detectedCp.CodePage;
                 Sys4TextEncoding.SetActiveCodePage(codePage);
-                Log(0, $"[eushully] auto-detected text codepage = CP{codePage} " +
+                Log(0, $"[eushully] auto-detected text codepage = {FormatCodePage(codePage)} " +
                        $"(scripts={detectedCp.ScriptsInspected}, sjisScore={detectedCp.SjisScore}, " +
                        $"sjisKana={detectedCp.SjisKanaCount}, sjisInvalid={detectedCp.SjisInvalidCount}, " +
                        $"gbkScore={detectedCp.GbkScore}, gbkCommon={detectedCp.GbkCommonCount}, " +
-                       $"gbkInvalid={detectedCp.GbkInvalidCount}, reason={detectedCp.Reason})");
+                       $"gbkInvalid={detectedCp.GbkInvalidCount}, utf8Score={detectedCp.Utf8Score}, " +
+                       $"utf8Multi={detectedCp.Utf8MultiByteCount}, utf8Invalid={detectedCp.Utf8InvalidCount}, " +
+                       $"reason={detectedCp.Reason})");
             }
             else
             {
-                codePage = cfg.CodePage == 936 ? 936 : 932;
+                codePage = NormalizeExplicitCodePage(cfg.CodePage);
                 Sys4TextEncoding.SetActiveCodePage(codePage);
-                Log(0, $"[eushully] explicit text codepage = CP{codePage}");
+                Log(0, $"[eushully] explicit text codepage = {FormatCodePage(codePage)}");
             }
         }
 
@@ -430,7 +451,16 @@ internal sealed unsafe class EngineSession : IDisposable
             nativeSaveStore = new DirectoryNativeDatStore(persistence.NativePaths.SaveDirectory, saveIdentity);
             foreach (SharedProfileLoadFailure failure in shared.LoadRecovering(nativeSaveStore))
             {
-                Log(1, $"[persistence] {failure.File} unreadable, starting empty: {failure.Error.Message}");
+                try
+                {
+                    IReadOnlyList<string> moved = nativeSaveStore.SetAsideUnreadable(failure.File);
+                    string movedSuffix = moved.Count > 0 ? $" (set aside: {string.Join(", ", moved)})" : "";
+                    Log(1, $"[persistence] {failure.File} unreadable, starting empty{movedSuffix}: {failure.Error.Message}");
+                }
+                catch (Exception ex)
+                {
+                    Log(1, $"[persistence] {failure.File} unreadable and could not be set aside ({ex.Message}): {failure.Error.Message}");
+                }
             }
             try
             {
@@ -705,7 +735,11 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             _waits.TryInvoke(() =>
             {
+                bool needClear = _redrawClearPending;
+                _redrawClearPending = false;
                 _redrawPending = false;
+                if (needClear)
+                    RearmBackbufferClearOnEngineThread();
                 _graphics.RequestPresentation();
                 return true;
             }, 10, out _);
@@ -728,6 +762,7 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             bool gpuSubmitted = false;
             bool gpuResidentMiss = false;
+            bool frameClearedBackbuffer = !frame.PreserveExistingPixels;
             int frameW = frame.Width;
             int frameH = frame.Height;
             try
@@ -761,7 +796,7 @@ internal sealed unsafe class EngineSession : IDisposable
                             ShedRenderThreadCachesUnderMemoryPressure();
                             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
                             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-                            RequestRedraw();
+                            RequestRedraw(clearBackbuffer: frameClearedBackbuffer);
                             return 0;
                         }
                     }
@@ -775,7 +810,7 @@ internal sealed unsafe class EngineSession : IDisposable
             {
                 if (gpuResidentMiss)
                 {
-                    RequestRedraw();
+                    RequestRedraw(clearBackbuffer: frameClearedBackbuffer);
                     return 0;
                 }
                 outPixels = null;
@@ -844,15 +879,28 @@ internal sealed unsafe class EngineSession : IDisposable
 
     public void RequestReturnToTitle() => _waits.InterruptForRootReload();
 
-    public void RequestRedraw()
+    public void RequestRedraw() => RequestRedraw(clearBackbuffer: false);
+
+    private void RequestRedraw(bool clearBackbuffer)
     {
+        if (clearBackbuffer)
+            _redrawClearPending = true;
         _redrawPending = true;
         _waits.TryInvoke(() =>
         {
+            bool needClear = _redrawClearPending;
+            _redrawClearPending = false;
             _redrawPending = false;
+            if (needClear)
+                RearmBackbufferClearOnEngineThread();
             _graphics.RequestPresentation();
             return true;
         }, 50, out _);
+    }
+
+    private void RearmBackbufferClearOnEngineThread()
+    {
+        _graphics.RestoreBackbufferClearPending();
     }
 
     /// <summary>Responds to OS memory-pressure / background trim notifications (safe to call from any thread).</summary>
@@ -893,7 +941,7 @@ internal sealed unsafe class EngineSession : IDisposable
             {
                 GpuFrameSubmitter old = _gpuSubmitter;
                 // Allocate replacement BEFORE disposing old so an OOM cannot leave a permanently disposed submitter.
-                var replacement = new GpuFrameSubmitter(_cbs, GpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
+                var replacement = new GpuFrameSubmitter(_cbs, _gpuTextureBudgetBytes, ShedRenderThreadCachesUnderMemoryPressure);
                 _gpuSubmitter = replacement;
                 _graphics.AttachGpuStaticTextureIndex(replacement);
                 old.ForgetStaticTextures();
@@ -952,13 +1000,21 @@ internal sealed unsafe class EngineSession : IDisposable
         }, 200, out _);
     }
 
-    public void Dispose()
+    internal void SignalShutdown()
+    {
+        _frontEnd.CancelPendingDialogs();
+        _vm.RequestStop();
+        _waits.Stop();
+    }
+
+    public void Dispose() => Dispose(allowMovieShutdown: true);
+
+    internal void Dispose(bool allowMovieShutdown)
     {
         if (_disposed) return;
         _disposed = true;
 
-        _vm.RequestStop();
-        _waits.Stop();
+        SignalShutdown();
         bool stopped = _engineThread.Join(TimeSpan.FromSeconds(5));
         if (!stopped)
         {
@@ -979,7 +1035,6 @@ internal sealed unsafe class EngineSession : IDisposable
             }
         }
 
-        _movies.Shutdown();
         lock (_gpuGate)
         {
             _gpuSubmitter?.Dispose();
@@ -987,6 +1042,8 @@ internal sealed unsafe class EngineSession : IDisposable
         }
         if (stopped)
         {
+            if (allowMovieShutdown)
+                _movies.Shutdown();
             _waits.Dispose();
             _locator.Dispose();
             _assetStore?.Dispose();
@@ -1135,7 +1192,7 @@ internal sealed unsafe class EngineSession : IDisposable
         var files = new List<string>();
         var seenDirs = new HashSet<string>(StringComparer.Ordinal);
 
-        void AddDir(string dir, bool recursive)
+        void AddDir(string dir, bool recursive, Func<string, bool>? fileFilter = null)
         {
             if (string.IsNullOrWhiteSpace(dir) || !seenDirs.Add(dir) || !Directory.Exists(dir)) return;
             try
@@ -1148,7 +1205,9 @@ internal sealed unsafe class EngineSession : IDisposable
                 foreach (string f in Directory.EnumerateFiles(dir, "*", opts))
                 {
                     string ext = Path.GetExtension(f).ToLowerInvariant();
-                    if (ext is ".ttf" or ".otf" or ".ttc" or ".otc") files.Add(f);
+                    if (ext is not (".ttf" or ".otf" or ".ttc" or ".otc")) continue;
+                    if (fileFilter != null && !fileFilter(Path.GetFileName(f))) continue;
+                    files.Add(f);
                 }
             }
             catch { /* ignore unreadable dirs */ }
@@ -1162,9 +1221,9 @@ internal sealed unsafe class EngineSession : IDisposable
             }
         }
 
-        // Always include Android /system/fonts (and platform system font dirs on Linux/macOS/Windows as fallback)
-        // so ops 0x2dc/0x2dd/0x2de in-game Font Selector is populated even when no user fonts are present.
-        AddDir("/system/fonts", recursive: false);
+        // On Android, /system/fonts holds 200+ unrelated Emoji/Arabic/Indic fonts. Only scan CJK/Gothic/Mincho/OEM
+        // fallback fonts so startup/first-text never wastes time or LOH memory opening hundreds of irrelevant files.
+        AddDir("/system/fonts", recursive: false, IsRelevantAndroidSystemFont);
         if (files.Count == 0)
         {
             foreach (string sysDir in SystemFontFiles.Directories())
@@ -1175,6 +1234,34 @@ internal sealed unsafe class EngineSession : IDisposable
 
         if (files.Count == 0) return InstalledFontIndex.Empty;
         return InstalledFontIndex.Scan(files, m => Log(1, $"[font-scan] {m}"));
+    }
+
+    private static bool IsRelevantAndroidSystemFont(string fileName)
+    {
+        if (string.IsNullOrEmpty(fileName)) return false;
+        return fileName.Contains("CJK", StringComparison.OrdinalIgnoreCase)
+            || fileName.Contains("Gothic", StringComparison.OrdinalIgnoreCase)
+            || fileName.Contains("Mincho", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("DroidSansFallback", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSansJP", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSerifJP", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSansSC", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSerifSC", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSansTC", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("NotoSerifTC", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("SourceHan", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("MiSans", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("HarmonyOS", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("OPPOSans", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("OPlusSans", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("SysSans", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("HwChinese", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("MiLanPro", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("SEC_Serif", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("MTLc3m", StringComparison.OrdinalIgnoreCase)
+            || fileName.StartsWith("wqy", StringComparison.OrdinalIgnoreCase)
+            || fileName.Contains("SimHei", StringComparison.OrdinalIgnoreCase)
+            || fileName.Contains("SimSun", StringComparison.OrdinalIgnoreCase);
     }
 
     private static (Script, IScriptProvider) BuildSelfTestScene(OpcodeTable table)

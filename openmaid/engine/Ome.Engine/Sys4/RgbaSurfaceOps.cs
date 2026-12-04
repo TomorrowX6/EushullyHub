@@ -332,11 +332,15 @@ public static class RgbaSurfaceOps
                                 int x, int y, int width, int height, int alpha, long rgb)
     {
         if (width <= 0 || height <= 0) return false;
-        int left = System.Math.Max(0, x);
-        int top = System.Math.Max(0, y);
-        int right = System.Math.Min(System.Math.Min(source.Width, destination.Width), x + width);
-        int bottom = System.Math.Min(System.Math.Min(source.Height, destination.Height), y + height);
-        if (right <= left || bottom <= top) return false;
+        long leftL = System.Math.Max(0L, x);
+        long topL = System.Math.Max(0L, y);
+        long rightL = System.Math.Min((long)System.Math.Min(source.Width, destination.Width), (long)x + width);
+        long bottomL = System.Math.Min((long)System.Math.Min(source.Height, destination.Height), (long)y + height);
+        if (rightL <= leftL || bottomL <= topL) return false;
+        int left = (int)leftL;
+        int top = (int)topL;
+        int right = (int)rightL;
+        int bottom = (int)bottomL;
 
         int a256 = alpha <= 16
             ? System.Math.Clamp(alpha, 0, 16) * 16

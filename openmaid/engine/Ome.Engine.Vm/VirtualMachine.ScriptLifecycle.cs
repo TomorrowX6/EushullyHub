@@ -174,14 +174,25 @@ public sealed partial class VirtualMachine
 
         CallScriptDispatches++;
         _sink.Emit(TraceEvent.CallScript(loaded.ScriptId, loaded.Frame.Script.Name));
-        // PC restarts at codebase while the native slot's local banks remain allocated.
-        // Balanced local calls leave this empty; clearing the port-only emission guard makes
-        // each invocation an independent diagnostic activation.
-        loaded.Frame.CallStack.Clear();
-        loaded.Frame.EmitSeen.Clear();
-        loaded.Frame.Pc = loaded.Frame.Script.IndexByOffset.TryGetValue(0, out int loadedEntry)
-            ? loadedEntry : 0;
-        var outcome = RunFrame(loaded.Frame, FrameCause.CallScript, loaded.ScriptId);
+        int loadedEntry = loaded.Frame.Script.IndexByOffset.TryGetValue(0, out int entry) ? entry : 0;
+        ExecFrame targetFrame;
+        if (_activeExecutionFrames.Contains(loaded.Frame))
+        {
+            // Recursive 0x08 call into an already-active preloaded slot: run a fresh transient ExecFrame sharing
+            // loaded.Frame.Locals so the outer activation's CallStack, Pc, and EmitSeen are never clobbered.
+            targetFrame = new ExecFrame(loaded.Frame.Script, loadedEntry, loaded.Frame.Locals);
+        }
+        else
+        {
+            // PC restarts at codebase while the native slot's local banks remain allocated.
+            // Balanced local calls leave this empty; clearing the port-only emission guard makes
+            // each invocation an independent diagnostic activation.
+            loaded.Frame.CallStack.Clear();
+            loaded.Frame.ClearEmitSeen();
+            loaded.Frame.Pc = loadedEntry;
+            targetFrame = loaded.Frame;
+        }
+        var outcome = RunFrame(targetFrame, FrameCause.CallScript, loaded.ScriptId);
         if (outcome == FrameOutcome.Halted) return StepResult.Halt;
         if (outcome == FrameOutcome.RootReload) return StepResult.RootReload;
         if (outcome == FrameOutcome.ExitRequested) throw new ProcessExitRequestedException();

@@ -18,6 +18,9 @@ public sealed partial class Graphics
     private int _nextFrame;
     private readonly List<RenderObject> _frameObjects = new(1024);
     private readonly BlurRangeSources _blurSources = new();
+    // Per-model atlas texture cache reused across LowerLive2D calls (at most 10 textures per Live2D model).
+    private readonly long[] _live2DAtlasResIds = new long[16];
+    private readonly ResolvedFrameTexture?[] _live2DAtlasTextures = new ResolvedFrameTexture?[16];
 
     /// <summary>
     /// Lower the frame to present at <paramref name="nowMs"/>: the pending screen transition, or the backbuffer's
@@ -34,10 +37,13 @@ public sealed partial class Graphics
         // The images this frame resolves stay in the decoded-image cache past its budget; it trims at the end and
         // closes the frame window so inter-frame texture loads can evict strictly to the budget.
         _images.BeginFrame();
+        _surfaceCoW.LowerFrameGen++;
         try
         {
         int buffer = _nextFrame;
         _nextFrame ^= 1;
+        _surfaceCoW.CurrentLowerFrameBuffer = buffer;
+        _surfaceCoW.InDisplayLowerFrame = true;
         FrameDescription frame = _frames[buffer] ??= new FrameDescription { Width = _screenWidth, Height = _screenHeight };
         frame.Items.Clear();
         frame.ScreenTransition = null;
@@ -90,6 +96,9 @@ public sealed partial class Graphics
             }
             else
             {
+                if (transition.SourceOverlayRgb is { } sourceRgb && _screenWidth > 0 && _screenHeight > 0)
+                    screen.Source.Add(FrameItem.Fill(_screenWidth, _screenHeight,
+                        new Affine2D(1, 0, 0, 1, 0, 0), sourceRgb, 1f));
                 LowerObjects(transition.Source, screen.Source, perf, decisions);
                 if (transition.Pattern is { } pattern)
                 {
@@ -124,6 +133,7 @@ public sealed partial class Graphics
         }
         finally
         {
+            _surfaceCoW.InDisplayLowerFrame = false;
             _images.Trim();
             _images.EndFrame();
         }
@@ -139,7 +149,7 @@ public sealed partial class Graphics
                               PerformanceFrameLog? perf, Dictionary<long, string>? decisions, bool sceneEffects = false,
                               long walkEnd = long.MaxValue)
     {
-        var effects = new SceneEffectWalk(this, sceneEffects, _screenWidth, _screenHeight);
+        var effects = new SceneEffectWalk(this, sceneEffects, _screenWidth, _screenHeight, allowGpuResident: true);
         long started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         _blurSources.Collect(visible);
@@ -481,7 +491,7 @@ public sealed partial class Graphics
                                     bool copyTarget = false)
     {
         if (count <= 0) return 0;
-        var effects = new SceneEffectWalk(this, sceneEffects, width, height);
+        var effects = new SceneEffectWalk(this, sceneEffects, width, height, allowGpuResident: false);
         int lowered = 0;
         for (int index = 0; index < visible.Count; index++)
         {
@@ -597,24 +607,53 @@ public sealed partial class Graphics
                             bool allowGpuResident = false)
     {
         int drawn = 0;
-        foreach (Live2DMeshRenderState mesh in model.Meshes)
+        int cachedAtlasCount = 0;
+        try
         {
-            if (mesh.Geometry.Vertices.Length == 0) continue;
-            ResolvedFrameTexture? texture = null;
-            if (mesh.TextureResourceId >= 0)
+            foreach (Live2DMeshRenderState mesh in model.Meshes)
             {
-                texture = allowGpuResident
-                    ? ResolveDisplayLive2DTexture(mesh.TextureResourceId)
-                    : ResolveLive2DTexture(mesh.TextureResourceId) is { } cpu
-                        ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
-                                                   cpu.Image.Width, cpu.Image.Height)
-                        : null;
+                if (mesh.Geometry.Vertices.Length == 0) continue;
+                ResolvedFrameTexture? texture = null;
+                long resId = mesh.TextureResourceId;
+                if (resId >= 0)
+                {
+                    bool found = false;
+                    for (int i = 0; i < cachedAtlasCount; i++)
+                    {
+                        if (_live2DAtlasResIds[i] == resId)
+                        {
+                            texture = _live2DAtlasTextures[i];
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        texture = allowGpuResident
+                            ? ResolveDisplayLive2DTexture(resId)
+                            : ResolveLive2DTexture(resId) is { } cpu
+                                ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
+                                                           cpu.Image.Width, cpu.Image.Height)
+                                : null;
+                        if (cachedAtlasCount < _live2DAtlasResIds.Length)
+                        {
+                            _live2DAtlasResIds[cachedAtlasCount] = resId;
+                            _live2DAtlasTextures[cachedAtlasCount] = texture;
+                            cachedAtlasCount++;
+                        }
+                    }
+                }
+                items.Add(texture is { } picture
+                    ? FrameItem.PolygonItem(mesh.Geometry, opacity, picture.Image, picture.AssetId, picture.IsDynamic,
+                                            picture.AssetId, -1, second: null, picture.Width, picture.Height)
+                    : FrameItem.PolygonItem(mesh.Geometry, opacity));
+                drawn++;
             }
-            items.Add(texture is { } picture
-                ? FrameItem.PolygonItem(mesh.Geometry, opacity, picture.Image, picture.AssetId, picture.IsDynamic,
-                                        picture.AssetId, -1, second: null, picture.Width, picture.Height)
-                : FrameItem.PolygonItem(mesh.Geometry, opacity));
-            drawn++;
+        }
+        finally
+        {
+            if (cachedAtlasCount > 0)
+                System.Array.Clear(_live2DAtlasTextures, 0, cachedAtlasCount);
         }
         return drawn;
     }

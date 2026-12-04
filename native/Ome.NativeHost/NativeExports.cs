@@ -52,25 +52,39 @@ public static unsafe class NativeExports
                 return;
             _destroying = true;
             _session = null;
-            long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5L;
-            while (_activeCalls > 0)
-            {
-                long remainingTicks = deadline - Stopwatch.GetTimestamp();
-                if (remainingTicks <= 0) break;
-                int waitMs = (int)Math.Clamp((remainingTicks * 1000L) / Stopwatch.Frequency, 1L, 250L);
-                Monitor.Wait(StateGate, waitMs);
-            }
         }
 
-        string? sessionErr = toDispose.LastError;
-        if (!string.IsNullOrEmpty(sessionErr))
-            _lastError = sessionErr;
-
-        try { toDispose.Dispose(); } catch { }
-
-        lock (StateGate)
+        try
         {
-            _destroying = false;
+            // Wake any in-flight wait/dialog calls before waiting for active native calls to drain.
+            try { toDispose.SignalShutdown(); } catch { }
+
+            bool callsDrained;
+            lock (StateGate)
+            {
+                long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5L;
+                while (_activeCalls > 0)
+                {
+                    long remainingTicks = deadline - Stopwatch.GetTimestamp();
+                    if (remainingTicks <= 0) break;
+                    int waitMs = (int)Math.Clamp((remainingTicks * 1000L) / Stopwatch.Frequency, 1L, 250L);
+                    Monitor.Wait(StateGate, waitMs);
+                }
+                callsDrained = _activeCalls == 0;
+            }
+
+            string? sessionErr = toDispose.LastError;
+            if (!string.IsNullOrEmpty(sessionErr))
+                _lastError = sessionErr;
+
+            try { toDispose.Dispose(allowMovieShutdown: callsDrained); } catch { }
+        }
+        finally
+        {
+            lock (StateGate)
+            {
+                _destroying = false;
+            }
         }
     }
 

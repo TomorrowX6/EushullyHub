@@ -26,7 +26,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -38,6 +40,15 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         private const val SAVE_SPACE_MARGIN_BYTES = 16L * 1024L * 1024L
     }
 
+    private data class SaveFileItem(
+        val file: File,
+        val relativePath: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long,
+        val isLog: Boolean,
+        val extensionUpper: String
+    )
+
     private lateinit var gameId: String
     private lateinit var descriptor: GameDescriptor
     private lateinit var saveDir: File
@@ -45,12 +56,13 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     private lateinit var emptyView: TextView
     private lateinit var targetTitle: TextView
     private lateinit var targetSummary: TextView
-    private var files: List<File> = emptyList()
+    private var files: List<SaveFileItem> = emptyList()
     private lateinit var adapter: SaveFileAdapter
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SaveManagerIO").apply { isDaemon = true }
     }
+    private val refreshGeneration = AtomicInteger(0)
     private val opInProgress = AtomicBoolean(false)
     private var activeProgressDialog: Dialog? = null
 
@@ -106,7 +118,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
         btnExport.setOnClickListener {
             if (opInProgress.get()) return@setOnClickListener
-            val exportable = files.filterNot { ErrorReportKit.isLogFile(it) }
+            val exportable = files.filterNot { it.isLog }
             if (exportable.isEmpty()) {
                 Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -198,6 +210,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onDestroy() {
+        refreshGeneration.incrementAndGet()
         try { if (activeProgressDialog?.isShowing == true) activeProgressDialog?.dismiss() } catch (_: Throwable) {}
         activeProgressDialog = null
         ioExecutor.shutdownNow()
@@ -246,21 +259,63 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun refresh() {
         targetTitle.text = descriptor.localizedTitle(this)
-        files = collectFiles(saveDir)
-        val totalBytes = files.sumOf { it.length() }
-        targetSummary.text = getString(R.string.save_manager_dir_summary, files.size, OnlineInstaller.formatSize(totalBytes))
-        if (files.isEmpty()) {
-            UiKit.bindEmptyState(emptyView, R.drawable.ic_save, getString(R.string.save_manager_empty))
-            emptyView.visibility = View.VISIBLE
-        } else {
-            emptyView.visibility = View.GONE
+        val gen = refreshGeneration.incrementAndGet()
+        val dir = saveDir
+        try {
+            ioExecutor.execute {
+                val items = runCatching {
+                    collectFiles(dir).map { f ->
+                        val rel = f.relativeTo(dir).path
+                        SaveFileItem(
+                            file = f,
+                            relativePath = rel,
+                            sizeBytes = f.length(),
+                            lastModifiedMs = f.lastModified(),
+                            isLog = ErrorReportKit.isLogFile(f),
+                            extensionUpper = f.extension.uppercase(Locale.ROOT)
+                        )
+                    }.sortedByDescending { it.lastModifiedMs }
+                }.getOrDefault(emptyList())
+                val totalBytes = items.sumOf { it.sizeBytes }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || refreshGeneration.get() != gen) return@runOnUiThread
+                    files = items
+                    targetSummary.text = getString(
+                        R.string.save_manager_dir_summary,
+                        items.size,
+                        OnlineInstaller.formatSize(totalBytes)
+                    )
+                    if (items.isEmpty()) {
+                        UiKit.bindEmptyState(emptyView, R.drawable.ic_save, getString(R.string.save_manager_empty))
+                        emptyView.visibility = View.VISIBLE
+                    } else {
+                        emptyView.visibility = View.GONE
+                    }
+                    adapter.notifyDataSetChanged()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
         }
-        adapter.notifyDataSetChanged()
     }
 
-    private fun showSaveFileMenu(f: File) {
-        val rel = f.relativeTo(saveDir).path
-        if (ErrorReportKit.isLogFile(f)) {
+    private fun deleteSingleFile(file: File) {
+        try {
+            ioExecutor.execute {
+                runCatching { file.delete() }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private fun showSaveFileMenu(item: SaveFileItem) {
+        val f = item.file
+        val rel = item.relativePath
+        if (item.isLog) {
             val options = arrayOf(
                 getString(R.string.error_report_view),
                 getString(R.string.error_report_share),
@@ -268,7 +323,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 getString(R.string.save_delete)
             )
             AlertDialog.Builder(this)
-                .setTitle("$rel · ${OnlineInstaller.formatSize(f.length())}")
+                .setTitle("$rel · ${OnlineInstaller.formatSize(item.sizeBytes)}")
                 .setItems(options) { _, which ->
                     when (which) {
                         0 -> ErrorReportKit.showFromFile(this, f)
@@ -277,10 +332,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             val report = ErrorReportKit.buildFromLogFile(this, f)
                             ErrorReportKit.startExport(this, report.exportText, f.name)
                         }
-                        3 -> {
-                            f.delete()
-                            refresh()
-                        }
+                        3 -> deleteSingleFile(f)
                     }
                 }
                 .setNegativeButton(R.string.cancel, null)
@@ -290,12 +342,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
         AlertDialog.Builder(this)
             .setTitle(rel)
-            .setMessage("${OnlineInstaller.formatSize(f.length())} · ${dateFmt.format(Date(f.lastModified()))}")
+            .setMessage("${OnlineInstaller.formatSize(item.sizeBytes)} · ${dateFmt.format(Date(item.lastModifiedMs))}")
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.save_delete) { _, _ ->
                 if (blockIfGameRunning()) return@setNegativeButton
-                f.delete()
-                refresh()
+                deleteSingleFile(f)
             }
             .show()
             .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
@@ -608,26 +659,23 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private inner class SaveFileAdapter : BaseAdapter() {
         override fun getCount(): Int = files.size
-        override fun getItem(position: Int): File = files[position]
+        override fun getItem(position: Int): SaveFileItem = files[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(this@SaveManagerActivity)
                 .inflate(R.layout.list_item_entry, parent, false)
-            val f = getItem(position)
-            val rel = f.relativeTo(saveDir).path
-            view.findViewById<TextView>(R.id.title).text = rel
+            val item = getItem(position)
+            view.findViewById<TextView>(R.id.title).text = item.relativePath
             view.findViewById<TextView>(R.id.meta).text =
-                "${(f.length() + 1023) / 1024} KB · ${dateFmt.format(Date(f.lastModified()))}"
-            val isLog = ErrorReportKit.isLogFile(f)
-            val ext = f.extension.uppercase(Locale.ROOT)
+                "${(item.sizeBytes + 1023) / 1024} KB · ${dateFmt.format(Date(item.lastModifiedMs))}"
             val chips = when {
-                isLog -> listOf(UiKit.Chip(getString(R.string.save_tag_log), UiKit.Tone.WARNING))
-                ext.isNotEmpty() -> listOf(UiKit.Chip(ext, UiKit.Tone.PRIMARY))
+                item.isLog -> listOf(UiKit.Chip(getString(R.string.save_tag_log), UiKit.Tone.WARNING))
+                item.extensionUpper.isNotEmpty() -> listOf(UiKit.Chip(item.extensionUpper, UiKit.Tone.PRIMARY))
                 else -> emptyList()
             }
             UiKit.bindChips(view, chips)
-            if (chips.isNotEmpty() && !isLog) {
+            if (chips.isNotEmpty() && !item.isLog) {
                 view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
             }
             return view

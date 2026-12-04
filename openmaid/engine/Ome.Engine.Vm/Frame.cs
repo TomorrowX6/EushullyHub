@@ -41,15 +41,68 @@ public sealed class Frame
     private uint _inlineIntegerPresent;
     private Dictionary<int, long>? _overflowIntegers;
     private LocalIntegerDictionaryView? _integersView;
+    private Dictionary<int, long>? _floats;
+    private Dictionary<int, string>? _strings;
+    private Dictionary<int, VmAddress>? _pointers;
+    private Dictionary<int, VmAddress>? _stringPointers;
+    private Dictionary<int, VmAddress>? _floatPointers;
 
     /// <summary>local-int, each cell in its one form (<see cref="ScriptMemory.IntegerCell"/>); written only through
     /// <see cref="SetInteger"/>.</summary>
     public IReadOnlyDictionary<int, long> I => _integersView ??= new LocalIntegerDictionaryView(this);
-    public Dictionary<int, long> F = new();   // local-float (raw)
-    public Dictionary<int, string> S = new(); // local-string
-    public Dictionary<int, VmAddress> P = new();  // local-ptr (retains local/global address domain)
-    public Dictionary<int, VmAddress> SP = new(); // local-string-ptr (same, for the string banks)
-    public Dictionary<int, VmAddress> FP = new(); // local-float-ptr (AGE 4.38D; a float cell of a frame or of the globals)
+    public Dictionary<int, long> F => _floats ??= new();   // local-float (raw)
+    public Dictionary<int, string> S => _strings ??= new(); // local-string
+    public Dictionary<int, VmAddress> P => _pointers ??= new();  // local-ptr (retains local/global address domain)
+    public Dictionary<int, VmAddress> SP => _stringPointers ??= new(); // local-string-ptr (same, for the string banks)
+    public Dictionary<int, VmAddress> FP => _floatPointers ??= new(); // local-float-ptr (AGE 4.38D; a float cell of a frame or of the globals)
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long GetFloat(int index)
+        => _floats != null && _floats.TryGetValue(index, out long value) ? value : 0L;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetFloat(int index, long bits)
+        => (_floats ??= new())[index] = bits;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public string GetString(int index)
+        => _strings != null && _strings.TryGetValue(index, out string? value) ? value : "";
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetString(int index, string value)
+        => (_strings ??= new())[index] = value;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public VmAddress GetPointer(int index)
+        => _pointers != null && _pointers.TryGetValue(index, out VmAddress value) ? value : VmAddress.Global(0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetPointer(int index, VmAddress address)
+        => (_pointers ??= new())[index] = address;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public VmAddress GetStringPointer(int index)
+        => _stringPointers != null && _stringPointers.TryGetValue(index, out VmAddress value) ? value : VmAddress.Global(0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetStringPointer(int index, VmAddress address)
+        => (_stringPointers ??= new())[index] = address;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetFloatPointer(int index, out VmAddress address)
+    {
+        if (_floatPointers != null) return _floatPointers.TryGetValue(index, out address);
+        address = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public VmAddress GetFloatPointerOrDefault(int index)
+        => _floatPointers != null && _floatPointers.TryGetValue(index, out VmAddress value) ? value : VmAddress.Global(0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetFloatPointer(int index, VmAddress address)
+        => (_floatPointers ??= new())[index] = address;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long GetInteger(int index)
@@ -106,8 +159,8 @@ public sealed class Frame
     // AGE 4.48I's local int vectors (operand type 0x8009). Native's local cell holds an encoded pointer to a heap
     // std::vector<int>, which vm_operand_resolve_address@0x429d50 makes empty on the cell's first use as a vector; the
     // port keeps the vectors beside the cells, numbered in the order they are made, and they end with the frame.
-    private readonly Dictionary<int, int> _vectorOfCell = new();
-    private readonly List<List<long>> _vectors = new();
+    private Dictionary<int, int>? _vectorOfCell;
+    private List<List<long>>? _vectors;
 
     /// <summary>The elements one vector's addresses can reach: an element address is the vector's number times this,
     /// plus the index.</summary>
@@ -117,20 +170,22 @@ public sealed class Frame
     /// </summary>
     public List<long> IntegerVector(int cell, out int vector)
     {
-        if (!_vectorOfCell.TryGetValue(cell, out vector))
+        var vectorOfCell = _vectorOfCell ??= new();
+        var vectors = _vectors ??= new();
+        if (!vectorOfCell.TryGetValue(cell, out vector))
         {
-            vector = _vectors.Count;
-            _vectorOfCell[cell] = vector;
-            _vectors.Add([]);
+            vector = vectors.Count;
+            vectorOfCell[cell] = vector;
+            vectors.Add([]);
         }
-        return _vectors[vector];
+        return vectors[vector];
     }
 
     /// <summary>An element through its address. Native's pointer past the vector's end reads the heap; the port reads
     /// 0.</summary>
     public long VectorElement(int address)
     {
-        if (address < 0) return 0;
+        if (address < 0 || _vectors == null) return 0;
         (int vector, int index) = Math.DivRem(address, VectorStride);
         if ((uint)vector >= (uint)_vectors.Count || index < 0) return 0;
         List<long> elements = _vectors[vector];
@@ -141,7 +196,7 @@ public sealed class Frame
     /// grows the vector to it.</summary>
     public void SetVectorElement(int address, long value)
     {
-        if (address < 0) return;
+        if (address < 0 || _vectors == null) return;
         (int vector, int index) = Math.DivRem(address, VectorStride);
         if ((uint)vector >= (uint)_vectors.Count || index < 0) return;
         List<long> elements = _vectors[vector];

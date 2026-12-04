@@ -346,6 +346,7 @@ public sealed partial class InputAndWaits
             return true;
         }
         if (_interpreter.TryLatchAdvCoroutineYieldTrigger(actionMask)) return true;
+        if (HasAdvanceAction(actionMask) && _interpreter.TryLatchMessageSkipCancelClick()) return true;
         if (actionMask != 0 && !_interpreter.IsAdvTextWaitPolling)
         {
             RouteUnpolledTrigger(actionMask);

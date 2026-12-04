@@ -99,6 +99,7 @@ typedef struct {
     int  (*audio_poll_ended)(int* out_channel, int* out_play_id);
 
     int  (*font_register_memory)(const char* face_name, const uint8_t* data, int len);
+    // Returns 1 on success, 0 on failure, or -2 if out_cov_cap is too small (with *out_width/*out_height set).
     int  (*font_rasterize)(
         int font_id,
         const char* font_face_utf8,

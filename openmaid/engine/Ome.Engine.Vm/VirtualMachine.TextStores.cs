@@ -33,7 +33,7 @@ public sealed partial class VirtualMachine
                 cell = GlobalStringPointer((int)operand.Value);
                 return true;
             case T_LSTRPTR:
-                return TryGlobalStringCell(Ga(_cur.Locals.SP, (int)operand.Value), out cell);
+                return TryGlobalStringCell(_cur.Locals.GetStringPointer((int)operand.Value), out cell);
             default:
                 cell = 0;
                 return false;

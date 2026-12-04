@@ -1,3 +1,4 @@
+using System.Text;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
@@ -138,6 +139,7 @@ public sealed partial class VirtualMachine
         if (_scene.PeriodicCallbackIntervalMs <= 0
             || _scene.PeriodicCallbackSlot < 0
             || _scene.PeriodicCallbackRunning
+            || _modCalls > 0
             || _tick.StatementBlockOpen
             || _depth >= _o.CallDepthCap)
             return FrameOutcome.Returned;
@@ -149,12 +151,14 @@ public sealed partial class VirtualMachine
         _scene.PeriodicCallbackLastMs = now;
         if (!_scene.PreloadedScriptSlots.TryGetValue(_scene.PeriodicCallbackSlot, out var loaded))
             return FrameOutcome.Returned;
+        if (_activeExecutionFrames.Contains(loaded.Frame))
+            return FrameOutcome.Returned;
 
         _scene.PeriodicCallbackRunning = true;
         try
         {
             loaded.Frame.CallStack.Clear();
-            loaded.Frame.EmitSeen.Clear();
+            loaded.Frame.ClearEmitSeen();
             loaded.Frame.Pc = loaded.Frame.Script.IndexByOffset.TryGetValue(0, out int loadedEntry)
                 ? loadedEntry : 0;
             return RunFrame(loaded.Frame, FrameCause.CallScript, loaded.ScriptId);
@@ -202,27 +206,36 @@ public sealed partial class VirtualMachine
     private string TruncateToPixelWidth(string text, int maxPixels, int fontSize, string suffix)
     {
         int halfWidth = Math.Max(1, fontSize / 2);
-        int Measure(string s)
-        {
-            int px = 0;
-            foreach (byte b in _memory.Encoding.GetBytes(s))
-                px += halfWidth;
-            return px;
-        }
-        if (Measure(text) <= maxPixels) return text;
-        int suffixPx = string.IsNullOrEmpty(suffix) ? 0 : Measure(suffix);
-        int budget = Math.Max(0, maxPixels - suffixPx);
-        int used = 0;
+        Encoding encoding = _memory.Encoding;
+        if ((long)encoding.GetByteCount(text) * halfWidth <= maxPixels) return text;
+        long suffixPx = string.IsNullOrEmpty(suffix) ? 0L : (long)encoding.GetByteCount(suffix) * halfWidth;
+        long budget = Math.Max(0L, maxPixels - suffixPx);
+        long used = 0;
         int keepChars = 0;
-        for (int i = 0; i < text.Length; i++)
+        ReadOnlySpan<char> span = text.AsSpan();
+        for (int i = 0; i < span.Length;)
         {
-            int charBytes = _memory.Encoding.GetByteCount(text.AsSpan(i, 1));
-            int w = charBytes * halfWidth;
+            char ch = span[i];
+            int charLen;
+            int charBytes;
+            if (ch < 0x80)
+            {
+                charLen = 1;
+                charBytes = 1;
+            }
+            else
+            {
+                charLen = char.IsHighSurrogate(ch) && i + 1 < span.Length && char.IsLowSurrogate(span[i + 1])
+                    ? 2 : 1;
+                charBytes = encoding.GetByteCount(span.Slice(i, charLen));
+            }
+            long w = (long)charBytes * halfWidth;
             if (used + w > budget) break;
             used += w;
-            keepChars = i + 1;
+            i += charLen;
+            keepChars = i;
         }
-        return text[..keepChars] + suffix;
+        return string.Concat(span[..keepChars], suffix);
     }
 
     // 0x237 (u00422350): movie surface option/flag (surface_slot)(option)

@@ -63,6 +63,7 @@ enum OnlineInstallError: LocalizedError {
     case response
     case digest(String)
     case alreadyInstalled
+    case insufficientStorage(required: Int64, available: Int64)
 
     var errorDescription: String? {
         switch self {
@@ -70,6 +71,10 @@ enum OnlineInstallError: LocalizedError {
         case .response: return HubLanguage.text("The download server returned an unexpected response.")
         case .digest(let path): return HubLanguage.text("The download did not match its checksum.") + " " + path
         case .alreadyInstalled: return HubLanguage.text("This game is already installed.")
+        case .insufficientStorage(let required, let available):
+            let needStr = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
+            let availStr = ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
+            return HubLanguage.text("Not enough free storage space.") + " (\(needStr) / \(availStr))"
         }
     }
 }
@@ -126,6 +131,24 @@ struct OnlineGameInstaller {
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
 
+        let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
+        let extractBytes = files.filter(\.extract).reduce(Int64(0)) { $0 + $1.size }
+        var existingBytes: Int64 = 0
+        for (index, entry) in files.enumerated() {
+            let target = downloads.appendingPathComponent(Self.cacheName(index, entry))
+            if let size = try? Self.fileSize(target) {
+                existingBytes += min(size, entry.size)
+            }
+        }
+        let remainingBytes = max(Int64(0), totalBytes - existingBytes)
+        let requiredBytes = remainingBytes + extractBytes + 256 * 1024 * 1024
+        let volumeValues = try storage.games.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        let availableBytes: Int64? = volumeValues.volumeAvailableCapacityForImportantUsage
+            ?? volumeValues.volumeAvailableCapacity.map(Int64.init)
+        if let availableBytes, availableBytes < requiredBytes {
+            throw OnlineInstallError.insufficientStorage(required: requiredBytes, available: availableBytes)
+        }
+
         let workers = min(files.count, min(16, max(1, concurrency)))
         try await withThrowingTaskGroup(of: Void.self) { group in
             for worker in 0..<workers {
@@ -142,29 +165,40 @@ struct OnlineGameInstaller {
             try await group.waitForAll()
         }
 
-        for (index, entry) in files.enumerated() where !entry.extract {
-            try Task.checkCancellation()
-            let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
-            let output = Self.fileURL(staging, path: entry.path)
-            try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.copyItem(at: downloaded, to: output)
-        }
-        for (index, entry) in files.enumerated() where entry.extract {
-            try Task.checkCancellation()
-            let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
-            let unpacked = try LibraryStorage.checkedDirectory(work.appendingPathComponent("unpacked"), under: work)
-            if fm.fileExists(atPath: unpacked.path) { try fm.removeItem(at: unpacked) }
-            try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: unpacked) }
-            var message = [CChar](repeating: 0, count: 1024)
-            let capacity = Int32(message.count)
-            guard eushully_extract_zip(downloaded.path, unpacked.path, &message, capacity) == 0 else {
-                throw LibraryError.engine(String(cString: message))
+        var moved: [(source: URL, destination: URL)] = []
+        do {
+            for (index, entry) in files.enumerated() where !entry.extract {
+                try Task.checkCancellation()
+                let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let output = Self.fileURL(staging, path: entry.path)
+                try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: downloaded, to: output)
+                moved.append((source: downloaded, destination: output))
             }
-            try Self.merge(unpacked, into: staging)
+            for (index, entry) in files.enumerated() where entry.extract {
+                try Task.checkCancellation()
+                let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let unpacked = try LibraryStorage.checkedDirectory(work.appendingPathComponent("unpacked"), under: work)
+                if fm.fileExists(atPath: unpacked.path) { try fm.removeItem(at: unpacked) }
+                try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
+                defer { try? fm.removeItem(at: unpacked) }
+                var message = [CChar](repeating: 0, count: 1024)
+                let capacity = Int32(message.count)
+                guard eushully_extract_zip(downloaded.path, unpacked.path, &message, capacity) == 0 else {
+                    throw LibraryError.engine(String(cString: message))
+                }
+                try Self.merge(unpacked, into: staging)
+            }
+            try Task.checkCancellation()
+            try storage.installOnline(staging, at: destination, gameID: game.id)
+        } catch {
+            for item in moved.reversed() {
+                if fm.fileExists(atPath: item.destination.path), !fm.fileExists(atPath: item.source.path) {
+                    try? fm.moveItem(at: item.destination, to: item.source)
+                }
+            }
+            throw error
         }
-        try Task.checkCancellation()
-        try storage.installOnline(staging, at: destination, gameID: game.id)
         try? fm.removeItem(at: work)
     }
 

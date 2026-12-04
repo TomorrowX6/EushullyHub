@@ -23,7 +23,7 @@ data class InstalledGame(
 
     fun effectiveCodePage(context: Context): Int {
         val pref = AppSettings.getGameCodePage(context, descriptor.id)
-        if (pref == 932 || pref == 936) return pref
+        if (pref == 932 || pref == 936 || pref == 65001) return pref
         if (hasMaiPatch) return 932
         return 0
     }
@@ -51,7 +51,11 @@ object GameList {
         var sjisKana: Int = 0,
         var sjisKanji: Int = 0,
         var sjisHalfKana: Int = 0,
-        var sjisInvalid: Int = 0
+        var sjisInvalid: Int = 0,
+        var utf8Cjk: Int = 0,
+        var utf8Kana: Int = 0,
+        var utf8Punct: Int = 0,
+        var utf8Invalid: Int = 0
     )
 
     fun parseSys4IniHeaderBytes(buf: ByteArray): Pair<String, String>? {
@@ -62,12 +66,16 @@ object GameList {
         while (titleLen < 256 && buf[8 + titleLen].toInt() != 0) titleLen++
         val titleCs = if (titleLen >= 4) {
             val score = EncodingScore()
-            if (scoreTextRun(buf, 8, 8 + titleLen, score) &&
-                score.gbkInvalid == 0 &&
-                score.sjisKana == 0 &&
-                score.gb2312L1 >= 2 &&
-                score.gbkExt == 0
-            ) GBK else CP932
+            if (scoreTextRun(buf, 8, 8 + titleLen, score)) {
+                when {
+                    score.utf8Invalid == 0 && score.utf8Cjk >= 2 && score.utf8Cjk > score.utf8Kana * 4 -> Charsets.UTF_8
+                    score.gbkInvalid == 0 &&
+                        score.sjisKana == 0 &&
+                        score.gb2312L1 >= 2 &&
+                        (score.gbkExt == 0 || score.sjisInvalid > 0 || score.sjisHalfKana >= 2) -> GBK
+                    else -> CP932
+                }
+            } else CP932
         } else CP932
         val title = String(buf, 8, titleLen, titleCs).trim()
         return rev to title
@@ -152,13 +160,17 @@ object GameList {
                 if (len < 4) return@runCatching null
                 EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
             }.getOrNull()
-            if (titleScore != null &&
-                titleScore.gbkInvalid == 0 &&
-                titleScore.sjisKana == 0 &&
-                titleScore.gb2312L1 >= 2 &&
-                titleScore.gbkExt == 0
-            ) {
-                return true
+            if (titleScore != null) {
+                val titleUtf8Cn = titleScore.utf8Invalid == 0 &&
+                    titleScore.utf8Cjk >= 2 &&
+                    titleScore.utf8Cjk > titleScore.utf8Kana * 4
+                val titleGbkCn = titleScore.gbkInvalid == 0 &&
+                    titleScore.sjisKana == 0 &&
+                    titleScore.gb2312L1 >= 2 &&
+                    (titleScore.gbkExt == 0 || titleScore.sjisInvalid > 0 || titleScore.sjisHalfKana >= 2)
+                if (titleUtf8Cn || titleGbkCn) {
+                    return true
+                }
             }
         }
 
@@ -217,10 +229,20 @@ object GameList {
             }
         }
 
-        return scriptScore.gb2312L1 >= 12 &&
+        val gbCommon = scriptScore.gb2312L1 + scriptScore.gb2312Punct
+        val gbTotal = gbCommon + scriptScore.gb2312L2 + scriptScore.gbkExt
+        val looksGbk = scriptScore.gb2312L1 >= 12 &&
             scriptScore.gb2312L1 > scriptScore.sjisKana * 6 &&
-            scriptScore.gb2312L1 > scriptScore.gbkExt * 3 &&
+            gbCommon > scriptScore.gbkExt &&
+            scriptScore.gbkInvalid * 20 <= gbTotal &&
             scriptScore.sjisHalfKana > scriptScore.sjisKanji * 2
+
+        val utf8Total = scriptScore.utf8Cjk + scriptScore.utf8Punct + scriptScore.utf8Kana
+        val looksUtf8Cn = scriptScore.utf8Cjk >= 12 &&
+            scriptScore.utf8Cjk > scriptScore.utf8Kana * 4 &&
+            scriptScore.utf8Invalid * 20 <= utf8Total
+
+        return looksGbk || looksUtf8Cn
     }
 
     private fun scoreTextRun(buf: ByteArray, start: Int, end: Int, out: EncodingScore): Boolean {
@@ -294,16 +316,78 @@ object GameList {
             }
         }
 
-        if (gbkInv > 0 && sjInv > 0) return false
-        out.gb2312L1 += gbL1
-        out.gb2312L2 += gbL2
-        out.gb2312Punct += gbPunct
-        out.gbkExt += gbkExt
-        out.gbkInvalid += gbkInv
-        out.sjisKana += sjKana
-        out.sjisKanji += sjKanji
-        out.sjisHalfKana += sjHalf
-        out.sjisInvalid += sjInv
+        var u8Cjk = 0
+        var u8Kana = 0
+        var u8Punct = 0
+        var u8Inv = 0
+        i = start
+        while (i < end) {
+            val b0 = buf[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                i++
+            } else if (b0 in 0xC2..0xDF && i + 1 < end) {
+                val b1 = buf[i + 1].toInt() and 0xFF
+                if ((b1 and 0xC0) == 0x80) {
+                    i += 2
+                } else {
+                    u8Inv++
+                    i++
+                }
+            } else if (b0 in 0xE0..0xEF && i + 2 < end) {
+                val b1 = buf[i + 1].toInt() and 0xFF
+                val b2 = buf[i + 2].toInt() and 0xFF
+                val validCont = (b1 and 0xC0) == 0x80 && (b2 and 0xC0) == 0x80
+                val overlong = b0 == 0xE0 && b1 < 0xA0
+                val surrogate = b0 == 0xED && b1 >= 0xA0
+                if (validCont && !overlong && !surrogate) {
+                    val cp = ((b0 and 0x0F) shl 12) or ((b1 and 0x3F) shl 6) or (b2 and 0x3F)
+                    when {
+                        cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF -> u8Cjk++
+                        cp in 0x3040..0x30FF || cp in 0xFF61..0xFF9F -> u8Kana++
+                        cp in 0x3000..0x303F || cp in 0xFF01..0xFF60 || cp in 0x2010..0x203F || cp in 0xFE30..0xFE4F -> u8Punct++
+                    }
+                    i += 3
+                } else {
+                    u8Inv++
+                    i++
+                }
+            } else if (b0 in 0xF0..0xF4 && i + 3 < end) {
+                val b1 = buf[i + 1].toInt() and 0xFF
+                val b2 = buf[i + 2].toInt() and 0xFF
+                val b3 = buf[i + 3].toInt() and 0xFF
+                val validCont = (b1 and 0xC0) == 0x80 && (b2 and 0xC0) == 0x80 && (b3 and 0xC0) == 0x80
+                val overlong = b0 == 0xF0 && b1 < 0x90
+                val tooHigh = b0 == 0xF4 && b1 >= 0x90
+                if (validCont && !overlong && !tooHigh) {
+                    val cp = ((b0 and 0x07) shl 18) or ((b1 and 0x3F) shl 12) or ((b2 and 0x3F) shl 6) or (b3 and 0x3F)
+                    if (cp in 0x20000..0x2FA1F) u8Cjk++
+                    i += 4
+                } else {
+                    u8Inv++
+                    i++
+                }
+            } else {
+                u8Inv++
+                i++
+            }
+        }
+
+        if (gbkInv > 0 && sjInv > 0 && u8Inv > 0) return false
+        if (gbkInv == 0 || sjInv == 0) {
+            out.gb2312L1 += gbL1
+            out.gb2312L2 += gbL2
+            out.gb2312Punct += gbPunct
+            out.gbkExt += gbkExt
+            out.gbkInvalid += gbkInv
+            out.sjisKana += sjKana
+            out.sjisKanji += sjKanji
+            out.sjisHalfKana += sjHalf
+            out.sjisInvalid += sjInv
+        }
+        out.utf8Cjk += u8Cjk
+        out.utf8Kana += u8Kana
+        out.utf8Punct += u8Punct
+        out.utf8Invalid += u8Inv
         return true
     }
 

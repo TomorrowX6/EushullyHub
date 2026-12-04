@@ -134,7 +134,8 @@ public class MovieOpcodeTests
     [InlineData(null, 30000)]
     [InlineData(-1L, 30000L)]
     [InlineData(10000L, 12000L)]
-    [InlineData(500000L, 300000L)]
+    [InlineData(500000L, 502000L)]
+    [InlineData(4000000L, 3600000L)]
     public void MovieRuntimeComputesBoundedWatchdogFromDecoderMetadata(long? stopTimeMs, long expected)
     {
         var decoder = new FakeMovieDecoder { StopTimeMs = stopTimeMs };

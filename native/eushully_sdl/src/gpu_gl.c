@@ -50,6 +50,10 @@ static EGLint try_egl_get_error(void) {
 #define SHADER_FS_HDR "#version 330 core\n"
 #endif
 
+#ifndef GL_CONTEXT_LOST
+#define GL_CONTEXT_LOST 0x0507
+#endif
+
 // Compile-time ABI layout checks matching native/Ome.NativeHost/NativeInterop.cs
 _Static_assert(sizeof(OmeGpuQuadVertex) == 48, "OmeGpuQuadVertex must be 48 bytes");
 _Static_assert(sizeof(OmeGpuPolyVertex) == 32, "OmeGpuPolyVertex must be 32 bytes");
@@ -74,6 +78,7 @@ typedef void (APIENTRYP PFN_glPixelStorei)(GLenum, GLint);
 typedef void (APIENTRYP PFN_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 typedef GLenum (APIENTRYP PFN_glGetError)(void);
 typedef const GLubyte* (APIENTRYP PFN_glGetString)(GLenum);
+typedef void (APIENTRYP PFN_glGetIntegerv)(GLenum, GLint*);
 typedef void (APIENTRYP PFN_glGenTextures)(GLsizei, GLuint*);
 typedef void (APIENTRYP PFN_glDeleteTextures)(GLsizei, const GLuint*);
 typedef void (APIENTRYP PFN_glBindTexture)(GLenum, GLuint);
@@ -97,6 +102,7 @@ static PFN_glPixelStorei             g_glPixelStorei;
 static PFN_glReadPixels              g_glReadPixels;
 static PFN_glGetError                g_glGetError;
 static PFN_glGetString               g_glGetString;
+static PFN_glGetIntegerv             g_glGetIntegerv;
 
 static PFN_glGenTextures             g_glGenTextures;
 static PFN_glDeleteTextures          g_glDeleteTextures;
@@ -173,6 +179,7 @@ static int load_gl_procs(void) {
     LOAD_GL(ReadPixels, PFN_glReadPixels);
     LOAD_GL(GetError, PFN_glGetError);
     LOAD_GL(GetString, PFN_glGetString);
+    LOAD_GL(GetIntegerv, PFN_glGetIntegerv);
 
     LOAD_GL(GenTextures, PFN_glGenTextures);
     LOAD_GL(DeleteTextures, PFN_glDeleteTextures);
@@ -454,7 +461,7 @@ static const char* BLIT_FS_SRC =
     "    vec2 uv = v_uv;\n"
     "    if (u_mosaic_dot > 1.0) {\n"
     "        vec2 px = floor(v_uv * u_canvas_size);\n"
-    "        vec2 block = floor(px / u_mosaic_dot) * u_mosaic_dot;\n"
+    "        vec2 block = floor((px + 0.001) / u_mosaic_dot) * u_mosaic_dot;\n"
     "        uv = (block + 0.5) / u_canvas_size;\n"
     "    }\n"
     "    vec4 c = texture(u_tex, uv);\n"
@@ -468,6 +475,7 @@ static const char* BLIT_FS_SRC =
 
 static int    g_initialized = 0;
 static int    g_context_lost = 0;
+static GLint  g_max_tex_size = 4096;
 
 static GLuint g_prog_quad = 0;
 static GLint  g_u_quad_canvas = -1;
@@ -687,8 +695,12 @@ int gpu_gl_init(void) {
     const char* vendor   = (const char*)GL(GetString)(GL_VENDOR);
     const char* renderer = (const char*)GL(GetString)(GL_RENDERER);
     const char* version  = (const char*)GL(GetString)(GL_VERSION);
-    GPU_LOGI("GL context: %s | %s | %s",
-             vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?");
+    GLint max_tex_sz = 0;
+    GL(GetIntegerv)(GL_MAX_TEXTURE_SIZE, &max_tex_sz);
+    g_max_tex_size = (max_tex_sz > 0) ? max_tex_sz : 4096;
+    GPU_LOGI("GL context: %s | %s | %s (max_tex=%d)",
+             vendor ? vendor : "?", renderer ? renderer : "?", version ? version : "?",
+             (int)g_max_tex_size);
 
     if (tex_map_alloc(TEX_MAP_INIT_CAP) != 0) {
         GPU_LOGE("failed to allocate texture map");
@@ -892,6 +904,7 @@ static void gpu_gl_reset_state_internal(int delete_gl_objects) {
     g_prog_blit = 0;
 
     reset_uniform_caches();
+    g_max_tex_size = 4096;
     g_context_lost = 0;
     g_initialized = 0;
 }
@@ -915,6 +928,18 @@ void gpu_gl_flush_before_background(void) {
 #endif
 }
 
+static int drain_gl_errors(void) {
+    for (int i = 0; i < 16; i++) {
+        GLenum e = GL(GetError)();
+        if (e == GL_NO_ERROR) return 0;
+        if (e == GL_CONTEXT_LOST) {
+            gpu_gl_mark_context_lost();
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int gpu_gl_check_context_lost(void) {
     if (g_context_lost) return 1;
     if (!g_initialized) {
@@ -931,6 +956,11 @@ int gpu_gl_check_context_lost(void) {
         return 1;
     }
 #endif
+    return 0;
+}
+
+int gpu_gl_validate_context(void) {
+    if (gpu_gl_check_context_lost()) return 1;
     if (g_prog_quad == 0 || GL(IsProgram)(g_prog_quad) == GL_FALSE) {
         g_context_lost = 1;
         return 1;
@@ -941,6 +971,10 @@ int gpu_gl_check_context_lost(void) {
 int gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update) {
     if (!g_initialized || g_context_lost || tex_id == 0 || w <= 0 || h <= 0 || !rgba ||
         SDL_GL_GetCurrentContext() == NULL) {
+        return 0;
+    }
+    if (w > g_max_tex_size || h > g_max_tex_size) {
+        GPU_LOGE("texture %dx%d exceeds GL_MAX_TEXTURE_SIZE (%d)", w, h, (int)g_max_tex_size);
         return 0;
     }
 
@@ -973,15 +1007,22 @@ int gpu_gl_tex_upload(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is
             GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
             GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         }
-        // Clear any stale error so we accurately attribute glTexImage2D failure (e.g. GL_OUT_OF_MEMORY).
-        while (GL(GetError)() != GL_NO_ERROR) {}
+        // Clear any stale error (bounded) so we accurately attribute glTexImage2D failure (e.g. GL_OUT_OF_MEMORY).
+        if (drain_gl_errors()) {
+            GL(BindTexture)(GL_TEXTURE_2D, 0);
+            (void)tex_map_remove(tex_id);
+            return 0;
+        }
         GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
         GLenum err = GL(GetError)();
         if (err != GL_NO_ERROR) {
+            if (err == GL_CONTEXT_LOST) {
+                gpu_gl_mark_context_lost();
+            }
             GPU_LOGE("glTexImage2D failed (%dx%d): 0x%x", w, h, (unsigned)err);
             GL(BindTexture)(GL_TEXTURE_2D, 0);
-            if (created) {
-                (void)tex_map_remove(tex_id);
+            (void)tex_map_remove(tex_id);
+            if (!g_context_lost) {
                 GL(DeleteTextures)(1, &gl_tex);
             }
             return 0;
@@ -1083,12 +1124,10 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
 
             if (cmd->tex0 != cur_tex0_key) {
                 GLuint gl_tex = (cmd->tex0 == 0) ? g_tex_white : tex_map_find(cmd->tex0);
-                if (gl_tex == 0) {
-                    gl_tex = g_tex_white;
-                    cur_tex0_key = 0;
-                } else {
-                    cur_tex0_key = cmd->tex0;
+                if (cmd->tex0 != 0 && gl_tex == 0) {
+                    continue;
                 }
+                cur_tex0_key = cmd->tex0;
                 if (cur_tex0 != gl_tex) {
                     cur_tex0 = gl_tex;
                     GL(BindTexture)(GL_TEXTURE_2D, gl_tex);
@@ -1135,12 +1174,14 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
             }
 
             GLuint t0 = 0;
+            uint64_t t0_key = cmd->tex0;
             if (cmd->tex0 != 0) {
                 t0 = (cmd->tex0 == cur_tex0_key && cur_tex0 != 0 && cur_tex0 != g_tex_white)
                      ? cur_tex0
                      : tex_map_find(cmd->tex0);
             }
             GLuint t1 = 0;
+            uint64_t t1_key = cmd->tex1;
             if (cmd->tex1 != 0) {
                 t1 = (cmd->tex1 == cur_tex1_key && cur_tex1 != 0)
                      ? cur_tex1
@@ -1148,7 +1189,13 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
             }
 
             int mode = 0;
-            if (t0 != 0 && t1 != 0) {
+            if (t0 == 0 && t1 != 0) {
+                t0 = t1;
+                t0_key = t1_key;
+                t1 = 0;
+                t1_key = 0;
+                mode = 1;
+            } else if (t0 != 0 && t1 != 0) {
                 mode = 2;
             } else if (t0 != 0) {
                 mode = 1;
@@ -1160,7 +1207,7 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
             }
 
             if (mode >= 1) {
-                cur_tex0_key = cmd->tex0;
+                cur_tex0_key = t0_key;
                 if (cur_tex0 != t0) {
                     cur_tex0 = t0;
                     GL(BindTexture)(GL_TEXTURE_2D, t0);
@@ -1171,7 +1218,7 @@ static void execute_cmds(const OmeGpuDrawCmd* cmds, int start_idx, int count, in
                 }
             }
             if (mode == 2) {
-                cur_tex1_key = cmd->tex1;
+                cur_tex1_key = t1_key;
                 if (cur_tex1 != t1) {
                     cur_tex1 = t1;
                     GL(ActiveTexture)(GL_TEXTURE1);

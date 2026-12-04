@@ -11,6 +11,16 @@ public sealed partial class VirtualMachine
 {
     // ERROR_PROC_NOT_FOUND: GetProcAddress's error for a name a loaded module does not export.
     private const string ProcNotFound = "127";
+    private const int AgercStackAllocLimit = 64;
+    private const int AgercRetainedScratchCap = 16_384;
+
+    private sealed class AgercScratch
+    {
+        public int[] Values = [];
+        public int[] Before = [];
+    }
+
+    private readonly AgercScratch _agercScratch = new();
 
     // 0x14b (catalog entry): load the DLL the entry names as the module op 0x14c looks names up in. Only the entry's
     // name is read, which LoadLibraryA finds beside AGE.EXE; the catalog's bytes are not.
@@ -73,8 +83,7 @@ public sealed partial class VirtualMachine
             return StepResult.Halt;
         }
         VmAddress cells = BaseAddr(a[2]);
-        var values = new int[Math.Max(0, count)];
-        for (int i = 0; i < values.Length; i++) values[i] = unchecked((int)ReadIntCell(cells.Offset(i)));
+        int len = Math.Max(0, count);
         long slot = Read(a[0]);
         if (IndexRefused(ins, "export slot", slot, ShellServices.AgercExportSlots, IndexTest.Unchecked) is { } refused)
             return refused;
@@ -86,7 +95,42 @@ public sealed partial class VirtualMachine
             return StepResult.Halt;
         }
 
-        int[] before = (int[])values.Clone();
+        int[]? heapValues = null;
+        int[]? heapBefore = null;
+        if (len > AgercStackAllocLimit)
+        {
+            if (len <= AgercRetainedScratchCap)
+            {
+                heapValues = _agercScratch.Values;
+                heapBefore = _agercScratch.Before;
+                if (heapValues.Length < len)
+                {
+                    heapValues = new int[len];
+                    heapBefore = new int[len];
+                    _agercScratch.Values = heapValues;
+                    _agercScratch.Before = heapBefore;
+                }
+            }
+            else
+            {
+                heapValues = new int[len];
+                heapBefore = new int[len];
+            }
+        }
+        Span<int> values = len == 0
+            ? Span<int>.Empty
+            : len <= AgercStackAllocLimit ? stackalloc int[len] : heapValues.AsSpan(0, len);
+        Span<int> before = len == 0
+            ? Span<int>.Empty
+            : len <= AgercStackAllocLimit ? stackalloc int[len] : heapBefore.AsSpan(0, len);
+
+        for (int i = 0; i < len; i++)
+        {
+            int v = unchecked((int)ReadIntCell(cells.Offset(i)));
+            values[i] = v;
+            before[i] = v;
+        }
+
         AgercCallResult call = _shell.AgercMap.Call(export, values);
         string? refusal = call.Status switch
         {
@@ -106,7 +150,7 @@ public sealed partial class VirtualMachine
         }
         // Native writes every cell back. Those the export left hold what they held, so the port writes only the ones it
         // changed: a cell's writer and its watches see the export's writes alone.
-        for (int i = 0; i < values.Length; i++)
+        for (int i = 0; i < len; i++)
             if (values[i] != before[i]) WriteIntCell(cells.Offset(i), values[i]);
         Write(a[1], call.Value);
         return StepResult.Next;

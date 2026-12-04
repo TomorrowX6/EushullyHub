@@ -47,10 +47,16 @@ public static class AgeGlyphMaskCompositor
                 checked(baselineY + style.EffectOffsetY),
                 style.EffectColor, coverageAlpha: coverageAlpha);
         else if (style.RenderMode == 3)
-            foreach ((int x, int y) in GetMode3OutlineOffsets(
-                         style.EffectOffsetX, style.EffectOffsetY))
+        {
+            // For monochrome masks every set pixel writes opaque alpha 255, so duplicate offsets are idempotent;
+            // antialiased masks keep every AGE sample because repeated partial-alpha passes accumulate over dst pixels.
+            IReadOnlyList<(int X, int Y)> offsets = mask.Monochrome
+                ? GetUniqueMode3OutlineOffsets(style.EffectOffsetX, style.EffectOffsetY)
+                : GetMode3OutlineOffsets(style.EffectOffsetX, style.EffectOffsetY);
+            foreach ((int x, int y) in offsets)
                 DrawMask(destination, mask, checked(cellX + x), checked(baselineY + y),
                          style.EffectColor, coverageAlpha: coverageAlpha);
+        }
 
         DrawMask(destination, mask, cellX, baselineY, style.TextColor, coverageAlpha: coverageAlpha);
         if (style.RenderMode == 2)
@@ -114,26 +120,62 @@ public static class AgeGlyphMaskCompositor
         int blue = (int)(rgb & 0xff);
         int left = checked(baselineX + mask.OriginX);
         int top = checked(baselineY - mask.OriginY);
+        int dstWidth = destination.Width;
+        int dstHeight = destination.Height;
+        long clippedRowStart = Math.Max(0L, -(long)top);
+        long clippedRowEnd = Math.Min((long)mask.Height, (long)dstHeight - top);
+        long clippedColStart = Math.Max(0L, -(long)left);
+        long clippedColEnd = Math.Min((long)mask.Width, (long)dstWidth - left);
+        if (clippedRowStart >= clippedRowEnd || clippedColStart >= clippedColEnd) return false;
+
+        int rowStart = (int)clippedRowStart;
+        int rowEnd = (int)clippedRowEnd;
+        int colStart = (int)clippedColStart;
+        int colEnd = (int)clippedColEnd;
         ReadOnlySpan<byte> coverage = mask.Coverage.Span;
+        byte[] pixels = destination.Pixels;
         bool changed = false;
 
-        for (int row = 0; row < mask.Height; row++)
+        if (mask.Monochrome)
         {
-            int y = checked(top + row);
-            if ((uint)y >= (uint)destination.Height) continue;
-            int sourceRow = row * mask.Stride;
-            for (int column = 0; column < mask.Width; column++)
+            byte r = (byte)red;
+            byte g = (byte)green;
+            byte b = (byte)blue;
+            for (int row = rowStart; row < rowEnd; row++)
             {
-                int x = checked(left + column);
-                if ((uint)x >= (uint)destination.Width) continue;
+                int sourceRow = row * mask.Stride;
+                int dstRowOffset = (top + row) * dstWidth + left;
+                for (int column = colStart; column < colEnd; column++)
+                {
+                    if ((coverage[sourceRow + column] >> coverageShift) == 0) continue;
+                    int offset = (dstRowOffset + column) * 4;
+                    pixels[offset] = r;
+                    pixels[offset + 1] = g;
+                    pixels[offset + 2] = b;
+                    pixels[offset + 3] = 255;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        byte[] alphaTable = coverageAlpha == GlyphCoverageAlpha.Seventeenths
+            ? SeventeenthsAlphaTable
+            : SixteenthsAlphaTable;
+        int alphaDivisor = coverageAlpha == GlyphCoverageAlpha.Seventeenths ? 17 : 16;
+
+        for (int row = rowStart; row < rowEnd; row++)
+        {
+            int sourceRow = row * mask.Stride;
+            int dstRowOffset = (top + row) * dstWidth + left;
+            for (int column = colStart; column < colEnd; column++)
+            {
                 int level = coverage[sourceRow + column] >> coverageShift;
                 if (level == 0) continue;
-                int alpha = mask.Monochrome ? 255
-                    : coverageAlpha == GlyphCoverageAlpha.Seventeenths ? level * 255 / 17
-                    : level * 255 / 16;
-                BlendTextPixel(destination.Pixels,
-                    checked((y * destination.Width + x) * 4),
-                    red, green, blue, alpha);
+                int alpha = (uint)level < (uint)alphaTable.Length
+                    ? alphaTable[level]
+                    : level * 255 / alphaDivisor;
+                BlendTextPixel(pixels, (dstRowOffset + column) * 4, red, green, blue, alpha);
                 changed = true;
             }
         }
@@ -149,6 +191,30 @@ public static class AgeGlyphMaskCompositor
     /// twelve samples cover six neighbours: never (+1,-1) or (-1,+1).
     /// </summary>
     private static readonly ConcurrentDictionary<(int Rx, int Ry), (int X, int Y)[]> Mode3OutlineCache = new();
+    private static readonly ConcurrentDictionary<(int Rx, int Ry), (int X, int Y)[]> Mode3UniqueOutlineCache = new();
+    private static readonly byte[] SixteenthsAlphaTable = BuildAlphaTable(16);
+    private static readonly byte[] SeventeenthsAlphaTable = BuildAlphaTable(17);
+
+    private static byte[] BuildAlphaTable(int divisor)
+    {
+        var table = new byte[17];
+        for (int level = 0; level < table.Length; level++)
+            table[level] = (byte)(level * 255 / divisor);
+        return table;
+    }
+
+    private static IReadOnlyList<(int X, int Y)> GetUniqueMode3OutlineOffsets(int radiusX, int radiusY)
+    {
+        return Mode3UniqueOutlineCache.GetOrAdd((radiusX, radiusY), static key =>
+        {
+            IReadOnlyList<(int X, int Y)> all = GetMode3OutlineOffsets(key.Rx, key.Ry);
+            var seen = new HashSet<(int X, int Y)>();
+            var unique = new List<(int X, int Y)>(all.Count);
+            foreach (var offset in all)
+                if (seen.Add(offset)) unique.Add(offset);
+            return unique.ToArray();
+        });
+    }
 
     public static IReadOnlyList<(int X, int Y)> GetMode3OutlineOffsets(int radiusX, int radiusY)
     {
@@ -188,13 +254,14 @@ public static class AgeGlyphMaskCompositor
         }
 
         int inverse = 255 - alpha;
-        destination[offset] =
-            (byte)((destination[offset] * inverse + red * alpha) / 255);
-        destination[offset + 1] =
-            (byte)((destination[offset + 1] * inverse + green * alpha) / 255);
-        destination[offset + 2] =
-            (byte)((destination[offset + 2] * inverse + blue * alpha) / 255);
-        destination[offset + 3] = (byte)Math.Max(destinationAlpha, alpha);
+        int r = destination[offset] * inverse + red * alpha;
+        int g = destination[offset + 1] * inverse + green * alpha;
+        int b = destination[offset + 2] * inverse + blue * alpha;
+        // Exact integer division by 255 for all 0 <= v <= 65534 (max here is 255 * 255 = 65025).
+        destination[offset] = (byte)((r + 1 + (r >> 8)) >> 8);
+        destination[offset + 1] = (byte)((g + 1 + (g >> 8)) >> 8);
+        destination[offset + 2] = (byte)((b + 1 + (b >> 8)) >> 8);
+        destination[offset + 3] = (byte)(destinationAlpha > alpha ? destinationAlpha : alpha);
     }
 
     private static void ValidateDestination(RgbaImage destination)

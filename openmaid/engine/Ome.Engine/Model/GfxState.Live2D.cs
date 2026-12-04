@@ -509,7 +509,8 @@ public sealed partial class GfxState
         }
         return meshes;
 
-        static uint Channel(float value) => (uint)(int)(value * 255f) & 0xff;
+        static uint Channel(float value)
+            => float.IsNaN(value) ? 0u : (uint)System.Math.Clamp((int)(System.Math.Clamp(value, 0f, 1f) * 255f), 0, 255);
     }
 
     // age_live2d_model_update_and_draw@0x4783d0's motions, at each draw of a record on the slot: when the queue has

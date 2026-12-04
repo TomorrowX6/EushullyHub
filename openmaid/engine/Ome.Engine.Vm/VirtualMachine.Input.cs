@@ -62,7 +62,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         // direct-scene runs reach this: they force the scene's developer-loop 0x93 at 0x622. On retail
         // paths every 0x93 is re-registered before a text wait (2026-11-04; docs/backlog.md).
         bool wakeAtWait = false;
-        if (_cur.Hotspots.HasDefinitions && !_cur.Hotspots.Armed)
+        if (_cur.HasHotspotDefinitions && !_cur.AreHotspotsArmed)
         {
             _scene.InteractiveFrame = _cur;
             wakeAtWait = _cur.Hotspots.Arm(_pointerX, _pointerY);
@@ -84,7 +84,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
     // 0x93
     private StepResult OpCancelHotspotWait(Instruction ins, int pc)
     {
-        _cur.Hotspots.Reset();
+        _cur.HotspotsOrNull?.Reset();
         if (ReferenceEquals(_scene.InteractiveFrame, _cur)) _scene.InteractiveFrame = null;
         return StepResult.Next;
     }
@@ -312,7 +312,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         // 0x10005 for the rest.
         if (index is < 0 or >= InputBindings.MaximumActions)
             return YesNoScriptError(BadArgument("SetKeyJump"), pc);
-        _cur.InputCallbackTargets[(int)index] = (int)Read(a[1]);
+        _cur.SetInputCallbackTarget((int)index, (int)Read(a[1]));
         return StepResult.Next;
     }
 
@@ -345,7 +345,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         int actionCount = InputBindings.ActionCount;
         if (_cur.PendingInputCallbackMask == 0)
         {
-            int idleTarget = _cur.InputCallbackTargets[actionCount];
+            int idleTarget = _cur.GetInputCallbackTarget(actionCount);
             if (idleTarget < 0 || !_cur.Script.IndexByOffset.TryGetValue(idleTarget, out int target))
                 return StepResult.Next;
             _cur.CallStack.Add(pc + 1);
@@ -355,7 +355,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         {
             int index = _cur.InputCallbackScanIndex++;
             if ((_cur.PendingInputCallbackMask & (1 << index)) == 0) continue;
-            int targetOffset = _cur.InputCallbackTargets[index];
+            int targetOffset = _cur.GetInputCallbackTarget(index);
             if (targetOffset < 0 || !_cur.Script.IndexByOffset.TryGetValue(targetOffset, out int target))
                 continue;
             // Resume on op 0x100 so another simultaneously active input can dispatch.
@@ -374,7 +374,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         // outside 0..9.
         if (action is < 0 or >= InputBindings.MaximumActions || step is < 0 or >= ExecFrame.InputCallbackStepCount)
             return YesNoScriptError(AgeBoxMessage.Keyed(AgeBoxText.BadFirstArgument, "SetKeyJumpEx"), pc);
-        _cur.InputCallbackStepTargets[(int)action * ExecFrame.InputCallbackStepCount + (int)step] = (int)Read(a[2]);
+        _cur.SetInputCallbackStepTarget((int)action * ExecFrame.InputCallbackStepCount + (int)step, (int)Read(a[2]));
         return StepResult.Next;
     }
 
@@ -425,9 +425,7 @@ public sealed partial class VirtualMachine : IInterpreterInput
         // it reads another frame's, where the port finds no target.
         int step = _cur.InputCallbackStep;
         long entry = (long)row * ExecFrame.InputCallbackStepCount + step;
-        int targetOffset = entry >= 0 && entry < _cur.InputCallbackStepTargets.Length
-            ? _cur.InputCallbackStepTargets[entry]
-            : -1;
+        int targetOffset = _cur.GetInputCallbackStepTarget(entry);
         _cur.InputCallbackStep = unchecked(step + 1) % steps;
         if (targetOffset < 0 || !_cur.Script.IndexByOffset.TryGetValue(targetOffset, out int target))
             return StepResult.Next;

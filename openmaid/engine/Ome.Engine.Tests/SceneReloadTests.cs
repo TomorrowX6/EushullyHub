@@ -98,8 +98,9 @@ public class SceneReloadTests
             // target's snapshot (op 0x9 releases them only under set:AutoFreeTex).
             "_images", "_surfaceImages", "_surfaceColorKeys", "_surfaceResources", "_surfaceCopySources", "_slotDims",
             "_renderTargetSnapshots", "_alphaRenderTargets", "_opaqueRenderTargets",
-            // AGE 4.60B's Live2D models and motions as read, by file: a file never changes in a run.
-            "_live2DModels", "_live2DMotions",
+            // AGE 4.60B's Live2D models and motions as read, by file: a file never changes in a run; plus per-frame
+            // atlas-resolution scratch arrays overwritten before use (Graphics.Frame.cs).
+            "_live2DModels", "_live2DMotions", "_live2DAtlasResIds", "_live2DAtlasTextures",
             // The front end's frames and the presentation request (the reset makes one).
             "_frames", "_frameObjects", "_frameScreenTransitions", "_nextFrame", "_presentRequested", "_terminalSample",
             // Op 0x252's flags: native's graphics manager zeroes the field when it is built, and only the opcode
@@ -111,7 +112,8 @@ public class SceneReloadTests
             // The effects' 60 Hz clock, which the display keeps and the step reads after every frame walk; the lowering's
             // scratch arrays and the viewport each walk sets before it draws; and the skipped-light report, once a run
             // (Graphics.Scene3DLowering.cs).
-            "_sceneEffectsLastMs", "_leafClip", "_leafLight", "_effectViewport", "_skippedLightReported",
+            "_sceneEffectsLastMs", "_leafClip", "_leafLight", "_snowDepth", "_scene3DVertices",
+            "_effectViewport", "_skippedLightReported",
             // The pixel-shader level start-up reads once, which picks the composite surfaces' kind.
             "_pixelShaderLevel",
             // Parts set after construction, tracing, and host-lifetime memory-pressure hooks.

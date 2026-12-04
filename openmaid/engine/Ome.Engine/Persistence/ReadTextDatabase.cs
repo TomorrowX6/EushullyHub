@@ -41,6 +41,7 @@ public static class ReadTextDatabaseCodec
     private const uint Magic = 0x54523353; // S3RT
     private static readonly Encoding ShiftJis = CreateShiftJis();
     private static readonly Encoding GbkStrict = CreateGbkStrict();
+    private static readonly Encoding Utf8Strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static byte[] Encode(ReadTextDatabaseSnapshot snapshot, NativeSaveIdentity identity)
     {
@@ -92,7 +93,7 @@ public static class ReadTextDatabaseCodec
             throw new InvalidDataException("RT.DAT magic is not S3RT.");
         // +0x04 is the writing engine's version (NativeSaveIdentity.CompatibilityId); AGE does not check it
         // (read_text_db_read_file).
-        if (!identity.AcceptsGameId(ReadGameId(source.Slice(8, 0x100))))
+        if (!MatchesGameId(source.Slice(8, 0x100), identity))
             throw new InvalidDataException("RT.DAT game id mismatch.");
         uint major = BinaryPrimitives.ReadUInt32LittleEndian(source[0x108..]);
         uint minor = BinaryPrimitives.ReadUInt32LittleEndian(source[0x10c..]);
@@ -144,27 +145,40 @@ public static class ReadTextDatabaseCodec
         encoded.CopyTo(destination);
     }
 
-    private static string ReadGameId(ReadOnlySpan<byte> source)
+    private static bool MatchesGameId(ReadOnlySpan<byte> source, NativeSaveIdentity identity)
     {
         int terminator = source.IndexOf((byte)0);
         if (terminator < 0)
             throw new InvalidDataException("RT.DAT game id is not NUL-terminated.");
         ReadOnlySpan<byte> raw = source[..terminator];
+
+        bool anyValid = false;
+        DecoderFallbackException? firstError = null;
+        if (TryMatch(ShiftJis, raw, identity, ref anyValid, ref firstError)) return true;
+        if (TryMatch(Utf8Strict, raw, identity, ref anyValid, ref firstError)) return true;
+        if (TryMatch(GbkStrict, raw, identity, ref anyValid, ref firstError)) return true;
+        if (!anyValid)
+            throw new InvalidDataException("RT.DAT game id is not valid CP932, UTF-8, or CP936.", firstError);
+        return false;
+    }
+
+    private static bool TryMatch(
+        Encoding encoding,
+        ReadOnlySpan<byte> raw,
+        NativeSaveIdentity identity,
+        ref bool anyValid,
+        ref DecoderFallbackException? firstError)
+    {
         try
         {
-            return ShiftJis.GetString(raw);
+            string decoded = encoding.GetString(raw);
+            anyValid = true;
+            return identity.AcceptsGameId(decoded);
         }
-        catch (DecoderFallbackException shiftJisError)
+        catch (DecoderFallbackException error)
         {
-            // Chinese-patched PC installs write GBK (CP936) titles into RT.DAT.
-            try
-            {
-                return GbkStrict.GetString(raw);
-            }
-            catch (DecoderFallbackException)
-            {
-                throw new InvalidDataException("RT.DAT game id is not valid CP932.", shiftJisError);
-            }
+            firstError ??= error;
+            return false;
         }
     }
 
@@ -201,6 +215,7 @@ public sealed class ReadTextDatabase
 
     public int RecordCount => _records.Count;
     public int PendingCount => _pending.Count;
+    internal long MutationVersion { get; private set; }
 
     public bool IsMessageRead(uint scriptId, int messageIndex)
         => messageIndex >= 0
@@ -213,6 +228,7 @@ public sealed class ReadTextDatabase
 
     public void CommitPending()
     {
+        bool changed = false;
         foreach (var pending in _pending)
         {
             if (pending.MessageIndex < 0
@@ -224,6 +240,7 @@ public sealed class ReadTextDatabase
             {
                 flags = new uint[pending.MessageCount];
                 _records.Add(pending.ScriptId, flags);
+                changed = true;
             }
             else if (pending.MessageIndex >= flags.Length)
             {
@@ -231,10 +248,16 @@ public sealed class ReadTextDatabase
                 Array.Copy(flags, grown, Math.Min(flags.Length, grown.Length));
                 flags = grown;
                 _records[pending.ScriptId] = flags;
+                changed = true;
             }
-            flags[pending.MessageIndex] = 1;
+            if (flags[pending.MessageIndex] != 1)
+            {
+                flags[pending.MessageIndex] = 1;
+                changed = true;
+            }
         }
         _pending.Clear();
+        if (changed) MutationVersion++;
     }
 
     public ReadTextDatabaseSnapshot Snapshot()
@@ -248,6 +271,7 @@ public sealed class ReadTextDatabase
         foreach (var record in snapshot.Records)
             _records.Add(record.Key, record.Value.ToArray());
         _pending.Clear();
+        MutationVersion++;
     }
 
     public bool Load(INativeDatStore store)
@@ -271,7 +295,9 @@ public sealed class ReadTextDatabase
 
     public void Clear()
     {
+        bool hadRecords = _records.Count != 0;
         _records.Clear();
         _pending.Clear();
+        if (hadRecords) MutationVersion++;
     }
 }

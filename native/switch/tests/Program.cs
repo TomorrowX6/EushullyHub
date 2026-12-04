@@ -47,7 +47,7 @@ saves.Import(restore: true);
 Check(saves.List().Length == 1 && File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "Snapshot replacement");
 Check(File.Exists(Path.Combine(live, "crash.log")), "Logs must not be changed");
 
-foreach (var bad in new[] { "../escape", "slot\\escape", "slot", "/absolute", "SLOT/save.dat" })
+foreach (var bad in new[] { "../escape", "slot\\..\\escape", "\\absolute", "slot", "/absolute", "SLOT/save.dat" })
 {
     File.Delete(import);
     Zip(import, (bad, "invalid"), ("slot/SAVE.DAT", "must not write"));
@@ -76,10 +76,18 @@ Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "C
 
 var cp932 = CodePagesEncodingProvider.Instance.GetEncoding(932)!;
 string legacyZip = Path.Combine(root, "legacy.zip");
-ZipEncoded(legacyZip, cp932, ("ソ/ソ.dat", "legacy"));
+ZipEncoded(legacyZip, cp932, ("ソ/ソ.dat", "legacy"), ("win\\nested.dat", "backslash"));
 string legacyExtract = Directory.CreateDirectory(Path.Combine(root, "legacy-extract")).FullName;
 SwitchZip.Extract(legacyZip, legacyExtract, 1024, 10);
 Check(File.ReadAllText(Path.Combine(legacyExtract, "ソ", "ソ.dat")) == "legacy", "CP932 ZIP entry names");
+Check(File.ReadAllText(Path.Combine(legacyExtract, "win", "nested.dat")) == "backslash", "Windows backslash ZIP entry normalization");
+
+var cp936 = CodePagesEncodingProvider.Instance.GetEncoding(936)!;
+string gbkZip = Path.Combine(root, "gbk.zip");
+ZipEncoded(gbkZip, cp936, ("汉化/说明.dat", "gbk"));
+string gbkExtract = Directory.CreateDirectory(Path.Combine(root, "gbk-extract")).FullName;
+SwitchZip.Extract(gbkZip, gbkExtract, 1024, 10);
+Check(File.ReadAllText(Path.Combine(gbkExtract, "汉化", "说明.dat")) == "gbk", "CP936/GBK ZIP entry names");
 
 if (OperatingSystem.IsLinux() && Environment.UserName != "root")
 {
@@ -294,7 +302,7 @@ string canonicalSave = Directory.CreateDirectory(Path.Combine(root, "saves", "on
 File.WriteAllText(Path.Combine(canonicalSave, "run.log"), "no saved progress");
 string canonicalExchange = Directory.CreateDirectory(Path.Combine(root, "save-zips", "online-fixture")).FullName;
 Zip(Path.Combine(canonicalExchange, "export.zip"), ("run.log", "no saved progress"));
-File.Copy(import, Path.Combine(canonicalExchange, "import.zip"));
+File.WriteAllBytes(Path.Combine(canonicalExchange, "import.zip"), "not a valid zip"u8.ToArray());
 Zip(Path.Combine(canonicalExchange, "backup.zip"), ("../SAVE.DAT", "invalid path"));
 Check(OnlineRun("online-fixture", 1) == renamed && Directory.Exists(renamedGame) &&
     File.ReadAllText(Path.Combine(root, "saves", renamed, "SAVE.DAT")) == "saved progress",

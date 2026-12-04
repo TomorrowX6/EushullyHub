@@ -228,7 +228,10 @@ public sealed partial class VirtualMachine
         long slot = Read(a[0]);
         if ((AdvFastForwardActive ? FinishedTransitionSurfaceRefused(ins, slot)
                                   : TransitionSurfaceSlotRefused(ins, slot)) is { } refused) return refused;
-        if (AdvFastForwardActive) FinishOnColourIfNegative(slot);
+        if (AdvFastForwardActive)
+        {
+            if (slot < 0) _graphics.FinishTransitionOnColour(0xffffff);
+        }
         else _graphics.UseFadeScratch((int)slot);
         FlushActionTriggersUnlessFastForward();
         _waits.FadeSurfaceFromWhite(Gfx, (int)slot, Read(a[1]), AdvFastForwardActive);
@@ -397,7 +400,12 @@ public sealed partial class VirtualMachine
     {
         long resourceId = Read(ins.ArgArray[0]);
         OfferHeldTriggersToModalMovie();
-        _waits.PlayModalMovieToSurface(resourceId, 0, movieFlags: 4);
+        if (_waits is ModCallWaits modWaits)
+            modWaits.PlayModalMovieToSurface(resourceId, 0, movieFlags: 4, stopAndUnbindOnCancel: true);
+        else if (_inputWaits != null)
+            _inputWaits.PlayModalMovieToSurface(resourceId, 0, movieFlags: 4, stopAndUnbindOnCancel: true);
+        else
+            _waits.PlayModalMovieToSurface(resourceId, 0, movieFlags: 4);
         return StepResult.Next;
     }
 

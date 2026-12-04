@@ -9,6 +9,7 @@ using Ome.Engine.Sys4;
 using Ome.Engine.Vm;
 using Xunit;
 
+[Collection("Sys4TextEncoding")]
 public class EushullyFullCatalogTests
 {
     [Fact]

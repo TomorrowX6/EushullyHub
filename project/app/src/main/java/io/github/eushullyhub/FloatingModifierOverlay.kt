@@ -366,7 +366,9 @@ class FloatingModifierOverlay(
         if (activity.isFinishing || activity.isDestroyed) return
         val ctx = themedContext()
         val accent = gameAccent()
-        var selectedPct = AppSettings.getGameSpeedPercent(activity, gameId)
+        val initialPct = AppSettings.getGameSpeedPercent(activity, gameId)
+        var selectedPct = initialPct
+        var committed = false
 
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -425,14 +427,23 @@ class FloatingModifierOverlay(
                 .setTitle(R.string.ingame_speed)
                 .setView(box)
                 .setPositiveButton(R.string.ok) { _, _ ->
+                    committed = true
                     AppSettings.setGameSpeedPercent(activity, gameId, selectedPct)
                     refreshSpeedBadge(selectedPct)
                     onSpeedChanged(selectedPct)
                 }
                 .setNeutralButton("1.0x") { _, _ ->
+                    committed = true
                     AppSettings.setGameSpeedPercent(activity, gameId, 100)
                     refreshSpeedBadge(100)
                     onSpeedChanged(100)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .setOnDismissListener {
+                    if (!committed) {
+                        refreshSpeedBadge(initialPct)
+                        onSpeedChanged(initialPct)
+                    }
                 }
         )
     }

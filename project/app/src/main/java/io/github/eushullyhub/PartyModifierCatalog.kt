@@ -482,7 +482,7 @@ object PartyModifierCatalog {
         CharacterModifierSpec(
             gameId = "tayuuta",
             minCharId = 1,
-            maxCharId = 11,
+            maxCharId = 5,
             levelBase = 0x5F4D3,
             flagBase = 0x0,
             activeMask = 0x0,

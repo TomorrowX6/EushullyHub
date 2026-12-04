@@ -39,11 +39,21 @@ public sealed partial class Graphics
     // resets keep surfaces intact and ownership checks stay isolated from per-scene state.
     private sealed class SurfaceCoWState
     {
+        public readonly record struct FrameExposedBuffer(byte[] Pixels, long FrameGen, int BufferIndex);
+
         // Slots whose current _surfaceImages[slot] buffer is privately owned (allocated or cloned since the last
         // LowerFrame / ResolveSurfaceTexture / public SurfacePixels escape). Absent slots are treated as shared.
         public readonly HashSet<int> PrivateSlots = new();
+        // Slots whose current buffer escaped ONLY through display LowerFrame (never via SurfacePixels/external),
+        // making it eligible for safe 2-buffer ping-pong reuse once its frame slot is no longer in flight.
+        public readonly Dictionary<int, FrameExposedBuffer> FrameOnlyShared = new();
+        // Per-slot alternate pixel buffer retired from a prior display frame for zero-LOH CoW ping-pong reuse.
+        public readonly Dictionary<int, FrameExposedBuffer> CowBackBuffers = new();
         public readonly List<FrameItem> PublishItems = new();
         public long Version;
+        public long LowerFrameGen;
+        public int CurrentLowerFrameBuffer;
+        public bool InDisplayLowerFrame;
         public ByteBudgetCache<(int AssetId, long ColorKey), CachedColorKeyedImage> ColorKeyedImages =
             new(ColorKeyedImageBudgetBytes);
         public ByteBudgetCache<int, AciMask?> AciMasks = new(DecodedAlphaMaskBudgetBytes);
@@ -100,7 +110,7 @@ public sealed partial class Graphics
     /// an alpha channel; anything else a managed texture); the port keeps whether it is 1.</summary>
     public void CreateSurface(int slot, int width, int height, long kind = 0)
     {
-        ReleaseSurfacePixels(slot, out RgbaImage? releasedPrivate);
+        ReleaseSurfacePixels(slot, out RgbaImage? releasedPrivate, notifyGpuRelease: false);
         if (releasedPrivate is { } prev
             && (prev.Width != System.Math.Max(0, width) || prev.Height != System.Math.Max(0, height)))
             releasedPrivate = null;
@@ -343,11 +353,11 @@ public sealed partial class Graphics
 
     /// <summary>The release that ops 0x1f8, 0x1f9 and 0x249 run before they allocate.</summary>
     private void ReleaseSurfacePixels(int slot)
-        => ReleaseSurfacePixels(slot, out _);
+        => ReleaseSurfacePixels(slot, out _, notifyGpuRelease: true);
 
-    private void ReleaseSurfacePixels(int slot, out RgbaImage? releasedPrivate)
+    private void ReleaseSurfacePixels(int slot, out RgbaImage? releasedPrivate, bool notifyGpuRelease = true)
     {
-        ReleaseSlotPixels(slot, out releasedPrivate);
+        ReleaseSlotPixels(slot, out releasedPrivate, notifyGpuRelease);
         OpTrace?.Invoke($"release-surface slot={slot}");
     }
 
@@ -629,7 +639,7 @@ public sealed partial class Graphics
                 else
                 {
                     _surfaceImages[surfaceSlot] = KeepOpaque(
-                        surfaceSlot, new RgbaImage(image.Width, image.Height, AllocatePixelBytes(image.Pixels.Length)));
+                        surfaceSlot, new RgbaImage(image.Width, image.Height, AcquireCoWBuffer(surfaceSlot, image, copyPixels: false)));
                     _surfaceCoW.PrivateSlots.Add(surfaceSlot);
                     _surfaceCoW.Version++;
                 }
@@ -688,6 +698,7 @@ public sealed partial class Graphics
             _surfaceImages[slot] = new RgbaImage(safeWidth, safeHeight, AllocatePixelBytes(byteCount));
         }
         _surfaceCoW.PrivateSlots.Add(slot);
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
         _slotDims[slot] = (safeWidth, safeHeight);
@@ -699,8 +710,11 @@ public sealed partial class Graphics
         AssetEntry? asset, int width, int height)
     {
         _renderTargetSnapshots.Remove(slot);
-        _surfaceImages.Remove(slot);
+        if (_surfaceImages.Remove(slot))
+            _gpuStaticTextures?.OnDynamicSurfaceReleased(slot);
         _surfaceCoW.PrivateSlots.Remove(slot);
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
@@ -718,8 +732,11 @@ public sealed partial class Graphics
         AssetEntry? asset, RgbaImage? image, Exception? decodeError, bool fromCache)
     {
         _renderTargetSnapshots.Remove(slot);
-        _surfaceImages.Remove(slot);
+        if (_surfaceImages.Remove(slot))
+            _gpuStaticTextures?.OnDynamicSurfaceReleased(slot);
         _surfaceCoW.PrivateSlots.Remove(slot);
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
@@ -752,8 +769,9 @@ public sealed partial class Graphics
     private bool TryGetCachedDecodedImage(int packedId, out RgbaImage? image)
         => _images.TryGet(packedId, out image);
 
-    private void ReleaseSlotPixels(int slot, out RgbaImage? releasedPrivate)
+    private void ReleaseSlotPixels(int slot, out RgbaImage? releasedPrivate, bool notifyGpuRelease = true)
     {
+        bool hadDynamic = _surfaceImages.ContainsKey(slot) || _movies.IsBound(slot);
         _renderTargetSnapshots.Remove(slot);
         // Native deletes the slot's movie object first, finished or not.
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReleasing(slot);
@@ -762,6 +780,8 @@ public sealed partial class Graphics
                           && _surfaceImages.TryGetValue(slot, out var own)
             ? own
             : null;
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceImages.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _surfaceColorKeys.Remove(slot);
@@ -769,13 +789,23 @@ public sealed partial class Graphics
         _slotDims.Remove(slot);
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
+        if (notifyGpuRelease && hadDynamic)
+            _gpuStaticTextures?.OnDynamicSurfaceReleased(slot);
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReleased(slot);
     }
 
     private void ReleaseSurfacePixelRange(int firstSlot, int count)
     {
-        foreach (ISurfaceListener listener in _listeners) listener.SurfaceRangeReleasing(firstSlot, count);
         int end = checked(firstSlot + count);
+        if (_gpuStaticTextures is { } gpu)
+        {
+            for (int slot = firstSlot; slot < end; slot++)
+            {
+                if (!IsSlotReleaseProtected(slot) && (_surfaceImages.ContainsKey(slot) || _movies.IsBound(slot)))
+                    gpu.OnDynamicSurfaceReleased(slot);
+            }
+        }
+        foreach (ISurfaceListener listener in _listeners) listener.SurfaceRangeReleasing(firstSlot, count);
         for (int slot = firstSlot; slot < end; slot++)
             if (!IsSlotReleaseProtected(slot)) _renderTargetSnapshots.Remove(slot);
         for (int slot = firstSlot; slot < end; slot++)
@@ -783,6 +813,8 @@ public sealed partial class Graphics
             if (IsSlotReleaseProtected(slot)) continue;
             _surfaceImages.Remove(slot);
             _surfaceCoW.PrivateSlots.Remove(slot);
+            _surfaceCoW.FrameOnlyShared.Remove(slot);
+            _surfaceCoW.CowBackBuffers.Remove(slot);
             _surfaceCopySources.Remove(slot);
             _surfaceColorKeys.Remove(slot);
             _slotDims.Remove(slot);
@@ -817,6 +849,8 @@ public sealed partial class Graphics
         _surfaceImages[slot] =
             new RgbaImage(image.Width, image.Height, ClonePixelBytes(image.Pixels));
         _surfaceCoW.PrivateSlots.Add(slot);
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
         _surfaceResources.Remove(slot);
@@ -832,7 +866,7 @@ public sealed partial class Graphics
     {
         if (_surfaceImages.TryGetValue(slot, out var mutable))
         {
-            _surfaceCoW.PrivateSlots.Remove(slot);
+            MarkExternallyShared(slot);
             return mutable;
         }
         return GetResourceSurfacePixels(slot);
@@ -844,7 +878,8 @@ public sealed partial class Graphics
     {
         _surfaceImages[slot] = image;
         // Caller retains a reference to image; treat as shared so later Graphics mutations never alias it.
-        _surfaceCoW.PrivateSlots.Remove(slot);
+        MarkExternallyShared(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceCoW.Version++;
         if (updateSize) _slotDims[slot] = (image.Width, image.Height);
     }
@@ -861,7 +896,7 @@ public sealed partial class Graphics
                 _surfaceCoW.Version++;
                 return true;
             }
-            _surfaceImages[slot] = new RgbaImage(image.Width, image.Height, AllocatePixelBytes(image.Pixels.Length));
+            _surfaceImages[slot] = new RgbaImage(image.Width, image.Height, AcquireCoWBuffer(slot, image, copyPixels: false));
             _surfaceCoW.PrivateSlots.Add(slot);
             _surfaceCoW.Version++;
             return true;
@@ -891,7 +926,7 @@ public sealed partial class Graphics
                 return mutable;
             }
             inPlace = false;
-            return new RgbaImage(width, height, ClonePixelBytes(mutable.Pixels));
+            return new RgbaImage(width, height, AcquireCoWBuffer(slot, mutable, copyPixels: true));
         }
         if (GetResourceSurfacePixels(slot) is { } resImg && resImg.Width == width && resImg.Height == height)
         {
@@ -1007,7 +1042,8 @@ public sealed partial class Graphics
     /// <summary>Take a surface's own pixels away (a movie starting on it keeps them until its first sample).</summary>
     public RgbaImage? TakeSurfacePixels(int slot)
     {
-        _surfaceCoW.PrivateSlots.Remove(slot);
+        MarkExternallyShared(slot);
+        _surfaceCoW.CowBackBuffers.Remove(slot);
         return _surfaceImages.Remove(slot, out RgbaImage? image) ? image : null;
     }
 
@@ -1390,7 +1426,7 @@ public sealed partial class Graphics
                 inPlace = true;
                 return true;
             }
-            target = new RgbaImage(existing.Width, existing.Height, ClonePixelBytes(existing.Pixels));
+            target = new RgbaImage(existing.Width, existing.Height, AcquireCoWBuffer(slot, existing, copyPixels: true));
             inPlace = false;
             return true;
         }
@@ -1435,7 +1471,7 @@ public sealed partial class Graphics
                 return existing;
             }
             inPlace = false;
-            return new RgbaImage(existing.Width, existing.Height, ClonePixelBytes(existing.Pixels));
+            return new RgbaImage(existing.Width, existing.Height, AcquireCoWBuffer(slot, existing, copyPixels: true));
         }
         if (GetResourceSurfacePixels(slot) is { } resImg)
         {
@@ -1453,15 +1489,98 @@ public sealed partial class Graphics
 
     private RgbaImage AcquireWritableDirectDrawTarget(int slot, RgbaImage resolved, out bool inPlace)
     {
-        if (_surfaceImages.TryGetValue(slot, out var current)
-            && ReferenceEquals(current, resolved)
-            && _surfaceCoW.PrivateSlots.Contains(slot))
+        if (_surfaceImages.TryGetValue(slot, out var current) && ReferenceEquals(current, resolved))
         {
-            inPlace = true;
-            return current;
+            if (_surfaceCoW.PrivateSlots.Contains(slot))
+            {
+                inPlace = true;
+                return current;
+            }
+            inPlace = false;
+            return new RgbaImage(current.Width, current.Height, AcquireCoWBuffer(slot, current, copyPixels: true));
         }
         inPlace = false;
         return new RgbaImage(resolved.Width, resolved.Height, ClonePixelBytes(resolved.Pixels));
+    }
+
+    private bool IsFrameBufferClear(int bufferIndex)
+    {
+        FrameDescription? frame = (uint)bufferIndex < (uint)_frames.Length ? _frames[bufferIndex] : null;
+        return frame == null || (frame.Items.Count == 0 && frame.ScreenTransition == null);
+    }
+
+    private void MarkExternallyShared(int slot)
+    {
+        _surfaceCoW.PrivateSlots.Remove(slot);
+        _surfaceCoW.FrameOnlyShared.Remove(slot);
+    }
+
+    private void MarkDisplayFrameExposed(int slot, byte[] pixels)
+    {
+        bool wasPrivate = _surfaceCoW.PrivateSlots.Remove(slot);
+        if (_surfaceCoW.InDisplayLowerFrame
+            && _scene.ScreenTransition == null
+            && _scene.DirectDrawTransitionSource == null)
+        {
+            if (wasPrivate
+                || (_surfaceCoW.FrameOnlyShared.TryGetValue(slot, out var prev)
+                    && ReferenceEquals(prev.Pixels, pixels)))
+            {
+                _surfaceCoW.FrameOnlyShared[slot] = new SurfaceCoWState.FrameExposedBuffer(
+                    pixels, _surfaceCoW.LowerFrameGen, _surfaceCoW.CurrentLowerFrameBuffer);
+            }
+        }
+        else
+        {
+            _surfaceCoW.FrameOnlyShared.Remove(slot);
+        }
+    }
+
+    // Safe 2-buffer ping-pong CoW buffer acquisition: reuses an alternate byte[] buffer from an already-completed
+    // display frame when no screen transition or external snapshot can alias it, avoiding per-frame LOH clones.
+    private byte[] AcquireCoWBuffer(int slot, RgbaImage existing, bool copyPixels)
+    {
+        int neededBytes = existing.Pixels.Length;
+        byte[]? reused = null;
+        if (_scene.ScreenTransition == null
+            && _scene.DirectDrawTransitionSource == null
+            && _surfaceCoW.CowBackBuffers.TryGetValue(slot, out var back))
+        {
+            if (back.Pixels.Length == neededBytes
+                && !ReferenceEquals(back.Pixels, existing.Pixels)
+                && (back.FrameGen <= _surfaceCoW.LowerFrameGen - 2 || IsFrameBufferClear(back.BufferIndex)))
+            {
+                reused = back.Pixels;
+                _surfaceCoW.CowBackBuffers.Remove(slot);
+            }
+            else if (back.Pixels.Length != neededBytes)
+            {
+                _surfaceCoW.CowBackBuffers.Remove(slot);
+            }
+        }
+        else if (_scene.ScreenTransition != null || _scene.DirectDrawTransitionSource != null)
+        {
+            _surfaceCoW.CowBackBuffers.Remove(slot);
+        }
+
+        if (_surfaceCoW.FrameOnlyShared.Remove(slot, out var exposed)
+            && ReferenceEquals(exposed.Pixels, existing.Pixels)
+            && _scene.ScreenTransition == null
+            && _scene.DirectDrawTransitionSource == null)
+        {
+            _surfaceCoW.CowBackBuffers[slot] = exposed;
+        }
+
+        if (reused != null)
+        {
+            if (copyPixels)
+                System.Buffer.BlockCopy(existing.Pixels, 0, reused, 0, neededBytes);
+            else
+                System.Array.Clear(reused);
+            return reused;
+        }
+
+        return copyPixels ? ClonePixelBytes(existing.Pixels) : AllocatePixelBytes(neededBytes);
     }
 
     private void CommitWriteTarget(int slot, RgbaImage target, bool inPlace)
@@ -1520,7 +1639,7 @@ public sealed partial class Graphics
         if (_movies.IsMaskedSurface(surfaceSlot))
             if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
             {
-                _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+                MarkDisplayFrameExposed(surfaceSlot, masked.Pixels);
                 return new SurfaceTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
             }
         if (_movies.TryResolveSurface(surfaceSlot, out var movie) && movie != null)
@@ -1528,7 +1647,7 @@ public sealed partial class Graphics
         if (_movies.IsBound(surfaceSlot)) return null;
         if (_surfaceImages.TryGetValue(surfaceSlot, out var surface))
         {
-            _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+            MarkDisplayFrameExposed(surfaceSlot, surface.Pixels);
             return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
         }
         if (fallbackResourceId == 0) return null;
@@ -1569,7 +1688,7 @@ public sealed partial class Graphics
         if (_movies.IsMaskedSurface(surfaceSlot))
             if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
             {
-                _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+                MarkDisplayFrameExposed(surfaceSlot, masked.Pixels);
                 return new ResolvedFrameTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
                                                 IsDynamic: true, masked.Width, masked.Height);
             }
@@ -1579,7 +1698,7 @@ public sealed partial class Graphics
         if (_movies.IsBound(surfaceSlot)) return null;
         if (_surfaceImages.TryGetValue(surfaceSlot, out var surface))
         {
-            _surfaceCoW.PrivateSlots.Remove(surfaceSlot);
+            MarkDisplayFrameExposed(surfaceSlot, surface.Pixels);
             return new ResolvedFrameTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
                                             IsDynamic: true, surface.Width, surface.Height);
         }

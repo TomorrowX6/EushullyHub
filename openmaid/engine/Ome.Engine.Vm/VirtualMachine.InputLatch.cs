@@ -134,7 +134,7 @@ public sealed partial class VirtualMachine
         }
         if ((held & AdvanceTrigger) == 0) return;
         bool activated;
-        activated = _scene.InteractiveFrame?.Hotspots.Activate() == true;
+        activated = _scene.InteractiveFrame?.HotspotsOrNull?.Activate() == true;
         if (!activated) _waits.EndInputWait();
     }
 }

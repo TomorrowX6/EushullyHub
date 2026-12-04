@@ -364,7 +364,7 @@ public sealed partial class VirtualMachine
         // nothing: it activates the current hit, which op 0x7c may have cleared under a still pointer.
         MovePointerTo(x, y);
         if (_scene.InteractiveFrame != null)
-            consumed = _scene.InteractiveFrame.Hotspots.Activate();
+            consumed = _scene.InteractiveFrame.HotspotsOrNull?.Activate() == true;
         if (consumed) _waits.WakeInputCallbackService();
         return consumed;
     }
@@ -375,7 +375,7 @@ public sealed partial class VirtualMachine
     {
         if (x == _pointerX && y == _pointerY) return false;
         _pointerX = x; _pointerY = y;
-        return _scene.InteractiveFrame?.Hotspots.MovePointer(x, y) == true;
+        return _scene.InteractiveFrame?.HotspotsOrNull?.MovePointer(x, y) == true;
     }
 
     /// <summary>Queue the first armed hotspot callback bound by op 0x97 to any action in
@@ -383,7 +383,7 @@ public sealed partial class VirtualMachine
     public bool TryActivateInputActions(int actionMask)
     {
         bool consumed;
-        consumed = _scene.InteractiveFrame?.Hotspots.ActivateBoundActions(actionMask) == true;
+        consumed = _scene.InteractiveFrame?.HotspotsOrNull?.ActivateBoundActions(actionMask) == true;
         if (consumed) _waits.WakeInputCallbackService();
         return consumed;
     }
@@ -565,11 +565,9 @@ public sealed partial class VirtualMachine
     private void OnPhysicalSkipInputChanged()
         => _skip.PhysicalInputChanged(InputBindings, _advTextWaitPolling, _text.IsRevealing);
 
-    private static long Gi(IReadOnlyDictionary<int, long> d, int k) => d.TryGetValue(k, out var v) ? v : 0;
     private int GlobalPointer(int index) => _memory.IntegerPointer(index);
     private int GlobalStringPointer(int index) => _memory.StringPointer(index);
     private long ReadGlobal(int k) => _memory.Integer(k);
-    private static string Gs(Dictionary<int, string> d, int k) => d.TryGetValue(k, out var v) ? v : "";
     // Ops 0x53/0x54 are native CDQ+IDIV: truncate toward zero, remainder takes the dividend's sign.
     private static long NativeDiv(long a, long b) => b == 0 ? 0 : a / b;
     private static long NativeMod(long a, long b) => b == 0 ? 0 : a % b;
@@ -662,7 +660,7 @@ public sealed partial class VirtualMachine
         if (type == T_IMM) return unchecked((int)op.Value);
         if (type == T_GINT) return _memory.Integer((int)op.Value);
         if (type == T_LINT) return _cur.Locals.GetInteger((int)op.Value);
-        if (type == T_LPTR) return ReadIntCell(Ga(_cur.Locals.P, (int)op.Value));
+        if (type == T_LPTR) return ReadIntCell(_cur.Locals.GetPointer((int)op.Value));
         if (type == T_GPTR) return _memory.Integer(_memory.IntegerPointer((int)op.Value));
         return ReadSlow(op);
     }
@@ -686,7 +684,7 @@ public sealed partial class VirtualMachine
         int type = op.Type;
         if (type == T_LINT) { _cur.Locals.SetInteger((int)op.Value, val); return; }
         if (type == T_GINT) { _memory.SetInteger((int)op.Value, val); return; }
-        if (type == T_LPTR) { WriteIntCell(Ga(_cur.Locals.P, (int)op.Value), val); return; }
+        if (type == T_LPTR) { WriteIntCell(_cur.Locals.GetPointer((int)op.Value), val); return; }
         if (type == T_GPTR) { _memory.SetInteger(_memory.IntegerPointer((int)op.Value), val); return; }
         WriteSlow(op, val);
     }
@@ -697,7 +695,7 @@ public sealed partial class VirtualMachine
         switch (op.Type)
         {
             case T_GFLOAT: _memory.SetFloat((int)op.Value, NativeFloatBits(unchecked((int)val))); break;
-            case T_LFLOAT: _cur.Locals.F[(int)op.Value] = NativeFloatBits(unchecked((int)val)); break;
+            case T_LFLOAT: _cur.Locals.SetFloat((int)op.Value, NativeFloatBits(unchecked((int)val))); break;
             default: throw RejectedOperand(op, "write");
         }
     }
@@ -731,7 +729,7 @@ public sealed partial class VirtualMachine
         switch (op.Type)
         {
             case T_GFLOAT: _memory.SetFloat((int)op.Value, FloatToBits(value)); break;
-            case T_LFLOAT: _cur.Locals.F[(int)op.Value] = FloatToBits(value); break;
+            case T_LFLOAT: _cur.Locals.SetFloat((int)op.Value, FloatToBits(value)); break;
             case T_LFLOATPTR: WriteFloatCell(FloatPointer(op), FloatToBits(value)); break;
             case T_GINT or T_GPTR or T_LINT or T_LPTR: Write(op, NativeTruncate(value)); break;
             default: throw RejectedOperand(op, "write");
@@ -744,7 +742,7 @@ public sealed partial class VirtualMachine
     {
         T_FLOAT => op.Value,
         T_GFLOAT => _memory.Float((int)op.Value),
-        T_LFLOAT => Gi(_cur.Locals.F, (int)op.Value),
+        T_LFLOAT => _cur.Locals.GetFloat((int)op.Value),
         T_LFLOATPTR => ReadFloatCell(FloatPointer(op)),
         _ => throw new ArgumentException($"operand type {op.Type} is not a float form", nameof(op)),
     };
@@ -753,7 +751,7 @@ public sealed partial class VirtualMachine
     /// reads and writes through it (docs/engine-re.md, "Float cells as arrays, and float references"); one never
     /// bound is a null pointer there, so the run halts.</summary>
     private VmAddress FloatPointer(Operand op)
-        => _cur.Locals.FP.TryGetValue((int)op.Value, out VmAddress address)
+        => _cur.Locals.TryGetFloatPointer((int)op.Value, out VmAddress address)
             ? address
             : throw new VmHaltException($"float-reference-unbound:local 0x{op.Value:x}");
 
@@ -761,7 +759,7 @@ public sealed partial class VirtualMachine
     /// kind reads that cell's bytes as a float in native; the port has no such view of a cell, and halts.</summary>
     private long ReadFloatCell(VmAddress address) => address.Space switch
     {
-        VmAddressSpace.LocalFloat => Gi(_cur.Locals.F, address.Address),
+        VmAddressSpace.LocalFloat => _cur.Locals.GetFloat(address.Address),
         VmAddressSpace.GlobalFloat => _memory.Float(address.Address),
         _ => throw new VmHaltException($"float-reference-names:{address.Space} 0x{address.Address:x}"),
     };
@@ -770,7 +768,7 @@ public sealed partial class VirtualMachine
     {
         switch (address.Space)
         {
-            case VmAddressSpace.LocalFloat: _cur.Locals.F[address.Address] = bits; break;
+            case VmAddressSpace.LocalFloat: _cur.Locals.SetFloat(address.Address, bits); break;
             case VmAddressSpace.GlobalFloat: _memory.SetFloat(address.Address, bits); break;
             default: throw new VmHaltException($"float-reference-names:{address.Space} 0x{address.Address:x}");
         }
@@ -874,8 +872,8 @@ public sealed partial class VirtualMachine
         T_STR => _cur.Script.GetString((int)op.Value),
         T_GSTR => _memory.String((int)op.Value),
         T_GSTRPTR => _memory.String(GlobalStringPointer((int)op.Value)),
-        T_LSTR => Gs(_cur.Locals.S, (int)op.Value),
-        T_LSTRPTR => ReadStringCell(Ga(_cur.Locals.SP, (int)op.Value)),
+        T_LSTR => _cur.Locals.GetString((int)op.Value),
+        T_LSTRPTR => ReadStringCell(_cur.Locals.GetStringPointer((int)op.Value)),
         T_IMM or T_GINT or T_GPTR or T_LINT or T_LPTR => AsciiToFullwidth(
             unchecked((int)Read(op)).ToString(System.Globalization.CultureInfo.InvariantCulture)),
         // vm_operand_format_as_string formats what a float reference names; the two other string accessors throw
@@ -933,8 +931,8 @@ public sealed partial class VirtualMachine
         {
             case T_GSTR: _memory.SetString((int)op.Value, val); break;
             case T_GSTRPTR: _memory.SetString(GlobalStringPointer((int)op.Value), val); break;
-            case T_LSTR: _cur.Locals.S[(int)op.Value] = val; break;
-            case T_LSTRPTR: WriteStringCell(Ga(_cur.Locals.SP, (int)op.Value), val); break;
+            case T_LSTR: _cur.Locals.SetString((int)op.Value, val); break;
+            case T_LSTRPTR: WriteStringCell(_cur.Locals.GetStringPointer((int)op.Value), val); break;
         }
     }
 
@@ -988,15 +986,11 @@ public sealed partial class VirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static VmAddress Ga(Dictionary<int, VmAddress> d, int k)
-        => d.TryGetValue(k, out var value) ? value : VmAddress.Global(0);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private long ReadIntCell(VmAddress address) => address.Space switch
     {
         VmAddressSpace.Global => _memory.Integer(address.Address),
         VmAddressSpace.LocalInteger => _cur.Locals.GetInteger(address.Address),
-        VmAddressSpace.LocalFloat => Gi(_cur.Locals.F, address.Address),
+        VmAddressSpace.LocalFloat => _cur.Locals.GetFloat(address.Address),
         VmAddressSpace.GlobalFloat => _memory.Float(address.Address),
         VmAddressSpace.LocalIntegerVector => _cur.Locals.VectorElement(address.Address),
         _ => _memory.Integer(address.Address),
@@ -1007,7 +1001,7 @@ public sealed partial class VirtualMachine
         switch (address.Space)
         {
             case VmAddressSpace.LocalInteger: _cur.Locals.SetInteger(address.Address, value); break;
-            case VmAddressSpace.LocalFloat: _cur.Locals.F[address.Address] = value; break;
+            case VmAddressSpace.LocalFloat: _cur.Locals.SetFloat(address.Address, value); break;
             case VmAddressSpace.GlobalFloat: _memory.SetFloat(address.Address, value); break;
             case VmAddressSpace.LocalIntegerVector: _cur.Locals.SetVectorElement(address.Address, value); break;
             default: _memory.SetInteger(address.Address, value); break;
@@ -1016,12 +1010,12 @@ public sealed partial class VirtualMachine
 
     private string ReadStringCell(VmAddress address)
         => address.Space == VmAddressSpace.LocalString
-            ? Gs(_cur.Locals.S, address.Address)
+            ? _cur.Locals.GetString(address.Address)
             : _memory.String(address.Address);
 
     private void WriteStringCell(VmAddress address, string value)
     {
-        if (address.Space == VmAddressSpace.LocalString) _cur.Locals.S[address.Address] = value;
+        if (address.Space == VmAddressSpace.LocalString) _cur.Locals.SetString(address.Address, value);
         else _memory.SetString(address.Address, value);
     }
 
@@ -1037,9 +1031,9 @@ public sealed partial class VirtualMachine
         T_GFLOAT => VmAddress.GlobalFloat((int)op.Value),
         T_GPTR => VmAddress.Global(GlobalPointer((int)op.Value)),
         T_GSTRPTR => VmAddress.Global(GlobalStringPointer((int)op.Value)),
-        T_LPTR => Ga(_cur.Locals.P, (int)op.Value),
-        T_LFLOATPTR => Ga(_cur.Locals.FP, (int)op.Value),
-        T_LSTRPTR => Ga(_cur.Locals.SP, (int)op.Value),
+        T_LPTR => _cur.Locals.GetPointer((int)op.Value),
+        T_LFLOATPTR => _cur.Locals.GetFloatPointerOrDefault((int)op.Value),
+        T_LSTRPTR => _cur.Locals.GetStringPointer((int)op.Value),
         _ => VmAddress.Global((int)op.Value),
     };
 
@@ -1062,9 +1056,9 @@ public sealed partial class VirtualMachine
     {
         switch (destination.Type)
         {
-            case T_LPTR: _cur.Locals.P[(int)destination.Value] = address; return true;
-            case T_LFLOATPTR: _cur.Locals.FP[(int)destination.Value] = address; return true;
-            case T_LSTRPTR: _cur.Locals.SP[(int)destination.Value] = address; return true;
+            case T_LPTR: _cur.Locals.SetPointer((int)destination.Value, address); return true;
+            case T_LFLOATPTR: _cur.Locals.SetFloatPointer((int)destination.Value, address); return true;
+            case T_LSTRPTR: _cur.Locals.SetStringPointer((int)destination.Value, address); return true;
             case T_GPTR: _memory.SetPointer((int)destination.Value, address.Address); return true;
             case T_GSTRPTR: _memory.SetStringPointer((int)destination.Value, address.Address); return true;
             default: return false;
@@ -1079,6 +1073,10 @@ public sealed partial class VirtualMachine
             WriteStr(dst, ReadStringCell(addr));
             RecordStringCopy(dst, pc, addr);
         }
+        else if (addr.Space is VmAddressSpace.GlobalFloat or VmAddressSpace.LocalFloat)
+        {
+            WriteFloat(dst, BitConverter.Int32BitsToSingle(unchecked((int)ReadFloatCell(addr))));
+        }
         else Write(dst, ReadIntCell(addr));
     }
 
@@ -1090,11 +1088,11 @@ public sealed partial class VirtualMachine
             case T_GINT: _memory.SetInteger(address, value); break;
             case T_GFLOAT: _memory.SetFloat(address, value); break;
             case T_LINT: _cur.Locals.SetInteger(address, value); break;
-            case T_LFLOAT: _cur.Locals.F[address] = value; break;
+            case T_LFLOAT: _cur.Locals.SetFloat(address, value); break;
             case T_GPTR:
                 _memory.SetInteger(checked(GlobalPointer((int)destination.Value) + index), value);
                 break;
-            case T_LPTR: WriteIntCell(Ga(_cur.Locals.P, (int)destination.Value).Offset(index), value); break;
+            case T_LPTR: WriteIntCell(_cur.Locals.GetPointer((int)destination.Value).Offset(index), value); break;
             case T_LFLOATPTR: WriteFloatCell(FloatPointer(destination).Offset(index), value); break;
         }
     }
@@ -1104,10 +1102,10 @@ public sealed partial class VirtualMachine
         return operand.Type switch
         {
             T_LINT => _cur.Locals.GetInteger(checked((int)operand.Value + offset)),
-            T_LFLOAT => Gi(_cur.Locals.F, checked((int)operand.Value + offset)),
+            T_LFLOAT => _cur.Locals.GetFloat(checked((int)operand.Value + offset)),
             T_GINT => _memory.Integer(checked((int)operand.Value + offset)),
             T_GFLOAT => _memory.Float(checked((int)operand.Value + offset)),
-            T_LPTR => ReadIntCell(Ga(_cur.Locals.P, (int)operand.Value).Offset(offset)),
+            T_LPTR => ReadIntCell(_cur.Locals.GetPointer((int)operand.Value).Offset(offset)),
             T_LFLOATPTR => ReadFloatCell(FloatPointer(operand).Offset(offset)),
             T_GPTR => _memory.Integer(checked(GlobalPointer((int)operand.Value) + offset)),
             _ => _memory.Integer(checked((int)operand.Value + offset)),
@@ -1120,8 +1118,8 @@ public sealed partial class VirtualMachine
             T_LINT => (VmAddressSpace.LocalInteger, checked((int)operand.Value + offset)),
             T_LFLOAT => (VmAddressSpace.LocalFloat, checked((int)operand.Value + offset)),
             T_GFLOAT => (VmAddressSpace.GlobalFloat, checked((int)operand.Value + offset)),
-            T_LPTR => PointerIdentity(Ga(_cur.Locals.P, (int)operand.Value).Offset(offset)),
-            T_LFLOATPTR => PointerIdentity(Ga(_cur.Locals.FP, (int)operand.Value).Offset(offset)),
+            T_LPTR => PointerIdentity(_cur.Locals.GetPointer((int)operand.Value).Offset(offset)),
+            T_LFLOATPTR => PointerIdentity(_cur.Locals.GetFloatPointerOrDefault((int)operand.Value).Offset(offset)),
             T_GPTR => (VmAddressSpace.Global,
                        checked(GlobalPointer((int)operand.Value) + offset)),
             _ => (VmAddressSpace.Global, checked((int)operand.Value + offset)),
@@ -1339,8 +1337,9 @@ public sealed partial class VirtualMachine
                     // Native also arms the yield from the engine (adv_input_dispatch_callbacks, adv_input_service_poll
                     // and engine_main_tick set the resume and its owner to the running frame), which the port does not
                     // model. The port's restored scenes take op 0x7c's cold path, so a yield saved before the load must
-                    // not survive it.
-                    ResetCoroutineYield();
+                    // not survive it, nor may any other transient pre-load scene state (statement blocks, callbacks,
+                    // periodic timers, D2D pool slots, preloaded script slots, input masks, etc.).
+                    ResetTransientStateForNumberedRestore();
                     if (!StartScriptingSession(SessionReason.Load)) break;
                     Script? callback = _provider?.GetByName("CALLBACK_LOAD.BIN");
                     if (callback != null)
@@ -1441,6 +1440,45 @@ public sealed partial class VirtualMachine
             _graphics.ReleaseSurfaceRange(0, 1000);
     }
 
+    private void ResetTransientStateForNumberedRestore()
+    {
+        _tick.ResetScene();
+        CancelTouchMenuTap();
+        ResetCoroutineYield();
+        if (_scene.D2D.SlotOwners.Count > 0)
+        {
+            foreach (int slot in _scene.D2D.SlotOwners.Keys)
+                _graphics.ReleaseSurface(slot);
+        }
+        _scene.D2D.Reset();
+        _scene.AudioMeters.Clear();
+        _scene.MouseCallbackTarget = -1;
+        _scene.MouseCallbackTargetIndex = -1;
+        _scene.MouseCallbackOwner = null;
+        _scene.TimedCatchUpOnTimeTarget = -1;
+        _scene.TimedCatchUpLateTarget = -1;
+        _scene.TimedCatchUpOwner = null;
+        _scene.TimedCallbacks.Clear();
+        _scene.TimedCallbackCursor = 0;
+        _scene.TimedCallbackStartedAtMs = 0;
+        _scene.TimedCallbackAbortOffset = -1;
+        _scene.TimedCallbackGuard = null;
+        _scene.PeriodicCallbackIntervalMs = 0;
+        _scene.PeriodicCallbackSlot = -1;
+        _scene.PeriodicCallbackLastMs = 0;
+        _scene.PeriodicCallbackRunning = false;
+        _scene.PreloadedScriptSlots.Clear();
+        _scene.ValueSwitchTargets.Clear();
+        _scene.PresentedMessage = null;
+        _scene.MouseWheelDelta = 0;
+        _scene.MouseHorizontalWheelDelta = 0;
+        _scene.InputCallbackSteps = 0;
+        _scene.InputCallbackRepeatMask = 0;
+        _scene.HeldInputCallbackMask = 0;
+        _scene.QueuedInputCallbackMask = 0;
+        _scene.SaveResumeFrame = null;
+    }
+
     private FrameOutcome RunFrame(ExecFrame frame, FrameCause cause, long callId = 0)
     {
         ExecFrame? previousInteractiveFrame;
@@ -1529,7 +1567,7 @@ public sealed partial class VirtualMachine
             _scene.DebugActiveFrame = previousDebugActiveFrame;
             _scene.DebugActiveFrameId = previousDebugActiveFrameId;
             if (cause == FrameCause.CallScript)
-                _scene.InteractiveFrame = previousInteractiveFrame?.Hotspots.Armed == true
+                _scene.InteractiveFrame = previousInteractiveFrame?.AreHotspotsArmed == true
                     ? previousInteractiveFrame : null;
             // A Lua script call leaves the hooked frame's hotspots as it found them (Lua scripting spec §10).
             else if (cause == FrameCause.ModCall) _scene.InteractiveFrame = previousInteractiveFrame;
@@ -1711,7 +1749,7 @@ public sealed partial class VirtualMachine
         if (ServiceWaitSettingCallback()) return true;
         int target;
         ExecFrame owner;
-        if (_scene.InteractiveFrame == null || !_scene.InteractiveFrame.Hotspots.TryDequeue(out target)) return false;
+        if (_scene.InteractiveFrame == null || _scene.InteractiveFrame.HotspotsOrNull?.TryDequeue(out target) != true) return false;
         owner = _scene.InteractiveFrame;
         // Native keeps one hotspot table and records the script that registered it (+0x7494 of the table at
         // ctx+0x5248). Every hotspot dispatch from an ADV wait first checks that owner against the running frame
@@ -1723,7 +1761,7 @@ public sealed partial class VirtualMachine
             // bindings still armed (natively, the next right click raises the error again).
             if (PresentWaitScriptError(DepthError(owner.Script)) == ScriptErrorChoice.Abort)
                 throw new ScriptErrorException();
-            owner.Hotspots.RearmAfterCallback(_pointerX, _pointerY);
+            owner.HotspotsOrNull?.RearmAfterCallback(_pointerX, _pointerY);
             return false;
         }
         if (_cur.Script.IndexByOffset.TryGetValue(target, out int pc))
@@ -1756,7 +1794,7 @@ public sealed partial class VirtualMachine
             return false;
         // The handlers run with the wait's poll stopped (native clears run-state 0x80000000), so no hover or click
         // dispatches until the frame is back on the wait; RearmAfterWaitCallback resumes it.
-        _scene.InteractiveFrame?.Hotspots.SuspendDispatch();
+        _scene.InteractiveFrame?.HotspotsOrNull?.SuspendDispatch();
         RunWaitCallback(EnterCoroutineYieldHandlerA(_cur.Pc + 1, resumesTextWait: true));
         RearmAfterWaitCallback();
         return true;
@@ -1846,6 +1884,10 @@ public sealed partial class VirtualMachine
         bool skipPacing = _skipPacingEnabled;
         bool skipFrameYield = _skipFrameYield;
         InputAndWaits? concreteWaits = _inputWaits;
+        const int BoundaryServiceStride = 64;
+        FastOp[] fastOps = _fastOps.Ops;
+        int fastOpCount = fastOps.Length;
+        int serviceCountdown = 0;
 
         try
         {
@@ -1867,25 +1909,48 @@ public sealed partial class VirtualMachine
                 }
                 Steps++;
                 frame.Pc = pc;
-                if (ServiceInstructionBoundaryNoModCalls(skipClickCancel) is { } boundaryOutcome)
-                {
-                    switch (boundaryOutcome)
-                    {
-                        case FrameOutcome.RootReload: return LoopEnd.RootReload;
-                        case FrameOutcome.ExitRequested: return LoopEnd.ExitRequested;
-                        case FrameOutcome.Halted: return LoopEnd.Halted;
-                    }
-                }
                 Instruction instruction = instructions[pc];
+                int op = instruction.Opcode;
+                FastOp fast = (uint)op < (uint)fastOpCount ? fastOps[op] : FastOp.None;
+                bool isFastOp = fast != FastOp.None;
+                bool shouldServiceBoundary = !isFastOp
+                    || serviceCountdown <= 0
+                    || _shell.HasMenuRequests
+                    || (skipClickCancel && _skip.ClickCancelArmed)
+                    || (concreteWaits != null && concreteWaits.HasPendingYieldWork);
+                if (shouldServiceBoundary)
+                {
+                    if (ServiceInstructionBoundaryNoModCalls(skipClickCancel) is { } boundaryOutcome)
+                    {
+                        switch (boundaryOutcome)
+                        {
+                            case FrameOutcome.RootReload: return LoopEnd.RootReload;
+                            case FrameOutcome.ExitRequested: return LoopEnd.ExitRequested;
+                            case FrameOutcome.Halted: return LoopEnd.Halted;
+                        }
+                    }
+                    // After any non-FastOp (audio/sleep/stmt-end/call-script), keep countdown at 0 so the immediately
+                    // following instruction also runs boundary services without delay.
+                    serviceCountdown = isFastOp ? BoundaryServiceStride : 0;
+                }
+                else
+                {
+                    serviceCountdown--;
+                }
                 if (hasTraceSink && _sink.TracingSteps) _sink.Emit(TraceEvent.Step(pc, instruction, _depth));
-                StepResult step = checkOpcodeFlow ? CheckedStep(instruction, pc) : StepInstruction(instruction, pc);
+                StepResult step = checkOpcodeFlow
+                    ? CheckedStep(instruction, pc)
+                    : (isFastOp ? StepFastOp(fast, instruction, pc) : StepSlowOp(instruction, pc));
                 if (frame.IgnoredDwords != 0) step = ApplyIgnoredDwords(frame, pc, step);
                 if (!skipFrameYield)
                 {
-                    if (concreteWaits != null) concreteWaits.FrameYield();
+                    if (concreteWaits != null)
+                    {
+                        if (concreteWaits.HasPendingYieldWork) concreteWaits.FrameYield();
+                    }
                     else _waits.FrameYield();
                 }
-                if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0)
+                if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0 && shouldServiceBoundary)
                 {
                     var periodicOutcome = ServicePeriodicCallbackIfDue();
                     if (periodicOutcome == FrameOutcome.Halted) return LoopEnd.Halted;
@@ -1910,7 +1975,9 @@ public sealed partial class VirtualMachine
                 }
                 switch (kind)
                 {
-                    case StepKind.FrameReturn: return LoopEnd.Returned;
+                    case StepKind.FrameReturn:
+                        if (serviceCountdown > 0) _tick.Service();
+                        return LoopEnd.Returned;
                     case StepKind.RootReload: return LoopEnd.RootReload;
                     case StepKind.Halt: return LoopEnd.Halted;
                 }
@@ -1919,6 +1986,7 @@ public sealed partial class VirtualMachine
                 if (kind == StepKind.HotspotReturn) return LoopEnd.HotspotReturned;
                 pc = step.NextPc(pc);
             }
+            if (serviceCountdown > 0) _tick.Service();
             return LoopEnd.RanOff;
         }
         catch (OverflowException)
@@ -2029,7 +2097,7 @@ public sealed partial class VirtualMachine
                 if (concreteWaits != null) concreteWaits.FrameYield();
                 else _waits.FrameYield();
             }
-            if (step.Continues && _scene.PeriodicCallbackIntervalMs > 0)
+            if (step.Continues && _modCalls == 0 && _scene.PeriodicCallbackIntervalMs > 0)
             {
                 var periodicOutcome = ServicePeriodicCallbackIfDue();
                 if (periodicOutcome == FrameOutcome.Halted) return LoopEnd.Halted;
@@ -2056,8 +2124,8 @@ public sealed partial class VirtualMachine
         // History/Hide callbacks cancel the active registry, run a nested script, then republish the
         // parent frame's definitions. Nested RunFrame deliberately clears the disarmed interactive
         // pointer, so restore the still-running parent before rearming its rebuilt registry.
-        if (_scene.InteractiveFrame == null && _cur.Hotspots.HasDefinitions) _scene.InteractiveFrame = _cur;
-        _scene.InteractiveFrame?.Hotspots.RearmAfterCallback(_pointerX, _pointerY);
+        if (_scene.InteractiveFrame == null && _cur.HasHotspotDefinitions) _scene.InteractiveFrame = _cur;
+        _scene.InteractiveFrame?.HotspotsOrNull?.RearmAfterCallback(_pointerX, _pointerY);
         _waits.InputCallbackCompleted();
     }
 
@@ -2091,32 +2159,41 @@ public sealed partial class VirtualMachine
         if ((uint)op < (uint)fastOps.Length)
         {
             FastOp fast = fastOps[op];
-            if (fast != FastOp.None)
-            {
-                return fast switch
-                {
-                    FastOp.Jcc => OpJcc(ins, pc),
-                    FastOp.Eq => OpEq(ins, pc),
-                    FastOp.Jmp => OpJmp(ins, pc),
-                    FastOp.And => OpAnd(ins, pc),
-                    FastOp.Or => OpOr(ins, pc),
-                    FastOp.Gr => OpGr(ins, pc),
-                    FastOp.Gre => OpGre(ins, pc),
-                    FastOp.Lt => OpLt(ins, pc),
-                    FastOp.Lte => OpLte(ins, pc),
-                    FastOp.Ne => OpNe(ins, pc),
-                    FastOp.Mov => OpMov(ins, pc),
-                    FastOp.Add => OpAdd(ins, pc),
-                    FastOp.Sub => OpSub(ins, pc),
-                    FastOp.Mul => OpMul(ins, pc),
-                    FastOp.Call => OpCall(ins, pc),
-                    FastOp.Ret => OpRet(ins, pc),
-                    FastOp.LookupArray => OpLookupArray(ins, pc),
-                    _ => _handlers[op]!(this, ins, pc),
-                };
-            }
+            if (fast != FastOp.None) return StepFastOp(fast, ins, pc);
             if (_handlers[op] is { } handler) return handler(this, ins, pc);
         }
+        return StepUnsupportedOpcode(ins, pc);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private StepResult StepFastOp(FastOp fast, Instruction ins, int pc) => fast switch
+    {
+        FastOp.Jcc => OpJcc(ins, pc),
+        FastOp.Eq => OpEq(ins, pc),
+        FastOp.Jmp => OpJmp(ins, pc),
+        FastOp.And => OpAnd(ins, pc),
+        FastOp.Or => OpOr(ins, pc),
+        FastOp.Gr => OpGr(ins, pc),
+        FastOp.Gre => OpGre(ins, pc),
+        FastOp.Lt => OpLt(ins, pc),
+        FastOp.Lte => OpLte(ins, pc),
+        FastOp.Ne => OpNe(ins, pc),
+        FastOp.Mov => OpMov(ins, pc),
+        FastOp.Add => OpAdd(ins, pc),
+        FastOp.Sub => OpSub(ins, pc),
+        FastOp.Mul => OpMul(ins, pc),
+        FastOp.Call => OpCall(ins, pc),
+        FastOp.Ret => OpRet(ins, pc),
+        FastOp.LookupArray => OpLookupArray(ins, pc),
+        _ => _handlers[ins.Opcode]!(this, ins, pc),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private StepResult StepSlowOp(Instruction ins, int pc)
+    {
+        int op = ins.Opcode;
+        if ((uint)op < (uint)_handlers.Length && _handlers[op] is { } handler)
+            return handler(this, ins, pc);
         return StepUnsupportedOpcode(ins, pc);
     }
 

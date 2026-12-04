@@ -123,9 +123,21 @@ public sealed partial class SavesAndSettings
                 NativeTextHistoryCodec.Decoded? history = restoreHistory && file.HistoryTail.Length != 0
                     ? NativeTextHistoryCodec.Decode(file.HistoryTail)
                     : null;
-                records.Memory.ReadSaveRecords(state, _store.Identity.NumberedSaveKeepsFloats);
-                records.Audio.ReadSaveRecords(state);
+                // Apply graphics first because surface reloads perform asset I/O and can fail on damaged
+                // media or OOM; only commit audio and script memory once graphics have succeeded.
                 records.Graphics.ReadSaveRecords(gfxSnapshot, records.ReleaseSurfacesOnLoad, records.ClearPolygonsOnLoad);
+                long previousBgmTrack = records.Audio.CurrentBgmTrack;
+                IReadOnlyList<long> previousSfxIds = records.Audio.SoundEffectResourceIds;
+                records.Audio.ReadSaveRecords(state);
+                try
+                {
+                    records.Memory.ReadSaveRecords(state, _store.Identity.NumberedSaveKeepsFloats);
+                }
+                catch
+                {
+                    records.Audio.RestoreSaved(previousBgmTrack, previousSfxIds);
+                    throw;
+                }
                 // Strip large dense global banks & graphics arrays so loading a save never pins 6-14+ MiB on the LOH;
                 // CaptureNumbered overwrites all of them and only needs the small unmodeled records (ResourceRecords, etc.).
                 NativeNumberedSaveState compactRetained = state with

@@ -49,6 +49,33 @@ object ArchiveExtractor {
         val passwordProtected: Boolean = false
     )
 
+    private fun countGbkPairs(raw: ByteArray): Pair<Int, Int> {
+        var totalPairs = 0
+        var extendedPairs = 0
+        var i = 0
+        val n = raw.size
+        while (i < n) {
+            val b = raw[i].toInt() and 0xFF
+            if (b < 0x80) {
+                i++
+            } else if (b in 0x81..0xFE && i + 1 < n) {
+                val b2 = raw[i + 1].toInt() and 0xFF
+                if (b2 in 0x40..0xFE && b2 != 0x7F) {
+                    totalPairs++
+                    if (b <= 0xA0 || b2 <= 0xA0) {
+                        extendedPairs++
+                    }
+                    i += 2
+                } else {
+                    i++
+                }
+            } else {
+                i++
+            }
+        }
+        return totalPairs to extendedPairs
+    }
+
     fun decodePath(raw: ByteArray): String {
         return try {
             Charsets.UTF_8.newDecoder()
@@ -60,7 +87,18 @@ object ArchiveExtractor {
             val sjis = String(raw, SJIS)
             val gbkReplacement = gbk.count { it == '\uFFFD' }
             val sjisReplacement = sjis.count { it == '\uFFFD' }
-            if (sjisReplacement < gbkReplacement) sjis else gbk
+            if (sjisReplacement < gbkReplacement) return sjis
+            if (gbkReplacement < sjisReplacement) return gbk
+            if (sjisReplacement == 0) {
+                val (totalGbkPairs, extGbkPairs) = countGbkPairs(raw)
+                val sjisKana = sjis.count { it in '\u3040'..'\u30FF' }
+                val gbkKana = gbk.count { it in '\u3040'..'\u30FF' }
+                val sjisHalfKana = sjis.count { it in '\uFF61'..'\uFF9F' }
+                if (sjisKana > gbkKana) return sjis
+                if (sjisHalfKana > 0 && extGbkPairs > 0) return sjis
+                if (totalGbkPairs > 0 && extGbkPairs == totalGbkPairs && sjisHalfKana == 0) return sjis
+            }
+            gbk
         }
     }
 

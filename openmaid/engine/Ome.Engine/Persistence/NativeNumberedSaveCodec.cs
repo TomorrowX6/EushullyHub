@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -373,15 +374,37 @@ public static class NativeNumberedSaveCodec
         int count = strings.Count;
         // Pre-size for at least 1 NUL terminator per slot plus alignment padding.
         using var stream = new MemoryStream(checked(count + 64));
-        for (int i = 0; i < count; i++)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(256);
+        try
         {
-            string text = strings[i];
-            if (!string.IsNullOrEmpty(text))
+            for (int i = 0; i < count; i++)
             {
-                byte[] encoded = NativeEncoding.GetBytes(text);
-                stream.Write(encoded);
+                string text = strings[i];
+                if (!string.IsNullOrEmpty(text))
+                {
+                    int nul = text.IndexOf('\0');
+                    ReadOnlySpan<char> chars = nul < 0 ? text.AsSpan() : text.AsSpan(0, nul);
+                    if (!chars.IsEmpty)
+                    {
+                        int maxBytes = NativeEncoding.GetMaxByteCount(chars.Length);
+                        if (maxBytes > buffer.Length)
+                        {
+                            byte[] next = ArrayPool<byte>.Shared.Rent(maxBytes);
+                            ArrayPool<byte>.Shared.Return(buffer);
+                            buffer = next;
+                        }
+                        int written = NativeEncoding.GetBytes(chars, buffer);
+                        int rawNul = buffer.AsSpan(0, written).IndexOf((byte)0);
+                        if (rawNul >= 0) written = rawNul;
+                        if (written > 0) stream.Write(buffer, 0, written);
+                    }
+                }
+                stream.WriteByte(0);
             }
-            stream.WriteByte(0);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
         // AGE sizes the blob as (unpadded bytes / 4) + 1 DWORDs, adding a whole zero DWORD when the strings already
         // end on a DWORD boundary (as for SAVE.DAT's string cells).

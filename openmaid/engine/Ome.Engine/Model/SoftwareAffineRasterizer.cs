@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Ome.Engine.Model;
 
 /// <summary>
@@ -181,6 +183,45 @@ public static partial class SoftwareAffineRasterizer
                                                    int srcX, int srcY, int tx, int ty,
                                                    int x0, int y0, int x1, int y1)
     {
+        int spanWidth = x1 - x0;
+        if (spanWidth <= 0 || y1 <= y0) return;
+
+        if (System.BitConverter.IsLittleEndian)
+        {
+            ReadOnlySpan<uint> srcU32 = MemoryMarshal.Cast<byte, uint>(src.AsSpan());
+            Span<uint> dstU32 = MemoryMarshal.Cast<byte, uint>(dst.AsSpan());
+            int srcBaseX = srcX + x0 - tx;
+            for (int y = y0; y < y1; y++)
+            {
+                ReadOnlySpan<uint> srcRow = srcU32.Slice((srcY + y - ty) * srcW + srcBaseX, spanWidth);
+                Span<uint> dstRow = dstU32.Slice(y * dstW + x0, spanWidth);
+                int dstRowPixelBase = y * dstW + x0;
+                int x = 0;
+                while (x < spanWidth)
+                {
+                    uint px = srcRow[x];
+                    if (px >= 0xff00_0000u)
+                    {
+                        int runStart = x++;
+                        while (x < spanWidth && srcRow[x] >= 0xff00_0000u) x++;
+                        srcRow.Slice(runStart, x - runStart).CopyTo(dstRow.Slice(runStart, x - runStart));
+                    }
+                    else if ((px & 0xff00_0000u) == 0u)
+                    {
+                        x++;
+                        while (x < spanWidth && (srcRow[x] & 0xff00_0000u) == 0u) x++;
+                    }
+                    else
+                    {
+                        Blend(dst, (dstRowPixelBase + x) * 4,
+                              (float)(px & 0xffu), (px >> 8) & 0xffu, (px >> 16) & 0xffu, px >> 24);
+                        x++;
+                    }
+                }
+            }
+            return;
+        }
+
         for (int y = y0; y < y1; y++)
         {
             int sourceRow = (srcY + y - ty) * srcW + srcX - tx;
@@ -200,6 +241,16 @@ public static partial class SoftwareAffineRasterizer
         int x0 = System.Math.Max(0, tx), y0 = System.Math.Max(0, ty);
         int x1 = (int)System.Math.Min(dstW, (long)tx + width);
         int y1 = (int)System.Math.Min(dstH, (long)ty + height);
+        int spanWidth = x1 - x0;
+        if (spanWidth <= 0 || y1 <= y0) return;
+        if (a == 255f && System.BitConverter.IsLittleEndian)
+        {
+            uint packed = (uint)(byte)r | ((uint)(byte)g << 8) | ((uint)(byte)b << 16) | 0xff00_0000u;
+            Span<uint> dstU32 = MemoryMarshal.Cast<byte, uint>(dst.AsSpan());
+            for (int y = y0; y < y1; y++)
+                dstU32.Slice(y * dstW + x0, spanWidth).Fill(packed);
+            return;
+        }
         for (int y = y0; y < y1; y++)
             for (int x = x0; x < x1; x++)
                 Blend(dst, (y * dstW + x) * 4, r, g, b, a);

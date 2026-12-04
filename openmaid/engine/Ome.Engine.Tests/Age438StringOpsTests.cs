@@ -12,6 +12,7 @@ using Xunit;
 /// substring kept from splitting a double-byte character; 0x2eb, the game's version text; 0x2ec, a string as an
 /// integer; and 0x2e9, the count the Auto delay leaves out. Op 0x2c7's older form, a plain byte substring, is here too.
 /// </summary>
+[Collection("Sys4TextEncoding")]
 public class Age438StringOpsTests
 {
     private const int Imm = 0, GlobalInt = 3, GlobalString = 5;

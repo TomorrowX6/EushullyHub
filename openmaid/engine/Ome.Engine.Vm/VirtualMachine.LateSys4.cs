@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
@@ -16,6 +17,7 @@ public sealed partial class VirtualMachine
     // sentinel range) so D2D/DWrite surfaces never collide with script-managed textures.
     internal const int D2DSurfacePoolStart = 2048;
     internal const int D2DSurfacePoolCount = 96;
+    private static readonly SearchValues<char> LineBreaks = SearchValues.Create("\r\n");
 
     private enum D2DBrushKind { Solid, Radial, Bitmap }
     private enum D2DResourceKind { Brush, Format, Layout }
@@ -59,6 +61,18 @@ public sealed partial class VirtualMachine
         public readonly Dictionary<int, long> SlotOwners = new();
         public int NextPoolIndex;
         public bool SweptOrphanPoolOnInit;
+
+        public void Reset()
+        {
+            Brushes.Clear();
+            Formats.Clear();
+            Layouts.Clear();
+            ResourceOrder.Clear();
+            ObjectSurfaceSlots.Clear();
+            SlotOwners.Clear();
+            NextPoolIndex = 0;
+            SweptOrphanPoolOnInit = false;
+        }
 
         public void TrackResource(int id, D2DResourceKind kind)
         {
@@ -361,6 +375,14 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
+    private void PrepareD2DSurface(int slot, int w, int h)
+    {
+        if (_graphics.TryGetSurfaceSize(slot, out var dim) && dim.W == w && dim.H == h
+            && _graphics.ClearSurfacePixels(slot))
+            return;
+        _graphics.CreateSurface(slot, w, h);
+    }
+
     // 0x38f (AGE 4.82J+): d2d-queue-draw-text-layout (gfxObj, brushId, layoutId, xFlt, yFlt, flags)
     private StepResult OpD2DQueueDrawTextLayout(Instruction ins, int pc)
     {
@@ -387,7 +409,7 @@ public sealed partial class VirtualMachine
             fontSize + 4, 1024);
 
         int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
-        _graphics.CreateSurface(slot, w, h);
+        PrepareD2DSurface(slot, w, h);
 
         int startY = (fmt?.ParagraphAlign ?? 0) switch
         {
@@ -441,11 +463,13 @@ public sealed partial class VirtualMachine
     {
         var result = new List<string>();
         float halfChar = fontSize * 0.5f;
+        ReadOnlySpan<char> textSpan = text.AsSpan();
         int start = 0;
-        while (start <= text.Length)
+        while (start <= textSpan.Length)
         {
-            int nl = text.IndexOfAny(['\r', '\n'], start);
-            string paragraph = nl < 0 ? text[start..] : text[start..nl];
+            int nlRel = textSpan[start..].IndexOfAny(LineBreaks);
+            int nl = nlRel < 0 ? -1 : start + nlRel;
+            ReadOnlySpan<char> paragraph = nl < 0 ? textSpan[start..] : textSpan[start..nl];
             if (paragraph.Length == 0)
             {
                 result.Add("");
@@ -459,19 +483,33 @@ public sealed partial class VirtualMachine
                     int end = pos;
                     while (end < paragraph.Length)
                     {
-                        int charLen = char.IsHighSurrogate(paragraph[end]) && end + 1 < paragraph.Length
-                            ? 2 : 1;
-                        float cw = Math.Max(1, encoding.GetByteCount(paragraph.AsSpan(end, charLen))) * halfChar;
+                        char ch = paragraph[end];
+                        int charLen;
+                        int byteCount;
+                        if (ch < 0x80)
+                        {
+                            charLen = 1;
+                            byteCount = 1;
+                        }
+                        else
+                        {
+                            charLen = char.IsHighSurrogate(ch) && end + 1 < paragraph.Length && char.IsLowSurrogate(paragraph[end + 1])
+                                ? 2 : 1;
+                            byteCount = Math.Max(1, encoding.GetByteCount(paragraph.Slice(end, charLen)));
+                        }
+                        float cw = byteCount * halfChar;
                         if (end > pos && width + cw > maxWidth) break;
                         width += cw;
                         end += charLen;
                     }
-                    result.Add(paragraph[pos..end]);
+                    result.Add(pos == 0 && end == paragraph.Length && start == 0 && nl < 0
+                        ? text
+                        : new string(paragraph[pos..end]));
                     pos = end;
                 }
             }
             if (nl < 0) break;
-            start = (text[nl] == '\r' && nl + 1 < text.Length && text[nl + 1] == '\n') ? nl + 2 : nl + 1;
+            start = (textSpan[nl] == '\r' && nl + 1 < textSpan.Length && textSpan[nl + 1] == '\n') ? nl + 2 : nl + 1;
         }
         return result;
     }
@@ -515,7 +553,7 @@ public sealed partial class VirtualMachine
         int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
         try
         {
-            _graphics.CreateSurface(slot, w, h);
+            PrepareD2DSurface(slot, w, h);
         }
         catch (OutOfMemoryException)
         {
@@ -669,7 +707,7 @@ public sealed partial class VirtualMachine
         int slot = _scene.D2D.AllocateSurfaceSlot(gfxObj, Gfx, _graphics);
         try
         {
-            _graphics.CreateSurface(slot, w, h);
+            PrepareD2DSurface(slot, w, h);
         }
         catch (OutOfMemoryException)
         {

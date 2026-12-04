@@ -169,6 +169,7 @@ struct GameModifierView: View {
                     Text("Automatic").tag(0)
                     Text("Japanese (CP932)").tag(932)
                     Text("Simplified Chinese (CP936)").tag(936)
+                    Text("UTF-8").tag(65001)
                 }
                 Text("Open the game menu while playing to read or change values.")
                     .foregroundColor(.secondary)

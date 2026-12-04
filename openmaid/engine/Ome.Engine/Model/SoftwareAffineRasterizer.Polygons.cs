@@ -66,54 +66,192 @@ public static partial class SoftwareAffineRasterizer
 
         // Edge functions, each zero on its edge and positive inside. A pixel centre on an edge belongs to the
         // triangle only when the edge is a top or a left one, so two triangles that share an edge never both draw it.
-        long biasAb = TopLeft(bx - ax, by - ay) ? 0 : -1;
-        long biasBc = TopLeft(cx - bx, cy - by) ? 0 : -1;
-        long biasCa = TopLeft(ax - cx, ay - cy) ? 0 : -1;
+        long minAb = TopLeft(bx - ax, by - ay) ? 0 : 1;
+        long minBc = TopLeft(cx - bx, cy - by) ? 0 : 1;
+        long minCa = TopLeft(ax - cx, ay - cy) ? 0 : 1;
         double inverseArea = 1.0 / area;
 
+        // Incremental integer edge steps per pixel (+SubpixelOne in x or y).
+        long abStepX = -(by - ay) << SubpixelBits;
+        long abStepY = (bx - ax) << SubpixelBits;
+        long bcStepX = -(cy - by) << SubpixelBits;
+        long bcStepY = (cx - bx) << SubpixelBits;
+        long caStepX = -(ay - cy) << SubpixelBits;
+        long caStepY = (ax - cx) << SubpixelBits;
+
+        long px0 = ((long)x0 << SubpixelBits) + SubpixelOne / 2;
+        long py0 = ((long)y0 << SubpixelBits) + SubpixelOne / 2;
+        long abRow = (bx - ax) * (py0 - ay) - (by - ay) * (px0 - ax);
+        long bcRow = (cx - bx) * (py0 - by) - (cy - by) * (px0 - bx);
+        long caRow = (ax - cx) * (py0 - cy) - (ay - cy) * (px0 - cx);
+
         uint ca = a.Argb, cb = b.Argb, cc = c.Argb;
-        for (int y = y0; y <= y1; y++)
+        bool flatColor = ca == cb && cb == cc;
+
+        if (flatColor)
         {
-            long py = ((long)y << SubpixelBits) + SubpixelOne / 2;
-            for (int x = x0; x <= x1; x++)
+            float flatAlpha = (ca >> 24) & 0xff;
+            float flatRed = (ca >> 16) & 0xff;
+            float flatGreen = (ca >> 8) & 0xff;
+            float flatBlue = ca & 0xff;
+
+            if (first == null)
             {
-                long px = ((long)x << SubpixelBits) + SubpixelOne / 2;
-                long ab = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-                long bc = (cx - bx) * (py - by) - (cy - by) * (px - bx);
-                long ca2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
-                if (ab + biasAb < 0 || bc + biasBc < 0 || ca2 + biasCa < 0) continue;
-
-                // Each vertex's weight is the edge function of the edge opposite it.
-                double wa = bc * inverseArea, wb = ca2 * inverseArea, wc = ab * inverseArea;
-                float alpha = Channel(ca, cb, cc, 24, wa, wb, wc);
-                float red = Channel(ca, cb, cc, 16, wa, wb, wc);
-                float green = Channel(ca, cb, cc, 8, wa, wb, wc);
-                float blue = Channel(ca, cb, cc, 0, wa, wb, wc);
-
-                if (first != null)
+                // Untextured flat-color fast path (Scene3D rain, Scene3D leaves, solid UI polygons).
+                int fr = FragmentUnorm(flatRed);
+                int fg = FragmentUnorm(flatGreen);
+                int fb = FragmentUnorm(flatBlue);
+                int fa = FragmentUnorm(flatAlpha * alphaScale);
+                if (fa == 0 && blend != FramePolygonBlend.Replace) return;
+                for (int y = y0; y <= y1; y++)
                 {
-                    double u = a.U * wa + b.U * wb + c.U * wc, v = a.V * wa + b.V * wb + c.V * wc;
-                    SampleClamped(first, firstW, firstH, u, v, out int r0, out int g0, out int b0, out int a0);
-                    float tr = r0, tg = g0, tb = b0, ta = a0;
-                    if (second != null)
+                    long ab = abRow, bc = bcRow, ca2 = caRow;
+                    int rowBase = y * dstW;
+                    bool entered = false;
+                    for (int x = x0; x <= x1; x++)
                     {
-                        // Stage 1 blends over stage 0 by its own alpha, colour and alpha alike.
+                        if (ab >= minAb && bc >= minBc && ca2 >= minCa)
+                        {
+                            entered = true;
+                            BlendPolygon(dst, (rowBase + x) * 4, fr, fg, fb, fa, blend);
+                        }
+                        else if (entered) break;
+                        ab += abStepX; bc += bcStepX; ca2 += caStepX;
+                    }
+                    abRow += abStepY; bcRow += bcStepY; caRow += caStepY;
+                }
+                return;
+            }
+
+            if (flatAlpha == 0f && blend != FramePolygonBlend.Replace) return;
+            double duDx = (a.U * bcStepX + b.U * caStepX + c.U * abStepX) * inverseArea;
+            double dvDx = (a.V * bcStepX + b.V * caStepX + c.V * abStepX) * inverseArea;
+
+            if (second == null)
+            {
+                // Single-textured flat-color fast path (Live2D meshes, Scene3D snow).
+                bool whiteRgb = (ca & 0x00ff_ffffu) == 0x00ff_ffffu;
+                bool unitAlpha = flatAlpha == 255f && alphaScale == 1f;
+                double duWDx = duDx * firstW;
+                double dvHDx = dvDx * firstH;
+                for (int y = y0; y <= y1; y++)
+                {
+                    long ab = abRow, bc = bcRow, ca2 = caRow;
+                    double uW = (a.U * bcRow + b.U * caRow + c.U * abRow) * inverseArea * firstW;
+                    double vH = (a.V * bcRow + b.V * caRow + c.V * abRow) * inverseArea * firstH;
+                    int rowBase = y * dstW;
+                    bool entered = false;
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        if (ab >= minAb && bc >= minBc && ca2 >= minCa)
+                        {
+                            entered = true;
+                            Tap(uW, firstW, out int xa, out int xb, out int wx);
+                            Tap(vH, firstH, out int ya, out int yb, out int wy);
+                            Sample(first, firstW, xa, xb, wx, ya, yb, wy, out int r0, out int g0, out int b0, out int a0);
+                            int fa = unitAlpha ? a0 : FragmentUnorm((a0 * flatAlpha / 255f) * alphaScale);
+                            if (fa != 0 || blend == FramePolygonBlend.Replace)
+                            {
+                                int fr = whiteRgb ? r0 : FragmentUnorm(r0 * flatRed / 255f);
+                                int fg = whiteRgb ? g0 : FragmentUnorm(g0 * flatGreen / 255f);
+                                int fb = whiteRgb ? b0 : FragmentUnorm(b0 * flatBlue / 255f);
+                                BlendPolygon(dst, (rowBase + x) * 4, fr, fg, fb, fa, blend);
+                            }
+                        }
+                        else if (entered) break;
+                        ab += abStepX; bc += bcStepX; ca2 += caStepX;
+                        uW += duWDx; vH += dvHDx;
+                    }
+                    abRow += abStepY; bcRow += bcStepY; caRow += caStepY;
+                }
+                return;
+            }
+
+            // Two-texture flat-color path.
+            for (int y = y0; y <= y1; y++)
+            {
+                long ab = abRow, bc = bcRow, ca2 = caRow;
+                double u = (a.U * bcRow + b.U * caRow + c.U * abRow) * inverseArea;
+                double v = (a.V * bcRow + b.V * caRow + c.V * abRow) * inverseArea;
+                int rowBase = y * dstW;
+                bool entered = false;
+                for (int x = x0; x <= x1; x++)
+                {
+                    if (ab >= minAb && bc >= minBc && ca2 >= minCa)
+                    {
+                        entered = true;
+                        SampleClamped(first, firstW, firstH, u, v, out int r0, out int g0, out int b0, out int a0);
                         SampleClamped(second, secondW, secondH, u, v, out int sr, out int sg, out int sb, out int sa);
                         float over = sa / 255f, under = 1 - over;
-                        tr = sr * over + tr * under;
-                        tg = sg * over + tg * under;
-                        tb = sb * over + tb * under;
-                        ta = sa * over + ta * under;
+                        float tr = sr * over + r0 * under;
+                        float tg = sg * over + g0 * under;
+                        float tb = sb * over + b0 * under;
+                        float ta = sa * over + a0 * under;
+                        BlendPolygon(dst, (rowBase + x) * 4,
+                                     FragmentUnorm(tr * flatRed / 255f),
+                                     FragmentUnorm(tg * flatGreen / 255f),
+                                     FragmentUnorm(tb * flatBlue / 255f),
+                                     FragmentUnorm((ta * flatAlpha / 255f) * alphaScale), blend);
                     }
-                    red = tr * red / 255f;
-                    green = tg * green / 255f;
-                    blue = tb * blue / 255f;
-                    alpha = ta * alpha / 255f;
+                    else if (entered) break;
+                    ab += abStepX; bc += bcStepX; ca2 += caStepX;
+                    u += duDx; v += dvDx;
                 }
-
-                BlendPolygon(dst, (y * dstW + x) * 4, FragmentUnorm(red), FragmentUnorm(green), FragmentUnorm(blue),
-                             FragmentUnorm(alpha * alphaScale), blend);
+                abRow += abStepY; bcRow += bcStepY; caRow += caStepY;
             }
+            return;
+        }
+
+        // General Gouraud-shaded triangle path with incremental edge and UV stepping.
+        double gDuDx = first != null ? (a.U * bcStepX + b.U * caStepX + c.U * abStepX) * inverseArea : 0.0;
+        double gDvDx = first != null ? (a.V * bcStepX + b.V * caStepX + c.V * abStepX) * inverseArea : 0.0;
+        for (int y = y0; y <= y1; y++)
+        {
+            long ab = abRow, bc = bcRow, ca2 = caRow;
+            double u = first != null ? (a.U * bcRow + b.U * caRow + c.U * abRow) * inverseArea : 0.0;
+            double v = first != null ? (a.V * bcRow + b.V * caRow + c.V * abRow) * inverseArea : 0.0;
+            int rowBase = y * dstW;
+            bool entered = false;
+            for (int x = x0; x <= x1; x++)
+            {
+                if (ab >= minAb && bc >= minBc && ca2 >= minCa)
+                {
+                    entered = true;
+                    // Each vertex's weight is the edge function of the edge opposite it.
+                    double wa = bc * inverseArea, wb = ca2 * inverseArea, wc = ab * inverseArea;
+                    float alpha = Channel(ca, cb, cc, 24, wa, wb, wc);
+                    float red = Channel(ca, cb, cc, 16, wa, wb, wc);
+                    float green = Channel(ca, cb, cc, 8, wa, wb, wc);
+                    float blue = Channel(ca, cb, cc, 0, wa, wb, wc);
+
+                    if (first != null)
+                    {
+                        SampleClamped(first, firstW, firstH, u, v, out int r0, out int g0, out int b0, out int a0);
+                        float tr = r0, tg = g0, tb = b0, ta = a0;
+                        if (second != null)
+                        {
+                            // Stage 1 blends over stage 0 by its own alpha, colour and alpha alike.
+                            SampleClamped(second, secondW, secondH, u, v, out int sr, out int sg, out int sb, out int sa);
+                            float over = sa / 255f, under = 1 - over;
+                            tr = sr * over + tr * under;
+                            tg = sg * over + tg * under;
+                            tb = sb * over + tb * under;
+                            ta = sa * over + ta * under;
+                        }
+                        red = tr * red / 255f;
+                        green = tg * green / 255f;
+                        blue = tb * blue / 255f;
+                        alpha = ta * alpha / 255f;
+                    }
+
+                    BlendPolygon(dst, (rowBase + x) * 4, FragmentUnorm(red), FragmentUnorm(green), FragmentUnorm(blue),
+                                 FragmentUnorm(alpha * alphaScale), blend);
+                }
+                else if (entered) break;
+                ab += abStepX; bc += bcStepX; ca2 += caStepX;
+                u += gDuDx; v += gDvDx;
+            }
+            abRow += abStepY; bcRow += bcStepY; caRow += caStepY;
         }
     }
 

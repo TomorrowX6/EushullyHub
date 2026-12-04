@@ -91,6 +91,7 @@ class EushullyActivity : SDLActivity() {
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
     private var backInvokedCallback: Any? = null
     private var inputDeviceListener: InputManager.InputDeviceListener? = null
+    private var surfaceLayoutListener: View.OnLayoutChangeListener? = null
     private var backHandledInCurrentGesture = false
     private var lastBackDispatchMs = 0L
     @Volatile private var exitRequested = false
@@ -152,6 +153,7 @@ class EushullyActivity : SDLActivity() {
         activeInstance = WeakReference(this)
         super.onCreate(savedInstanceState)
         EushullyBridge.ensureLoaded()
+        GamepadBridge.invalidateCanvasSizeCache()
         applyImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         AppSettings.setRunningGameIdSync(this, gameId)
@@ -212,11 +214,7 @@ class EushullyActivity : SDLActivity() {
     override fun onPause() {
         pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
         pendingRightClickRelease = null
-        if (exitRequested) {
-            GamepadBridge.clearLocalVirtualInputState()
-        } else {
-            runCatching { GamepadBridge.nativeClearVirtualInputs() }
-        }
+        releaseAllRuntimeInputs()
         super.onPause()
     }
 
@@ -224,21 +222,39 @@ class EushullyActivity : SDLActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         val trimLevel = when {
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
                 level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 2
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 1
-            else -> 0
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 1
+            else -> return
         }
-        if (trimLevel > 0) {
-            EushullyBridge.trimMemorySafe(trimLevel)
-        }
+        EushullyBridge.trimMemorySafe(trimLevel)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !isFinishing && !isDestroyed) {
-            applyImmersiveFullscreen()
+        if (hasFocus) {
+            if (!isFinishing && !isDestroyed) {
+                applyImmersiveFullscreen()
+            }
+        } else {
+            pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
+            pendingRightClickRelease = null
+            releaseAllRuntimeInputs()
+        }
+    }
+
+    private fun releaseAllRuntimeInputs() {
+        if (exitRequested) {
+            gamepadView?.releaseAllInputs(notifyNative = false)
+            GamepadBridge.clearLocalVirtualInputState()
+        } else {
+            val gp = gamepadView
+            if (gp != null) {
+                gp.releaseAllInputs(notifyNative = true)
+            } else {
+                runCatching { GamepadBridge.nativeClearVirtualInputs() }
+            }
         }
     }
 
@@ -273,15 +289,22 @@ class EushullyActivity : SDLActivity() {
         runCatching { window?.decorView?.removeCallbacks(fallbackFinishRunnable) }
         unregisterModernBackCallback()
         unregisterControllerDisconnectListener()
+        surfaceLayoutListener?.let { listener ->
+            runCatching { mSurface?.removeOnLayoutChangeListener(listener) }
+        }
+        surfaceLayoutListener = null
         GamepadBridge.onEmulatorCommand = null
         GamepadBridge.onCtrlToggleChanged = null
         GamepadBridge.onCursorUpdated = null
+        GamepadBridge.invalidateCanvasSizeCache()
         cursorOverlay?.hide()
         cursorOverlay = null
         if (exitRequested) {
+            gamepadView?.releaseAllInputs(notifyNative = false)
             GamepadBridge.clearLocalVirtualInputState()
         } else {
-            GamepadBridge.nativeClearVirtualInputs()
+            gamepadView?.releaseAllInputs(notifyNative = false)
+            runCatching { GamepadBridge.nativeClearVirtualInputs() }
         }
         dismissTextEntryAndUnblock(markDestroying = true)
         try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
@@ -291,8 +314,22 @@ class EushullyActivity : SDLActivity() {
         floatingOverlay?.detach()
         // Synchronously commit runningGameId removal before killing the isolated :game process.
         AppSettings.clearRunningGameIdSync(this)
+        exitRequested = true
+        runCatching { EushullyBridge.nativeRequestQuit() }
+        if (!mBrokenLibraries) {
+            runCatching { SDLActivity.nativeSendQuit() }
+        }
+        val sdlThread = mSDLThread
+        if (sdlThread != null && sdlThread.isAlive) {
+            runCatching { sdlThread.join(1200L) }
+        }
+        if (sdlThread != null && sdlThread.isAlive) {
+            Log.w(TAG, "SDL thread still alive after 1200ms timeout; terminating :game process directly")
+            Process.killProcess(Process.myPid())
+            return
+        }
         try {
-            // Let SDL stop and join its native thread before terminating the isolated :game process.
+            // Let SDL finalize teardown now that its native thread has exited.
             super.onDestroy()
         } finally {
             Process.killProcess(Process.myPid())
@@ -634,12 +671,24 @@ class EushullyActivity : SDLActivity() {
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        val cursor = VirtualCursorOverlayView(this)
+        val cursor = VirtualCursorOverlayView(this).apply {
+            viewportTargetProvider = { mSurface }
+        }
         cursorOverlay = cursor
         root.addView(
             cursor,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+        mSurface?.let { surf ->
+            val listener = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+                if (r - l != oldR - oldL || b - t != oldB - oldT || l != oldL || t != oldT) {
+                    GamepadBridge.invalidateCanvasSizeCache()
+                    cursorOverlay?.invalidate()
+                }
+            }
+            surfaceLayoutListener = listener
+            surf.addOnLayoutChangeListener(listener)
+        }
 
         val overlay = FloatingModifierOverlay(
             activity = this,
@@ -913,7 +962,10 @@ class EushullyActivity : SDLActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (currentGamepadProfile.physical.enabled && GamepadBridge.isGamepadKeyEvent(event)) {
+        if (currentGamepadProfile.physical.enabled &&
+            GamepadBridge.isGamepadKeyEvent(event) &&
+            GamepadBridge.androidKeyCodeToPadSlot(event.keyCode) != null
+        ) {
             if (event.repeatCount == 0 && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
                 GamepadBridge.nativeSetAndroidControllerKey(
                     event.deviceId,
@@ -943,7 +995,7 @@ class EushullyActivity : SDLActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK &&
             (event.source and InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE &&
-            !GamepadBridge.isGamepadKeyEvent(event)
+            GamepadBridge.androidKeyCodeToPadSlot(keyCode) == null
         ) {
             if (event.repeatCount == 0) {
                 backHandledInCurrentGesture = false
@@ -957,7 +1009,7 @@ class EushullyActivity : SDLActivity() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK &&
             (event.source and InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE &&
-            !GamepadBridge.isGamepadKeyEvent(event)
+            GamepadBridge.androidKeyCodeToPadSlot(keyCode) == null
         ) {
             if (!event.isCanceled && !backHandledInCurrentGesture) {
                 backHandledInCurrentGesture = true

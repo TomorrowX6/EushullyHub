@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Ome.Engine.Sys4;
@@ -51,7 +52,7 @@ public sealed class Sys4TextEncoding : Encoding
     private readonly EncoderFallback _encoderFallback;
     private Encoding _cp932;
 
-    /// <summary>The active script code page (932 for Shift-JIS / CP932, 936 for GBK / CP936 Chinese patches).</summary>
+    /// <summary>The active script code page (932 = Shift-JIS / CP932, 936 = GBK / CP936, 65001 = UTF-8).</summary>
     public static int ActiveCodePage => _activeCodePage;
 
     /// <summary>Whether a <c>mai/word.mai</c> SJIS-remapped Chinese translation table is currently active.</summary>
@@ -184,11 +185,16 @@ public sealed class Sys4TextEncoding : Encoding
         return mappedCount;
     }
 
-    /// <summary>Switches script string decoding/encoding between CP932 (Japanese, default) and CP936 (GBK Chinese patches).
-    /// Must be called before loading scripts.</summary>
+    /// <summary>Switches script string decoding/encoding between CP932 (Japanese, default), CP936 (GBK Chinese patches),
+    /// and CP65001 (UTF-8). Must be called before loading scripts.</summary>
     public static void SetActiveCodePage(int codePage)
     {
-        int target = codePage == 936 ? 936 : 932;
+        int target = codePage switch
+        {
+            936 => 936,
+            65001 => 65001,
+            _ => 932,
+        };
         if (target == 936 && _singleByteUnits936 == null)
         {
             var sb = new int[0x100];
@@ -242,7 +248,7 @@ public sealed class Sys4TextEncoding : Encoding
     public static bool IsSingleByteUnit(byte value) => IsSingleByteUnitFor(_activeCodePage, value);
 
     private static bool IsSingleByteUnitFor(int codePage, byte value)
-        => codePage == 936 ? value < 0x80 : value < 0x80 || value is >= 0xA0 and <= 0xDF;
+        => codePage is 936 or 65001 ? value < 0x80 : value < 0x80 || value is >= 0xA0 and <= 0xDF;
 
     /// <summary>Whether a scalar is a raw unit's, and its code (one byte, or lead &lt;&lt; 8 | trail).</summary>
     public static bool TryGetRawCode(int scalar, out int code)
@@ -277,6 +283,12 @@ public sealed class Sys4TextEncoding : Encoding
                 code = maiCode;
                 return true;
             }
+        }
+
+        if (_activeCodePage == 65001)
+        {
+            code = 0;
+            return false;
         }
 
         Encoding probe = _activeCodePage == 936 ? ProbeCp936 : ProbeCp932;
@@ -364,6 +376,22 @@ public sealed class Sys4TextEncoding : Encoding
     private static int NextUnit(ReadOnlySpan<byte> bytes, ref int i)
     {
         byte b = bytes[i];
+        if (_activeCodePage == 65001)
+        {
+            if (b < 0x80)
+            {
+                i++;
+                return b;
+            }
+            if (Rune.DecodeFromUtf8(bytes[i..], out Rune rune, out int consumed) == OperationStatus.Done
+                && !TryGetRawCode(rune.Value, out _))
+            {
+                i += consumed;
+                return rune.Value;
+            }
+            i++;
+            return RawBase + b;
+        }
         if (IsSingleByteUnit(b) || i + 1 >= bytes.Length)
         {
             i++;
@@ -460,7 +488,7 @@ public sealed class Sys4TextEncoding : Encoding
         if (start < chars.Length) text(chars[start..]);
     }
 
-    public override int GetMaxByteCount(int charCount) => checked((charCount + 1) * 2);
+    public override int GetMaxByteCount(int charCount) => checked((charCount + 1) * 3);
 
     // A unit is one or two bytes and decodes to one scalar, at most two chars.
     public override int GetMaxCharCount(int byteCount) => checked((byteCount + 1) * 2);

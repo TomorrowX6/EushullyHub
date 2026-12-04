@@ -27,9 +27,52 @@ public sealed partial class Movies
     // The front end's thread only.
     private readonly Dictionary<long, MovieRuntime> _playing = new();
     private readonly Dictionary<long, MovieAudioFeed> _feeds = new();
+    private readonly Dictionary<long, long> _pausedMs = new();
     private readonly HashSet<long> _frameSeen = new();
     private readonly HashSet<long> _completionNotified = new();
+    private bool _paused;
+    private long _pauseStartedAt;
     private long _renderFrame;
+
+    /// <summary>
+    /// Pause or resume movie watchdog accounting on the front end's thread (for example, while the app is
+    /// backgrounded or a modal dialog suspends rendering). Time spent paused does not count toward a playback's
+    /// start delay or completion watchdog.
+    /// </summary>
+    public void SetPaused(bool paused)
+    {
+        if (_paused == paused) return;
+        long now = _time.GetTimestamp();
+        if (paused)
+        {
+            _paused = true;
+            _pauseStartedAt = now;
+            return;
+        }
+        long pauseStart = _pauseStartedAt;
+        _paused = false;
+        _pauseStartedAt = 0;
+        foreach (var (playbackId, movie) in _playing)
+        {
+            long effectivePauseStart = pauseStart > movie.StartedAtTimestamp ? pauseStart : movie.StartedAtTimestamp;
+            long deltaMs = Math.Max(0L, (long)_time.GetElapsedTime(effectivePauseStart, now).TotalMilliseconds);
+            if (deltaMs > 0)
+                _pausedMs[playbackId] = _pausedMs.GetValueOrDefault(playbackId) + deltaMs;
+        }
+    }
+
+    private long EffectiveElapsedMs(long playbackId, MovieRuntime movie)
+    {
+        long now = _time.GetTimestamp();
+        long rawMs = (long)_time.GetElapsedTime(movie.StartedAtTimestamp, now).TotalMilliseconds;
+        long pausedMs = _pausedMs.GetValueOrDefault(playbackId);
+        if (_paused)
+        {
+            long effectivePauseStart = _pauseStartedAt > movie.StartedAtTimestamp ? _pauseStartedAt : movie.StartedAtTimestamp;
+            pausedMs += Math.Max(0L, (long)_time.GetElapsedTime(effectivePauseStart, now).TotalMilliseconds);
+        }
+        return Math.Max(0L, rawMs - pausedMs);
+    }
 
     // Engine thread: open the decoder now, so its stop time is known before the op returns.
     private bool TryOpen(MoviePayload movie, long playbackId, long resourceId, int assetId, long movieFlags,
@@ -93,7 +136,7 @@ public sealed partial class Movies
         bool serviced = false;
         foreach (var (playbackId, movie) in _playing)
         {
-            long elapsedMs = (long)_time.GetElapsedTime(movie.StartedAtTimestamp).TotalMilliseconds;
+            long elapsedMs = EffectiveElapsedMs(playbackId, movie);
             if (elapsedMs < movie.StartDelayMs) continue;
             bool frameWasAlreadySeen = _frameSeen.Contains(playbackId);
             _feeds.TryGetValue(playbackId, out var audio);
@@ -163,6 +206,7 @@ public sealed partial class Movies
             _frameSeen.Remove(playbackId);
             _latestFrames.TryRemove(playbackId, out _);
             if (_playing.Remove(playbackId, out var prior)) prior.Decoder.Dispose();
+            _pausedMs.Remove(playbackId);
             _playing[playbackId] = movie;
             MovieAudioRoute route = RouteOf(movie.MovieFlags);
             if (movie.Decoder.AudioInfo != null && _sound != null)
@@ -187,6 +231,7 @@ public sealed partial class Movies
             if (_playing.TryGetValue(playbackId, out MovieRuntime? movie))
             {
                 movie.Decoder.SetPlaybackRate(rate);
+                _playing[playbackId] = movie.WithPlaybackRate(rate);
                 if (_feeds.TryGetValue(playbackId, out MovieAudioFeed? audio))
                     audio.SetPlaybackRate(rate);
                 _requestedRates.TryRemove(playbackId, out _);
@@ -197,6 +242,7 @@ public sealed partial class Movies
                 // The VM normally reaches op 0x246 before the next frame service adopts the decoder.
                 // Configure video pacing now and retain the request so the audio feed receives it too.
                 opened.Decoder.SetPlaybackRate(rate);
+                _opened.TryUpdate(playbackId, opened.WithPlaybackRate(rate), opened);
             }
             else
             {
@@ -218,6 +264,7 @@ public sealed partial class Movies
         }
         _frameSeen.Remove(playbackId);
         _completionNotified.Remove(playbackId);
+        _pausedMs.Remove(playbackId);
     }
 
     /// <summary>At exit, on the front end's thread once the engine thread has stopped: dispose every decoder and
@@ -232,6 +279,9 @@ public sealed partial class Movies
         _opened.Clear();
         foreach (var movie in _playing.Values) movie.Decoder.Dispose();
         _playing.Clear();
+        _pausedMs.Clear();
+        _paused = false;
+        _pauseStartedAt = 0;
     }
 
     // The bus of a category, or silence (MovieSoundRoute.Resolve).
@@ -257,7 +307,7 @@ public sealed partial class Movies
                     movie.Decoder.FirstFramePresentationTimeMs,
                     _frameSeen.Contains(pair.Key), _completionNotified.Contains(pair.Key),
                     movie.WatchdogMs,
-                    (long)_time.GetElapsedTime(movie.StartedAtTimestamp).TotalMilliseconds,
+                    EffectiveElapsedMs(pair.Key, movie),
                     movie.Decoder.AudioInfo?.SampleRate,
                     movie.Decoder.AudioInfo == null ? null : movie.Decoder.AudioDecodingCompleted,
                     audio?.Route.ToString(), audio?.ClockMs, audio?.SubmittedThroughMs, audio?.BufferUnderruns,

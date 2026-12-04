@@ -225,9 +225,10 @@ public class Scene3DRainAndSnowTests
         IReadOnlyList<FrameItem> items = graphics.LowerFrame(0).Items;
 
         Assert.Equal([0.04f, 0.03f, 0.05f], snow.Flakes.Select(flake => flake.Size));   // depths 15, 5, -5
-        Assert.Equal(2, items.Count);
-        float Across(FrameItem item) => item.Polygon!.Vertices[1].X - item.Polygon.Vertices[0].X;
-        Assert.True(Across(items[0]) < Across(items[1]));                        // the far one first, smaller
+        FrameItem batched = Assert.Single(items);
+        Assert.Equal(12, batched.Polygon!.Vertices.Length);
+        Assert.True(batched.Polygon.Vertices[1].X - batched.Polygon.Vertices[0].X
+                  < batched.Polygon.Vertices[7].X - batched.Polygon.Vertices[6].X);   // the far one first, smaller
     }
 
     [Fact]

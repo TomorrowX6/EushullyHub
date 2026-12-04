@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Text;
+using Ome.Engine.Text;
 
 namespace Ome.Engine.Sys4;
 
@@ -14,11 +16,22 @@ public static class Cp932Text
 {
     public const int NativeNameByteLimit = 16;
 
-    // Active script encoding (CP932, CP932 + mai/word.mai remapping table, or CP936) with '?' fallback.
+    // Active script encoding (CP932, CP932 + mai/word.mai remapping table, CP936, or UTF-8) with '?' fallback.
     private static Encoding ActiveEncoding => Sys4TextEncoding.Replacing;
 
     private static bool UsesGbkByteRules(Encoding encoding)
         => encoding is Sys4TextEncoding ? Sys4TextEncoding.ActiveCodePage == 936 : encoding.CodePage == 936;
+
+    private static bool UsesUtf8ByteRules(Encoding encoding)
+        => encoding is Sys4TextEncoding ? Sys4TextEncoding.ActiveCodePage == 65001 : encoding.CodePage == 65001;
+
+    private static int Utf8UnitLength(ReadOnlySpan<byte> bytes, int offset)
+    {
+        if (bytes[offset] < 0x80) return 1;
+        return Rune.DecodeFromUtf8(bytes[offset..], out _, out int consumed) == OperationStatus.Done
+            ? consumed
+            : 1;
+    }
 
     private static bool IsLeadByte(byte value, bool gbk)
         => gbk
@@ -38,13 +51,16 @@ public static class Cp932Text
 
     public static int CharacterLength(string value, Encoding encoding)
     {
+        bool utf8 = UsesUtf8ByteRules(encoding);
         bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         int count = 0;
         for (int offset = 0; offset < bytes.Length; count++)
         {
-            if (IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
-                                               && IsTrailByte(bytes[offset + 1], gbk))
+            if (utf8)
+                offset += Utf8UnitLength(bytes, offset);
+            else if (IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
+                                                    && IsTrailByte(bytes[offset + 1], gbk))
                 offset += 2;
             else
                 offset++;
@@ -55,15 +71,18 @@ public static class Cp932Text
     public static string Substring(
         string value, int start, int count, Encoding encoding)
     {
+        bool utf8 = UsesUtf8ByteRules(encoding);
         bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         var characters = new List<(int Offset, int Length)>();
         for (int offset = 0; offset < bytes.Length;)
         {
-            int length = IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
-                                                        && IsTrailByte(bytes[offset + 1], gbk)
-                ? 2
-                : 1;
+            int length = utf8
+                ? Utf8UnitLength(bytes, offset)
+                : IsLeadByte(bytes[offset], gbk) && offset + 1 < bytes.Length
+                                                 && IsTrailByte(bytes[offset + 1], gbk)
+                    ? 2
+                    : 1;
             characters.Add((offset, length));
             offset += length;
         }
@@ -93,9 +112,30 @@ public static class Cp932Text
                                        out bool startMoved, out bool endMoved)
     {
         startMoved = endMoved = false;
+        bool utf8 = UsesUtf8ByteRules(encoding);
         bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         if (unchecked((uint)start) >= (uint)bytes.Length || count < 1) return "";
+        if (utf8)
+        {
+            if (start > 0 && Utf8SequenceEndCrossing(bytes, start) is { } nextStart && nextStart <= bytes.Length)
+            {
+                startMoved = true;
+                int delta = nextStart - start;
+                start = nextStart;
+                count -= delta;
+            }
+            if (start >= bytes.Length || count <= 0) return "";
+            int endLimit = (int)System.Math.Min((long)start + count, bytes.Length);
+            if (endLimit < bytes.Length && Utf8SequenceStartCrossing(bytes, endLimit) is { } prevEnd && prevEnd >= start)
+            {
+                endMoved = true;
+                count = prevEnd - start;
+            }
+            int availUtf8 = bytes.Length - start;
+            if (availUtf8 <= 0 || count <= 0) return "";
+            return encoding.GetString(bytes, start, System.Math.Min(count, availUtf8));
+        }
         if (start > 0 && LeadByteEndsAt(bytes, start, gbk) is { } first && first < bytes.Length)
         {
             startMoved = true;
@@ -111,6 +151,32 @@ public static class Cp932Text
         int available = bytes.Length - start;
         if (available <= 0 || count <= 0) return "";
         return encoding.GetString(bytes, start, System.Math.Min(count, available));
+
+        static int? Utf8SequenceEndCrossing(byte[] bytes, int pos)
+        {
+            int idx = 0;
+            while (idx < bytes.Length)
+            {
+                int len = Utf8UnitLength(bytes, idx);
+                if (idx < pos && pos < idx + len) return idx + len;
+                if (idx >= pos) return null;
+                idx += len;
+            }
+            return null;
+        }
+
+        static int? Utf8SequenceStartCrossing(byte[] bytes, int pos)
+        {
+            int idx = 0;
+            while (idx < bytes.Length)
+            {
+                int len = Utf8UnitLength(bytes, idx);
+                if (idx < pos && pos < idx + len) return idx;
+                if (idx >= pos) return null;
+                idx += len;
+            }
+            return null;
+        }
 
         // Native walks the bytes before the limit; the count it stopped at, when the last byte walked is the first of
         // a double-byte character, and null otherwise.
@@ -145,6 +211,25 @@ public static class Cp932Text
     public static FullwidthTextValidationError ValidateFullwidthName(
         string value, Encoding encoding, int byteLimit = NativeNameByteLimit)
     {
+        bool utf8 = UsesUtf8ByteRules(encoding);
+        if (utf8)
+        {
+            int nul = value.IndexOf('\0');
+            ReadOnlySpan<char> slice = nul < 0 ? value.AsSpan() : value.AsSpan(0, nul);
+            long cellBytes = 0;
+            bool hasNonDoubleByte = false;
+            foreach (Rune rune in slice.EnumerateRunes())
+            {
+                bool isFullwidth = rune.Value >= 0x80 && CharacterCells.IsWide(rune.Value);
+                cellBytes += isFullwidth ? 2 : 1;
+                if (!isFullwidth) hasNonDoubleByte = true;
+            }
+            if (cellBytes > byteLimit) return FullwidthTextValidationError.TooLong;
+            return hasNonDoubleByte
+                ? FullwidthTextValidationError.NonDoubleByteCharacter
+                : FullwidthTextValidationError.None;
+        }
+
         bool gbk = UsesGbkByteRules(encoding);
         byte[] bytes = EncodeCString(value, encoding);
         if (bytes.Length > byteLimit) return FullwidthTextValidationError.TooLong;
@@ -183,6 +268,7 @@ public static class Cp932Text
         int nul = value.IndexOf('\0');
         int limit = nul < 0 ? value.Length : nul;
         Encoding encoding = ActiveEncoding;
+        bool utf8 = UsesUtf8ByteRules(encoding);
         bool gbk = UsesGbkByteRules(encoding);
         Span<byte> encoded = stackalloc byte[8];
         int width = 0;
@@ -190,13 +276,20 @@ public static class Cp932Text
         while (charEnd < limit)
         {
             int charStep = charEnd + 1 < limit && char.IsSurrogatePair(value[charEnd], value[charEnd + 1]) ? 2 : 1;
-            int byteCount = encoding.GetBytes(value.AsSpan(charEnd, charStep), encoded);
             int unitWidth = 0;
-            for (int off = 0; off < byteCount;)
+            if (utf8 && Rune.DecodeFromUtf16(value.AsSpan(charEnd, charStep), out Rune rune, out _) == OperationStatus.Done)
             {
-                bool doubleByte = off + 1 < byteCount && IsLeadByte(encoded[off], gbk) && IsTrailByte(encoded[off + 1], gbk);
-                unitWidth += doubleByte ? doubleByteWidth : singleByteWidth;
-                off += doubleByte ? 2 : 1;
+                unitWidth = CharacterCells.HalfCells(rune.Value) == 2 ? doubleByteWidth : singleByteWidth;
+            }
+            else
+            {
+                int byteCount = encoding.GetBytes(value.AsSpan(charEnd, charStep), encoded);
+                for (int off = 0; off < byteCount;)
+                {
+                    bool doubleByte = off + 1 < byteCount && IsLeadByte(encoded[off], gbk) && IsTrailByte(encoded[off + 1], gbk);
+                    unitWidth += doubleByte ? doubleByteWidth : singleByteWidth;
+                    off += doubleByte ? 2 : 1;
+                }
             }
             if (width + unitWidth > maxWidth) break;
             width += unitWidth;

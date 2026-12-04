@@ -146,6 +146,8 @@ int main(int argc, char **argv)
     assert(switch_get_encoding(argv[2], "Mixed") == 932);
     assert(switch_set_encoding(argv[2], "Mixed", 936));
     assert(switch_get_encoding(argv[2], "Mixed") == 936);
+    assert(switch_set_encoding(argv[2], "Mixed", 65001));
+    assert(switch_get_encoding(argv[2], "Mixed") == 65001);
     assert(switch_get_encoding(argv[2], "Alpha") == 932);
     assert(switch_set_encoding(argv[2], "Mixed", 0));
     assert(!switch_set_encoding(argv[2], "Mixed", 1252));

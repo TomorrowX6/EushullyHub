@@ -21,7 +21,10 @@ public sealed partial class MocPose
     private readonly Mesh[] _meshes;
     private readonly float[] _partOpacity;
     private readonly int[] _order;
+    private readonly MeshOrderComparer _orderComparer;
     private readonly List<MocMeshDraw> _draws = new();
+    private float[] _lastParameters = [];
+    private bool _dirty = true;
 
     /// <summary><c>live2d_ModelContext_init@0x4c5050</c>: the parts in file order, their deformers sorted so each comes
     /// after the one it sits in (one whose target is in no part is dropped: never updated and no one's parent), each
@@ -68,6 +71,7 @@ public sealed partial class MocPose
                                               IsBase(m.Mesh.TargetId) ? -1 : sorted.FindLastIndex(d => d.Id == m.Mesh.TargetId),
                                               !IsBase(m.Mesh.TargetId), model.Version)).ToArray();
         _order = new int[_meshes.Length];
+        _orderComparer = new MeshOrderComparer(_meshes);
     }
 
     public MocModel Model { get; }
@@ -85,7 +89,11 @@ public sealed partial class MocPose
         for (int part = Model.Parts.Count - 1; part >= 0; part--)
             if (Model.Parts[part].Id == id)
             {
-                _partOpacity[part] = opacity;
+                if (System.BitConverter.SingleToInt32Bits(_partOpacity[part]) != System.BitConverter.SingleToInt32Bits(opacity))
+                {
+                    _partOpacity[part] = opacity;
+                    _dirty = true;
+                }
                 return;
             }
     }
@@ -95,6 +103,27 @@ public sealed partial class MocPose
     /// draw order, ties in part and mesh order.</summary>
     public void Update()
     {
+        int paramCount = Parameters.Count;
+        if (!_dirty && _lastParameters.Length == paramCount)
+        {
+            bool changed = false;
+            for (int i = 0; i < paramCount; i++)
+            {
+                if (System.BitConverter.SingleToInt32Bits(Parameters[i])
+                    != System.BitConverter.SingleToInt32Bits(_lastParameters[i]))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) return;
+        }
+        if (_lastParameters.Length != paramCount)
+            _lastParameters = new float[paramCount];
+        for (int i = 0; i < paramCount; i++)
+            _lastParameters[i] = Parameters[i];
+        _dirty = false;
+
         foreach (Deformer deformer in _deformers)
         {
             deformer.SetupInterpolate(this);
@@ -107,8 +136,7 @@ public sealed partial class MocPose
         }
         for (int i = 0; i < _order.Length; i++) _order[i] = i;
         // A stable sort: native files the meshes into draw-order buckets in mesh order.
-        System.Array.Sort(_order, (a, b) => _meshes[a].DrawOrder != _meshes[b].DrawOrder
-                                       ? _meshes[a].DrawOrder.CompareTo(_meshes[b].DrawOrder) : a.CompareTo(b));
+        System.Array.Sort(_order, _orderComparer);
         _draws.Clear();
         foreach (int index in _order)
         {
@@ -118,6 +146,15 @@ public sealed partial class MocPose
             float opacity = mesh.BaseOpacity * _partOpacity[mesh.Part] * mesh.Opacity;
             int texture = mesh.Data.Texture < 0 ? 1 : mesh.Data.Texture;
             _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, opacity, texture, mesh.Culling));
+        }
+    }
+
+    private sealed class MeshOrderComparer(Mesh[] meshes) : IComparer<int>
+    {
+        public int Compare(int a, int b)
+        {
+            int cmp = meshes[a].DrawOrder.CompareTo(meshes[b].DrawOrder);
+            return cmp != 0 ? cmp : a.CompareTo(b);
         }
     }
 

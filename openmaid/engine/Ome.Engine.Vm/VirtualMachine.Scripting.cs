@@ -53,10 +53,10 @@ public sealed partial class VirtualMachine : IInterpreterAccess
 
     long IInterpreterAccess.LocalInteger(int index) => _cur.Locals.GetInteger(index);
     void IInterpreterAccess.SetLocalInteger(int index, long value) => _cur.Locals.SetInteger(index, value);
-    long IInterpreterAccess.LocalFloat(int index) => Gi(_cur.Locals.F, index);
-    void IInterpreterAccess.SetLocalFloat(int index, long bits) => _cur.Locals.F[index] = bits;
-    string IInterpreterAccess.LocalString(int index) => Gs(_cur.Locals.S, index);
-    void IInterpreterAccess.SetLocalString(int index, string value) => _cur.Locals.S[index] = value;
+    long IInterpreterAccess.LocalFloat(int index) => _cur.Locals.GetFloat(index);
+    void IInterpreterAccess.SetLocalFloat(int index, long bits) => _cur.Locals.SetFloat(index, bits);
+    string IInterpreterAccess.LocalString(int index) => _cur.Locals.GetString(index);
+    void IInterpreterAccess.SetLocalString(int index, string value) => _cur.Locals.SetString(index, value);
 
     CellValue IInterpreterAccess.ReadOperand(Operand operand) => operand.Type switch
     {

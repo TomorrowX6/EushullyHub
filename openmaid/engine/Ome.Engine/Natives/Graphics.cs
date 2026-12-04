@@ -68,6 +68,8 @@ public sealed partial class Graphics
             _images.Clear();
             _surfaceCoW.ColorKeyedImages.Clear();
             _surfaceCoW.AciMasks.Clear();
+            _surfaceCoW.CowBackBuffers.Clear();
+            _surfaceCoW.FrameOnlyShared.Clear();
             _live2DModels.Clear();
             _live2DMotions.Clear();
             AgfDecoder.ReleaseScratchBuffers();
@@ -111,6 +113,8 @@ public sealed partial class Graphics
             _images.Trim();
             _surfaceCoW.ColorKeyedImages.Clear();
             _surfaceCoW.AciMasks.Clear();
+            _surfaceCoW.CowBackBuffers.Clear();
+            _surfaceCoW.FrameOnlyShared.Clear();
             AgfDecoder.ReleaseScratchBuffers();
             if (highCommit)
             {
@@ -259,6 +263,7 @@ public interface IGpuStaticTextureIndex
 {
     bool TryGetResidentStaticTexture(int assetId, long colorKey, out int width, out int height);
     void InvalidateStaticTextures();
+    void OnDynamicSurfaceReleased(int slot) { }
 }
 
 /// <summary>The movie native as the graphics native needs it: which surfaces and resources a movie shows, and which

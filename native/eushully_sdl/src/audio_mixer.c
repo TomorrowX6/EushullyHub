@@ -18,6 +18,7 @@
 #endif
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -115,6 +116,7 @@ static int g_bus_muted[AUDIO_MAX_BUSES];
 #define MOVIE_FRAMES 16384
 typedef struct MovieStream {
     struct MovieStream* next;
+    intptr_t id;
     float samples[MOVIE_FRAMES * 2];
     int head, count, sample_rate, bus, muted, resumed, underruns, starving;
     double position, elapsed, rate;
@@ -122,6 +124,15 @@ typedef struct MovieStream {
 } MovieStream;
 
 static MovieStream* g_movies;
+static intptr_t g_next_movie_id = 1;
+
+static MovieStream* find_movie_locked(intptr_t id) {
+    if (id == 0) return NULL;
+    for (MovieStream* s = g_movies; s; s = s->next) {
+        if (s->id == id) return s;
+    }
+    return NULL;
+}
 
 static void* movie_open(int sample_rate, int bus, int muted) {
     if (!g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || sample_rate <= 0) return NULL;
@@ -137,28 +148,42 @@ static void* movie_open(int sample_rate, int bus, int muted) {
         free(s);
         return NULL;
     }
+    intptr_t id = 0;
+    do {
+        id = g_next_movie_id++;
+        if (id <= 0) {
+            g_next_movie_id = 1;
+            id = g_next_movie_id++;
+        }
+    } while (id == 0 || find_movie_locked(id) != NULL);
+    s->id = id;
     s->next = g_movies;
     g_movies = s;
     SDL_UnlockMutex(g_mtx);
-    return s;
+    return (void*)id;
 }
 
 static void movie_close(void* stream) {
-    if (!stream || !g_mtx) return;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx) return;
+    MovieStream* removed = NULL;
     SDL_LockMutex(g_mtx);
     MovieStream** link = &g_movies;
-    while (*link && *link != stream) link = &(*link)->next;
-    int found = (*link != NULL);
-    if (found) *link = (*link)->next;
+    while (*link && (*link)->id != id) link = &(*link)->next;
+    if (*link) {
+        removed = *link;
+        *link = removed->next;
+    }
     SDL_UnlockMutex(g_mtx);
-    if (found) free(stream);
+    free(removed);
 }
 
 static void movie_resume(void* stream, int resumed) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return;
     SDL_LockMutex(g_mtx);
-    if (g_audio_active) {
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    if (s) {
         s->resumed = resumed;
         s->last_tick = SDL_GetPerformanceCounter();
     }
@@ -166,19 +191,21 @@ static void movie_resume(void* stream, int resumed) {
 }
 
 static int movie_free_frames(void* stream) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
-    int free_frames = g_audio_active ? (MOVIE_FRAMES - s->count) : 0;
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    int free_frames = s ? (MOVIE_FRAMES - s->count) : 0;
     SDL_UnlockMutex(g_mtx);
     return free_frames;
 }
 
 static int movie_push(void* stream, const float* stereo, int frames) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || frames < 0 || frames > MOVIE_FRAMES) return 0;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || frames < 0 || frames > MOVIE_FRAMES) return 0;
     SDL_LockMutex(g_mtx);
-    if (!g_audio_active || frames > MOVIE_FRAMES - s->count) {
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    if (!s || frames > MOVIE_FRAMES - s->count) {
         SDL_UnlockMutex(g_mtx);
         return 0;
     }
@@ -202,10 +229,11 @@ static void movie_consume(MovieStream* s, double frames) {
 }
 
 static double movie_heard(void* stream) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
-    if (!g_audio_active) {
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    if (!s) {
         SDL_UnlockMutex(g_mtx);
         return 0;
     }
@@ -221,19 +249,21 @@ static double movie_heard(void* stream) {
 }
 
 static int movie_underruns(void* stream) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE)) return 0;
     SDL_LockMutex(g_mtx);
-    int count = g_audio_active ? s->underruns : 0;
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    int count = s ? s->underruns : 0;
     SDL_UnlockMutex(g_mtx);
     return count;
 }
 
 static void movie_rate(void* stream, double rate) {
-    MovieStream* s = stream;
-    if (!s || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || !isfinite(rate) || rate <= 0) return;
+    intptr_t id = (intptr_t)stream;
+    if (!id || !g_mtx || !__atomic_load_n(&g_audio_active, __ATOMIC_ACQUIRE) || !isfinite(rate) || rate <= 0) return;
     SDL_LockMutex(g_mtx);
-    if (g_audio_active) s->rate = rate;
+    MovieStream* s = g_audio_active ? find_movie_locked(id) : NULL;
+    if (s) s->rate = rate;
     SDL_UnlockMutex(g_mtx);
 }
 
@@ -622,6 +652,10 @@ static AudioSource* decode_wav_s16(const uint8_t* data, int len) {
         for (int64_t i = 0; i < total_samples; i++) {
             const uint8_t* p = pcm_data + i * 3;
             dst[i] = (int16_t)((uint16_t)p[1] | ((uint16_t)p[2] << 8));
+        }
+    } else if (fmt_tag == 1 && bits == 32) {
+        for (int64_t i = 0; i < total_samples; i++) {
+            dst[i] = (int16_t)(uint16_t)(rd32(pcm_data + i * 4) >> 16);
         }
     } else if (fmt_tag == 3 && bits == 32) {
         for (int64_t i = 0; i < total_samples; i++) {
@@ -1087,9 +1121,16 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
     return src;
 }
 
-static void xwma_stream_rewind(AudioSource* src) {
+static double rewind_buf_pos(double current_pos, int preserve_frac) {
+    if (!preserve_frac) return 0.0;
+    double frac = fmod(current_pos, 1.0);
+    if (!isfinite(frac) || frac < 0.0) frac = 0.0;
+    return frac;
+}
+
+static void xwma_stream_rewind(AudioSource* src, int preserve_frac) {
     src->buf_frames = 0;
-    src->buf_pos = 0.0;
+    src->buf_pos = rewind_buf_pos(src->buf_pos, preserve_frac);
     src->eof = 0;
     src->needs_rewind = 0;
     src->xwma_pos = 0;
@@ -1212,15 +1253,24 @@ static int stream_is_open(const AudioSource* src) {
     return 0;
 }
 
-static void stream_rewind(AudioSource* src) {
+#ifndef EUSHULLY_HAVE_FFMPEG
+static double rewind_buf_pos(double current_pos, int preserve_frac) {
+    if (!preserve_frac) return 0.0;
+    double frac = fmod(current_pos, 1.0);
+    if (!isfinite(frac) || frac < 0.0) frac = 0.0;
+    return frac;
+}
+#endif
+
+static void stream_rewind(AudioSource* src, int preserve_frac) {
 #ifdef EUSHULLY_HAVE_FFMPEG
     if (src->kind == SRC_XWMA_STREAM) {
-        xwma_stream_rewind(src);
+        xwma_stream_rewind(src, preserve_frac);
         return;
     }
 #endif
     src->buf_frames = 0;
-    src->buf_pos = 0.0;
+    src->buf_pos = rewind_buf_pos(src->buf_pos, preserve_frac);
     src->eof = 0;
     src->needs_rewind = 0;
     if (ov_pcm_seek(&src->vf, 0) != 0) {
@@ -1463,7 +1513,7 @@ static void mix_stream_channel(AudioChannel* c, int ch_idx, float* mix, int fram
     }
 
     if (src->needs_rewind) {
-        stream_rewind(src);
+        stream_rewind(src, 0);
     }
     src->stream_consumed = 1;
 
@@ -1492,7 +1542,7 @@ static void mix_stream_channel(AudioChannel* c, int ch_idx, float* mix, int fram
                     push_ended_locked(ch_idx, finished_id);
                     break;
                 }
-                stream_rewind(src);
+                stream_rewind(src, 1);
                 continue;
             } else {
                 int finished_id = c->play_id;

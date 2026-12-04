@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +46,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     private var skipNextResumeRefresh = false
     private var lastInstallingHere = false
     private var lastStyledChromeKey: String? = null
+    private var deletingGame = false
 
     private val installListener: (InstallState) -> Unit = { st ->
         renderInstallState(st)
@@ -169,6 +171,17 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val favItem = menu.findItem(R.id.menu_favorite)
+        if (favItem != null && ::descriptor.isInitialized) {
+            favItem.isVisible = true
+            val isFavorite = AppSettings.isGameFavorite(this, descriptor.id)
+            favItem.setIcon(if (isFavorite) R.drawable.ic_star_filled else R.drawable.ic_star_outline)
+            val label = getString(if (isFavorite) R.string.action_unfavorite else R.string.action_favorite)
+            favItem.title = label
+            if (Build.VERSION.SDK_INT >= 26) {
+                favItem.contentDescription = label
+            }
+        }
         val installed = currentGame?.isInstalled == true
         val deleteMenu = menu.findItem(R.id.menu_delete)
         deleteMenu?.isVisible = installed
@@ -183,6 +196,18 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             android.R.id.home -> {
                 if (isTaskRoot) startActivity(Intent(this, LauncherActivity::class.java))
                 finish()
+                true
+            }
+            R.id.menu_favorite -> {
+                if (::descriptor.isInitialized) {
+                    val nowFavorite = AppSettings.toggleFavoriteGame(this, descriptor.id)
+                    invalidateOptionsMenu()
+                    Toast.makeText(
+                        this,
+                        if (nowFavorite) R.string.favorite_added_toast else R.string.favorite_removed_toast,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 true
             }
             R.id.uninstall_game -> {
@@ -348,6 +373,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             encodingValue.text = when {
                 prefCp == 936 -> getString(R.string.encoding_gbk)
                 prefCp == 932 -> getString(R.string.encoding_sjis)
+                prefCp == 65001 -> getString(R.string.encoding_utf8)
                 g.hasMaiPatch -> getString(R.string.encoding_cn_patch)
                 else -> getString(R.string.encoding_auto)
             }
@@ -682,11 +708,13 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         val options = arrayOf(
             getString(R.string.encoding_auto),
             getString(R.string.encoding_sjis),
-            getString(R.string.encoding_gbk)
+            getString(R.string.encoding_gbk),
+            getString(R.string.encoding_utf8)
         )
         val current = when (AppSettings.getGameCodePage(this, g.descriptor.id)) {
             932 -> 1
             936 -> 2
+            65001 -> 3
             else -> 0
         }
         trackDialog(
@@ -696,6 +724,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                     val cp = when (which) {
                         1 -> 932
                         2 -> 936
+                        3 -> 65001
                         else -> 0
                     }
                     AppSettings.setGameCodePage(this, g.descriptor.id, cp)
@@ -709,17 +738,48 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
     private fun confirmDeleteGame() {
         val g = currentGame ?: return
-        if (!g.isInstalled) return
+        if (!g.isInstalled || deletingGame) return
         if (blockIfThisGameRunning("删除游戏", "ゲームを削除する", "deleting this game")) return
         trackDialog(
             AlertDialog.Builder(this)
                 .setTitle(R.string.action_delete_base_game)
                 .setMessage(getString(R.string.delete_base_game_message, g.descriptor.localizedTitle(this)))
                 .setPositiveButton(R.string.confirm) { _, _ ->
+                    if (deletingGame) return@setPositiveButton
                     if (blockIfThisGameRunning("删除游戏", "ゲームを削除する", "deleting this game")) return@setPositiveButton
-                    GameList.deleteGame(this, g)
-                    currentGame = InstalledGame(g.descriptor, null, null, false)
-                    refreshState()
+                    deletingGame = true
+                    val busyDialog = trackDialog(
+                        InstallManager.showIndefiniteDialog(
+                            this,
+                            getString(R.string.action_delete_base_game),
+                            GamepadBridge.tr(
+                                this,
+                                "正在删除游戏文件…",
+                                "ゲームファイルを削除中…",
+                                "Deleting game files..."
+                            ),
+                            descriptor.accentColor
+                        )
+                    )
+                    val appCtx = applicationContext
+                    try {
+                        ioExecutor.execute {
+                            runCatching { GameList.deleteGame(appCtx, g) }
+                            mainHandler.post {
+                                deletingGame = false
+                                try { if (busyDialog.isShowing) busyDialog.dismiss() } catch (_: Throwable) {}
+                                if (!isFinishing && !isDestroyed) {
+                                    if (gameId == g.descriptor.id) {
+                                        currentGame = InstalledGame(g.descriptor, null, null, false)
+                                    }
+                                    refreshState()
+                                }
+                            }
+                        }
+                    } catch (_: RejectedExecutionException) {
+                        deletingGame = false
+                        try { if (busyDialog.isShowing) busyDialog.dismiss() } catch (_: Throwable) {}
+                    }
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()

@@ -256,7 +256,7 @@ public sealed partial class VirtualMachine
         Operand[] a = ins.ArgArray;
         Operand dst = a[0];
         Operand src = a[1];
-        if (IsStr(dst) || IsStr(src))
+        if (IsStr(dst))
         {
             WriteStr(dst, ReadStr(src));
             RecordStringStore(dst, pc, copiedFrom: src);
