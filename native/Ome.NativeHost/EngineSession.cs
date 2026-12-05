@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Text;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -39,6 +41,19 @@ internal sealed unsafe class EngineSession : IDisposable
 {
     private const int EngineThreadStackBytes = 8 << 20;
     internal const int MaxErrorChars = 3072;
+    private const int MaxBatchCount = 16384;
+    private const int MaxQueryItemSpan = 30000;
+    private const int MaxScanCandidates = 100_000;
+    private const int DefaultScanIntLimit = 0x400000;
+
+    internal const int ScanModeReset = 0;
+    internal const int ScanModeFirstExact = 1;
+    internal const int ScanModeNextExact = 2;
+    internal const int ScanModeNextChanged = 3;
+    internal const int ScanModeNextUnchanged = 4;
+    internal const int ScanModeNextIncreased = 5;
+    internal const int ScanModeNextDecreased = 6;
+    internal const int ScanModeRefresh = 7;
 #if EUSHULLY_ANDROID || EUSHULLY_IOS
     private const long GpuDecodedImageBudgetBytes       = 32L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 80L << 20;
@@ -122,11 +137,15 @@ internal sealed unsafe class EngineSession : IDisposable
     private volatile bool _redrawPending;
     private volatile bool _redrawClearPending;
     private int _pendingTrimLevel;
+    private readonly object _scanGate = new();
+    private readonly List<int> _scanAddrs = new();
+    private readonly List<int> _scanPrevVals = new();
 
     public int CanvasWidth => _canvas.Width;
     public int CanvasHeight => _canvas.Height;
     public string GameTitle { get; }
     public string ProfileId { get; }
+    public int SavedIntLimit { get; }
 
     public static string ProbeGameJson(string gameRoot)
     {
@@ -251,6 +270,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
             GameTitle = $"{profile.DisplayTitle} (SelfTest)";
             ProfileId = profile.Id;
+            SavedIntLimit = profile.Persistence.BankDimensions.IntegerGlobals;
             _frontEnd.SetTextEntryRule(profile.TextEntry);
             _canvas = new Sys4LogicalCanvas(Sys4LogicalCanvas.DefaultWidth, Sys4LogicalCanvas.DefaultHeight);
             long decodedBudgetBytes = _cbs.GpuSubmitFrame != null && _cbs.GpuTexUpload != null && _cbs.GpuTexDelete != null
@@ -405,6 +425,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
         GameTitle = selectedProfile.Profile.DisplayTitle;
         ProfileId = selectedProfile.Profile.Id;
+        SavedIntLimit = selectedProfile.Profile.Persistence.BankDimensions.IntegerGlobals;
         _frontEnd.SetTextEntryRule(selectedProfile.Profile.TextEntry);
         Log(0, $"[profile] id={selectedProfile.Profile.Id} title=\"{GameTitle}\" build={build.Id} abi={build.AbiId} " +
                $"catalog={detectedIdentity.Display} opcodes={opcodeTable.Count}");
@@ -1022,6 +1043,397 @@ internal sealed unsafe class EngineSession : IDisposable
         }, 200, out _);
     }
 
+    public int TryReadGlobalString(int addr, byte* outUtf8, int outCap)
+    {
+        if (outUtf8 == null || outCap <= 0)
+            return -1;
+        if (!_waits.TryInvoke(() => _vm.Memory.String(addr), 500, out string result))
+        {
+            outUtf8[0] = 0;
+            return -1;
+        }
+        int nul = result.IndexOf('\0');
+        if (nul >= 0)
+            result = result[..nul];
+        return NativeUtf8.Write(result, outUtf8, outCap);
+    }
+
+    public int TryReadGlobalIntBatch(int* addrs, int count, long* outVals)
+    {
+        int n = Math.Clamp(count, 0, MaxBatchCount);
+        if (n == 0)
+            return 0;
+        if (addrs == null || outVals == null)
+            return -1;
+
+        nint addrsPtr = (nint)addrs;
+        nint valsPtr = (nint)outVals;
+        return _waits.TryInvoke(() =>
+        {
+            int* pAddrs = (int*)addrsPtr;
+            long* pVals = (long*)valsPtr;
+            ScriptMemory mem = _vm.Memory;
+            for (int i = 0; i < n; i++)
+                pVals[i] = mem.Integer(pAddrs[i]);
+            return n;
+        }, 500, out int read) ? read : -1;
+    }
+
+    public int TryWriteGlobalIntBatch(int* addrs, long* vals, int count)
+    {
+        int n = Math.Clamp(count, 0, MaxBatchCount);
+        if (n == 0)
+            return 0;
+        if (addrs == null || vals == null)
+            return -1;
+
+        nint addrsPtr = (nint)addrs;
+        nint valsPtr = (nint)vals;
+        return _waits.TryInvoke(() =>
+        {
+            int* pAddrs = (int*)addrsPtr;
+            long* pVals = (long*)valsPtr;
+            ScriptMemory mem = _vm.Memory;
+            bool isFukan = string.Equals(ProfileId, "fukan", StringComparison.OrdinalIgnoreCase);
+            bool isLadea = !isFukan && string.Equals(ProfileId, "ladea", StringComparison.OrdinalIgnoreCase);
+            for (int i = 0; i < n; i++)
+            {
+                if (isFukan)
+                    FukanModifierSync.WriteGlobalInt(mem, pAddrs[i], pVals[i]);
+                else if (isLadea)
+                    LadeaModifierSync.WriteGlobalInt(mem, pAddrs[i], pVals[i]);
+                else
+                    mem.SetInteger(pAddrs[i], pVals[i]);
+            }
+            _graphics.RequestPresentation();
+            return n;
+        }, 1000, out int written) ? written : -1;
+    }
+
+    public int TryQueryItemsJson(
+        int nameBase, int nameStride, int nameOffset,
+        int stockBase, int catBase, int auxBase, int aux2Base,
+        int minId, int maxId, byte* outJson, int outCap)
+    {
+        if (outJson == null || outCap < 3)
+        {
+            if (outJson != null && outCap > 0)
+                outJson[0] = 0;
+            return -1;
+        }
+
+        nint outPtr = (nint)outJson;
+        if (!_waits.TryInvoke(() =>
+        {
+            byte* pOut = (byte*)outPtr;
+            int maxContentLen = outCap - 2; // reserve closing ']' and NUL
+            int pos = 0;
+            pOut[pos++] = (byte)'[';
+
+            if (minId <= maxId)
+            {
+                ScriptMemory mem = _vm.Memory;
+                if (mem.Strings.Count > 0)
+                {
+                    long spanLong = (long)maxId - minId;
+                    int span = spanLong > MaxQueryItemSpan ? MaxQueryItemSpan : (int)spanLong;
+                    byte[] scratch = new byte[512];
+                    int writtenItems = 0;
+
+                    for (int offset = 0; offset <= span; offset++)
+                    {
+                        int id = minId + offset;
+                        long nameAddrLong = (long)nameBase + (long)id * nameStride + nameOffset;
+                        if (nameAddrLong < int.MinValue || nameAddrLong > int.MaxValue)
+                            continue;
+
+                        string name = mem.String((int)nameAddrLong);
+                        if (name.Length == 0)
+                            continue;
+                        int nul = name.IndexOf('\0');
+                        if (nul >= 0)
+                            name = name[..nul];
+                        if (string.IsNullOrWhiteSpace(name))
+                            continue;
+
+                        long cat = 0;
+                        if (catBase >= 0)
+                        {
+                            long catAddrLong = (long)catBase + (long)id * nameStride + nameOffset;
+                            if (catAddrLong >= int.MinValue && catAddrLong <= int.MaxValue)
+                                cat = mem.Integer((int)catAddrLong);
+                        }
+                        long aux = 0;
+                        if (auxBase >= 0)
+                        {
+                            long auxAddrLong = (long)auxBase + id;
+                            if (auxAddrLong >= int.MinValue && auxAddrLong <= int.MaxValue)
+                                aux = mem.Integer((int)auxAddrLong);
+                        }
+                        long aux2 = 0;
+                        if (aux2Base >= 0)
+                        {
+                            long aux2AddrLong = (long)aux2Base + id;
+                            if (aux2AddrLong >= int.MinValue && aux2AddrLong <= int.MaxValue)
+                                aux2 = mem.Integer((int)aux2AddrLong);
+                        }
+                        long stock = 0;
+                        if (stockBase >= 0)
+                        {
+                            long stockAddrLong = (long)stockBase + id;
+                            if (stockAddrLong >= int.MinValue && stockAddrLong <= int.MaxValue)
+                                stock = mem.Integer((int)stockAddrLong);
+                        }
+
+                        int entryLen = FormatItemJsonEntry(ref scratch, writtenItems > 0, id, name, cat, aux, aux2, stock);
+                        if (pos + entryLen > maxContentLen)
+                            break;
+
+                        fixed (byte* pScratch = scratch)
+                        {
+                            Buffer.MemoryCopy(pScratch, pOut + pos, maxContentLen - pos, entryLen);
+                        }
+                        pos += entryLen;
+                        writtenItems++;
+                    }
+                }
+            }
+
+            pOut[pos++] = (byte)']';
+            pOut[pos] = 0;
+            return pos;
+        }, 1000, out int written))
+        {
+            outJson[0] = 0;
+            return -1;
+        }
+
+        return written;
+    }
+
+    public int ScanGlobalInts(int mode, long targetValue, int maxAddr, int* outAddrs, long* outVals, int maxResults)
+    {
+        if (mode < ScanModeReset || mode > ScanModeRefresh)
+            return -1;
+
+        lock (_scanGate)
+        {
+            if (mode == ScanModeReset)
+            {
+                _scanAddrs.Clear();
+                _scanAddrs.TrimExcess();
+                _scanPrevVals.Clear();
+                _scanPrevVals.TrimExcess();
+                return 0;
+            }
+
+            bool hasIntTarget = targetValue >= int.MinValue && targetValue <= int.MaxValue;
+            int intTarget = hasIntTarget ? (int)targetValue : 0;
+
+            if (mode == ScanModeFirstExact)
+            {
+                int limit = maxAddr > 0
+                    ? maxAddr
+                    : (SavedIntLimit > 0 ? SavedIntLimit : DefaultScanIntLimit);
+                if (limit > ScriptMemory.MaxPagedIntegerCapacity)
+                    limit = ScriptMemory.MaxPagedIntegerCapacity;
+
+                if (!_waits.TryInvoke(() =>
+                {
+                    _scanAddrs.Clear();
+                    _scanPrevVals.Clear();
+                    if (!hasIntTarget)
+                        return 0;
+
+                    int count = _vm.Memory.ScanIntegersExact(intTarget, limit, MaxScanCandidates, _scanAddrs);
+                    if (count > 0)
+                    {
+                        CollectionsMarshal.SetCount(_scanPrevVals, count);
+                        CollectionsMarshal.AsSpan(_scanPrevVals).Fill(intTarget);
+                    }
+                    return count;
+                }, 1000, out int total))
+                {
+                    return -1;
+                }
+
+                CopyScanResults(total, outAddrs, outVals, maxResults);
+                return total;
+            }
+
+            if (_scanAddrs.Count == 0)
+                return 0;
+
+            if (mode == ScanModeNextExact && !hasIntTarget)
+            {
+                _scanAddrs.Clear();
+                _scanPrevVals.Clear();
+                return 0;
+            }
+
+            if (!_waits.TryInvoke(() =>
+            {
+                ScriptMemory mem = _vm.Memory;
+                int count = _scanAddrs.Count;
+                Span<int> addrsSpan = CollectionsMarshal.AsSpan(_scanAddrs);
+                Span<int> valsSpan = CollectionsMarshal.AsSpan(_scanPrevVals);
+                int writeIdx = 0;
+
+                for (int i = 0; i < count; i++)
+                {
+                    int addr = addrsSpan[i];
+                    int prev = valsSpan[i];
+                    int cur = unchecked((int)mem.Integer(addr));
+                    bool keep = mode switch
+                    {
+                        ScanModeNextExact     => cur == intTarget,
+                        ScanModeNextChanged   => cur != prev,
+                        ScanModeNextUnchanged => cur == prev,
+                        ScanModeNextIncreased => cur > prev,
+                        ScanModeNextDecreased => cur < prev,
+                        ScanModeRefresh       => true,
+                        _                     => false,
+                    };
+                    if (keep)
+                    {
+                        addrsSpan[writeIdx] = addr;
+                        valsSpan[writeIdx] = cur;
+                        writeIdx++;
+                    }
+                }
+
+                CollectionsMarshal.SetCount(_scanAddrs, writeIdx);
+                CollectionsMarshal.SetCount(_scanPrevVals, writeIdx);
+                return writeIdx;
+            }, 1000, out int matched))
+            {
+                return -1;
+            }
+
+            CopyScanResults(matched, outAddrs, outVals, maxResults);
+            return matched;
+        }
+    }
+
+    private void CopyScanResults(int totalMatches, int* outAddrs, long* outVals, int maxResults)
+    {
+        if (maxResults <= 0 || totalMatches <= 0)
+            return;
+        if (outAddrs == null && outVals == null)
+            return;
+
+        int copyCount = Math.Min(totalMatches, maxResults);
+        ReadOnlySpan<int> addrsSpan = CollectionsMarshal.AsSpan(_scanAddrs);
+        ReadOnlySpan<int> valsSpan = CollectionsMarshal.AsSpan(_scanPrevVals);
+        if (outAddrs != null)
+        {
+            for (int i = 0; i < copyCount; i++)
+                outAddrs[i] = addrsSpan[i];
+        }
+        if (outVals != null)
+        {
+            for (int i = 0; i < copyCount; i++)
+                outVals[i] = valsSpan[i];
+        }
+    }
+
+    private static int FormatItemJsonEntry(
+        ref byte[] buf, bool leadingComma, int id, string name,
+        long cat, long aux, long aux2, long stock)
+    {
+        long neededLong = 128L + (long)name.Length * 6L;
+        int maxNeeded = neededLong > int.MaxValue ? int.MaxValue : (int)neededLong;
+        if (buf.Length < maxNeeded)
+            buf = new byte[Math.Max(maxNeeded, buf.Length * 2)];
+
+        Span<byte> span = buf;
+        int p = 0;
+        if (leadingComma)
+            span[p++] = (byte)',';
+        span[p++] = (byte)'[';
+
+        Utf8Formatter.TryFormat(id, span[p..], out int n);
+        p += n;
+        span[p++] = (byte)',';
+        span[p++] = (byte)'"';
+
+        ReadOnlySpan<char> chars = name.AsSpan();
+        while (!chars.IsEmpty)
+        {
+            OperationStatus status = Rune.DecodeFromUtf16(chars, out Rune rune, out int charsConsumed);
+            chars = chars[charsConsumed..];
+            if (status != OperationStatus.Done)
+                rune = Rune.ReplacementChar;
+
+            int v = rune.Value;
+            switch (v)
+            {
+                case '"':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'"';
+                    break;
+                case '\\':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'\\';
+                    break;
+                case '\b':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'b';
+                    break;
+                case '\f':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'f';
+                    break;
+                case '\n':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'n';
+                    break;
+                case '\r':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'r';
+                    break;
+                case '\t':
+                    span[p++] = (byte)'\\';
+                    span[p++] = (byte)'t';
+                    break;
+                default:
+                    if (v < 0x20)
+                    {
+                        span[p++] = (byte)'\\';
+                        span[p++] = (byte)'u';
+                        span[p++] = (byte)'0';
+                        span[p++] = (byte)'0';
+                        span[p++] = HexDigit(v >> 4);
+                        span[p++] = HexDigit(v & 0xF);
+                    }
+                    else
+                    {
+                        p += rune.EncodeToUtf8(span[p..]);
+                    }
+                    break;
+            }
+        }
+
+        span[p++] = (byte)'"';
+        span[p++] = (byte)',';
+        Utf8Formatter.TryFormat(cat, span[p..], out n);
+        p += n;
+        span[p++] = (byte)',';
+        Utf8Formatter.TryFormat(aux, span[p..], out n);
+        p += n;
+        span[p++] = (byte)',';
+        Utf8Formatter.TryFormat(aux2, span[p..], out n);
+        p += n;
+        span[p++] = (byte)',';
+        Utf8Formatter.TryFormat(stock, span[p..], out n);
+        p += n;
+        span[p++] = (byte)']';
+        return p;
+    }
+
+    private static byte HexDigit(int nibble)
+        => (byte)(nibble < 10 ? ('0' + nibble) : ('a' + (nibble - 10)));
+
     internal void SignalShutdown()
     {
         _frontEnd.CancelPendingDialogs();
@@ -1061,6 +1473,13 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             _gpuSubmitter?.Dispose();
             _gpuSubmitter = null;
+        }
+        lock (_scanGate)
+        {
+            _scanAddrs.Clear();
+            _scanAddrs.TrimExcess();
+            _scanPrevVals.Clear();
+            _scanPrevVals.TrimExcess();
         }
         if (stopped)
         {

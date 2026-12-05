@@ -161,6 +161,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
         val speedStr = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(this, gameId))
         val charSpec = PartyModifierCatalog.findByGameId(gameId)
+        val itemSpec = ItemModifierCatalog.specFor(gameId)
         val globalPresets = if (charSpec != null) {
             descriptor.modifierPresets.filterNot { charSpec.coversAddress(it.address) }
         } else {
@@ -169,7 +170,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
         val presetCount = descriptor.modifierPresets.size
 
         findViewById<TextView>(R.id.mod_target_title)?.text = descriptor.localizedTitle(this)
-        findViewById<TextView>(R.id.mod_target_summary)?.text = if (charSpec != null) {
+        val baseSummary = if (charSpec != null) {
             tr(
                 "默认倍速：$speedStr · 预设：$presetCount 项 · 角色：${charSpec.characters.size} 名",
                 "既定速度：$speedStr · プリセット：$presetCount 件 · キャラ：${charSpec.characters.size} 名",
@@ -182,11 +183,55 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
                 "Speed: $speedStr · Presets: $presetCount"
             )
         }
+        val capabilityLine = if (itemSpec != null) {
+            tr(
+                "游戏内悬浮修改器支持全材料/道具修改与全局数值搜索",
+                "ゲーム内フローティング改造で全素材・アイテム変更とグローバル変数検索に対応",
+                "In-game floating modifier supports materials/items editing & global value scanner"
+            )
+        } else {
+            tr(
+                "游戏内悬浮修改器支持全局数值搜索",
+                "ゲーム内フローティング改造でグローバル変数検索に対応",
+                "In-game floating modifier supports global value scanner"
+            )
+        }
+        findViewById<TextView>(R.id.mod_target_summary)?.text = "$baseSummary\n$capabilityLine"
 
         findViewById<Button>(R.id.btn_mod_speed)?.text =
             "${tr("默认倍速", "既定速度", "Speed")} ($speedStr)"
 
-        val rows = ArrayList<PreviewRow>(globalPresets.size + if (charSpec != null) 1 else 0)
+        val rows = ArrayList<PreviewRow>(globalPresets.size + 3)
+        if (itemSpec != null) {
+            rows.add(
+                PreviewRow(
+                    title = tr(
+                        "全材料 / 道具修改",
+                        "全素材・アイテム改造",
+                        "Materials & Items Modifier"
+                    ),
+                    meta = itemSpec.banks.joinToString(" / ") { it.label(this) },
+                    chip = tr("材料", "素材", "ITEMS"),
+                    isParty = false
+                )
+            )
+        }
+        rows.add(
+            PreviewRow(
+                title = tr(
+                    "全局数值搜索器",
+                    "グローバル変数検索",
+                    "Global Value Scanner"
+                ),
+                meta = tr(
+                    "游戏内实时搜索、筛选并修改任意全局变量",
+                    "ゲーム内で任意のグローバル変数をリアルタイム検索・変更",
+                    "Search, filter and edit any global variable live in-game"
+                ),
+                chip = tr("搜索", "検索", "SCAN"),
+                isParty = false
+            )
+        )
         if (charSpec != null) {
             rows.add(
                 PreviewRow(
@@ -289,11 +334,29 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
     private fun showPresetsDialog() {
         val sb = StringBuilder()
         val charSpec = PartyModifierCatalog.findByGameId(gameId)
+        val itemSpec = ItemModifierCatalog.specFor(gameId)
         val globalPresets = if (charSpec != null) {
             descriptor.modifierPresets.filterNot { charSpec.coversAddress(it.address) }
         } else {
             descriptor.modifierPresets
         }
+        if (itemSpec != null) {
+            sb.append(
+                tr(
+                    "材料 / 道具修改：\n",
+                    "素材・アイテム改造：\n",
+                    "Materials & Items Modifier:\n"
+                )
+            )
+            sb.append("• ").append(itemSpec.banks.joinToString(" / ") { it.label(this) }).append("\n\n")
+        }
+        sb.append(
+            tr(
+                "全局数值搜索器：\n• 支持首次搜索、增减/变化筛选及实时写入\n\n",
+                "グローバル変数検索：\n• 初回検索・増減/変化フィルタ・リアルタイム書込に対応\n\n",
+                "Global Value Scanner:\n• Exact scan, changed/increased/decreased filters & live edit\n\n"
+            )
+        )
         if (globalPresets.isNotEmpty()) {
             globalPresets.forEach { p ->
                 sb.append("• ${p.label(this)}\n")

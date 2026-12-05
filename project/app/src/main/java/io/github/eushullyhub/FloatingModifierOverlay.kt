@@ -5,7 +5,10 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -16,12 +19,14 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -44,6 +49,14 @@ class FloatingModifierOverlay(
     private val onReturnToTitle: () -> Unit,
     private val onExitGame: () -> Unit
 ) {
+    companion object {
+        private const val MAX_JNI_BATCH = 16384
+        private const val MAX_ITEM_ROWS = 120
+        private const val MAX_SCAN_PREVIEW = 60
+        private const val WAREHOUSE_SAFETY_FREE_SLOTS = 10
+        private const val DEFAULT_SCAN_INT_LIMIT = 0x400000
+    }
+
     private var rootOverlay: FrameLayout? = null
     private var floatingBtn: View? = null
     private var speedBadge: TextView? = null
@@ -55,6 +68,15 @@ class FloatingModifierOverlay(
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "FloatingModifierIO").apply { isDaemon = true }
     }
+
+    // Persisted global scanner state across closing/reopening dialogs during the same game session
+    private var scannerHasActiveScan: Boolean = false
+    private var scannerLastQuery: String = ""
+    private var scannerSavedLimit: Int = 0
+    private var scannerTotalMatches: Int = 0
+    private var scannerPreviewAddrs: IntArray = IntArray(0)
+    private var scannerPreviewSnapVals: LongArray = LongArray(0)
+    private var scannerPreviewLiveVals: LongArray = LongArray(0)
 
     private fun runVmIo(task: () -> Unit): Boolean {
         if (ioExecutor.isShutdown) return false
@@ -153,6 +175,13 @@ class FloatingModifierOverlay(
         ctrlBtn = null
         ctrlBg = null
         rootOverlay = null
+        scannerHasActiveScan = false
+        scannerLastQuery = ""
+        scannerSavedLimit = 0
+        scannerTotalMatches = 0
+        scannerPreviewAddrs = IntArray(0)
+        scannerPreviewSnapVals = LongArray(0)
+        scannerPreviewLiveVals = LongArray(0)
     }
 
     fun syncVisibility() {
@@ -511,6 +540,7 @@ class FloatingModifierOverlay(
         val accent = gameAccent()
         val allPresets = GameCatalog.findById(gameId)?.modifierPresets.orEmpty()
         val charSpec = PartyModifierCatalog.findByGameId(gameId)
+        val itemSpec = ItemModifierCatalog.specFor(gameId)
         val globalPresets = if (charSpec != null) {
             allPresets.filterNot { charSpec.coversAddress(it.address) }
         } else {
@@ -528,6 +558,8 @@ class FloatingModifierOverlay(
         var dialogRef: AlertDialog? = null
         val globalBindings = ArrayList<StatRowBinding>(globalPresets.size)
         val charStatBindings = ArrayList<StatRowBinding>(charSpec?.stats?.size ?: 0)
+        var addrInputRef: EditText? = null
+        var valInputRef: EditText? = null
 
         val selectedCharId = AtomicInteger(charSpec?.characters?.firstOrNull()?.id ?: (charSpec?.minCharId ?: 0))
         val userSelectedChar = AtomicBoolean(false)
@@ -748,6 +780,52 @@ class FloatingModifierOverlay(
             box.addView(row)
         }
 
+        val onScannerPickAddress: (Int, Long) -> Unit = { addr, value ->
+            activity.runOnUiThread {
+                if (isDialogAlive()) {
+                    addrInputRef?.setText("0x${addr.toString(16).uppercase(Locale.ROOT)}")
+                    valInputRef?.setText(value.toString())
+                }
+            }
+        }
+
+        val onExternalWrite: () -> Unit = {
+            if (!dialogDismissed.get() && (globalBindings.isNotEmpty() || charStatBindings.isNotEmpty())) {
+                runVmIo { refreshAllLabelsOnIo() }
+            }
+        }
+
+        // Top action row: Materials/Items modifier (19 inventory games) + Global Value Scanner (all 23 games)
+        val topActionRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        if (itemSpec != null) {
+            val itemBtn = compactButton(
+                ctx,
+                tr("材料 / 道具修改", "素材・アイテム改造", "Materials & Items"),
+                accent,
+                primary = true,
+                textSizeSp = 13f,
+                padHDp = 10
+            ).apply {
+                setOnClickListener { showItemModifierDialog(itemSpec, onExternalWrite) }
+            }
+            topActionRow.addView(itemBtn, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        }
+        val scanTopBtn = compactButton(
+            ctx,
+            tr("数值搜索器", "数値検索", "Value Scanner"),
+            accent,
+            primary = itemSpec == null,
+            textSizeSp = 13f,
+            padHDp = 10
+        ).apply {
+            setOnClickListener { showGlobalScannerDialog(onScannerPickAddress, onExternalWrite) }
+        }
+        topActionRow.addView(scanTopBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
+        box.addView(topActionRow)
+
         if (globalPresets.isNotEmpty()) {
             if (charSpec != null) {
                 addSectionHeader(tr("全局 / 队伍数值", "全体・パーティ", "Global & Party"), topPadDp = 0)
@@ -905,13 +983,32 @@ class FloatingModifierOverlay(
             }
         }
 
+        val customHeaderRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
         val customTitle = TextView(ctx).apply {
             text = tr("自定义全局变量 (Hex/Dec 地址)", "カスタム変数 (Hex/Dec)", "Custom Global Variable (Hex/Dec)")
             typeface = Typeface.DEFAULT_BOLD
             textSize = 13.5f
             setTextColor(ctx.getColor(R.color.ui_text_primary))
-            setPadding(0, dp(6), 0, dp(4))
         }
+        val scanShortcutBtn = compactButton(
+            ctx,
+            tr("搜索地址", "アドレス検索", "Scan Addr"),
+            accent,
+            primary = false,
+            textSizeSp = 11.5f,
+            padHDp = 10
+        ).apply {
+            setOnClickListener { showGlobalScannerDialog(onScannerPickAddress, onExternalWrite) }
+        }
+        customHeaderRow.addView(
+            customTitle,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        )
+        customHeaderRow.addView(scanShortcutBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
         val addrInput = EditText(ctx).apply {
             hint = "0x8B48F"
             inputType = InputType.TYPE_CLASS_TEXT
@@ -922,6 +1019,8 @@ class FloatingModifierOverlay(
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
             setTextColor(ctx.getColor(R.color.ui_text_primary))
         }
+        addrInputRef = addrInput
+        valInputRef = valInput
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(6), 0, 0)
@@ -959,7 +1058,7 @@ class FloatingModifierOverlay(
         btnRow.addView(btnRead, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
         btnRow.addView(btnWrite, LinearLayout.LayoutParams(0, dp(40), 1f))
 
-        box.addView(customTitle)
+        box.addView(customHeaderRow)
         box.addView(addrInput)
         box.addView(valInput)
         box.addView(btnRow)
@@ -985,6 +1084,1715 @@ class FloatingModifierOverlay(
                     }
                 }
                 refreshAllLabelsOnIo()
+            }
+        }
+    }
+
+    private enum class ItemFilterTab {
+        MATERIAL,
+        CONSUMABLE,
+        EQUIPMENT,
+        ALL
+    }
+
+    private data class LiveItemEntry(
+        val id: Int,
+        val name: String,
+        val cat: Int,
+        val aux: Int,
+        val aux2: Int,
+        val bucket: ItemBucket,
+        val cap: Int,
+        val stock: Long,
+        val weaponDeckCount: Int = 0,
+        val actionDeckCount: Int = 0
+    )
+
+    private data class BankSnapshot(
+        val bank: ItemBankSpec,
+        val faction: Int,
+        val effStockBase: Int,
+        val items: List<LiveItemEntry>,
+        val warehouseFreeSlots: Int = 0,
+        val warehouseTotalSlots: Int = 0,
+        val weaponDeckFree: Int = 0,
+        val actionDeckFree: Int = 0,
+        val deckTotalSlots: Int = 0,
+        val loadFailed: Boolean = false
+    )
+
+    private fun compactButton(
+        ctx: ContextThemeWrapper,
+        label: String,
+        accent: Int,
+        primary: Boolean = false,
+        textSizeSp: Float = 12f,
+        padHDp: Int = 8
+    ): Button = Button(ctx).apply {
+        text = label
+        textSize = textSizeSp
+        isAllCaps = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(dp(padHDp), dp(4), dp(padHDp), dp(4))
+        if (primary) {
+            typeface = Typeface.DEFAULT_BOLD
+            background = UiKit.accentButtonBackground(ctx, accent, 10f)
+            setTextColor(UiKit.contrastOn(accent))
+        } else {
+            UiKit.styleTonalAccentButton(this, accent)
+        }
+    }
+
+    private fun styleFilterChip(btn: Button, selected: Boolean, accent: Int, enabled: Boolean = true) {
+        btn.isEnabled = enabled
+        if (selected && enabled) {
+            btn.typeface = Typeface.DEFAULT_BOLD
+            btn.background = UiKit.accentButtonBackground(btn.context, accent, 16f)
+            btn.setTextColor(UiKit.contrastOn(accent))
+        } else {
+            btn.typeface = Typeface.DEFAULT
+            UiKit.styleTonalAccentButton(btn, accent)
+        }
+    }
+
+    private fun formatHexAddr(addr: Int): String {
+        val raw = addr.toString(16).uppercase(Locale.ROOT)
+        return "0x" + if (raw.length < 6) raw.padStart(6, '0') else raw
+    }
+
+    private fun readGlobalIntBatchSafe(addrs: IntArray): LongArray? {
+        if (addrs.isEmpty()) return LongArray(0)
+        if (addrs.size <= MAX_JNI_BATCH) {
+            return runCatching { EushullyBridge.nativeReadGlobalIntBatch(addrs) }.getOrNull()
+        }
+        val out = LongArray(addrs.size)
+        var offset = 0
+        while (offset < addrs.size) {
+            val len = minOf(MAX_JNI_BATCH, addrs.size - offset)
+            val slice = addrs.copyOfRange(offset, offset + len)
+            val res = runCatching { EushullyBridge.nativeReadGlobalIntBatch(slice) }.getOrNull() ?: return null
+            if (res.size < len) return null
+            System.arraycopy(res, 0, out, offset, len)
+            offset += len
+        }
+        return out
+    }
+
+    private fun writeGlobalIntBatchSafe(addrs: IntArray, values: LongArray): Int {
+        val n = minOf(addrs.size, values.size)
+        if (n <= 0) return 0
+        if (n <= MAX_JNI_BATCH) {
+            return runCatching { EushullyBridge.nativeWriteGlobalIntBatch(addrs, values) }.getOrDefault(-1)
+        }
+        var totalWritten = 0
+        var offset = 0
+        while (offset < n) {
+            val len = minOf(MAX_JNI_BATCH, n - offset)
+            val aSlice = addrs.copyOfRange(offset, offset + len)
+            val vSlice = values.copyOfRange(offset, offset + len)
+            val w = runCatching { EushullyBridge.nativeWriteGlobalIntBatch(aSlice, vSlice) }.getOrDefault(-1)
+            if (w < 0) return if (totalWritten > 0) totalWritten else -1
+            totalWritten += w
+            offset += len
+        }
+        return totalWritten
+    }
+
+    private fun resolveFactionOnIo(bank: ItemBankSpec): Int {
+        if (bank.factionAddr < 0) return 0
+        val raw = runCatching { EushullyBridge.nativeReadGlobalInt(bank.factionAddr) }.getOrDefault(Long.MIN_VALUE)
+        return if (raw in 1L..99L) raw.toInt() else bank.defaultFaction
+    }
+
+    private fun effectiveStockBase(bank: ItemBankSpec, faction: Int): Int = when (bank.storageMode) {
+        ItemStorageMode.FACTION_2D,
+        ItemStorageMode.RESOURCES_7,
+        ItemStorageMode.CARD_DECK_UNLOCK -> bank.stockBase + faction * bank.factionStride
+        else -> bank.stockBase
+    }
+
+    private fun parseItemsJson(
+        bank: ItemBankSpec,
+        json: String,
+        overrideStock: Map<Int, Int>? = null,
+        weaponCounts: Map<Int, Int>? = null,
+        actionCounts: Map<Int, Int>? = null
+    ): List<LiveItemEntry> {
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<LiveItemEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val row = arr.optJSONArray(i) ?: continue
+            if (row.length() < 6) continue
+            val id = row.optInt(0, -1)
+            val name = row.optString(1, "").trim()
+            if (id < bank.minId || id > bank.maxId || name.isEmpty()) continue
+            val cat = row.optLong(2, 0L).toInt()
+            val aux = row.optLong(3, 0L).toInt()
+            val aux2 = row.optLong(4, 0L).toInt()
+            val bucket = bank.classify(id, cat, aux, aux2)
+            if (bucket == ItemBucket.EXCLUDE) continue
+            val cap = bank.capForItem(id, cat, aux, aux2).coerceAtLeast(1)
+            val stock = overrideStock?.get(id)?.toLong() ?: row.optLong(5, 0L)
+            out.add(
+                LiveItemEntry(
+                    id = id,
+                    name = name,
+                    cat = cat,
+                    aux = aux,
+                    aux2 = aux2,
+                    bucket = bucket,
+                    cap = cap,
+                    stock = stock,
+                    weaponDeckCount = weaponCounts?.get(id) ?: 0,
+                    actionDeckCount = actionCounts?.get(id) ?: 0
+                )
+            )
+        }
+        return out
+    }
+
+    private fun loadBankSnapshotOnIo(bank: ItemBankSpec): BankSnapshot {
+        val faction = resolveFactionOnIo(bank)
+        val effStockBase = effectiveStockBase(bank, faction)
+
+        return when (bank.storageMode) {
+            ItemStorageMode.RESOURCES_7 -> {
+                val entries = bank.fixedEntries
+                val addrs = IntArray(entries.size) { effStockBase + entries[it].id }
+                val vals = readGlobalIntBatchSafe(addrs)
+                if (vals == null) {
+                    BankSnapshot(bank, faction, effStockBase, emptyList(), loadFailed = true)
+                } else {
+                    val items = entries.mapIndexed { idx, entry ->
+                        val bucket = bank.classify(entry.id, 0, 0, 0)
+                        val cap = bank.capForItem(entry.id, 0, 0, 0).coerceAtLeast(1)
+                        LiveItemEntry(
+                            id = entry.id,
+                            name = entry.name(activity),
+                            cat = 0,
+                            aux = 0,
+                            aux2 = 0,
+                            bucket = bucket,
+                            cap = cap,
+                            stock = vals.getOrElse(idx) { 0L }
+                        )
+                    }.filter { it.bucket != ItemBucket.EXCLUDE }
+                    BankSnapshot(bank, faction, effStockBase, items)
+                }
+            }
+
+            ItemStorageMode.SLOT_WAREHOUSE -> {
+                val json = runCatching {
+                    EushullyBridge.nativeQueryItemsJson(
+                        bank.nameBase, bank.nameStride, bank.nameOffset,
+                        -1, bank.catBase, bank.auxBase, bank.aux2Base,
+                        bank.minId, bank.maxId
+                    )
+                }.getOrNull()
+                val slotAddrs = IntArray(bank.slotCount) { bank.stockBase + it }
+                val slotVals = readGlobalIntBatchSafe(slotAddrs)
+                if (json == null || slotVals == null) {
+                    BankSnapshot(
+                        bank, faction, effStockBase, emptyList(),
+                        warehouseFreeSlots = 0,
+                        warehouseTotalSlots = bank.slotCount,
+                        loadFailed = true
+                    )
+                } else {
+                    val countById = HashMap<Int, Int>()
+                    var freeSlots = 0
+                    for (v in slotVals) {
+                        val iid = v.toInt()
+                        if (iid == 0) {
+                            freeSlots++
+                        } else if (iid > 0) {
+                            countById[iid] = (countById[iid] ?: 0) + 1
+                        }
+                    }
+                    val items = parseItemsJson(bank, json, overrideStock = countById)
+                    BankSnapshot(
+                        bank = bank,
+                        faction = faction,
+                        effStockBase = effStockBase,
+                        items = items,
+                        warehouseFreeSlots = freeSlots,
+                        warehouseTotalSlots = bank.slotCount
+                    )
+                }
+            }
+
+            ItemStorageMode.CARD_DECK_UNLOCK -> {
+                val json = runCatching {
+                    EushullyBridge.nativeQueryItemsJson(
+                        bank.nameBase, bank.nameStride, bank.nameOffset,
+                        effStockBase, bank.catBase, bank.auxBase, bank.aux2Base,
+                        bank.minId, bank.maxId
+                    )
+                }.getOrNull()
+                val deckCount = bank.deckSlotCount.coerceAtLeast(0)
+                val hasWpn = bank.weaponDeckBase >= 0 && deckCount > 0
+                val hasAct = bank.actionDeckBase >= 0 && deckCount > 0
+                val totalDeckAddrs = (if (hasWpn) deckCount else 0) + (if (hasAct) deckCount else 0)
+                val weaponCounts = HashMap<Int, Int>()
+                val actionCounts = HashMap<Int, Int>()
+                var weaponFree = 0
+                var actionFree = 0
+                if (totalDeckAddrs > 0) {
+                    val deckAddrs = IntArray(totalDeckAddrs)
+                    var pos = 0
+                    if (hasWpn) {
+                        for (i in 0 until deckCount) deckAddrs[pos++] = bank.weaponDeckBase + i
+                    }
+                    if (hasAct) {
+                        for (i in 0 until deckCount) deckAddrs[pos++] = bank.actionDeckBase + i
+                    }
+                    val deckVals = readGlobalIntBatchSafe(deckAddrs)
+                    if (deckVals != null) {
+                        var cursor = 0
+                        if (hasWpn) {
+                            for (i in 0 until deckCount) {
+                                val cid = deckVals.getOrElse(cursor++) { 0L }.toInt()
+                                if (cid == 0) weaponFree++ else if (cid > 0) weaponCounts[cid] = (weaponCounts[cid] ?: 0) + 1
+                            }
+                        }
+                        if (hasAct) {
+                            for (i in 0 until deckCount) {
+                                val cid = deckVals.getOrElse(cursor++) { 0L }.toInt()
+                                if (cid == 0) actionFree++ else if (cid > 0) actionCounts[cid] = (actionCounts[cid] ?: 0) + 1
+                            }
+                        }
+                    }
+                }
+                if (json == null) {
+                    BankSnapshot(
+                        bank, faction, effStockBase, emptyList(),
+                        weaponDeckFree = weaponFree,
+                        actionDeckFree = actionFree,
+                        deckTotalSlots = deckCount,
+                        loadFailed = true
+                    )
+                } else {
+                    val items = parseItemsJson(bank, json, weaponCounts = weaponCounts, actionCounts = actionCounts)
+                    BankSnapshot(
+                        bank = bank,
+                        faction = faction,
+                        effStockBase = effStockBase,
+                        items = items,
+                        weaponDeckFree = weaponFree,
+                        actionDeckFree = actionFree,
+                        deckTotalSlots = deckCount
+                    )
+                }
+            }
+
+            ItemStorageMode.DIRECT_1D,
+            ItemStorageMode.FACTION_2D -> {
+                val json = runCatching {
+                    EushullyBridge.nativeQueryItemsJson(
+                        bank.nameBase, bank.nameStride, bank.nameOffset,
+                        effStockBase, bank.catBase, bank.auxBase, bank.aux2Base,
+                        bank.minId, bank.maxId
+                    )
+                }.getOrNull()
+                if (json == null) {
+                    BankSnapshot(bank, faction, effStockBase, emptyList(), loadFailed = true)
+                } else {
+                    BankSnapshot(bank, faction, effStockBase, parseItemsJson(bank, json))
+                }
+            }
+        }
+    }
+
+    private fun showItemModifierDialog(
+        itemSpec: GameItemModifierSpec,
+        onModified: (() -> Unit)? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (itemSpec.banks.isEmpty()) return
+        val ctx = themedContext()
+        val accent = gameAccent()
+
+        val scroll = ScrollView(ctx)
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(10))
+        }
+        scroll.addView(box)
+
+        val dialogDismissed = AtomicBoolean(false)
+        val writeBusy = AtomicBoolean(false)
+        val loadGen = AtomicInteger(0)
+        var dialogRef: AlertDialog? = null
+
+        var selectedBankIdx = 0
+        var activeFilter = ItemFilterTab.MATERIAL
+        var userPickedFilter = false
+        var currentSnapshot: BankSnapshot? = null
+
+        fun isDialogAlive(): Boolean =
+            !dialogDismissed.get() && !activity.isFinishing && !activity.isDestroyed && dialogRef?.isShowing == true
+
+        fun toast(msg: String) {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // 1. Multi-bank switcher chips (when banks.size > 1)
+        val bankButtons = ArrayList<Button>(itemSpec.banks.size)
+        if (itemSpec.banks.size > 1) {
+            val bankScroll = HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, 0, 0, dp(6))
+            }
+            val bankRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            bankScroll.addView(bankRow)
+            for ((idx, bank) in itemSpec.banks.withIndex()) {
+                val btn = compactButton(ctx, bank.label(activity), accent, primary = idx == 0, textSizeSp = 12f, padHDp = 12)
+                bankButtons.add(btn)
+                bankRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                    if (idx > 0) marginStart = dp(6)
+                })
+            }
+            box.addView(bankScroll)
+        }
+
+        // 2. Category filter chips
+        val filterScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(6))
+        }
+        val filterRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        filterScroll.addView(filterRow)
+        val filterOrder = listOf(
+            ItemFilterTab.MATERIAL,
+            ItemFilterTab.CONSUMABLE,
+            ItemFilterTab.EQUIPMENT,
+            ItemFilterTab.ALL
+        )
+        val filterButtons = LinkedHashMap<ItemFilterTab, Button>(4)
+        for ((idx, tab) in filterOrder.withIndex()) {
+            val baseLabel = when (tab) {
+                ItemFilterTab.MATERIAL -> tr("材料", "素材", "Materials")
+                ItemFilterTab.CONSUMABLE -> tr("消耗", "消費", "Consumables")
+                ItemFilterTab.EQUIPMENT -> tr("装备", "装備", "Equipment")
+                ItemFilterTab.ALL -> tr("全部", "すべて", "All")
+            }
+            val btn = compactButton(ctx, baseLabel, accent, primary = tab == activeFilter, textSizeSp = 11.5f, padHDp = 10)
+            filterButtons[tab] = btn
+            filterRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+        box.addView(filterScroll)
+
+        // 3. One-tap bulk action row (rebuilt per active snapshot)
+        val bulkRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        box.addView(bulkRow)
+
+        // 4. Live search row
+        val searchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        val searchInput = EditText(ctx).apply {
+            hint = tr("搜索道具名称或 #ID…", "アイテム名または #ID で検索…", "Search by name or #ID…")
+            isSingleLine = true
+            textSize = 13.5f
+            setTextColor(ctx.getColor(R.color.ui_text_primary))
+            setHintTextColor(ctx.getColor(R.color.ui_text_tertiary))
+        }
+        val clearSearchBtn = compactButton(ctx, "✕", accent, primary = false, textSizeSp = 12f, padHDp = 8).apply {
+            visibility = View.GONE
+            setOnClickListener { searchInput.setText("") }
+        }
+        searchRow.addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        searchRow.addView(clearSearchBtn, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(6) })
+        box.addView(searchRow)
+
+        // 5. Status line
+        val statusTv = TextView(ctx).apply {
+            text = tr("正在读取道具表…", "アイテム情報を読み込み中…", "Loading items…")
+            textSize = 11.5f
+            setTextColor(ctx.getColor(R.color.ui_text_secondary))
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        box.addView(statusTv)
+
+        // 6. Scrollable list container (capped at MAX_ITEM_ROWS = 120 rendered rows)
+        val listContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        box.addView(listContainer)
+
+        lateinit var renderFilteredList: () -> Unit
+        lateinit var reloadActiveBank: (Boolean) -> Unit
+
+        fun updateBankChipStyles() {
+            for ((idx, btn) in bankButtons.withIndex()) {
+                styleFilterChip(btn, selected = idx == selectedBankIdx, accent = accent, enabled = true)
+            }
+        }
+
+        fun updateFilterChipLabelsAndStyles(snap: BankSnapshot?) {
+            val items = snap?.items.orEmpty()
+            val matCnt = items.count { it.bucket == ItemBucket.MATERIAL }
+            val conCnt = items.count { it.bucket == ItemBucket.CONSUMABLE }
+            val eqCnt = items.count { it.bucket == ItemBucket.EQUIPMENT }
+            val allCnt = items.size
+
+            val counts = mapOf(
+                ItemFilterTab.MATERIAL to matCnt,
+                ItemFilterTab.CONSUMABLE to conCnt,
+                ItemFilterTab.EQUIPMENT to eqCnt,
+                ItemFilterTab.ALL to allCnt
+            )
+            for (tab in filterOrder) {
+                val btn = filterButtons[tab] ?: continue
+                val cnt = counts[tab] ?: 0
+                val base = when (tab) {
+                    ItemFilterTab.MATERIAL -> tr("材料", "素材", "Materials")
+                    ItemFilterTab.CONSUMABLE -> tr("消耗", "消費", "Consumables")
+                    ItemFilterTab.EQUIPMENT -> tr("装备", "装備", "Equipment")
+                    ItemFilterTab.ALL -> tr("全部", "すべて", "All")
+                }
+                btn.text = if (snap != null) "$base ($cnt)" else base
+                val enabled = tab == ItemFilterTab.ALL || cnt > 0
+                styleFilterChip(btn, selected = tab == activeFilter, accent = accent, enabled = enabled)
+            }
+        }
+
+        fun runBulkDirectMax(snap: BankSnapshot, targetBucket: ItemBucket, triggerView: View) {
+            if (targetBucket == ItemBucket.KEY || targetBucket == ItemBucket.EXCLUDE) return
+            val targets = snap.items.filter { it.bucket == targetBucket }
+            if (targets.isEmpty()) return
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val bank = snap.bank
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val faction = resolveFactionOnIo(bank)
+                val effStockBase = effectiveStockBase(bank, faction)
+                val multiplier = 1 +
+                    (if (bank.obtainedBase >= 0) 1 else 0) +
+                    (if (bank.bookBase >= 0) 1 else 0)
+                val addrs = IntArray(targets.size * multiplier)
+                val vals = LongArray(targets.size * multiplier)
+                var pos = 0
+                for (item in targets) {
+                    addrs[pos] = effStockBase + item.id
+                    vals[pos] = item.cap.toLong()
+                    pos++
+                    if (bank.obtainedBase >= 0) {
+                        addrs[pos] = bank.obtainedBase + item.id
+                        vals[pos] = 1L
+                        pos++
+                    }
+                    if (bank.bookBase >= 0) {
+                        addrs[pos] = bank.bookBase + item.id
+                        vals[pos] = 1L
+                        pos++
+                    }
+                }
+                val written = writeGlobalIntBatchSafe(addrs, vals)
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        val msg = if (targetBucket == ItemBucket.MATERIAL) {
+                            tr("已将 ${targets.size} 种材料设为满额", "${targets.size} 種の素材を最大にしました", "Maxed ${targets.size} materials")
+                        } else {
+                            tr("已将 ${targets.size} 种消耗品设为满额", "${targets.size} 種の消費アイテムを最大にしました", "Maxed ${targets.size} consumables")
+                        }
+                        toast(msg)
+                    } else {
+                        toast(tr("批量写入失败", "一括書込に失敗しました", "Batch write failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun runSingleDirectWrite(bank: ItemBankSpec, item: LiveItemEntry, newValue: Long, triggerView: View? = null) {
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView?.isEnabled = false
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val faction = resolveFactionOnIo(bank)
+                val effStockBase = effectiveStockBase(bank, faction)
+                val markFlags = newValue > 0L
+                val count = 1 +
+                    (if (markFlags && bank.obtainedBase >= 0) 1 else 0) +
+                    (if (markFlags && bank.bookBase >= 0) 1 else 0)
+                val addrs = IntArray(count)
+                val vals = LongArray(count)
+                var pos = 0
+                addrs[pos] = effStockBase + item.id
+                vals[pos] = newValue
+                pos++
+                if (markFlags && bank.obtainedBase >= 0) {
+                    addrs[pos] = bank.obtainedBase + item.id
+                    vals[pos] = 1L
+                    pos++
+                }
+                if (markFlags && bank.bookBase >= 0) {
+                    addrs[pos] = bank.bookBase + item.id
+                    vals[pos] = 1L
+                }
+                val written = writeGlobalIntBatchSafe(addrs, vals)
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView?.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        toast("${item.name} → $newValue")
+                    } else {
+                        toast(tr("写入失败", "書込に失敗しました", "Write failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView?.isEnabled = true
+            }
+        }
+
+        fun runWarehouseAddSingle(bank: ItemBankSpec, item: LiveItemEntry, addCount: Int, triggerView: View) {
+            if (addCount <= 0) return
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val slotAddrs = IntArray(bank.slotCount) { bank.stockBase + it }
+                val slotVals = readGlobalIntBatchSafe(slotAddrs)
+                if (slotVals == null) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(tr("读取仓库失败", "倉庫の読込に失敗しました", "Failed to read warehouse"))
+                    }
+                    return@runVmIo
+                }
+                val emptySlots = ArrayList<Int>(addCount)
+                for (s in slotVals.indices) {
+                    if (slotVals[s] == 0L) {
+                        emptySlots.add(s)
+                        if (emptySlots.size >= addCount) break
+                    }
+                }
+                if (emptySlots.isEmpty()) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(tr("仓库已满，无空位可写入", "倉庫に空きスロットがありません", "Warehouse is full"))
+                    }
+                    return@runVmIo
+                }
+                val defaultDur = if (bank.defaultDurBase >= 0) {
+                    val d = runCatching { EushullyBridge.nativeReadGlobalInt(bank.defaultDurBase + item.id * 6 + 5) }
+                        .getOrDefault(Long.MIN_VALUE)
+                    if (d == Long.MIN_VALUE) 0L else d
+                } else 0L
+
+                val perSlot = 1 +
+                    (if (bank.slotRankBase >= 0) 1 else 0) +
+                    (if (bank.slotFlagBase >= 0) 1 else 0) +
+                    (if (bank.slotDurBase >= 0) 1 else 0)
+                val extraObt = if (bank.obtainedBase >= 0) 1 else 0
+                val addrs = IntArray(emptySlots.size * perSlot + extraObt)
+                val vals = LongArray(addrs.size)
+                var pos = 0
+                for (slotIdx in emptySlots) {
+                    addrs[pos] = bank.stockBase + slotIdx
+                    vals[pos] = item.id.toLong()
+                    pos++
+                    if (bank.slotRankBase >= 0) {
+                        addrs[pos] = bank.slotRankBase + slotIdx
+                        vals[pos] = 5L
+                        pos++
+                    }
+                    if (bank.slotFlagBase >= 0) {
+                        addrs[pos] = bank.slotFlagBase + slotIdx
+                        vals[pos] = 0L
+                        pos++
+                    }
+                    if (bank.slotDurBase >= 0) {
+                        addrs[pos] = bank.slotDurBase + slotIdx
+                        vals[pos] = defaultDur
+                        pos++
+                    }
+                }
+                if (bank.obtainedBase >= 0) {
+                    addrs[pos] = bank.obtainedBase + item.id * 6 + 5
+                    vals[pos] = 1L
+                }
+                val written = writeGlobalIntBatchSafe(addrs, vals)
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        toast(
+                            tr(
+                                "已加入 ${emptySlots.size} 个 ${item.name} (Rank 5)",
+                                "${item.name} (Rank 5) を ${emptySlots.size} 個追加しました",
+                                "Added ${emptySlots.size} × ${item.name} (Rank 5)"
+                            )
+                        )
+                    } else {
+                        toast(tr("写入失败", "書込に失敗しました", "Write failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun runWarehouseBulkMaterials(snap: BankSnapshot, triggerView: View) {
+            val materials = snap.items.filter { it.bucket == ItemBucket.MATERIAL }
+            if (materials.isEmpty()) return
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val bank = snap.bank
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val slotAddrs = IntArray(bank.slotCount) { bank.stockBase + it }
+                val slotVals = readGlobalIntBatchSafe(slotAddrs)
+                if (slotVals == null) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(tr("读取仓库失败", "倉庫の読込に失敗しました", "Failed to read warehouse"))
+                    }
+                    return@runVmIo
+                }
+                val emptySlots = ArrayList<Int>()
+                val liveCounts = HashMap<Int, Int>()
+                for (s in slotVals.indices) {
+                    val iid = slotVals[s].toInt()
+                    if (iid == 0) {
+                        emptySlots.add(s)
+                    } else if (iid > 0) {
+                        liveCounts[iid] = (liveCounts[iid] ?: 0) + 1
+                    }
+                }
+                val usableSlots = (emptySlots.size - WAREHOUSE_SAFETY_FREE_SLOTS).coerceAtLeast(0)
+                if (usableSlots <= 0) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(
+                            tr(
+                                "仓库空位仅剩 ${emptySlots.size}/${bank.slotCount}，已安全停止",
+                                "倉庫の空きが ${emptySlots.size}/${bank.slotCount} のため安全に中止しました",
+                                "Only ${emptySlots.size}/${bank.slotCount} free slots left; stopped safely"
+                            )
+                        )
+                    }
+                    return@runVmIo
+                }
+                // Prioritize materials with lowest current count (0 first), never overwriting occupied slots
+                val ordered = materials.sortedWith(compareBy<LiveItemEntry>({ liveCounts[it.id] ?: 0 }, { it.id }))
+                val selected = ordered.take(usableSlots)
+                val durVals = if (bank.defaultDurBase >= 0) {
+                    val durAddrs = IntArray(selected.size) { bank.defaultDurBase + selected[it].id * 6 + 5 }
+                    readGlobalIntBatchSafe(durAddrs)
+                } else null
+
+                val perItem = 1 +
+                    (if (bank.slotRankBase >= 0) 1 else 0) +
+                    (if (bank.slotFlagBase >= 0) 1 else 0) +
+                    (if (bank.slotDurBase >= 0) 1 else 0) +
+                    (if (bank.obtainedBase >= 0) 1 else 0)
+                val addrs = IntArray(selected.size * perItem)
+                val vals = LongArray(addrs.size)
+                var pos = 0
+                for ((idx, item) in selected.withIndex()) {
+                    val slotIdx = emptySlots[idx]
+                    val dur = durVals?.getOrElse(idx) { 0L } ?: 0L
+                    addrs[pos] = bank.stockBase + slotIdx
+                    vals[pos] = item.id.toLong()
+                    pos++
+                    if (bank.slotRankBase >= 0) {
+                        addrs[pos] = bank.slotRankBase + slotIdx
+                        vals[pos] = 5L
+                        pos++
+                    }
+                    if (bank.slotFlagBase >= 0) {
+                        addrs[pos] = bank.slotFlagBase + slotIdx
+                        vals[pos] = 0L
+                        pos++
+                    }
+                    if (bank.slotDurBase >= 0) {
+                        addrs[pos] = bank.slotDurBase + slotIdx
+                        vals[pos] = dur
+                        pos++
+                    }
+                    if (bank.obtainedBase >= 0) {
+                        addrs[pos] = bank.obtainedBase + item.id * 6 + 5
+                        vals[pos] = 1L
+                        pos++
+                    }
+                }
+                val written = writeGlobalIntBatchSafe(addrs, vals)
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        val remainFree = (emptySlots.size - selected.size).coerceAtLeast(0)
+                        toast(
+                            tr(
+                                "已向空位加入 ${selected.size} 种材料 (Rank 5)，剩余空位 $remainFree/${bank.slotCount}",
+                                "${selected.size} 種の素材 (Rank 5) を追加（空き $remainFree/${bank.slotCount}）",
+                                "Added ${selected.size} materials (R5); $remainFree/${bank.slotCount} free"
+                            )
+                        )
+                    } else {
+                        toast(tr("批量写入失败", "一括書込に失敗しました", "Batch write failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun runCardUnlockAll(snap: BankSnapshot, triggerView: View) {
+            // Never include KEY or EXCLUDE cards in bulk unlock
+            val targets = snap.items.filter { it.bucket != ItemBucket.KEY && it.bucket != ItemBucket.EXCLUDE }
+            if (targets.isEmpty()) return
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val bank = snap.bank
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val faction = resolveFactionOnIo(bank)
+                val effStockBase = effectiveStockBase(bank, faction)
+                val addrs = IntArray(targets.size) { effStockBase + targets[it].id }
+                val vals = LongArray(targets.size) { 1L }
+                val written = writeGlobalIntBatchSafe(addrs, vals)
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        toast(
+                            tr(
+                                "已解锁 ${targets.size} 张非剧情卡牌",
+                                "非イベントカード ${targets.size} 枚を解放しました",
+                                "Unlocked ${targets.size} non-key cards"
+                            )
+                        )
+                    } else {
+                        toast(tr("批量解锁失败", "一括解放に失敗しました", "Bulk unlock failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun runCardUnlockSingle(bank: ItemBankSpec, item: LiveItemEntry, triggerView: View) {
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val gen = loadGen.get()
+            val submitted = runVmIo {
+                val faction = resolveFactionOnIo(bank)
+                val effStockBase = effectiveStockBase(bank, faction)
+                val written = writeGlobalIntBatchSafe(intArrayOf(effStockBase + item.id), longArrayOf(1L))
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        toast(tr("已解锁 ${item.name}", "${item.name} を解放しました", "Unlocked ${item.name}"))
+                    } else {
+                        toast(tr("解锁失败", "解放に失敗しました", "Unlock failed"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun runCardAddToDeck(bank: ItemBankSpec, item: LiveItemEntry, weaponDeck: Boolean, triggerView: View) {
+            val deckBase = if (weaponDeck) bank.weaponDeckBase else bank.actionDeckBase
+            val deckSlots = bank.deckSlotCount
+            if (deckBase < 0 || deckSlots <= 0) return
+            if (!writeBusy.compareAndSet(false, true)) return
+            triggerView.isEnabled = false
+            val gen = loadGen.get()
+            val deckLabel = if (weaponDeck) tr("武装卡组", "武装デッキ", "Weapon Deck") else tr("行动卡组", "行動デッキ", "Action Deck")
+            val submitted = runVmIo {
+                val slotAddrs = IntArray(deckSlots) { deckBase + it }
+                val slotVals = readGlobalIntBatchSafe(slotAddrs)
+                if (slotVals == null) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(tr("读取卡组失败", "デッキの読込に失敗しました", "Failed to read deck"))
+                    }
+                    return@runVmIo
+                }
+                val emptyIdx = slotVals.indexOfFirst { it == 0L }
+                if (emptyIdx < 0) {
+                    activity.runOnUiThread {
+                        writeBusy.set(false)
+                        triggerView.isEnabled = true
+                        toast(tr("${deckLabel}已满 ($deckSlots/$deckSlots)", "${deckLabel}に空きがありません", "$deckLabel is full"))
+                    }
+                    return@runVmIo
+                }
+                val faction = resolveFactionOnIo(bank)
+                val effStockBase = effectiveStockBase(bank, faction)
+                val written = writeGlobalIntBatchSafe(
+                    intArrayOf(deckBase + emptyIdx, effStockBase + item.id),
+                    longArrayOf(item.id.toLong(), 1L)
+                )
+                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                activity.runOnUiThread {
+                    writeBusy.set(false)
+                    triggerView.isEnabled = true
+                    if (written >= 0) {
+                        onModified?.invoke()
+                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
+                            currentSnapshot = refreshed
+                            updateFilterChipLabelsAndStyles(refreshed)
+                            renderFilteredList()
+                        }
+                        toast(
+                            tr(
+                                "已将 ${item.name} 加入$deckLabel (#${emptyIdx + 1})",
+                                "${item.name} を${deckLabel} (#${emptyIdx + 1}) に追加しました",
+                                "Added ${item.name} to $deckLabel (#${emptyIdx + 1})"
+                            )
+                        )
+                    } else {
+                        toast(tr("加入卡组失败", "デッキ追加に失敗しました", "Failed to add card"))
+                    }
+                }
+            }
+            if (!submitted) {
+                writeBusy.set(false)
+                triggerView.isEnabled = true
+            }
+        }
+
+        fun rebuildBulkBar(snap: BankSnapshot?) {
+            bulkRow.removeAllViews()
+            val bank = snap?.bank ?: itemSpec.banks[selectedBankIdx]
+            val items = snap?.items.orEmpty()
+            val hasMaterials = items.any { it.bucket == ItemBucket.MATERIAL }
+            val hasConsumables = items.any { it.bucket == ItemBucket.CONSUMABLE }
+            val hasNonKeyCards = items.any { it.bucket != ItemBucket.KEY && it.bucket != ItemBucket.EXCLUDE }
+
+            when (bank.storageMode) {
+                ItemStorageMode.DIRECT_1D,
+                ItemStorageMode.FACTION_2D,
+                ItemStorageMode.RESOURCES_7 -> {
+                    if (hasMaterials && snap != null) {
+                        val b = compactButton(
+                            ctx,
+                            tr("全部材料满额", "全素材を最大", "Max Materials"),
+                            accent,
+                            primary = true,
+                            textSizeSp = 12f,
+                            padHDp = 8
+                        ).apply {
+                            setOnClickListener { view -> runBulkDirectMax(snap, ItemBucket.MATERIAL, view) }
+                        }
+                        bulkRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+                    }
+                    if (hasConsumables && snap != null) {
+                        val b = compactButton(
+                            ctx,
+                            tr("全部消耗品满额", "全消費品最大", "Max Consumables"),
+                            accent,
+                            primary = !hasMaterials,
+                            textSizeSp = 12f,
+                            padHDp = 8
+                        ).apply {
+                            setOnClickListener { view -> runBulkDirectMax(snap, ItemBucket.CONSUMABLE, view) }
+                        }
+                        bulkRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+                    }
+                }
+
+                ItemStorageMode.SLOT_WAREHOUSE -> {
+                    if (hasMaterials && snap != null) {
+                        val b = compactButton(
+                            ctx,
+                            tr("常见材料各+1 (Rank 5)", "素材各+1 (Rank 5)", "All Materials +1 (R5)"),
+                            accent,
+                            primary = true,
+                            textSizeSp = 12f,
+                            padHDp = 8
+                        ).apply {
+                            setOnClickListener { view -> runWarehouseBulkMaterials(snap, view) }
+                        }
+                        bulkRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+                    }
+                }
+
+                ItemStorageMode.CARD_DECK_UNLOCK -> {
+                    if (hasNonKeyCards && snap != null) {
+                        val b = compactButton(
+                            ctx,
+                            tr("解锁全部非剧情卡牌", "非イベントカード全解放", "Unlock Non-Key Cards"),
+                            accent,
+                            primary = true,
+                            textSizeSp = 12f,
+                            padHDp = 8
+                        ).apply {
+                            setOnClickListener { view -> runCardUnlockAll(snap, view) }
+                        }
+                        bulkRow.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) })
+                    }
+                }
+            }
+
+            if (bulkRow.childCount == 0) {
+                val spacer = View(ctx)
+                bulkRow.addView(spacer, LinearLayout.LayoutParams(0, dp(1), 1f))
+            }
+            val refreshBtn = compactButton(ctx, "↻", accent, primary = false, textSizeSp = 14f, padHDp = 8).apply {
+                contentDescription = tr("刷新", "更新", "Refresh")
+                setOnClickListener { reloadActiveBank(true) }
+            }
+            bulkRow.addView(refreshBtn, LinearLayout.LayoutParams(dp(36), dp(36)))
+        }
+
+        renderFilteredList = {
+            val snap = currentSnapshot
+            listContainer.removeAllViews()
+            rebuildBulkBar(snap)
+
+            if (snap == null) {
+                statusTv.text = tr("正在读取道具表…", "アイテム情報を読み込み中…", "Loading items…")
+            } else if (snap.items.isEmpty()) {
+                statusTv.text = if (snap.loadFailed) {
+                    tr("读取失败，请确认游戏已进入可操作状态后重试", "読込に失敗しました。ゲーム開始後に再試行してください", "Read failed — retry once in-game")
+                } else {
+                    tr("暂未读取到道具数据（请先进入游戏或读档后再打开）", "アイテムデータがありません（ゲーム開始・ロード後に開いてください）", "No item data loaded yet (start or load a game first)")
+                }
+                val retryBtn = compactButton(ctx, tr("重新读取", "再読込", "Retry"), accent, primary = false, textSizeSp = 12f, padHDp = 14).apply {
+                    setOnClickListener { reloadActiveBank(true) }
+                }
+                listContainer.addView(retryBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
+                    topMargin = dp(4)
+                })
+            } else {
+                val rawQuery = searchInput.text.toString().trim()
+                val queryLower = rawQuery.lowercase(Locale.ROOT)
+                val queryIdStr = if (queryLower.startsWith("#")) queryLower.substring(1) else queryLower
+
+                fun matchesQuery(item: LiveItemEntry): Boolean {
+                    if (queryLower.isEmpty()) return true
+                    if (item.name.lowercase(Locale.ROOT).contains(queryLower)) return true
+                    val idStr = item.id.toString()
+                    return idStr == queryIdStr || "#$idStr".contains(queryLower)
+                }
+
+                fun matchesTab(item: LiveItemEntry, tab: ItemFilterTab): Boolean = when (tab) {
+                    ItemFilterTab.MATERIAL -> item.bucket == ItemBucket.MATERIAL
+                    ItemFilterTab.CONSUMABLE -> item.bucket == ItemBucket.CONSUMABLE
+                    ItemFilterTab.EQUIPMENT -> item.bucket == ItemBucket.EQUIPMENT
+                    ItemFilterTab.ALL -> item.bucket != ItemBucket.EXCLUDE
+                }
+
+                val matched = snap.items.filter { matchesTab(it, activeFilter) && matchesQuery(it) }
+                val shownCount = minOf(matched.size, MAX_ITEM_ROWS)
+                val bank = snap.bank
+
+                statusTv.text = when (bank.storageMode) {
+                    ItemStorageMode.SLOT_WAREHOUSE -> tr(
+                        "仓库空位：${snap.warehouseFreeSlots}/${snap.warehouseTotalSlots} · 匹配 ${matched.size} 项（显示 $shownCount）",
+                        "倉庫空き：${snap.warehouseFreeSlots}/${snap.warehouseTotalSlots} · 一致 ${matched.size} 件（表示 $shownCount）",
+                        "Warehouse free: ${snap.warehouseFreeSlots}/${snap.warehouseTotalSlots} · ${matched.size} matched"
+                    )
+                    ItemStorageMode.CARD_DECK_UNLOCK -> tr(
+                        "势力 #${snap.faction} · 武装空位 ${snap.weaponDeckFree}/${snap.deckTotalSlots} · 行动空位 ${snap.actionDeckFree}/${snap.deckTotalSlots} · ${matched.size} 项",
+                        "勢力 #${snap.faction} · 武装空き ${snap.weaponDeckFree}/${snap.deckTotalSlots} · 行動空き ${snap.actionDeckFree}/${snap.deckTotalSlots} · ${matched.size} 件",
+                        "Faction #${snap.faction} · Wpn free ${snap.weaponDeckFree}/${snap.deckTotalSlots} · Act free ${snap.actionDeckFree}/${snap.deckTotalSlots} · ${matched.size}"
+                    )
+                    ItemStorageMode.FACTION_2D,
+                    ItemStorageMode.RESOURCES_7 -> tr(
+                        "势力 #${snap.faction} · 匹配 ${matched.size} 项（共 ${snap.items.size} 项）",
+                        "勢力 #${snap.faction} · 一致 ${matched.size} 件（全 ${snap.items.size} 件）",
+                        "Faction #${snap.faction} · ${matched.size} matched (${snap.items.size} total)"
+                    )
+                    ItemStorageMode.DIRECT_1D -> tr(
+                        "匹配 ${matched.size} 项（共 ${snap.items.size} 项）",
+                        "一致 ${matched.size} 件（全 ${snap.items.size} 件）",
+                        "${matched.size} matched (${snap.items.size} total)"
+                    )
+                }
+
+                if (matched.isEmpty()) {
+                    val allMatches = if (activeFilter != ItemFilterTab.ALL && queryLower.isNotEmpty()) {
+                        snap.items.count { matchesQuery(it) }
+                    } else 0
+                    if (allMatches > 0) {
+                        val switchBtn = compactButton(
+                            ctx,
+                            tr(
+                                "当前分类无匹配，「全部」中有 $allMatches 项（点此切换）",
+                                "この分類に一致なし。「すべて」に $allMatches 件あります（切替）",
+                                "No matches here — $allMatches in All (tap to switch)"
+                            ),
+                            accent,
+                            primary = false,
+                            textSizeSp = 12f,
+                            padHDp = 10
+                        ).apply {
+                            setOnClickListener {
+                                userPickedFilter = true
+                                activeFilter = ItemFilterTab.ALL
+                                updateFilterChipLabelsAndStyles(snap)
+                                renderFilteredList()
+                            }
+                        }
+                        listContainer.addView(switchBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)).apply {
+                            topMargin = dp(4)
+                        })
+                    } else {
+                        val emptyTv = TextView(ctx).apply {
+                            text = tr("没有匹配的道具", "一致するアイテムがありません", "No matching items")
+                            textSize = 12.5f
+                            setTextColor(ctx.getColor(R.color.ui_text_tertiary))
+                            setPadding(0, dp(10), 0, dp(10))
+                        }
+                        listContainer.addView(emptyTv)
+                    }
+                } else {
+                    val dividerColor = ctx.getColor(R.color.ui_divider)
+                    val primaryText = ctx.getColor(R.color.ui_text_primary)
+                    val secondaryText = ctx.getColor(R.color.ui_text_secondary)
+                    val accentText = UiKit.accentOnSurface(ctx, accent)
+
+                    for (i in 0 until shownCount) {
+                        val item = matched[i]
+                        if (i > 0) {
+                            listContainer.addView(View(ctx).apply { setBackgroundColor(dividerColor) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+                        }
+                        val row = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(0, dp(6), 0, dp(6))
+                        }
+                        val leftCol = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(0, 0, dp(6), 0)
+                        }
+                        val nameTv = TextView(ctx).apply {
+                            text = item.name
+                            textSize = 13f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(primaryText)
+                            maxLines = 2
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                        val metaStr = when (bank.storageMode) {
+                            ItemStorageMode.SLOT_WAREHOUSE ->
+                                "#${item.id}  ·  ${tr("仓库", "倉庫", "Stock")}: ${item.stock}"
+                            ItemStorageMode.CARD_DECK_UNLOCK -> {
+                                val sb = StringBuilder("#${item.id}  ·  ")
+                                sb.append(if (item.stock > 0L) tr("已解锁", "解放済", "Unlocked") else tr("未解锁", "未解放", "Locked"))
+                                if (item.weaponDeckCount > 0) sb.append(" · ").append(tr("武装", "武装", "Wpn")).append("×").append(item.weaponDeckCount)
+                                if (item.actionDeckCount > 0) sb.append(" · ").append(tr("行动", "行動", "Act")).append("×").append(item.actionDeckCount)
+                                if (item.bucket == ItemBucket.KEY) sb.append("  [").append(tr("剧情", "重要", "KEY")).append("]")
+                                sb.toString()
+                            }
+                            else -> {
+                                val sb = StringBuilder("#${item.id}  ·  ${item.stock} / ${item.cap}")
+                                if (item.bucket == ItemBucket.KEY) sb.append("  [").append(tr("重要", "重要", "KEY")).append("]")
+                                sb.toString()
+                            }
+                        }
+                        val metaTv = TextView(ctx).apply {
+                            text = metaStr
+                            textSize = 11.5f
+                            setTextColor(if (item.stock > 0L) accentText else secondaryText)
+                        }
+                        leftCol.addView(nameTv)
+                        leftCol.addView(metaTv)
+                        row.addView(leftCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+                        val btnCluster = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                        }
+                        when (bank.storageMode) {
+                            ItemStorageMode.SLOT_WAREHOUSE -> {
+                                val b1 = compactButton(ctx, "+1", accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
+                                    setOnClickListener { v -> runWarehouseAddSingle(bank, item, 1, v) }
+                                }
+                                val b5 = compactButton(ctx, "+5", accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
+                                    setOnClickListener { v -> runWarehouseAddSingle(bank, item, 5, v) }
+                                }
+                                btnCluster.addView(b1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(4) })
+                                btnCluster.addView(b5, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
+                            }
+
+                            ItemStorageMode.CARD_DECK_UNLOCK -> {
+                                val unlocked = item.stock > 0L
+                                val bUnlock = compactButton(
+                                    ctx,
+                                    if (unlocked) tr("已解锁", "済", "Done") else tr("解锁", "解放", "Unlock"),
+                                    accent,
+                                    primary = !unlocked,
+                                    textSizeSp = 11f,
+                                    padHDp = 7
+                                ).apply {
+                                    isEnabled = !unlocked
+                                    setOnClickListener { v -> runCardUnlockSingle(bank, item, v) }
+                                }
+                                btnCluster.addView(bUnlock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
+                                if (bank.weaponDeckBase >= 0 && bank.deckSlotCount > 0) {
+                                    val bWpn = compactButton(ctx, tr("+武装", "+武装", "+Wpn"), accent, primary = false, textSizeSp = 11f, padHDp = 6).apply {
+                                        setOnClickListener { v -> runCardAddToDeck(bank, item, weaponDeck = true, v) }
+                                    }
+                                    btnCluster.addView(bWpn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(4) })
+                                }
+                                if (bank.actionDeckBase >= 0 && bank.deckSlotCount > 0) {
+                                    val bAct = compactButton(ctx, tr("+行动", "+行動", "+Act"), accent, primary = false, textSizeSp = 11f, padHDp = 6).apply {
+                                        setOnClickListener { v -> runCardAddToDeck(bank, item, weaponDeck = false, v) }
+                                    }
+                                    btnCluster.addView(bAct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginStart = dp(4) })
+                                }
+                            }
+
+                            else -> {
+                                if (item.cap <= 1) {
+                                    val bOne = compactButton(ctx, "+1", accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
+                                        setOnClickListener { v -> runSingleDirectWrite(bank, item, 1L, v) }
+                                    }
+                                    val bEdit = compactButton(ctx, tr("改", "変", "Set"), accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
+                                        setOnClickListener {
+                                            showExactValueDialog("${item.name} (#${item.id})", item.stock) { exact ->
+                                                runSingleDirectWrite(bank, item, exact)
+                                            }
+                                        }
+                                    }
+                                    btnCluster.addView(bOne, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(4) })
+                                    btnCluster.addView(bEdit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
+                                } else {
+                                    val step = if (bank.storageMode == ItemStorageMode.RESOURCES_7) 1000L else 10L
+                                    val bPlus = compactButton(ctx, "+$step", accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
+                                        setOnClickListener { v ->
+                                            val next = (item.stock + step).coerceAtMost(item.cap.toLong())
+                                            runSingleDirectWrite(bank, item, next, v)
+                                        }
+                                    }
+                                    val bMax = compactButton(ctx, tr("满额", "最大", "Max"), accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
+                                        setOnClickListener { v -> runSingleDirectWrite(bank, item, item.cap.toLong(), v) }
+                                    }
+                                    val bEdit = compactButton(ctx, tr("改", "変", "Set"), accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
+                                        setOnClickListener {
+                                            showExactValueDialog("${item.name} (#${item.id})", item.stock) { exact ->
+                                                runSingleDirectWrite(bank, item, exact)
+                                            }
+                                        }
+                                    }
+                                    btnCluster.addView(bPlus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(4) })
+                                    btnCluster.addView(bMax, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(4) })
+                                    btnCluster.addView(bEdit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)))
+                                }
+                            }
+                        }
+                        row.addView(btnCluster, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        listContainer.addView(row)
+                    }
+
+                    if (matched.size > MAX_ITEM_ROWS) {
+                        val moreTv = TextView(ctx).apply {
+                            text = tr(
+                                "仅显示前 $MAX_ITEM_ROWS 项（共 ${matched.size} 项），请输入关键词或 #ID 筛选",
+                                "先頭 $MAX_ITEM_ROWS 件のみ表示（全 ${matched.size} 件）。検索欄で絞り込んでください",
+                                "Showing first $MAX_ITEM_ROWS of ${matched.size} items — search to filter"
+                            )
+                            textSize = 11.5f
+                            gravity = Gravity.CENTER
+                            setTextColor(ctx.getColor(R.color.ui_text_secondary))
+                            setPadding(dp(4), dp(10), dp(4), dp(4))
+                        }
+                        listContainer.addView(moreTv)
+                    }
+                }
+            }
+        }
+
+        reloadActiveBank = { keepFilter ->
+            val gen = loadGen.incrementAndGet()
+            val bank = itemSpec.banks[selectedBankIdx]
+            currentSnapshot = null
+            if (!keepFilter) userPickedFilter = false
+            updateBankChipStyles()
+            updateFilterChipLabelsAndStyles(null)
+            renderFilteredList()
+            runVmIo {
+                val snap = loadBankSnapshotOnIo(bank)
+                activity.runOnUiThread {
+                    if (!isDialogAlive() || gen != loadGen.get()) return@runOnUiThread
+                    currentSnapshot = snap
+                    if (!userPickedFilter) {
+                        val hasMaterials = snap.items.any { it.bucket == ItemBucket.MATERIAL }
+                        activeFilter = if (hasMaterials) ItemFilterTab.MATERIAL else ItemFilterTab.ALL
+                    }
+                    updateFilterChipLabelsAndStyles(snap)
+                    renderFilteredList()
+                }
+            }
+        }
+
+        // Bind bank chip listeners
+        for ((idx, btn) in bankButtons.withIndex()) {
+            btn.setOnClickListener {
+                if (selectedBankIdx == idx) return@setOnClickListener
+                selectedBankIdx = idx
+                searchInput.setText("")
+                reloadActiveBank(false)
+            }
+        }
+
+        // Bind category filter chip listeners
+        for (tab in filterOrder) {
+            filterButtons[tab]?.setOnClickListener {
+                userPickedFilter = true
+                activeFilter = tab
+                updateFilterChipLabelsAndStyles(currentSnapshot)
+                renderFilteredList()
+            }
+        }
+
+        // Debounced live search
+        val debouncedRender = Runnable {
+            if (isDialogAlive()) renderFilteredList()
+        }
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                clearSearchBtn.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                searchInput.removeCallbacks(debouncedRender)
+                searchInput.postDelayed(debouncedRender, 70L)
+            }
+        })
+
+        val title = if (itemSpec.banks.size == 1) {
+            itemSpec.banks[0].label(activity)
+        } else {
+            tr("材料 / 道具修改", "素材・アイテム改造", "Materials & Items")
+        }
+        val dlg = showDialogSafely(
+            dialogBuilder()
+                .setTitle(title)
+                .setView(scroll)
+                .setPositiveButton(R.string.ok, null)
+        ) ?: return
+        dialogRef = dlg
+        dlg.setOnDismissListener {
+            dialogDismissed.set(true)
+            searchInput.removeCallbacks(debouncedRender)
+        }
+
+        reloadActiveBank(false)
+    }
+
+    private fun showGlobalScannerDialog(
+        onPickAddress: ((Int, Long) -> Unit)? = null,
+        onModified: (() -> Unit)? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val ctx = themedContext()
+        val accent = gameAccent()
+
+        val scroll = ScrollView(ctx)
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(10))
+        }
+        scroll.addView(box)
+
+        val dialogDismissed = AtomicBoolean(false)
+        val scanBusy = AtomicBoolean(false)
+        var dialogRef: AlertDialog? = null
+
+        fun isDialogAlive(): Boolean =
+            !dialogDismissed.get() && !activity.isFinishing && !activity.isDestroyed && dialogRef?.isShowing == true
+
+        fun toast(msg: String) {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val valueInput = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            hint = tr("输入当前数值，如材料数量、金币等", "現在の数値を入力（素材数・所持金など）", "Enter current value (e.g. item count, gold)")
+            isSingleLine = true
+            textSize = 14f
+            setTextColor(ctx.getColor(R.color.ui_text_primary))
+            setHintTextColor(ctx.getColor(R.color.ui_text_tertiary))
+            if (scannerLastQuery.isNotEmpty()) {
+                setText(scannerLastQuery)
+                setSelection(text.length)
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    scannerLastQuery = s?.toString()?.trim().orEmpty()
+                }
+            })
+        }
+        box.addView(valueInput)
+
+        // Row 1: First Scan / Next Exact / Reset
+        val row1 = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val btnFirst = compactButton(ctx, tr("首次搜索", "初回検索", "First Scan"), accent, primary = true, textSizeSp = 12.5f, padHDp = 8)
+        val btnNextExact = compactButton(ctx, tr("再次筛选", "再検索", "Next Scan"), accent, primary = false, textSizeSp = 12.5f, padHDp = 8)
+        val btnReset = compactButton(ctx, tr("重置", "リセット", "Reset"), accent, primary = false, textSizeSp = 12.5f, padHDp = 8)
+        row1.addView(btnFirst, LinearLayout.LayoutParams(0, dp(38), 1.15f).apply { marginEnd = dp(6) })
+        row1.addView(btnNextExact, LinearLayout.LayoutParams(0, dp(38), 1.15f).apply { marginEnd = dp(6) })
+        row1.addView(btnReset, LinearLayout.LayoutParams(0, dp(38), 0.75f))
+        box.addView(row1)
+
+        // Row 2: Increased / Decreased / Changed / Unchanged / Refresh
+        val row2 = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val btnInc = compactButton(ctx, tr("已增加", "増加", "Inc"), accent, primary = false, textSizeSp = 11.5f, padHDp = 3)
+        val btnDec = compactButton(ctx, tr("已减少", "減少", "Dec"), accent, primary = false, textSizeSp = 11.5f, padHDp = 3)
+        val btnChg = compactButton(ctx, tr("有变化", "変化", "Chg"), accent, primary = false, textSizeSp = 11.5f, padHDp = 3)
+        val btnUnchg = compactButton(ctx, tr("未变化", "不変", "Same"), accent, primary = false, textSizeSp = 11.5f, padHDp = 3)
+        val btnRefresh = compactButton(ctx, tr("刷新", "更新", "Sync"), accent, primary = false, textSizeSp = 11.5f, padHDp = 3)
+        val row2Buttons = listOf(btnInc, btnDec, btnChg, btnUnchg, btnRefresh)
+        for ((idx, b) in row2Buttons.withIndex()) {
+            row2.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                if (idx < row2Buttons.lastIndex) marginEnd = dp(4)
+            })
+        }
+        box.addView(row2)
+
+        val statusTv = TextView(ctx).apply {
+            textSize = 11.5f
+            setTextColor(ctx.getColor(R.color.ui_text_secondary))
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        box.addView(statusTv)
+
+        val resultsContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        box.addView(resultsContainer)
+
+        fun rangeLabel(): String {
+            val limit = if (scannerSavedLimit > 0) scannerSavedLimit else DEFAULT_SCAN_INT_LIMIT
+            val maxHex = (limit - 1).coerceAtLeast(0).toString(16).uppercase(Locale.ROOT)
+            return "0x0–0x$maxHex"
+        }
+
+        lateinit var renderScannerUi: () -> Unit
+
+        fun updateControlEnableState() {
+            val busy = scanBusy.get()
+            val canRefine = !busy && scannerHasActiveScan && scannerTotalMatches > 0
+            btnFirst.isEnabled = !busy
+            btnNextExact.isEnabled = canRefine
+            btnReset.isEnabled = !busy && (scannerHasActiveScan || scannerPreviewAddrs.isNotEmpty())
+            for (b in row2Buttons) b.isEnabled = canRefine
+        }
+
+        fun writeScannedAddr(addr: Int, newValue: Long) {
+            if (!scanBusy.compareAndSet(false, true)) return
+            updateControlEnableState()
+            val curAddrs = scannerPreviewAddrs
+            val submitted = runVmIo {
+                val ok = runCatching { EushullyBridge.nativeWriteGlobalInt(addr, newValue) }.getOrDefault(false)
+                var readBack = newValue
+                var refreshedLive: LongArray? = null
+                if (ok) {
+                    val rb = runCatching { EushullyBridge.nativeReadGlobalInt(addr) }.getOrDefault(Long.MIN_VALUE)
+                    if (rb != Long.MIN_VALUE) readBack = rb
+                    if (curAddrs.isNotEmpty()) {
+                        val live = readGlobalIntBatchSafe(curAddrs)
+                        if (live != null && live.size == curAddrs.size) {
+                            refreshedLive = live
+                        }
+                    }
+                }
+                activity.runOnUiThread {
+                    scanBusy.set(false)
+                    if (ok) {
+                        if (refreshedLive != null && curAddrs === scannerPreviewAddrs) {
+                            scannerPreviewLiveVals = refreshedLive
+                        }
+                        onPickAddress?.invoke(addr, readBack)
+                        onModified?.invoke()
+                        toast("OK: ${formatHexAddr(addr)} = $readBack")
+                    } else {
+                        toast(tr("写入失败", "書込に失敗しました", "Write failed"))
+                    }
+                    if (isDialogAlive()) renderScannerUi()
+                }
+            }
+            if (!submitted) {
+                scanBusy.set(false)
+                updateControlEnableState()
+            }
+        }
+
+        renderScannerUi = {
+            updateControlEnableState()
+            val rangeStr = rangeLabel()
+            resultsContainer.removeAllViews()
+
+            if (!scannerHasActiveScan) {
+                statusTv.text = tr(
+                    "未开始搜索（保存区 $rangeStr）。首次搜索后可关闭弹窗去游戏内增减数值，再回来筛选。",
+                    "未検索（セーブ領域 $rangeStr）。検索後にゲーム内で数値を変えてから絞り込んでください。",
+                    "Idle (saved $rangeStr). Scan, change the value in-game, then reopen to narrow down."
+                )
+            } else {
+                val shown = scannerPreviewAddrs.size
+                val baseStatus = tr(
+                    "当前匹配 $scannerTotalMatches 个地址（保存区 $rangeStr）",
+                    "一致：$scannerTotalMatches 件（セーブ領域 $rangeStr）",
+                    "Matched $scannerTotalMatches addresses (saved $rangeStr)"
+                )
+                statusTv.text = if (scannerTotalMatches > shown) {
+                    "$baseStatus · ${tr("显示前 $shown 项", "先頭 $shown 件表示", "first $shown shown")}"
+                } else {
+                    baseStatus
+                }
+
+                if (shown == 0) {
+                    val emptyTv = TextView(ctx).apply {
+                        text = tr("没有匹配的地址，请点击「重置」重新搜索", "一致するアドレスがありません。リセットして再検索してください", "No matching addresses — tap Reset to start over")
+                        textSize = 12.5f
+                        setTextColor(ctx.getColor(R.color.ui_text_tertiary))
+                        setPadding(0, dp(8), 0, dp(8))
+                    }
+                    resultsContainer.addView(emptyTv)
+                } else {
+                    val dividerColor = ctx.getColor(R.color.ui_divider)
+                    val primaryText = ctx.getColor(R.color.ui_text_primary)
+                    val accentText = UiKit.accentOnSurface(ctx, accent)
+
+                    for (i in 0 until shown) {
+                        val addr = scannerPreviewAddrs[i]
+                        val snapVal = scannerPreviewSnapVals.getOrElse(i) { 0L }
+                        val liveVal = scannerPreviewLiveVals.getOrElse(i) { snapVal }
+                        if (i > 0) {
+                            resultsContainer.addView(
+                                View(ctx).apply { setBackgroundColor(dividerColor) },
+                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
+                            )
+                        }
+                        val row = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(6), dp(9), dp(6), dp(9))
+                            isClickable = true
+                            isFocusable = true
+                            background = android.graphics.drawable.RippleDrawable(
+                                android.content.res.ColorStateList.valueOf(ctx.getColor(R.color.ui_ripple)),
+                                null,
+                                GradientDrawable().apply { setColor(Color.WHITE) }
+                            )
+                            setOnClickListener {
+                                onPickAddress?.invoke(addr, liveVal)
+                                showExactValueDialog(formatHexAddr(addr), liveVal) { newVal ->
+                                    writeScannedAddr(addr, newVal)
+                                }
+                            }
+                        }
+                        val addrText = if (liveVal != snapVal) {
+                            "${formatHexAddr(addr)}  =  $liveVal  (← $snapVal)"
+                        } else {
+                            "${formatHexAddr(addr)}  =  $liveVal"
+                        }
+                        val tvAddr = TextView(ctx).apply {
+                            text = addrText
+                            typeface = Typeface.MONOSPACE
+                            textSize = 13f
+                            setTextColor(primaryText)
+                        }
+                        val tvEdit = TextView(ctx).apply {
+                            text = tr("修改 ✎", "変更 ✎", "Edit ✎")
+                            textSize = 11.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(accentText)
+                        }
+                        row.addView(tvAddr, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        row.addView(tvEdit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        resultsContainer.addView(row)
+                    }
+                }
+            }
+        }
+
+        fun executeScan(mode: Int, requiresInput: Boolean) {
+            var targetVal = 0L
+            if (requiresInput) {
+                val parsed = valueInput.text.toString().trim().toLongOrNull()
+                if (parsed == null) {
+                    toast(tr("请输入有效整数", "有効な整数を入力してください", "Enter a valid integer"))
+                    return
+                }
+                targetVal = parsed
+            }
+            if (!scanBusy.compareAndSet(false, true)) return
+            updateControlEnableState()
+            statusTv.text = tr("正在扫描全局内存…", "グローバル変数を検索中…", "Scanning global memory…")
+
+            val submitted = runVmIo {
+                val limit = runCatching { EushullyBridge.nativeGetSavedIntLimit() }.getOrDefault(0)
+
+                if (mode == EushullyBridge.OME_SCAN_RESET) {
+                    runCatching { EushullyBridge.nativeScanGlobalInts(EushullyBridge.OME_SCAN_RESET, 0L, 0, null, null, 0) }
+                    activity.runOnUiThread {
+                        if (limit > 0) scannerSavedLimit = limit
+                        scannerHasActiveScan = false
+                        scannerTotalMatches = 0
+                        scannerPreviewAddrs = IntArray(0)
+                        scannerPreviewSnapVals = LongArray(0)
+                        scannerPreviewLiveVals = LongArray(0)
+                        scanBusy.set(false)
+                        if (isDialogAlive()) renderScannerUi()
+                    }
+                    return@runVmIo
+                }
+
+                val outAddrs = IntArray(MAX_SCAN_PREVIEW)
+                val outVals = LongArray(MAX_SCAN_PREVIEW)
+                val total = runCatching {
+                    EushullyBridge.nativeScanGlobalInts(mode, targetVal, 0, outAddrs, outVals, MAX_SCAN_PREVIEW)
+                }.getOrDefault(-1)
+
+                activity.runOnUiThread {
+                    if (limit > 0) scannerSavedLimit = limit
+                    scanBusy.set(false)
+                    if (total < 0) {
+                        toast(tr("扫描失败，请稍后重试", "検索に失敗しました", "Scan failed, please retry"))
+                    } else {
+                        val copyN = minOf(total, MAX_SCAN_PREVIEW)
+                        scannerHasActiveScan = true
+                        scannerTotalMatches = total
+                        scannerPreviewAddrs = outAddrs.copyOf(copyN)
+                        scannerPreviewSnapVals = outVals.copyOf(copyN)
+                        scannerPreviewLiveVals = outVals.copyOf(copyN)
+                    }
+                    if (isDialogAlive()) renderScannerUi()
+                }
+            }
+            if (!submitted) {
+                scanBusy.set(false)
+                updateControlEnableState()
+            }
+        }
+
+        btnFirst.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_FIRST_EXACT, requiresInput = true) }
+        btnNextExact.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_NEXT_EXACT, requiresInput = true) }
+        btnReset.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_RESET, requiresInput = false) }
+        btnInc.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_NEXT_INCREASED, requiresInput = false) }
+        btnDec.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_NEXT_DECREASED, requiresInput = false) }
+        btnChg.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_NEXT_CHANGED, requiresInput = false) }
+        btnUnchg.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_NEXT_UNCHANGED, requiresInput = false) }
+        btnRefresh.setOnClickListener { executeScan(EushullyBridge.OME_SCAN_REFRESH, requiresInput = false) }
+
+        val dlg = showDialogSafely(
+            dialogBuilder()
+                .setTitle(tr("全局数值搜索器", "グローバル変数検索", "Global Value Scanner"))
+                .setView(scroll)
+                .setPositiveButton(R.string.ok, null)
+        ) ?: return
+        dialogRef = dlg
+        dlg.setOnDismissListener { dialogDismissed.set(true) }
+
+        renderScannerUi()
+
+        // Fetch saved-int range and live preview values (without overwriting native _scanPrevVals!)
+        val initHasScan = scannerHasActiveScan
+        val initAddrs = scannerPreviewAddrs
+        runVmIo {
+            val limit = runCatching { EushullyBridge.nativeGetSavedIntLimit() }.getOrDefault(0)
+            val live = if (initHasScan && initAddrs.isNotEmpty()) {
+                readGlobalIntBatchSafe(initAddrs)?.takeIf { it.size == initAddrs.size }
+            } else null
+            activity.runOnUiThread {
+                if (limit > 0) scannerSavedLimit = limit
+                if (live != null && initAddrs === scannerPreviewAddrs) {
+                    scannerPreviewLiveVals = live
+                }
+                if (isDialogAlive()) renderScannerUi()
             }
         }
     }

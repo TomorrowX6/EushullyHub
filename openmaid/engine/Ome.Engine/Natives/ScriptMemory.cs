@@ -150,6 +150,20 @@ public sealed partial class ScriptMemory
     /// <summary>Number of currently allocated 4096-entry integer pages (for diagnostics and tests).</summary>
     internal int AllocatedIntegerPages => _scene.Integers.AllocatedPageCount;
 
+    /// <summary>Upper exclusive bound of the fast paged integer address range (<c>0x1000000</c>).</summary>
+    public const int MaxPagedIntegerCapacity = PagedIntegerBank.PageCapacity;
+
+    /// <summary>
+    /// Scans global integer addresses <c>[0, limit)</c> for cells whose signed 32-bit value equals
+    /// <paramref name="targetValue"/>, appending up to <paramref name="maxMatches"/> matching addresses to
+    /// <paramref name="results"/> without allocating untouched pages.
+    /// </summary>
+    public int ScanIntegersExact(int targetValue, int limit, int maxMatches, List<int> results)
+    {
+        ArgumentNullException.ThrowIfNull(results);
+        return _scene.Integers.ScanExact(targetValue, limit, maxMatches, results);
+    }
+
     /// <summary>
     /// Fast bulk zeroing of <c>[start, start + count)</c> in the integer bank (e.g. Verita's BTL.BIN
     /// <c>OpZeroIntRange(G[0x27b7a8], 1_000_000)</c>). Validates <c>checked(start + (count - 1))</c> first so an
@@ -661,6 +675,75 @@ public sealed partial class ScriptMemory
             => TryGetValue(key, out long value)
                 ? value
                 : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public int ScanExact(int targetValue, int limit, int maxMatches, List<int> results)
+        {
+            if (limit <= 0 || maxMatches <= 0)
+                return 0;
+            if (limit > PageCapacity)
+                limit = PageCapacity;
+
+            int lastPage = (limit - 1) >> PageShift;
+            int found = 0;
+
+            if (targetValue == 0)
+            {
+                for (int p = 0; p <= lastPage && found < maxMatches; p++)
+                {
+                    int baseAddr = p << PageShift;
+                    int endSlot = Math.Min(PageSize, limit - baseAddr);
+                    IntegerPage? page = _pages[p];
+                    if (page == null || page.Count == 0)
+                    {
+                        int take = Math.Min(endSlot, maxMatches - found);
+                        results.EnsureCapacity(results.Count + take);
+                        for (int slot = 0; slot < take; slot++)
+                            results.Add(baseAddr + slot);
+                        found += take;
+                        continue;
+                    }
+
+                    int[] values = page.Values;
+                    for (int slot = 0; slot < endSlot; slot++)
+                    {
+                        if (values[slot] == 0)
+                        {
+                            results.Add(baseAddr + slot);
+                            if (++found >= maxMatches)
+                                break;
+                        }
+                    }
+                }
+                return found;
+            }
+
+            if (_pagedCount == 0 || _minAllocatedPage > _maxAllocatedPage)
+                return 0;
+
+            int firstPage = _minAllocatedPage;
+            int endPage = Math.Min(lastPage, _maxAllocatedPage);
+            for (int p = firstPage; p <= endPage && found < maxMatches; p++)
+            {
+                IntegerPage? page = _pages[p];
+                if (page == null || page.Count == 0)
+                    continue;
+
+                int baseAddr = p << PageShift;
+                int endSlot = Math.Min(PageSize, limit - baseAddr);
+                int[] values = page.Values;
+                for (int slot = 0; slot < endSlot; slot++)
+                {
+                    if (values[slot] == targetValue)
+                    {
+                        results.Add(baseAddr + slot);
+                        if (++found >= maxMatches)
+                            break;
+                    }
+                }
+            }
+
+            return found;
+        }
 
         public int[] ToDenseArray(int fixedCount)
         {

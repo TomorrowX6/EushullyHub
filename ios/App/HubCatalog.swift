@@ -14,6 +14,7 @@ struct HubCatalogGame: Decodable, Identifiable {
     let hasChinese: Bool
     let modifierPresets: [ModifierPreset]
     let characterModifier: CharacterModifierSpec?
+    let itemModifier: GameItemModifierSpec?
 
     static let entries: [Self] = {
         guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json", subdirectory: "Catalog"),

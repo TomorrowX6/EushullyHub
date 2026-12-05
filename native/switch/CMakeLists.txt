@@ -71,6 +71,8 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h"
     COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gen_catalog.py" "${repo_root}" "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.h"
     DEPENDS gen_catalog.py
         "${repo_root}/project/app/src/main/java/io/github/eushullyhub/GameCatalog.kt"
+        "${repo_root}/project/app/src/main/java/io/github/eushullyhub/PartyModifierCatalog.kt"
+        "${repo_root}/project/app/src/main/java/io/github/eushullyhub/ItemModifierCatalog.kt"
         "${repo_root}/project/app/src/main/res/values/strings.xml"
         "${repo_root}/project/app/src/main/res/values-ja/strings.xml"
         "${repo_root}/project/app/src/main/res/values-zh/strings.xml"
@@ -101,5 +103,5 @@ target_link_libraries(EushullyHub PRIVATE
     "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a"
     curl SDL2_image png16 jpeg webp m pthread "-Wl,--end-group")
 
-nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "0.5.6")
+nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "0.5.7")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")

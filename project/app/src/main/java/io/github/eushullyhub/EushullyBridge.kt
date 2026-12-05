@@ -36,8 +36,30 @@ object EushullyBridge {
     @JvmStatic external fun nativeInjectJoyAxis(axis: Int, value: Float)
     @JvmStatic external fun nativeInjectJoyPov(povHundredthsDeg: Int)
     @JvmStatic external fun nativeCancelTouch()
+    const val OME_SCAN_RESET = 0
+    const val OME_SCAN_FIRST_EXACT = 1
+    const val OME_SCAN_NEXT_EXACT = 2
+    const val OME_SCAN_NEXT_CHANGED = 3
+    const val OME_SCAN_NEXT_UNCHANGED = 4
+    const val OME_SCAN_NEXT_INCREASED = 5
+    const val OME_SCAN_NEXT_DECREASED = 6
+    const val OME_SCAN_REFRESH = 7
+
     @JvmStatic external fun nativeReadGlobalInt(addr: Int): Long
     @JvmStatic external fun nativeWriteGlobalInt(addr: Int, value: Long): Boolean
+    @JvmStatic external fun nativeReadGlobalString(addr: Int): String?
+    @JvmStatic external fun nativeReadGlobalIntBatch(addrs: IntArray): LongArray?
+    @JvmStatic external fun nativeWriteGlobalIntBatch(addrs: IntArray, values: LongArray): Int
+    @JvmStatic external fun nativeQueryItemsJson(
+        nameBase: Int, nameStride: Int, nameOffset: Int,
+        stockBase: Int, catBase: Int, auxBase: Int, aux2Base: Int,
+        minId: Int, maxId: Int
+    ): String?
+    @JvmStatic external fun nativeGetSavedIntLimit(): Int
+    @JvmStatic external fun nativeScanGlobalInts(
+        mode: Int, targetValue: Long, maxAddr: Int,
+        outAddrs: IntArray?, outVals: LongArray?, maxResults: Int
+    ): Int
 
     @JvmStatic
     fun cancelTouchSafe() {

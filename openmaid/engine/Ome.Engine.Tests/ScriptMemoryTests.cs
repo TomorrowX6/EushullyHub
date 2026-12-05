@@ -160,4 +160,48 @@ public class ScriptMemoryTests
         Assert.Equal(keepsFloats ? bits : 0, loaded.Float(0));
         Assert.Empty(loaded.StringPointers);
     }
+
+    [Fact]
+    public void ScanIntegersExactSkipsUnallocatedPagesAndRespectsLimitsAndCaps()
+    {
+        var memory = new ScriptMemory();
+        memory.SetInteger(5, 777);
+        memory.SetInteger(4096, 777);      // start of page 1
+        memory.SetInteger(4097, 777);      // second slot of page 1
+        memory.SetInteger(0x100000, 777);  // high page
+        memory.SetInteger(0x100001, int.MinValue);
+        int pagesBefore = memory.AllocatedIntegerPages;
+
+        var results = new List<int>();
+        int found = memory.ScanIntegersExact(777, 0x200000, 100, results);
+        Assert.Equal(4, found);
+        Assert.Equal([5, 4096, 4097, 0x100000], results);
+        Assert.Equal(pagesBefore, memory.AllocatedIntegerPages);
+
+        // Limit clips upper matches cleanly (inclusive of 4096, exclusive of 4097)
+        results.Clear();
+        found = memory.ScanIntegersExact(777, 4097, 100, results);
+        Assert.Equal(2, found);
+        Assert.Equal([5, 4096], results);
+
+        // MaxMatches cap stops early
+        results.Clear();
+        found = memory.ScanIntegersExact(777, 0x200000, 2, results);
+        Assert.Equal(2, found);
+        Assert.Equal([5, 4096], results);
+
+        // Negative / int.MinValue target works
+        results.Clear();
+        found = memory.ScanIntegersExact(int.MinValue, 0x200000, 100, results);
+        Assert.Equal(1, found);
+        Assert.Equal([0x100001], results);
+
+        // Zero scan finds untouched and zeroed slots without allocating pages and stops at maxMatches
+        memory.ZeroIntegerRange(4096, 1);
+        results.Clear();
+        found = memory.ScanIntegersExact(0, 10_000, 10, results);
+        Assert.Equal(10, found);
+        Assert.Equal([0, 1, 2, 3, 4, 6, 7, 8, 9, 10], results);
+        Assert.Equal(pagesBefore, memory.AllocatedIntegerPages);
+    }
 }

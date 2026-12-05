@@ -187,6 +187,37 @@ int main(int argc, char **argv)
     assert(fukan_party != NULL && fukan_party->character_count == 34 && fukan_party->stat_count == 9);
     assert(fukan_party->flag_base == 0x11DE7D && fukan_party->stats[2].base_address == 0xBD386 && fukan_party->stats[2].stride == 7);
     assert(switch_character_spec("unknown") == NULL);
+    static const char *const item_game_ids[19] = {
+        "bg0", "verita", "himegari", "kamidori", "arterial", "koukaku", "ladea", "rhapsody", "sankai",
+        "amayui", "fukan", "tenmei", "labyrinth", "tayuuta", "mahou", "meishoku", "kuutei", "genrin2", "bg2"
+    };
+    int total_banks = 0;
+    for (int i = 0; i < 19; ++i) {
+        const SwitchGameItemSpec *sp = switch_item_spec(item_game_ids[i]);
+        assert(sp != NULL && sp->bank_count >= 1);
+        total_banks += sp->bank_count;
+    }
+    assert(total_banks == 23);
+    assert(switch_item_spec("eien") == NULL && switch_item_spec("soukai1") == NULL && switch_item_spec("soukai2") == NULL && switch_item_spec("verita-gaiden") == NULL);
+    const SwitchItemBankSpec *verita_items = &switch_item_spec("verita")->banks[0];
+    assert(switch_item_classify(verita_items, 1, 30, 3, 0) == SWITCH_BUCKET_MATERIAL);
+    assert(switch_item_classify(verita_items, 1, 31, 3, 0) == SWITCH_BUCKET_CONSUMABLE);
+    assert(switch_item_classify(verita_items, 1, 0, 1, 0) == SWITCH_BUCKET_KEY && switch_item_cap(verita_items, 1, 0, 1, 0) == 1);
+    const SwitchItemBankSpec *fukan_items = &switch_item_spec("fukan")->banks[0];
+    assert(switch_item_classify(fukan_items, 1, 2, 2, 0) == SWITCH_BUCKET_EXCLUDE);
+    assert(switch_item_classify(fukan_items, 1, 3, 1, 0) == SWITCH_BUCKET_MATERIAL);
+    const SwitchItemBankSpec *rhapsody_medals = &switch_item_spec("rhapsody")->banks[0];
+    assert(switch_item_classify(rhapsody_medals, 1, 2, 1, 0) == SWITCH_BUCKET_EXCLUDE);
+    assert(switch_item_cap(rhapsody_medals, 1, 2, 0, 1) == 1 && switch_item_cap(rhapsody_medals, 1, 2, 0, 0) == 99);
+    const SwitchItemBankSpec *sankai_res = &switch_item_spec("sankai")->banks[0];
+    assert(sankai_res->storage_mode == SWITCH_ITEM_RESOURCES_7 && sankai_res->fixed_count == 7);
+    const SwitchItemBankSpec *tayuuta_wh = &switch_item_spec("tayuuta")->banks[0];
+    assert(tayuuta_wh->storage_mode == SWITCH_ITEM_SLOT_WAREHOUSE && tayuuta_wh->slot_count == 500 && tayuuta_wh->default_dur_base == 0x125E2F);
+    const SwitchItemBankSpec *kuutei_cards = &switch_item_spec("kuutei")->banks[0];
+    assert(kuutei_cards->storage_mode == SWITCH_ITEM_CARD_DECK_UNLOCK && kuutei_cards->weapon_deck_base == 0x3D53);
+    const SwitchItemBankSpec *bg2_items = &switch_item_spec("bg2")->banks[0];
+    assert(switch_item_classify(bg2_items, 350, 4, 0, 0) == SWITCH_BUCKET_KEY && switch_item_cap(bg2_items, 350, 4, 0, 0) == 1);
+    assert(switch_item_classify(bg2_items, 200, 6, 0, 0) == SWITCH_BUCKET_MATERIAL && switch_item_cap(bg2_items, 200, 6, 0, 0) == 99);
     assert(switch_modifier_speed(argv[2], "Mixed") == 100);
     assert(switch_pref_write(argv[2], "Mixed", "speed", 150));
     assert(switch_modifier_speed(argv[2], "Mixed") == 150 && switch_modifier_speed(argv[2], "Alpha") == 100);

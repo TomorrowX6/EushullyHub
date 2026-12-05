@@ -521,6 +521,145 @@ public static unsafe class NativeExports
         }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "ome_read_global_string")]
+    public static int ReadGlobalString(int addr, byte* outUtf8, int outCap)
+    {
+        if (outUtf8 == null || outCap <= 0) return -1;
+        EngineSession? s = TryAcquireSession();
+        if (s == null)
+        {
+            outUtf8[0] = 0;
+            return -1;
+        }
+        try
+        {
+            return s.TryReadGlobalString(addr, outUtf8, outCap);
+        }
+        catch
+        {
+            outUtf8[0] = 0;
+            return -1;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_read_global_int_batch")]
+    public static int ReadGlobalIntBatch(int* addrs, int count, long* outVals)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
+        try
+        {
+            return s.TryReadGlobalIntBatch(addrs, count, outVals);
+        }
+        catch
+        {
+            return -1;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_write_global_int_batch")]
+    public static int WriteGlobalIntBatch(int* addrs, long* vals, int count)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
+        try
+        {
+            return s.TryWriteGlobalIntBatch(addrs, vals, count);
+        }
+        catch
+        {
+            return -1;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_query_items_json")]
+    public static int QueryItemsJson(
+        int nameBase, int nameStride, int nameOffset,
+        int stockBase, int catBase, int auxBase, int aux2Base,
+        int minId, int maxId, byte* outJson, int outCap)
+    {
+        if (outJson == null || outCap < 3)
+        {
+            if (outJson != null && outCap > 0)
+                outJson[0] = 0;
+            return -1;
+        }
+        EngineSession? s = TryAcquireSession();
+        if (s == null)
+        {
+            outJson[0] = 0;
+            return -1;
+        }
+        try
+        {
+            return s.TryQueryItemsJson(
+                nameBase, nameStride, nameOffset,
+                stockBase, catBase, auxBase, aux2Base,
+                minId, maxId, outJson, outCap);
+        }
+        catch
+        {
+            outJson[0] = 0;
+            return -1;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_get_saved_int_limit")]
+    public static int GetSavedIntLimit()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return 0;
+        try
+        {
+            return Math.Max(0, s.SavedIntLimit);
+        }
+        catch
+        {
+            return 0;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_scan_global_ints")]
+    public static int ScanGlobalInts(
+        int mode, long targetValue, int maxAddr,
+        int* outAddrs, long* outVals, int maxResults)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return -1;
+        try
+        {
+            return s.ScanGlobalInts(mode, targetValue, maxAddr, outAddrs, outVals, maxResults);
+        }
+        catch
+        {
+            return -1;
+        }
+        finally
+        {
+            ReleaseSession();
+        }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ome_destroy")]
     public static void Destroy()
     {

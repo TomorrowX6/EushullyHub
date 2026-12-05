@@ -2,8 +2,12 @@
 #include <jni.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "ome_abi.h"
+
+_Static_assert(sizeof(jint) == sizeof(int), "jint must match int");
+_Static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must match int64_t");
 
 extern void eushully_sdl_request_quit(void);
 __attribute__((weak)) extern void eushully_cancel_all_touches(void);
@@ -20,8 +24,8 @@ static int jni_clear_if_exception(JNIEnv* env) {
     return 0;
 }
 
-static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
-    if (!s || !s[0]) {
+static jstring new_jstring_from_utf8_len(JNIEnv* env, const char* s, size_t len) {
+    if (!s || len == 0) {
         jstring empty = (*env)->NewStringUTF(env, "");
         if (jni_clear_if_exception(env)) {
             if (empty) (*env)->DeleteLocalRef(env, empty);
@@ -29,7 +33,6 @@ static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
         }
         return empty;
     }
-    size_t len = strlen(s);
     if (len > (size_t)INT32_MAX) return NULL;
     jbyteArray bytes = (*env)->NewByteArray(env, (jsize)len);
     if (jni_clear_if_exception(env) || !bytes) {
@@ -72,6 +75,10 @@ static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
     (*env)->DeleteLocalRef(env, str_cls);
     (*env)->DeleteLocalRef(env, bytes);
     return res;
+}
+
+static jstring new_jstring_from_utf8(JNIEnv* env, const char* s) {
+    return new_jstring_from_utf8_len(env, s, s ? strlen(s) : 0u);
 }
 
 static int copy_jstring_to_utf8(JNIEnv* env, jstring jstr, char* out_utf8, int out_cap) {
@@ -367,5 +374,214 @@ JNIEXPORT jboolean JNICALL
 Java_io_github_eushullyhub_EushullyBridge_nativeWriteGlobalInt(JNIEnv* env, jclass cls, jint addr, jlong val) {
     (void)env; (void)cls;
     return ome_write_global_int((int)addr, (int64_t)val) == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeReadGlobalString(JNIEnv* env, jclass cls, jint addr) {
+    (void)cls;
+    char buf[4096];
+    buf[0] = '\0';
+    int rc = ome_read_global_string((int)addr, buf, (int)sizeof(buf));
+    if (rc < 0) return NULL;
+    return new_jstring_from_utf8_len(env, buf, (size_t)rc);
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeReadGlobalIntBatch(JNIEnv* env, jclass cls, jintArray jAddrs) {
+    (void)cls;
+    if (!jAddrs) return NULL;
+    jsize raw_len = (*env)->GetArrayLength(env, jAddrs);
+    if (jni_clear_if_exception(env)) return NULL;
+    if (raw_len <= 0) {
+        if (ome_read_global_int_batch(NULL, 0, NULL) < 0) return NULL;
+        jlongArray empty = (*env)->NewLongArray(env, 0);
+        if (jni_clear_if_exception(env)) {
+            if (empty) (*env)->DeleteLocalRef(env, empty);
+            return NULL;
+        }
+        return empty;
+    }
+
+    int count = raw_len > 16384 ? 16384 : (int)raw_len;
+    int* addrs = (int*)malloc((size_t)count * sizeof(int));
+    int64_t* vals = (int64_t*)malloc((size_t)count * sizeof(int64_t));
+    if (!addrs || !vals) {
+        free(addrs);
+        free(vals);
+        return NULL;
+    }
+
+    (*env)->GetIntArrayRegion(env, jAddrs, 0, (jsize)count, (jint*)addrs);
+    if (jni_clear_if_exception(env)) {
+        free(addrs);
+        free(vals);
+        return NULL;
+    }
+
+    int read_n = ome_read_global_int_batch(addrs, count, vals);
+    free(addrs);
+    if (read_n < 0) {
+        free(vals);
+        return NULL;
+    }
+
+    jlongArray out = (*env)->NewLongArray(env, (jsize)read_n);
+    if (jni_clear_if_exception(env) || !out) {
+        if (out) (*env)->DeleteLocalRef(env, out);
+        free(vals);
+        return NULL;
+    }
+    if (read_n > 0) {
+        (*env)->SetLongArrayRegion(env, out, 0, (jsize)read_n, (const jlong*)vals);
+        if (jni_clear_if_exception(env)) {
+            (*env)->DeleteLocalRef(env, out);
+            free(vals);
+            return NULL;
+        }
+    }
+    free(vals);
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeWriteGlobalIntBatch(
+    JNIEnv* env, jclass cls, jintArray jAddrs, jlongArray jVals) {
+    (void)cls;
+    if (!jAddrs || !jVals) return -1;
+    jsize addr_len = (*env)->GetArrayLength(env, jAddrs);
+    if (jni_clear_if_exception(env)) return -1;
+    jsize val_len = (*env)->GetArrayLength(env, jVals);
+    if (jni_clear_if_exception(env)) return -1;
+    jsize min_len = addr_len < val_len ? addr_len : val_len;
+    if (min_len <= 0) {
+        return (jint)ome_write_global_int_batch(NULL, NULL, 0);
+    }
+
+    int count = min_len > 16384 ? 16384 : (int)min_len;
+    int* addrs = (int*)malloc((size_t)count * sizeof(int));
+    int64_t* vals = (int64_t*)malloc((size_t)count * sizeof(int64_t));
+    if (!addrs || !vals) {
+        free(addrs);
+        free(vals);
+        return -1;
+    }
+
+    (*env)->GetIntArrayRegion(env, jAddrs, 0, (jsize)count, (jint*)addrs);
+    if (jni_clear_if_exception(env)) {
+        free(addrs);
+        free(vals);
+        return -1;
+    }
+    (*env)->GetLongArrayRegion(env, jVals, 0, (jsize)count, (jlong*)vals);
+    if (jni_clear_if_exception(env)) {
+        free(addrs);
+        free(vals);
+        return -1;
+    }
+
+    int written = ome_write_global_int_batch(addrs, vals, count);
+    free(addrs);
+    free(vals);
+    return (jint)written;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeQueryItemsJson(
+    JNIEnv* env, jclass cls,
+    jint nameBase, jint nameStride, jint nameOffset,
+    jint stockBase, jint catBase, jint auxBase, jint aux2Base,
+    jint minId, jint maxId) {
+    (void)cls;
+    int cap = 2 * 1024 * 1024;
+    char* buf = (char*)malloc((size_t)cap);
+    if (!buf) {
+        cap = 512 * 1024;
+        buf = (char*)malloc((size_t)cap);
+        if (!buf) return NULL;
+    }
+    buf[0] = '\0';
+
+    int rc = ome_query_items_json(
+        (int)nameBase, (int)nameStride, (int)nameOffset,
+        (int)stockBase, (int)catBase, (int)auxBase, (int)aux2Base,
+        (int)minId, (int)maxId, buf, cap);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+
+    jstring res = new_jstring_from_utf8_len(env, buf, (size_t)rc);
+    free(buf);
+    return res;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeGetSavedIntLimit(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)ome_get_saved_int_limit();
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeScanGlobalInts(
+    JNIEnv* env, jclass cls,
+    jint mode, jlong targetValue, jint maxAddr,
+    jintArray jOutAddrs, jlongArray jOutVals, jint maxResults) {
+    (void)cls;
+    int cap = maxResults > 0 ? (int)maxResults : 0;
+    if (cap > 100000) cap = 100000;
+
+    int addrs_cap = 0;
+    int vals_cap = 0;
+    if (jOutAddrs && cap > 0) {
+        jsize len = (*env)->GetArrayLength(env, jOutAddrs);
+        if (jni_clear_if_exception(env)) return -1;
+        if (len > 0) addrs_cap = len < cap ? (int)len : cap;
+    }
+    if (jOutVals && cap > 0) {
+        jsize len = (*env)->GetArrayLength(env, jOutVals);
+        if (jni_clear_if_exception(env)) return -1;
+        if (len > 0) vals_cap = len < cap ? (int)len : cap;
+    }
+
+    int fetch_cap = addrs_cap > vals_cap ? addrs_cap : vals_cap;
+    int* addrs = NULL;
+    int64_t* vals = NULL;
+    if (addrs_cap > 0) {
+        addrs = (int*)malloc((size_t)fetch_cap * sizeof(int));
+        if (!addrs) return -1;
+    }
+    if (vals_cap > 0) {
+        vals = (int64_t*)malloc((size_t)fetch_cap * sizeof(int64_t));
+        if (!vals) {
+            free(addrs);
+            return -1;
+        }
+    }
+
+    int total = ome_scan_global_ints(
+        (int)mode, (int64_t)targetValue, (int)maxAddr,
+        addrs, vals, fetch_cap);
+
+    if (total < 0) {
+        free(addrs);
+        free(vals);
+        return -1;
+    }
+
+    int ok = 1;
+    if (addrs && total > 0) {
+        int copy_n = total < addrs_cap ? total : addrs_cap;
+        (*env)->SetIntArrayRegion(env, jOutAddrs, 0, (jsize)copy_n, (const jint*)addrs);
+        if (jni_clear_if_exception(env)) ok = 0;
+    }
+    if (ok && vals && total > 0) {
+        int copy_n = total < vals_cap ? total : vals_cap;
+        (*env)->SetLongArrayRegion(env, jOutVals, 0, (jsize)copy_n, (const jlong*)vals);
+        if (jni_clear_if_exception(env)) ok = 0;
+    }
+
+    free(addrs);
+    free(vals);
+    return ok ? (jint)total : -1;
 }
 #endif

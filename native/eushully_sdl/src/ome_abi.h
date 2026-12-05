@@ -26,6 +26,16 @@ extern "C" {
 #define OME_TRANS_PATTERNED   2
 #define OME_TRANS_MOSAIC      3
 
+// ---- Global Variable Scanner Modes ----
+#define OME_SCAN_RESET          0
+#define OME_SCAN_FIRST_EXACT    1
+#define OME_SCAN_NEXT_EXACT     2
+#define OME_SCAN_NEXT_CHANGED   3
+#define OME_SCAN_NEXT_UNCHANGED 4
+#define OME_SCAN_NEXT_INCREASED 5
+#define OME_SCAN_NEXT_DECREASED 6
+#define OME_SCAN_REFRESH        7
+
 typedef struct {
     float x, y;
     float u, v;
@@ -188,6 +198,15 @@ int   ome_get_last_error(char* out_buf, int out_cap);
 
 int   ome_read_global_int(int addr, int64_t* out_val);
 int   ome_write_global_int(int addr, int64_t val);
+int   ome_read_global_string(int addr, char* out_utf8, int out_cap);
+int   ome_read_global_int_batch(const int* addrs, int count, int64_t* out_vals);
+int   ome_write_global_int_batch(const int* addrs, const int64_t* vals, int count);
+int   ome_query_items_json(int name_base, int name_stride, int name_offset,
+                           int stock_base, int cat_base, int aux_base, int aux2_base,
+                           int min_id, int max_id, char* out_json, int out_cap);
+int   ome_get_saved_int_limit(void);
+int   ome_scan_global_ints(int mode, int64_t target_value, int max_addr,
+                           int* out_addrs, int64_t* out_vals, int max_results);
 
 void  ome_destroy(void);
 

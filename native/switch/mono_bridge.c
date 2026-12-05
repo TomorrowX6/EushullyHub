@@ -38,6 +38,12 @@
     R(int, 0, get_last_error, GetLastError, 2, (char *out, int cap), ARGS(out, &cap)) \
     R(int, -1, read_global_int, ReadGlobalInt, 2, (int addr, int64_t *out), ARGS(&addr, out)) \
     R(int, -1, write_global_int, WriteGlobalInt, 2, (int addr, int64_t value), ARGS(&addr, &value)) \
+    R(int, -1, read_global_string, ReadGlobalString, 3, (int addr, char *out_utf8, int out_cap), ARGS(&addr, out_utf8, &out_cap)) \
+    R(int, -1, read_global_int_batch, ReadGlobalIntBatch, 3, (const int *addrs, int count, int64_t *out_vals), ARGS(PTR(addrs), &count, out_vals)) \
+    R(int, -1, write_global_int_batch, WriteGlobalIntBatch, 3, (const int *addrs, const int64_t *vals, int count), ARGS(PTR(addrs), PTR(vals), &count)) \
+    R(int, -1, query_items_json, QueryItemsJson, 11, (int name_base, int name_stride, int name_offset, int stock_base, int cat_base, int aux_base, int aux2_base, int min_id, int max_id, char *out_json, int out_cap), ARGS(&name_base, &name_stride, &name_offset, &stock_base, &cat_base, &aux_base, &aux2_base, &min_id, &max_id, out_json, &out_cap)) \
+    R(int, 0, get_saved_int_limit, GetSavedIntLimit, 0, (void), ARGS()) \
+    R(int, -1, scan_global_ints, ScanGlobalInts, 6, (int mode, int64_t target_value, int max_addr, int *out_addrs, int64_t *out_vals, int max_results), ARGS(&mode, &target_value, &max_addr, out_addrs, out_vals, &max_results)) \
     V(destroy, Destroy, 0, (void), ARGS())
 
 #define DECLARE(name, method, ...) static MonoMethod *managed_##name;

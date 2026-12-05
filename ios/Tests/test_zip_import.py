@@ -130,6 +130,20 @@ class BundledCatalogTests(unittest.TestCase):
             self.assertEqual(len(fukan_party["stats"]), 9)
             self.assertEqual(fukan_party["stats"][2]["baseAddress"], 0xBD386)
             self.assertEqual(fukan_party["stats"][2]["stride"], 7)
+            item_games = [entry["id"] for entry in catalog if "itemModifier" in entry]
+            self.assertEqual(len(item_games), 19)
+            self.assertEqual(sum(len(by_id[gid]["itemModifier"]["banks"]) for gid in item_games), 23)
+            tayuuta_bank = by_id["tayuuta"]["itemModifier"]["banks"][0]
+            self.assertEqual(tayuuta_bank["storageMode"], "SLOT_WAREHOUSE")
+            self.assertEqual(tayuuta_bank["slotCount"], 500)
+            self.assertEqual(tayuuta_bank["nameStride"], 6)
+            self.assertEqual(tayuuta_bank["defaultDurBase"], 0x125E2F)
+            sankai_res = by_id["sankai"]["itemModifier"]["banks"][0]
+            self.assertEqual(sankai_res["storageMode"], "RESOURCES_7")
+            self.assertEqual(len(sankai_res["fixedEntries"]), 7)
+            kuutei_bank = by_id["kuutei"]["itemModifier"]["banks"][0]
+            self.assertEqual(kuutei_bank["storageMode"], "CARD_DECK_UNLOCK")
+            self.assertEqual(kuutei_bank["weaponDeckBase"], 0x3D53)
             terms = json.loads((output / "online-terms.json").read_text(encoding="utf-8"))
             self.assertEqual(set(terms), {"en", "ja", "zh-Hans"})
             for translation in terms.values():
