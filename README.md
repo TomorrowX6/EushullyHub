@@ -19,13 +19,13 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.6](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.6) 的安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.7](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.7) 的安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.6-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.6/EushullyHub-v0.5.6-arm64-v8a.apk)（直接安装） |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.6-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.6/EushullyHub-v0.5.6-ios-unsigned.ipa)（未签名，需自行签名侧载） |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.6-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.6/EushullyHub-v0.5.6-switch.zip)（整包解压至 SD 卡根目录） |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.7-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-arm64-v8a.apk)（直接安装） |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.7-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-ios-unsigned.ipa)（未签名，需自行签名侧载） |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.7-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-switch.zip)（整包解压至 SD 卡根目录） |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
@@ -35,7 +35,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 - **本地导入与在线安装**：支持导入已安装的游戏目录或 ZIP（其他格式因平台而异）；可选在线安装，支持断点续传与 SHA-256 校验。
 - **汉化与 MOD 管理**：支持 CP936 / CP932 / UTF-8 编码；应用补丁覆盖文件前会备份，支持还原。
 - **存档管理**：按游戏隔离存档，支持 ZIP 导出与导入。
-- **游戏内控制**：可调整速度、快进和自定义按键，并为部分游戏提供实时修改器预设。
+- **游戏内控制**：可调整速度、快进和自定义按键，支持全作材料/道具修改器与全局变量数值搜索器。
 
 ## 快速上手
 
