@@ -24,6 +24,11 @@ static int walk(const char *path, uint64_t *size, int remove, unsigned depth)
     DIR *dir = opendir(path);
     if (!dir)
         return 0;
+    char *child = malloc(PATH_MAX);
+    if (!child) {
+        closedir(dir);
+        return 0;
+    }
     int ok = 1;
     for (;;) {
         errno = 0;
@@ -34,11 +39,11 @@ static int walk(const char *path, uint64_t *size, int remove, unsigned depth)
         }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
-        char child[PATH_MAX];
-        int length = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-        if (length < 0 || (size_t)length >= sizeof(child) || !walk(child, size, remove, depth + 1))
+        int length = snprintf(child, PATH_MAX, "%s/%s", path, entry->d_name);
+        if (length < 0 || (size_t)length >= PATH_MAX || !walk(child, size, remove, depth + 1))
             ok = 0;
     }
+    free(child);
     closedir(dir);
     return ok && (!remove || rmdir(path) == 0);
 }

@@ -445,6 +445,7 @@ void switch_menu_close(SwitchMenu *menu)
 {
     if (menu->font) {
         TTF_CloseFont(menu->font);
+        menu->font = NULL;
         TTF_Quit();
     }
 }

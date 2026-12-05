@@ -204,6 +204,7 @@ struct GamePatches {
 }
 
 struct ModManagerView: View {
+    @Environment(\.hubThemeRevision) private var themeRevision
     @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
     let storage: LibraryStorage
     let game: InstalledGame
@@ -218,6 +219,7 @@ struct ModManagerView: View {
     private var patches: GamePatches { GamePatches(storage: storage, game: game) }
 
     var body: some View {
+        let _ = themeRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 12) {

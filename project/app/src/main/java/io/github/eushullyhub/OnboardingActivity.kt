@@ -81,6 +81,14 @@ internal fun Activity.createStorageOptions(publicSelected: Boolean, onSelection:
         val group = findViewById<RadioGroup>(R.id.storage_options)
         val benefits = findViewById<View>(R.id.storage_public_benefits)
         val drawbacks = findViewById<View>(R.id.storage_private_drawbacks)
+        findViewById<TextView>(R.id.storage_public_path).text =
+            getString(R.string.storage_path_directory, AppStorage.sharedStoragePath())
+        findViewById<TextView>(R.id.storage_private_path).text =
+            getString(
+                R.string.storage_path_games_and_saves,
+                AppStorage.privateGamesPath(this@createStorageOptions),
+                AppStorage.privateSavesPath(this@createStorageOptions)
+            )
         fun showDetails(usePublic: Boolean) {
             benefits.visibility = if (usePublic) View.VISIBLE else View.GONE
             drawbacks.visibility = if (usePublic) View.GONE else View.VISIBLE

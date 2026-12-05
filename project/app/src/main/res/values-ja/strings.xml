@@ -163,6 +163,14 @@
     <string name="palette_amber_short">琥珀</string>
     <string name="palette_violet">バイオレット</string>
     <string name="palette_violet_short">紫</string>
+    <string name="palette_custom">カスタム</string>
+    <string name="palette_custom_short">カスタム</string>
+    <string name="custom_palette_title">カスタムパレット</string>
+    <string name="custom_palette_hex_label">カラーコード</string>
+    <string name="custom_palette_preview_primary">メイン</string>
+    <string name="custom_palette_preview_container">コンテナ</string>
+    <string name="custom_palette_preview_surface">背景</string>
+    <string name="custom_palette_apply">適用</string>
 
     <string name="game_sort_catalog">既定（導入済・翻訳済を優先）</string>
     <string name="game_sort_name">名前（昇順）</string>
@@ -188,6 +196,8 @@
     <string name="storage_location_public">共有</string>
     <string name="storage_location_private">アプリ専用</string>
     <string name="storage_location_pending">許可待ち</string>
+    <string name="storage_path_directory">パス: %1$s</string>
+    <string name="storage_path_games_and_saves">ゲーム: %1$s\nセーブ: %2$s</string>
     <string name="public_storage_settings_unavailable">ファイルアクセス権限設定を開けません。</string>
     <string name="onboarding_online_intro">EushullyHub から直接ゲームや更新をダウンロードできます。設定でいつでも変更できます。</string>
 

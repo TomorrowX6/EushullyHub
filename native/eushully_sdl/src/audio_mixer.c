@@ -108,6 +108,7 @@ static SDL_AudioDeviceID g_dev = 0;
 #endif
 static SDL_mutex* g_mtx = NULL;
 static int g_audio_active = 0;
+static int g_audio_global_paused = 0;
 static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
@@ -1648,7 +1649,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
     (void)userdata;
     int16_t* out16 = (int16_t*)stream;
     int total_frames = len / (int)(sizeof(int16_t) * 2);
-    if (!g_mtx || total_frames <= 0) {
+    if (!g_mtx || total_frames <= 0 || __atomic_load_n(&g_audio_global_paused, __ATOMIC_ACQUIRE)) {
         memset(stream, 0, (size_t)len);
         return;
     }
@@ -1723,25 +1724,92 @@ static Result switch_submit_audio(AudioOutBuffer *buffer) {
     return audoutAppendAudioOutBuffer(buffer);
 }
 
+static int switch_restart_audio_out(void) {
+    audoutStopAudioOut();
+    for (int i = 0; i < SWITCH_AUDIO_BUFFERS; i++) {
+        memset(g_audio_samples[i], 0, SWITCH_AUDIO_PAGE_BYTES);
+        g_audio_buffers[i] = (AudioOutBuffer){
+            .buffer = g_audio_samples[i],
+            .buffer_size = SWITCH_AUDIO_PAGE_BYTES,
+            .data_size = SWITCH_AUDIO_BYTES,
+        };
+        if (R_FAILED(switch_submit_audio(&g_audio_buffers[i])))
+            return 0;
+    }
+    return R_SUCCEEDED(audoutStartAudioOut());
+}
+
 static int switch_audio_worker(void *userdata) {
     (void)userdata;
+    (void)svcSetThreadPriority(CUR_THREAD_HANDLE, 0x24);
+
+    enum { MAX_CONSECUTIVE_FAILURES = 25 };
+    int consecutive_failures = 0;
+    int restarted_once = 0;
+
     while (SDL_AtomicGet(&g_audio_running)) {
         AudioOutBuffer *released = NULL;
         u32 count = 0;
         Result rc = audoutGetReleasedAudioOutBuffer(&released, &count);
         if (R_FAILED(rc)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "audoutGetReleasedAudioOutBuffer failed: 0x%x", rc);
-            break;
+            consecutive_failures++;
+            if (consecutive_failures == 1 || consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO,
+                            "audoutGetReleasedAudioOutBuffer failed (%d/%d): 0x%x",
+                            consecutive_failures, MAX_CONSECUTIVE_FAILURES, rc);
+            }
+            if (consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
+                if (!restarted_once) {
+                    restarted_once = 1;
+                    consecutive_failures = 0;
+                    if (switch_restart_audio_out()) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restarted after get-released failure");
+                        continue;
+                    }
+                    SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restart failed");
+                }
+                break;
+            }
+            SDL_Delay(20);
+            continue;
         }
         if (!count || !released) {
+            consecutive_failures = 0;
             SDL_Delay(4);
             continue;
         }
-        audio_callback(NULL, released->buffer, SWITCH_AUDIO_BYTES);
-        rc = switch_submit_audio(released);
-        if (R_FAILED(rc)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "audoutAppendAudioOutBuffer failed: 0x%x", rc);
-            break;
+        if (__atomic_load_n(&g_audio_global_paused, __ATOMIC_ACQUIRE)) {
+            memset(released->buffer, 0, SWITCH_AUDIO_BYTES);
+        } else {
+            audio_callback(NULL, released->buffer, SWITCH_AUDIO_BYTES);
+        }
+        while (SDL_AtomicGet(&g_audio_running)) {
+            rc = switch_submit_audio(released);
+            if (R_SUCCEEDED(rc)) {
+                consecutive_failures = 0;
+                restarted_once = 0;
+                break;
+            }
+            consecutive_failures++;
+            if (consecutive_failures == 1 || consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO,
+                            "audoutAppendAudioOutBuffer failed (%d/%d): 0x%x",
+                            consecutive_failures, MAX_CONSECUTIVE_FAILURES, rc);
+            }
+            if (consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
+                if (!restarted_once) {
+                    restarted_once = 1;
+                    consecutive_failures = 0;
+                    if (switch_restart_audio_out()) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restarted after append failure");
+                        break;
+                    }
+                    SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restart failed");
+                }
+                SDL_AtomicSet(&g_audio_running, 0);
+                break;
+            }
+            SDL_Delay(20);
         }
     }
     SDL_AtomicSet(&g_audio_running, 0);
@@ -1794,6 +1862,7 @@ int eushully_audio_init(void) {
     }
     __atomic_store_n(&g_ended_head, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ended_tail, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_audio_global_paused, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_audio_active, 1, __ATOMIC_RELEASE);
     SDL_UnlockMutex(g_mtx);
 
@@ -2017,6 +2086,10 @@ void eushully_audio_set_paused(int channel, int paused) {
     SDL_LockMutex(g_mtx);
     if (g_audio_active && g_ch[channel].playing) g_ch[channel].paused = paused ? 1 : 0;
     SDL_UnlockMutex(g_mtx);
+}
+
+void eushully_audio_set_global_paused(int paused) {
+    __atomic_store_n(&g_audio_global_paused, paused ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 void eushully_audio_set_volume(int channel, float volume_db) {

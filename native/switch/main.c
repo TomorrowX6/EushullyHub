@@ -4,18 +4,70 @@
 #include "core.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifdef __SWITCH__
+size_t __nx_main_thread_stack_size = 4 * 1024 * 1024;
+
+__attribute__((aligned(16))) char __libnx_exception_stack[0x1000];
+u64 __libnx_exception_stack_size = sizeof(__libnx_exception_stack);
+
+static char *crash_append_str(char *p, char *end, const char *s)
+{
+    while (*s && p < end)
+        *p++ = *s++;
+    return p;
+}
+
+static char *crash_append_hex(char *p, char *end, u64 v)
+{
+    static const char hex[] = "0123456789abcdef";
+    p = crash_append_str(p, end, "0x");
+    for (int shift = 60; shift >= 0 && p < end; shift -= 4)
+        *p++ = hex[(v >> shift) & 0xfu];
+    return p;
+}
+
+void __libnx_exception_handler(ThreadExceptionDump *ctx)
+{
+    char buf[512];
+    char *p = buf;
+    char *end = buf + sizeof(buf) - 1;
+    p = crash_append_str(p, end, "EushullyHub Switch Crash\nerror_desc=");
+    p = crash_append_hex(p, end, ctx ? ctx->error_desc : 0);
+    p = crash_append_str(p, end, "\npc=");
+    p = crash_append_hex(p, end, ctx ? ctx->pc.x : 0);
+    p = crash_append_str(p, end, "\nlr=");
+    p = crash_append_hex(p, end, ctx ? ctx->lr.x : 0);
+    p = crash_append_str(p, end, "\nsp=");
+    p = crash_append_hex(p, end, ctx ? ctx->sp.x : 0);
+    p = crash_append_str(p, end, "\nfar=");
+    p = crash_append_hex(p, end, ctx ? ctx->far.x : 0);
+    p = crash_append_str(p, end, "\n");
+    int fd = open("sdmc:/switch/eushullyhub/crash.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        ssize_t ignored = write(fd, buf, (size_t)(p - buf));
+        (void)ignored;
+        close(fd);
+    }
+}
+#endif
 
 static int exit_requested;
 
 static void on_applet_event(AppletHookType event, void *userdata)
 {
     (void)userdata;
-    if (event == AppletHookType_OnExitRequest)
+    if (event == AppletHookType_OnExitRequest) {
         exit_requested = 1;
+    } else if (event == AppletHookType_OnFocusState) {
+        int out_of_focus = appletGetFocusState() != AppletFocusState_InFocus;
+        eushully_switch_set_paused(out_of_focus ? 1 : 0);
+    }
 }
 
 int eushully_switch_main_loop(void)

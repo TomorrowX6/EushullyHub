@@ -750,6 +750,59 @@ static void cb_dialog_message(const char* title, const char* body, int is_error)
     }
 }
 
+static int is_quit_requested(void);
+
+#ifdef __SWITCH__
+typedef struct {
+    SDL_mutex* mtx;
+    SDL_cond*  cond;
+    int pending;
+    int done;
+    int cancelled;
+    int result;
+    char prompt[256];
+    char initial_utf8[1024];
+    int max_chars;
+    char out_utf8[1024];
+} SwitchTextEntryReq;
+
+static SwitchTextEntryReq g_switch_text_entry = {0};
+static atomic_int g_switch_text_entry_pending = 0;
+
+static void switch_text_entry_init(void) {
+    memset(&g_switch_text_entry, 0, sizeof(g_switch_text_entry));
+    atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
+    g_switch_text_entry.mtx = SDL_CreateMutex();
+    g_switch_text_entry.cond = SDL_CreateCond();
+}
+
+static void switch_text_entry_cancel_all(void) {
+    atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
+    if (!g_switch_text_entry.mtx) return;
+    SDL_LockMutex(g_switch_text_entry.mtx);
+    g_switch_text_entry.cancelled = 1;
+    g_switch_text_entry.pending = 0;
+    g_switch_text_entry.result = 0;
+    g_switch_text_entry.done = 1;
+    if (g_switch_text_entry.cond) {
+        SDL_CondBroadcast(g_switch_text_entry.cond);
+    }
+    SDL_UnlockMutex(g_switch_text_entry.mtx);
+}
+
+static void switch_text_entry_destroy(void) {
+    switch_text_entry_cancel_all();
+    if (g_switch_text_entry.cond) {
+        SDL_DestroyCond(g_switch_text_entry.cond);
+        g_switch_text_entry.cond = NULL;
+    }
+    if (g_switch_text_entry.mtx) {
+        SDL_DestroyMutex(g_switch_text_entry.mtx);
+        g_switch_text_entry.mtx = NULL;
+    }
+}
+#endif
+
 static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, int max_chars,
                                 char* out_buf, int out_buf_cap) {
 #ifdef __ANDROID__
@@ -764,40 +817,41 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
     }
 #elif defined(__SWITCH__)
     if (!g_headless && out_buf && out_buf_cap > 0) {
-        int language = switch_language(EUSHULLY_SD_ROOT);
-        char kind = 'T', guide[180];
-        int limit = 0, extra = 0, validation = 0;
-        if (prompt && sscanf(prompt, "%c %d %d %d", &kind, &limit, &extra, &validation) < 3)
-            kind = 'T';
-        switch (kind) {
-        case 'F':
-            snprintf(guide, sizeof(guide), switch_tr(language, "Full-width only: up to %d characters (%d bytes)."), limit, extra);
-            break;
-        case 'B':
-            snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d bytes (CP%d)."), limit, extra);
-            break;
-        case 'W':
-            snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d full-width characters."), limit);
-            break;
-        default:
-            snprintf(guide, sizeof(guide), "%s", switch_tr(language, "Enter text"));
-            break;
-        }
-        SwkbdConfig keyboard;
-        if (R_FAILED(swkbdCreate(&keyboard, 0)))
+        if (!g_switch_text_entry.mtx || !g_switch_text_entry.cond)
             return 0;
-        swkbdConfigMakePresetDefault(&keyboard);
-        if (validation)
-            swkbdConfigSetHeaderText(&keyboard, switch_tr(language, validation == 1 ?
-                "Text is too long." : "Use full-width characters only."));
-        swkbdConfigSetGuideText(&keyboard, guide);
-        swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
-        swkbdConfigSetInitialText(&keyboard, initial_utf8 ? initial_utf8 : "");
-        if (max_chars > 0)
-            swkbdConfigSetStringLenMax(&keyboard, max_chars);
-        Result result = swkbdShow(&keyboard, out_buf, out_buf_cap);
-        swkbdClose(&keyboard);
-        return R_SUCCEEDED(result);
+        SDL_LockMutex(g_switch_text_entry.mtx);
+        if (g_switch_text_entry.cancelled || is_quit_requested() || !ATOMIC_LOAD_ACQ(g_running)) {
+            SDL_UnlockMutex(g_switch_text_entry.mtx);
+            return 0;
+        }
+        snprintf(g_switch_text_entry.prompt, sizeof(g_switch_text_entry.prompt),
+                 "%s", prompt ? prompt : "");
+        snprintf(g_switch_text_entry.initial_utf8, sizeof(g_switch_text_entry.initial_utf8),
+                 "%s", initial_utf8 ? initial_utf8 : "");
+        g_switch_text_entry.max_chars = max_chars;
+        g_switch_text_entry.out_utf8[0] = '\0';
+        g_switch_text_entry.result = 0;
+        g_switch_text_entry.done = 0;
+        g_switch_text_entry.pending = 1;
+        atomic_store_explicit(&g_switch_text_entry_pending, 1, memory_order_release);
+        SDL_CondBroadcast(g_switch_text_entry.cond);
+
+        while (!g_switch_text_entry.done) {
+            if (g_switch_text_entry.cancelled || is_quit_requested() || !ATOMIC_LOAD_ACQ(g_running)) {
+                g_switch_text_entry.pending = 0;
+                atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
+                SDL_UnlockMutex(g_switch_text_entry.mtx);
+                return 0;
+            }
+            SDL_CondWaitTimeout(g_switch_text_entry.cond, g_switch_text_entry.mtx, 50);
+        }
+
+        int ok = (!g_switch_text_entry.cancelled && g_switch_text_entry.result) ? 1 : 0;
+        if (ok) {
+            snprintf(out_buf, (size_t)out_buf_cap, "%s", g_switch_text_entry.out_utf8);
+        }
+        SDL_UnlockMutex(g_switch_text_entry.mtx);
+        return ok;
     }
 #endif
     (void)prompt; (void)max_chars;
@@ -1000,6 +1054,24 @@ static void request_pending_trim(int level) {
     }
 #endif
 }
+
+#ifdef __SWITCH__
+void eushully_switch_set_paused(int paused) {
+    if (paused) {
+        ATOMIC_STORE_REL(g_app_paused, 1);
+        ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
+        eushully_audio_set_global_paused(1);
+        request_pending_trim(1);
+    } else {
+        ATOMIC_STORE_REL(g_app_paused, 0);
+        eushully_audio_set_global_paused(0);
+        ATOMIC_STORE_REL(g_needs_present, 1);
+        if (ATOMIC_LOAD_ACQ(g_sdl_events_ready)) {
+            ome_request_redraw();
+        }
+    }
+}
+#endif
 
 static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
     (void)userdata;
@@ -1471,6 +1543,95 @@ static void switch_flush_deferred_releases(void) {
     }
 }
 
+static int switch_service_text_entry(PadState* pad, TouchState* touch) {
+    if (!atomic_load_explicit(&g_switch_text_entry_pending, memory_order_acquire))
+        return 0;
+    if (!g_switch_text_entry.mtx || !g_switch_text_entry.cond)
+        return 0;
+
+    char prompt[sizeof(g_switch_text_entry.prompt)];
+    char initial_utf8[sizeof(g_switch_text_entry.initial_utf8)];
+    int max_chars = 0;
+
+    SDL_LockMutex(g_switch_text_entry.mtx);
+    if (!g_switch_text_entry.pending || g_switch_text_entry.cancelled) {
+        atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
+        SDL_UnlockMutex(g_switch_text_entry.mtx);
+        return 0;
+    }
+    memcpy(prompt, g_switch_text_entry.prompt, sizeof(prompt));
+    memcpy(initial_utf8, g_switch_text_entry.initial_utf8, sizeof(initial_utf8));
+    max_chars = g_switch_text_entry.max_chars;
+    g_switch_text_entry.pending = 0;
+    atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
+    SDL_UnlockMutex(g_switch_text_entry.mtx);
+
+    switch_flush_deferred_releases();
+    if (touch) {
+        cancel_touch_state(touch);
+    }
+
+    int language = switch_language(EUSHULLY_SD_ROOT);
+    char kind = 'T', guide[180];
+    int limit = 0, extra = 0, validation = 0;
+    if (sscanf(prompt, "%c %d %d %d", &kind, &limit, &extra, &validation) < 3)
+        kind = 'T';
+    switch (kind) {
+    case 'F':
+        snprintf(guide, sizeof(guide), switch_tr(language, "Full-width only: up to %d characters (%d bytes)."), limit, extra);
+        break;
+    case 'B':
+        snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d bytes (CP%d)."), limit, extra);
+        break;
+    case 'W':
+        snprintf(guide, sizeof(guide), switch_tr(language, "Up to %d full-width characters."), limit);
+        break;
+    default:
+        snprintf(guide, sizeof(guide), "%s", switch_tr(language, "Enter text"));
+        break;
+    }
+
+    char result_buf[sizeof(g_switch_text_entry.out_utf8)] = {0};
+    int ok = 0;
+
+    eushully_audio_set_global_paused(1);
+    SwkbdConfig keyboard;
+    if (R_SUCCEEDED(swkbdCreate(&keyboard, 0))) {
+        swkbdConfigMakePresetDefault(&keyboard);
+        if (validation)
+            swkbdConfigSetHeaderText(&keyboard, switch_tr(language, validation == 1 ?
+                "Text is too long." : "Use full-width characters only."));
+        swkbdConfigSetGuideText(&keyboard, guide);
+        swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
+        swkbdConfigSetInitialText(&keyboard, initial_utf8);
+        if (max_chars > 0)
+            swkbdConfigSetStringLenMax(&keyboard, max_chars);
+        Result shown = swkbdShow(&keyboard, result_buf, sizeof(result_buf));
+        swkbdClose(&keyboard);
+        ok = R_SUCCEEDED(shown) ? 1 : 0;
+    }
+    if (pad) {
+        padUpdate(pad);
+    }
+    eushully_audio_set_global_paused(ATOMIC_LOAD_ACQ(g_app_paused) ? 1 : 0);
+
+    SDL_LockMutex(g_switch_text_entry.mtx);
+    if (!g_switch_text_entry.cancelled) {
+        snprintf(g_switch_text_entry.out_utf8, sizeof(g_switch_text_entry.out_utf8), "%s", result_buf);
+        g_switch_text_entry.result = ok;
+    } else {
+        g_switch_text_entry.out_utf8[0] = '\0';
+        g_switch_text_entry.result = 0;
+    }
+    g_switch_text_entry.done = 1;
+    SDL_CondBroadcast(g_switch_text_entry.cond);
+    SDL_UnlockMutex(g_switch_text_entry.mtx);
+
+    ATOMIC_STORE_REL(g_needs_present, 1);
+    ome_request_redraw();
+    return 1;
+}
+
 static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidTouchScreenState* previous_touch,
                         int* cursor_x, int* cursor_y, int* visible, Uint64* last_update) {
     padUpdate(pad);
@@ -1613,6 +1774,8 @@ int eushully_switch_engine_main(int argc, char** argv) {
     g_canvas_w = 800;
     g_canvas_h = 600;
     atomic_store_explicit(&g_log_ring_next, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_quit_requested, 0, memory_order_release);
+    ATOMIC_STORE_REL(g_running, 1);
     ATOMIC_STORE_REL(g_app_paused, 0);
     ATOMIC_STORE_REL(g_metrics_dirty, 0);
     SDL_SetMainReady();
@@ -1781,6 +1944,10 @@ int main(int argc, char** argv) {
         cbs.gpu_submit_frame = gpu_gl_submit_frame;
     }
 
+#ifdef __SWITCH__
+    switch_text_entry_init();
+#endif
+
     char err_buf[4096] = { 0 };
 #ifdef EUSHULLY_IOS
     int create_status = ome_create_with_movies(&cfg, &cbs, g_headless ? NULL : &eushully_movie_audio,
@@ -1814,6 +1981,9 @@ int main(int argc, char** argv) {
         }
 #else
         eushully_audio_shutdown();
+#endif
+#ifdef __SWITCH__
+        switch_text_entry_destroy();
 #endif
         ATOMIC_STORE_REL(g_sdl_events_ready, 0);
         if (g_use_gpu) {
@@ -1908,6 +2078,11 @@ int main(int argc, char** argv) {
             if (pending_trim > 0) {
                 ome_trim_memory(pending_trim);
             }
+#ifdef __SWITCH__
+            switch_flush_deferred_releases();
+            drain_pending_touch_cancel(&touch);
+            SDL_Delay(16);
+#else
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
                 if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
@@ -1916,6 +2091,7 @@ int main(int argc, char** argv) {
                 }
             }
             drain_pending_touch_cancel(&touch);
+#endif
             last_present_ticks = SDL_GetPerformanceCounter();
             continue;
         }
@@ -1948,9 +2124,15 @@ int main(int argc, char** argv) {
             }
         }
 #ifdef __SWITCH__
-        if (!g_headless && switch_input(&pad, &switch_menu, &touch, &previous_touch,
-                                       &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
-            consecutive_idle = 0;
+        if (!g_headless) {
+            if (switch_service_text_entry(&pad, &touch)) {
+                consecutive_idle = 0;
+                last_pad_update = SDL_GetTicks64();
+            }
+            if (switch_input(&pad, &switch_menu, &touch, &previous_touch,
+                             &cursor_x, &cursor_y, &cursor_visible, &last_pad_update))
+                consecutive_idle = 0;
+        }
 #endif
         drain_pending_touch_cancel(&touch);
         if (!ATOMIC_LOAD_ACQ(g_running) || is_quit_requested()) break;
@@ -2216,10 +2398,16 @@ int main(int argc, char** argv) {
     // Destroy engine session BEFORE tearing down GL context so GpuFrameSubmitter frees GL textures cleanly.
     // Keep lifecycle_event_watch registered through ome_destroy() so g_app_paused stays accurate on Android
     // before the AAudio pause-lock guard below.
+#ifdef __SWITCH__
+    switch_text_entry_cancel_all();
+#endif
 #ifdef EUSHULLY_IOS
     last_software_frame = NULL;
 #endif
     ome_destroy();
+#ifdef __SWITCH__
+    switch_text_entry_destroy();
+#endif
 
     // Engine session & persistence flush completed cleanly; restore signal handlers before SDL/GL/audio teardown
     // so platform teardown (AAudio/EGL/dlclose) never creates a false-positive crash report on normal exit.

@@ -127,6 +127,7 @@ enum GamepadProfiles {
 
 #if os(iOS)
 struct GamepadSettingsView: View {
+    @Environment(\.hubThemeRevision) private var themeRevision
     let gameID: String?
     var onSave: (() -> Void)? = nil
     @State private var profile = GamepadProfile()
@@ -135,6 +136,7 @@ struct GamepadSettingsView: View {
     @State private var selected: UUID?
 
     var body: some View {
+        let _ = themeRevision
         Form {
             if let gameID {
                 Toggle("Use per-game profile", isOn: $usesOverride)
