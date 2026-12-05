@@ -16,9 +16,11 @@ private struct OnlineTerms: Decodable {
 struct OnlineTermsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.hubThemeRevision) private var themeRevision
     let accept: () -> Void
 
     var body: some View {
+        let _ = themeRevision
         let languageKey = locale.languageCode == "zh" ? "zh-Hans" : locale.languageCode == "ja" ? "ja" : "en"
         let terms = OnlineTerms.all[languageKey] ?? OnlineTerms.all["en"]
         NavigationView {
@@ -50,7 +52,7 @@ struct OnlineTermsView: View {
                     .background(HubTheme.background)
                 }
             }
-        }.navigationViewStyle(.stack)
+        }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())
     }
 }
 
@@ -174,6 +176,7 @@ final class OnlineInstallModel: ObservableObject {
 
 struct OnlineGameDetailView: View {
     @Environment(\.locale) private var locale
+    @Environment(\.hubThemeRevision) private var themeRevision
     @AppStorage(OnlineInstallModel.enabledKey) private var enabled = false
     @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
@@ -187,6 +190,7 @@ struct OnlineGameDetailView: View {
     private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
 
     var body: some View {
+        let _ = themeRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -267,10 +271,12 @@ struct OnlineGameDetailView: View {
 
 struct HubOnboardingView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.hubThemeRevision) private var themeRevision
     @AppStorage(OnlineInstallModel.enabledKey) private var online = false
     @State private var terms = false
 
     var body: some View {
+        let _ = themeRevision
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -295,6 +301,7 @@ struct HubOnboardingView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .modifier(HubAppearanceModifier())
         .sheet(isPresented: $terms) { OnlineTermsView { online = true } }
     }
 }

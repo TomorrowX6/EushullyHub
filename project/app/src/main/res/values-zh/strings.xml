@@ -163,6 +163,14 @@
     <string name="palette_amber_short">琥珀</string>
     <string name="palette_violet">丁香紫</string>
     <string name="palette_violet_short">丁香</string>
+    <string name="palette_custom">自定义</string>
+    <string name="palette_custom_short">自定义</string>
+    <string name="custom_palette_title">自定义调色板</string>
+    <string name="custom_palette_hex_label">十六进制色值</string>
+    <string name="custom_palette_preview_primary">主色</string>
+    <string name="custom_palette_preview_container">容器</string>
+    <string name="custom_palette_preview_surface">背景</string>
+    <string name="custom_palette_apply">应用</string>
 
     <string name="game_sort_catalog">默认（已安装、熟肉优先）</string>
     <string name="game_sort_name">名称（升序）</string>
@@ -188,6 +196,8 @@
     <string name="storage_location_public">公共储存</string>
     <string name="storage_location_private">应用专属</string>
     <string name="storage_location_pending">待授权</string>
+    <string name="storage_path_directory">目录：%1$s</string>
+    <string name="storage_path_games_and_saves">游戏：%1$s\n存档：%2$s</string>
     <string name="public_storage_settings_unavailable">无法打开文件访问权限设置。</string>
     <string name="onboarding_online_intro">直接在 EushullyHub 中下载游戏与更新，之后可在设置中开启或关闭。</string>
 

@@ -163,6 +163,14 @@
     <string name="palette_amber_short">Amber</string>
     <string name="palette_violet">Soft Violet</string>
     <string name="palette_violet_short">Violet</string>
+    <string name="palette_custom">Custom</string>
+    <string name="palette_custom_short">Custom</string>
+    <string name="custom_palette_title">Custom Color Palette</string>
+    <string name="custom_palette_hex_label">Hex color</string>
+    <string name="custom_palette_preview_primary">Primary</string>
+    <string name="custom_palette_preview_container">Tonal</string>
+    <string name="custom_palette_preview_surface">Canvas</string>
+    <string name="custom_palette_apply">Apply</string>
 
     <string name="game_sort_catalog">Default (installed &amp; translated first)</string>
     <string name="game_sort_name">Name (A–Z)</string>
@@ -188,6 +196,8 @@
     <string name="storage_location_public">Shared</string>
     <string name="storage_location_private">App-Private</string>
     <string name="storage_location_pending">Pending</string>
+    <string name="storage_path_directory">Path: %1$s</string>
+    <string name="storage_path_games_and_saves">Games: %1$s\nSaves: %2$s</string>
     <string name="public_storage_settings_unavailable">Could not open file access settings.</string>
     <string name="onboarding_online_intro">Download games and updates directly in EushullyHub. You can toggle this anytime in Settings.</string>
 

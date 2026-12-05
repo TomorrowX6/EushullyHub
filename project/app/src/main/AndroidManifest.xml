@@ -108,6 +108,7 @@
             android:name="io.github.eushullyhub.SettingsActivity"
             android:label="@string/action_settings"
             android:parentActivityName="io.github.eushullyhub.LauncherActivity"
+            android:configChanges="uiMode"
             android:exported="false" />
 
         <activity

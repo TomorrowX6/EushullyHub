@@ -86,15 +86,24 @@ internal object UiKit {
         }
     }
 
-    fun primaryColor(context: Context): Int = themeColor(context, R.attr.uiPrimary, R.color.ui_primary)
-    fun onPrimaryColor(context: Context): Int = themeColor(context, R.attr.uiOnPrimary, R.color.ui_on_primary)
-    fun bgColor(context: Context): Int = themeColor(context, R.attr.uiBg, R.color.ui_bg)
-    fun surfaceColor(context: Context): Int = themeColor(context, R.attr.uiSurface, R.color.ui_surface)
-    fun surfaceVariantColor(context: Context): Int = themeColor(context, R.attr.uiSurfaceVariant, R.color.ui_surface_variant)
-    fun surfaceDialogColor(context: Context): Int = themeColor(context, R.attr.uiSurfaceDialog, R.color.ui_surface_dialog)
-    fun btnTonalColor(context: Context): Int = themeColor(context, R.attr.uiBtnTonal, R.color.ui_btn_tonal)
-    fun primaryToneBgColor(context: Context): Int = themeColor(context, R.attr.tonePrimaryBg, R.color.tone_primary_bg)
-    fun primaryToneFgColor(context: Context): Int = themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
+    fun primaryColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.primary ?: themeColor(context, R.attr.uiPrimary, R.color.ui_primary)
+    fun onPrimaryColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.onPrimary ?: themeColor(context, R.attr.uiOnPrimary, R.color.ui_on_primary)
+    fun bgColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.bg ?: themeColor(context, R.attr.uiBg, R.color.ui_bg)
+    fun surfaceColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.surface ?: themeColor(context, R.attr.uiSurface, R.color.ui_surface)
+    fun surfaceVariantColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.surfaceVariant ?: themeColor(context, R.attr.uiSurfaceVariant, R.color.ui_surface_variant)
+    fun surfaceDialogColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.surfaceDialog ?: themeColor(context, R.attr.uiSurfaceDialog, R.color.ui_surface_dialog)
+    fun btnTonalColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.btnTonal ?: themeColor(context, R.attr.uiBtnTonal, R.color.ui_btn_tonal)
+    fun primaryToneBgColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.tonePrimaryBg ?: themeColor(context, R.attr.tonePrimaryBg, R.color.tone_primary_bg)
+    fun primaryToneFgColor(context: Context): Int =
+        CustomPalette.activeTokens(context)?.tonePrimaryFg ?: themeColor(context, R.attr.tonePrimaryFg, R.color.tone_primary_fg)
 
     fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)

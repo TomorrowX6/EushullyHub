@@ -47,6 +47,21 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
     private const long ScriptCacheBudgetBytes           = 16L << 20;
     private const int  MaxCachedScripts                 = 24;
+    private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
+    private const int  GlyphCacheCapacity               = 2048;
+    private const long ManagedMemoryCapacityBytes       = 0;
+#elif EUSHULLY_SWITCH
+    private const long GpuDecodedImageBudgetBytes       = 24L << 20;
+    private const long SoftwareDecodedImageBudgetBytes  = 40L << 20;
+    private const long SoftwarePreparedPixelBudgetBytes = 20L << 20;
+    private const long ColorKeyedImageBudgetBytes       = 6L << 20;
+    private const long DecodedAlphaMaskBudgetBytes      = 3L << 20;
+    private const long ScriptCacheBudgetBytes           = 12L << 20;
+    private const int  MaxCachedScripts                 = 16;
+    private const long SoundEffectCacheBudgetBytes      = 6L << 20;
+    private const int  GlyphCacheCapacity               = 1024;
+    private const long SwitchManagedMemoryCapacityBytes = 768L << 20;
+    private const long ManagedMemoryCapacityBytes       = SwitchManagedMemoryCapacityBytes;
 #else
     private const long GpuDecodedImageBudgetBytes       = 64L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
@@ -55,6 +70,9 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long DecodedAlphaMaskBudgetBytes      = Graphics.DecodedAlphaMaskBudgetBytes;
     private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
     private const int  MaxCachedScripts                 = Sys4ScriptProvider.DefaultMaxCachedScripts;
+    private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
+    private const int  GlyphCacheCapacity               = 2048;
+    private const long ManagedMemoryCapacityBytes       = 0;
 #endif
 
     private static long ResolveGpuTextureBudgetBytes()
@@ -261,7 +279,8 @@ internal sealed unsafe class EngineSession : IDisposable
                                settings: null, timeline: null, rules: engineBuild.Rules.Audio);
             var tick = new EngineTick(_audio, timeline: null);
             _graphics = new Graphics(resources: null, _clock, _canvas, timeline: null, print: m => Log(0, m),
-                                     decodedImageBudgetBytes: decodedBudgetBytes)
+                                     decodedImageBudgetBytes: decodedBudgetBytes,
+                                     managedMemoryCapacityBytes: ManagedMemoryCapacityBytes)
             {
                 DeferDecodeOnLoad = true,
             };
@@ -275,9 +294,9 @@ internal sealed unsafe class EngineSession : IDisposable
                 _graphics, skipAndAuto, _clock,
                 new TextDevices(
                     _glyphRasterizer, engineBuild.Rules.Text.GlyphCoverage,
-                    GameplayCacheCapacity: 2048,
+                    GameplayCacheCapacity: GlyphCacheCapacity,
                     Presented: null,
-                    PresentedCacheCapacity: 2048,
+                    PresentedCacheCapacity: GlyphCacheCapacity,
                     FontFamilies: () => FontFamilyCatalog.Build(
                         new OpenTypeFontFamilySource(installedFonts.Value), false, []),
                     FontMetrics: _glyphRasterizer),
@@ -516,13 +535,16 @@ internal sealed unsafe class EngineSession : IDisposable
             FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
         if (settingsStore != null) skipAndAutoNative.ReadSettings(settingsStore);
 
-        _audioAssets = new ResourceAudioAssets(resources, m => Log(0, m));
+        _audioAssets = new ResourceAudioAssets(
+            resources, m => Log(0, m),
+            soundEffectCacheBudgetBytes: SoundEffectCacheBudgetBytes);
         _audio = new Audio(_audioDevice, _audioAssets,
                            _clock, skipAndAutoNative, audioMixerSettings, settingsStore,
                            timeline: null, rules: build.Rules.Audio);
         var engineTick = new EngineTick(_audio, timeline: null);
         _graphics = new Graphics(resources, _clock, _canvas, timeline: null, print: m => Log(0, m),
-                                 decodedImageBudgetBytes: gameDecodedBudgetBytes)
+                                 decodedImageBudgetBytes: gameDecodedBudgetBytes,
+                                 managedMemoryCapacityBytes: ManagedMemoryCapacityBytes)
         {
             DrawMode = catalog.StartupSettings.DrawMode,
             SpriteAlphaTest = build.Rules.Gfx.SpriteAlphaTest,
@@ -550,9 +572,9 @@ internal sealed unsafe class EngineSession : IDisposable
             _graphics, skipAndAutoNative, _clock,
             new TextDevices(
                 _glyphRasterizer, build.Rules.Text.GlyphCoverage,
-                GameplayCacheCapacity: 2048,
+                GameplayCacheCapacity: GlyphCacheCapacity,
                 Presented: null,
-                PresentedCacheCapacity: 2048,
+                PresentedCacheCapacity: GlyphCacheCapacity,
                 FontFamilies: () => FontFamilyCatalog.Build(
                     new OpenTypeFontFamilySource(installedFonts.Value),
                     catalog.StartupSettings.UseProportionalFont,
@@ -1048,6 +1070,12 @@ internal sealed unsafe class EngineSession : IDisposable
             _locator.Dispose();
             _assetStore?.Dispose();
             if (_pixelBufferHandle.IsAllocated) _pixelBufferHandle.Free();
+#if EUSHULLY_SWITCH
+            _graphics.ForgetDecodedImages();
+            ShedHostCachesUnderMemoryPressure(_scripts);
+            AgfDecoder.ReleaseScratchBuffers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+#endif
         }
     }
 

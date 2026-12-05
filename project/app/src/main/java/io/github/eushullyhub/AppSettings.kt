@@ -30,6 +30,7 @@ object AppSettings {
     private const val PREFS_NAME = "eushullyhub_settings"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_COLOR_PALETTE = "color_palette"
+    private const val KEY_CUSTOM_PALETTE_COLOR = "custom_palette_color"
     private const val KEY_LANGUAGE = "app_language"
     private const val KEY_GAME_SORT = "game_sort"
     private const val KEY_FAVORITE_GAME_IDS = "favorite_game_ids"
@@ -49,6 +50,7 @@ object AppSettings {
     private const val LANG_FILE_NAME = ".app_lang"
     private const val THEME_FILE_NAME = ".app_theme"
     private const val PALETTE_FILE_NAME = ".app_palette"
+    private const val CUSTOM_PALETTE_COLOR_FILE_NAME = ".app_palette_color"
     private const val RUNNING_GAME_FILE_NAME = ".running_game_id"
     private const val GAME_PREFS_DIR_NAME = ".game_prefs"
 
@@ -63,6 +65,8 @@ object AppSettings {
     const val PALETTE_FOREST = "forest"
     const val PALETTE_AMBER = "amber"
     const val PALETTE_VIOLET = "violet"
+    const val PALETTE_CUSTOM = "custom"
+    const val DEFAULT_CUSTOM_PALETTE_COLOR = 0xFFD84374.toInt()
 
     const val LANG_AUTO = ""
     const val LANG_ZH = "zh"
@@ -91,6 +95,7 @@ object AppSettings {
 
     @Volatile private var cachedThemeMode: Int? = null
     @Volatile private var cachedColorPalette: String? = null
+    @Volatile private var cachedCustomPaletteColor: Int? = null
     @Volatile private var cachedLanguageMode: String? = null
 
     // --- Theme (Day / Night / Auto) ---
@@ -138,7 +143,15 @@ object AppSettings {
     fun systemNightBits(): Int =
         Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
 
-    // --- Color Palette (Material You Monet + 6 curated palettes) ---
+    fun effectiveNightBits(mode: Int): Int = when (mode) {
+        THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
+        THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
+        else -> systemNightBits()
+    }
+
+    fun effectiveNightBits(context: Context): Int = effectiveNightBits(getThemeMode(context))
+
+    // --- Color Palette (Material You Monet + 6 curated palettes + custom) ---
 
     fun isMonetSupported(): Boolean = Build.VERSION.SDK_INT >= 31
 
@@ -152,6 +165,7 @@ object AppSettings {
         add(PALETTE_FOREST)
         add(PALETTE_AMBER)
         add(PALETTE_VIOLET)
+        add(PALETTE_CUSTOM)
     }
 
     private fun normalizeColorPalette(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
@@ -162,7 +176,36 @@ object AppSettings {
         PALETTE_FOREST -> PALETTE_FOREST
         PALETTE_AMBER -> PALETTE_AMBER
         PALETTE_VIOLET -> PALETTE_VIOLET
+        PALETTE_CUSTOM -> PALETTE_CUSTOM
         else -> defaultColorPalette()
+    }
+
+    fun getCustomPaletteColor(context: Context): Int {
+        cachedCustomPaletteColor?.let { return it }
+        val resolved = try {
+            val f = File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
+            val fromFile = if (f.isFile) CustomPalette.parseHex(f.readText(Charsets.UTF_8)) else null
+            fromFile ?: CustomPalette.sanitizeSeed(
+                prefs(context).getInt(KEY_CUSTOM_PALETTE_COLOR, DEFAULT_CUSTOM_PALETTE_COLOR)
+            )
+        } catch (_: Throwable) {
+            CustomPalette.sanitizeSeed(
+                prefs(context).getInt(KEY_CUSTOM_PALETTE_COLOR, DEFAULT_CUSTOM_PALETTE_COLOR)
+            )
+        }
+        cachedCustomPaletteColor = resolved
+        return resolved
+    }
+
+    fun setCustomPaletteColor(context: Context, color: Int) {
+        val valid = CustomPalette.sanitizeSeed(color)
+        cachedCustomPaletteColor = valid
+        prefs(context).edit().putInt(KEY_CUSTOM_PALETTE_COLOR, valid).apply()
+        try {
+            File(context.filesDir, CUSTOM_PALETTE_COLOR_FILE_NAME)
+                .writeText(CustomPalette.formatHex(valid), Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
     }
 
     fun getColorPalette(context: Context): String {
@@ -265,11 +308,12 @@ object AppSettings {
         val nightMatches = desiredNightBits == Configuration.UI_MODE_NIGHT_UNDEFINED || currentBits == desiredNightBits
         val localeMatches = currentLocale.language == desiredLocale.language &&
             (desiredLocale.country.isEmpty() || currentLocale.country == desiredLocale.country)
+        val forceExplicitNightContext = mode != THEME_AUTO && desiredNightBits != Configuration.UI_MODE_NIGHT_UNDEFINED
 
-        if (nightMatches && localeMatches) return base
+        if (nightMatches && localeMatches && !forceExplicitNightContext) return base
 
         val overrideCfg = Configuration(currentCfg)
-        if (!nightMatches) {
+        if (!nightMatches || forceExplicitNightContext) {
             overrideCfg.uiMode = (overrideCfg.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or desiredNightBits
         }
         if (!localeMatches) {
@@ -575,6 +619,7 @@ open class ThemedActivity : Activity() {
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
     private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
+    private var appliedCustomPaletteColor: Int = AppSettings.DEFAULT_CUSTOM_PALETTE_COLOR
     private var appliedLanguageMode: String = AppSettings.LANG_AUTO
     private var appliedEffectiveLang: String = ""
 
@@ -587,6 +632,7 @@ open class ThemedActivity : Activity() {
         appliedThemeMode = AppSettings.getThemeMode(this)
         appliedNightBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         appliedColorPalette = AppSettings.getColorPalette(this)
+        appliedCustomPaletteColor = AppSettings.getCustomPaletteColor(this)
         appliedLanguageMode = AppSettings.getLanguageMode(this)
         appliedEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
         setTheme(AppSettings.resolveThemeRes(this, appliedColorPalette))
@@ -600,6 +646,34 @@ open class ThemedActivity : Activity() {
         }
     }
 
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        CustomPalette.applyToActivity(this)
+        ThemeTransition.attachIfPending(this)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isFinishing || isDestroyed || ThemeTransition.hasPendingFor(this)) return
+        val currentMode = AppSettings.getThemeMode(this)
+        val expectedBits = AppSettings.effectiveNightBits(currentMode)
+        val actualBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val newNightBits = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val needsRecreate = if (currentMode == AppSettings.THEME_AUTO) {
+            newNightBits != Configuration.UI_MODE_NIGHT_UNDEFINED &&
+                (newNightBits != appliedNightBits || actualBits != newNightBits)
+        } else {
+            expectedBits != Configuration.UI_MODE_NIGHT_UNDEFINED && actualBits != expectedBits
+        }
+        if (needsRecreate) {
+            ThemeTransition.recreateAnimated(this, anchorView = null, circularReveal = false)
+        }
+    }
+
+    protected fun syncAppliedThemeMode(mode: Int) {
+        appliedThemeMode = mode
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -610,30 +684,32 @@ open class ThemedActivity : Activity() {
     override fun onResume() {
         super.onResume()
         val currentMode = AppSettings.getThemeMode(this)
-        val expectedBits = when (currentMode) {
-            AppSettings.THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
-            AppSettings.THEME_DARK -> Configuration.UI_MODE_NIGHT_YES
-            else -> AppSettings.systemNightBits()
-        }
+        val expectedBits = AppSettings.effectiveNightBits(currentMode)
+        val actualBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val currentPalette = AppSettings.getColorPalette(this)
+        val currentCustomColor = AppSettings.getCustomPaletteColor(this)
         val currentLangMode = AppSettings.getLanguageMode(this)
         val currentEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
 
         if (currentMode != appliedThemeMode ||
-            (expectedBits != Configuration.UI_MODE_NIGHT_UNDEFINED && expectedBits != appliedNightBits) ||
+            (expectedBits != Configuration.UI_MODE_NIGHT_UNDEFINED &&
+                (expectedBits != appliedNightBits || actualBits != expectedBits)) ||
             currentPalette != appliedColorPalette ||
+            (currentPalette == AppSettings.PALETTE_CUSTOM && currentCustomColor != appliedCustomPaletteColor) ||
             currentLangMode != appliedLanguageMode ||
             currentEffectiveLang != appliedEffectiveLang
         ) {
-            recreate()
+            ThemeTransition.recreateAnimated(this, anchorView = null, circularReveal = false)
         }
     }
+
     override fun onPause() {
         ErrorReportKit.cancelPendingCrashCheck()
         super.onPause()
     }
 
     override fun onDestroy() {
+        ThemeTransition.cleanup(this)
         ErrorReportKit.cancelPendingCrashCheck()
         ErrorReportKit.dismissActiveDialogIfOwnedBy(this)
         super.onDestroy()
@@ -653,6 +729,20 @@ object AppStorage {
     }
 
     fun sharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "EushullyHub")
+
+    fun sharedStoragePath(): String = sharedStorageDirectory().absolutePath
+
+    fun privateRootPath(context: Context): String =
+        (context.getExternalFilesDir(null) ?: context.filesDir).absolutePath
+
+    fun privateGamesPath(context: Context): String =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "games").absolutePath
+
+    fun privateSavesPath(context: Context): String =
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "saves").absolutePath
+
+    fun activeDisplayPath(context: Context): String =
+        publicRoot(context)?.absolutePath ?: privateRootPath(context)
 
     fun publicRoot(context: Context): File? {
         if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return null

@@ -445,6 +445,6 @@ struct RuntimeGameMenu: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { runtime.dismissMenu() } } }
         }
         .navigationViewStyle(.stack)
-        .tint(HubTheme.primary)
+        .modifier(HubAppearanceModifier())
     }
 }

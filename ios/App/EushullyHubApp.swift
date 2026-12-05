@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 @main
 struct EushullyHubApp: App {
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
-    @AppStorage("hub.appearance") private var appearance = HubAppearance.system.rawValue
 
     var body: some Scene {
         WindowGroup {
@@ -21,8 +20,7 @@ struct EushullyHubApp: App {
             } else {
                 LauncherView()
                     .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
-                    .tint(HubTheme.primary)
-                    .preferredColorScheme(HubAppearance(rawValue: appearance)?.scheme)
+                    .modifier(HubAppearanceModifier())
             }
         }
     }
@@ -31,6 +29,7 @@ struct EushullyHubApp: App {
 struct LauncherView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
+    @Environment(\.hubThemeRevision) private var themeRevision
     @AppStorage("hub.gameSort") private var sortMode = HubGameSort.catalog.rawValue
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
@@ -81,6 +80,7 @@ struct LauncherView: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -228,7 +228,7 @@ struct LauncherView: View {
                             }.disabled(password.isEmpty)
                         }
                     }
-                }.navigationViewStyle(.stack)
+                }.navigationViewStyle(.stack).modifier(HubAppearanceModifier())
             }
         }
         .navigationViewStyle(.stack)
@@ -265,14 +265,14 @@ struct LauncherView: View {
                 Text(game.title(for: locale)).font(.headline).foregroundColor(HubTheme.text).lineLimit(2)
                 HStack(spacing: 6) {
                     if game.isInstalled {
-                        HubBadge(title: "Installed")
+                        HubBadge(title: "Installed", success: true)
                     } else if onlineInstall.running && onlineInstall.pendingID == game.catalog?.id {
-                        HubBadge(title: "Downloading game")
+                        HubBadge(title: "Downloading game", tone: .primary)
                     } else {
                         HubBadge(title: "Not installed")
                     }
                     if game.catalog?.hasChinese == true || game.catalog?.hasOnlineChinesePack == true {
-                        HubBadge(title: "Chinese available")
+                        HubBadge(title: "Chinese available", tone: .primary)
                     }
                 }
             }
@@ -280,7 +280,7 @@ struct LauncherView: View {
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundColor(HubTheme.secondary)
         }
         .padding(16)
-        .background(HubTheme.surface, in: RoundedRectangle(cornerRadius: 22))
+        .background(HubTheme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -325,6 +325,7 @@ struct LauncherView: View {
 }
 
 struct GameArtwork: View {
+    @Environment(\.hubThemeRevision) private var themeRevision
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 64
@@ -345,6 +346,7 @@ struct GameArtwork: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         Group {
             if let icon = image {
                 Image(uiImage: icon).resizable().scaledToFit()
@@ -362,17 +364,79 @@ struct GameArtwork: View {
 
 struct HubSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.hubThemeRevision) private var themeRevision
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
-    @AppStorage("hub.appearance") private var appearance = HubAppearance.system.rawValue
+    @AppStorage(HubAppearance.storageKey) private var appearance = HubAppearance.system.rawValue
+    @AppStorage(HubPalette.storageKey) private var palette = HubPalette.indigo.rawValue
+    @AppStorage(HubPalette.customHexKey) private var customPaletteHex = HubPalette.defaultCustomHex
     @AppStorage("codepage") private var codepage = 0
     @AppStorage("speed") private var speed = 1.0
     @AppStorage(OnlineInstallModel.enabledKey) private var online = false
     @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
     @State private var terms = false
+    @State private var showingCustomPalette = false
+    @State private var pendingCustomPaletteHex: String? = nil
+
+    private var activeLocale: Locale {
+        (HubLanguage(rawValue: language) ?? .system).locale
+    }
+
+    private var appearanceBinding: Binding<String> {
+        Binding(
+            get: { appearance },
+            set: { nextRaw in
+                guard nextRaw != appearance else { return }
+                let next = HubAppearance(rawValue: nextRaw) ?? .system
+                HubAppearanceTransition.transition(to: next) {
+                    appearance = next.rawValue
+                }
+            }
+        )
+    }
+
+    private var activePalette: HubPalette {
+        HubPalette(rawValue: palette) ?? .indigo
+    }
+
+    private var paletteSummary: String {
+        let _ = language
+        if activePalette == .custom {
+            let hex = HubPalette.parseHex(customPaletteHex).map(HubPalette.formatHex) ?? HubPalette.defaultCustomHex
+            return "\(HubLanguage.text(activePalette.title)) \(hex)"
+        }
+        return HubLanguage.text(activePalette.title)
+    }
+
+    private func selectPresetPalette(_ next: HubPalette) {
+        if next == .custom {
+            showingCustomPalette = true
+            return
+        }
+        guard next.rawValue != palette else { return }
+        HubAppearanceTransition.transitionPalette {
+            palette = next.rawValue
+        }
+    }
+
+    private func applyCustomPalette(hex: String) {
+        let normalized = HubPalette.parseHex(hex).map(HubPalette.formatHex) ?? HubPalette.defaultCustomHex
+        guard palette != HubPalette.custom.rawValue || customPaletteHex != normalized else { return }
+        HubAppearanceTransition.transitionPalette {
+            customPaletteHex = normalized
+            palette = HubPalette.custom.rawValue
+        }
+    }
+
+    private func applyPendingCustomPalette() {
+        guard let hex = pendingCustomPaletteHex else { return }
+        pendingCustomPaletteHex = nil
+        applyCustomPalette(hex: hex)
+    }
 
     var body: some View {
+        let _ = themeRevision
         NavigationView {
-            Form {
+            List {
                 Section("Language") {
                     Picker("Language", selection: $language) {
                         Text("Follow system").tag(HubLanguage.system.rawValue)
@@ -380,14 +444,34 @@ struct HubSettingsView: View {
                         Text(verbatim: "日本語").tag(HubLanguage.japanese.rawValue)
                         Text(verbatim: "简体中文").tag(HubLanguage.simplifiedChinese.rawValue)
                     }
-                }
+                }.listRowBackground(HubTheme.surface)
                 Section("Appearance") {
-                    Picker("Appearance", selection: $appearance) {
-                        Text("Follow system").tag(HubAppearance.system.rawValue)
-                        Text("Light").tag(HubAppearance.light.rawValue)
-                        Text("Dark").tag(HubAppearance.dark.rawValue)
-                    }
-                }
+                    Picker("Appearance", selection: appearanceBinding) {
+                        ForEach(HubAppearance.allCases) { Text(LocalizedStringKey($0.title)).tag($0.rawValue) }
+                    }.pickerStyle(.segmented).padding(.vertical, 8)
+                    Button { showingCustomPalette = true } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "paintpalette").font(.system(size: 18, weight: .medium))
+                                .foregroundColor(HubTheme.primary)
+                                .frame(width: 42, height: 42).background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("Color Palette").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
+                            Spacer(minLength: 8)
+                            Text(paletteSummary)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(HubTheme.primaryChip)
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(HubTheme.primaryChipBackground)
+                                .clipShape(Capsule())
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    HubPaletteStrip(
+                        active: activePalette,
+                        customHex: customPaletteHex,
+                        onSelect: selectPresetPalette
+                    ).padding(.vertical, 6)
+                }.listRowBackground(HubTheme.surface)
                 Section("Downloads") {
                     Toggle("Online installation", isOn: Binding(get: { online }, set: {
                         if $0 { terms = true } else { online = false }
@@ -399,7 +483,7 @@ struct HubSettingsView: View {
                             Text(concurrency.formatted()).foregroundColor(.secondary)
                         }
                     }
-                }
+                }.listRowBackground(HubTheme.surface)
                 Section("Game") {
                     NavigationLink("Gamepad and touch controls") { GamepadSettingsView(gameID: nil) }
                     Picker("Text encoding", selection: $codepage) {
@@ -414,22 +498,249 @@ struct HubSettingsView: View {
                         Text("2×").tag(2.0)
                         Text("3×").tag(3.0)
                     }
-                }
+                }.listRowBackground(HubTheme.surface)
                 Section("About") {
                     Link("Project on GitHub", destination: URL(string: "https://github.com/TomorrowX6/EushullyHub")!)
-                }
+                }.listRowBackground(HubTheme.surface)
             }
+            .listStyle(.insetGrouped).modifier(HubListStyle())
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
+        .environment(\.locale, activeLocale)
+        .modifier(HubAppearanceModifier())
+        .sheet(isPresented: $showingCustomPalette, onDismiss: applyPendingCustomPalette) {
+            HubCustomPaletteSheet(
+                initialHex: activePalette == .custom
+                    ? customPaletteHex
+                    : HubPalette.formatHex(activePalette.tokens(isDark: false, customHex: customPaletteHex).primary)
+            ) { pickedHex in
+                pendingCustomPaletteHex = pickedHex
+            }
+            .environment(\.locale, activeLocale)
+            .modifier(HubAppearanceModifier())
+        }
         .sheet(isPresented: $terms) { OnlineTermsView { online = true } }
+    }
+}
+
+private struct HubPaletteStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.hubThemeRevision) private var themeRevision
+    let active: HubPalette
+    let customHex: String
+    let onSelect: (HubPalette) -> Void
+
+    var body: some View {
+        let _ = themeRevision
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(HubPalette.allCases) { item in
+                    let selected = item == active
+                    let tokens = item.tokens(isDark: colorScheme == .dark, customHex: customHex)
+                    Button { onSelect(item) } label: {
+                        VStack(spacing: 6) {
+                            HubTriToneSwatch(tokens: tokens, selected: selected, size: 44)
+                            Text(LocalizedStringKey(item.shortTitle))
+                                .font(.caption2.weight(selected ? .bold : .regular))
+                                .foregroundColor(selected ? HubTheme.primary : HubTheme.secondary)
+                                .lineLimit(1)
+                        }.frame(width: 54)
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.horizontal, 2)
+        }
+    }
+}
+
+private struct HubTriToneSwatch: View {
+    let tokens: HubPaletteTokens
+    let selected: Bool
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            if selected {
+                Circle()
+                    .stroke(Color(tokens.primary), lineWidth: 2.2)
+                    .frame(width: size, height: size)
+            }
+            let inner = size - 9
+            Canvas { ctx, canvasSize in
+                let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                let radius = min(canvasSize.width, canvasSize.height) / 2
+
+                var top = Path()
+                top.move(to: center)
+                top.addArc(center: center, radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+                top.closeSubpath()
+                ctx.fill(top, with: .color(Color(tokens.primary)))
+
+                var bottomLeft = Path()
+                bottomLeft.move(to: center)
+                bottomLeft.addArc(center: center, radius: radius, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+                bottomLeft.closeSubpath()
+                ctx.fill(bottomLeft, with: .color(Color(tokens.primaryChipBackground)))
+
+                var bottomRight = Path()
+                bottomRight.move(to: center)
+                bottomRight.addArc(center: center, radius: radius, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+                bottomRight.closeSubpath()
+                ctx.fill(bottomRight, with: .color(Color(tokens.background)))
+            }
+            .frame(width: inner, height: inner)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Color.primary.opacity(0.14), lineWidth: 1))
+
+            if selected {
+                Circle()
+                    .fill(Color(tokens.primary))
+                    .frame(width: inner * 0.48, height: inner * 0.48)
+                Image(systemName: "checkmark")
+                    .font(.system(size: max(9, inner * 0.24), weight: .bold))
+                    .foregroundColor(Color(tokens.onPrimary))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct HubCustomPaletteSheet: View {
+    private static let quickSeeds: [String] = [
+        "#D84374", "#C62828", "#E65100", "#B87300",
+        "#2E7D32", "#00838F", "#1565C0", "#7B1FA2"
+    ]
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.hubThemeRevision) private var themeRevision
+    @State private var pickedColor: Color
+    @State private var hexText: String
+    let onApply: (String) -> Void
+
+    init(initialHex: String, onApply: @escaping (String) -> Void) {
+        let validHex = HubPalette.parseHex(initialHex).map(HubPalette.formatHex) ?? HubPalette.defaultCustomHex
+        let initialUIColor = HubPalette.parseHex(validHex) ?? HubPalette.rgb(0xD84374)
+        _pickedColor = State(initialValue: Color(initialUIColor))
+        _hexText = State(initialValue: validHex)
+        self.onApply = onApply
+    }
+
+    private var currentHex: String {
+        HubPalette.parseHex(hexText).map(HubPalette.formatHex) ?? HubPalette.formatHex(UIColor(pickedColor))
+    }
+
+    private var previewTokens: HubPaletteTokens {
+        HubPalette.custom.tokens(isDark: colorScheme == .dark, customHex: currentHex)
+    }
+
+    var body: some View {
+        let _ = themeRevision
+        NavigationView {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        HubTriToneSwatch(tokens: previewTokens, selected: true, size: 54)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(currentHex)
+                                .font(.system(.headline, design: .monospaced))
+                                .foregroundColor(HubTheme.text)
+                            HStack(spacing: 6) {
+                                Text("Primary")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(Color(previewTokens.onPrimary))
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color(previewTokens.primary))
+                                    .clipShape(Capsule())
+                                Text("Tonal")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(Color(previewTokens.primaryChip))
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color(previewTokens.primaryChipBackground))
+                                    .clipShape(Capsule())
+                                Text("Canvas")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundColor(HubTheme.secondary)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color(previewTokens.surface))
+                                    .overlay(Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 1))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(Color(previewTokens.background))
+
+                Section("Palette") {
+                    ColorPicker("Pick Color", selection: Binding(
+                        get: { pickedColor },
+                        set: { next in
+                            pickedColor = next
+                            hexText = HubPalette.formatHex(UIColor(next))
+                        }
+                    ), supportsOpacity: false)
+                    HStack {
+                        Text("Hex Color").foregroundColor(HubTheme.secondary)
+                        Spacer()
+                        TextField("#D84374", text: $hexText)
+                            .multilineTextAlignment(.trailing)
+                            .font(.system(.body, design: .monospaced))
+                            .textInputAutocapitalization(.characters)
+                            .disableAutocorrection(true)
+                            .onChange(of: hexText) { next in
+                                if let parsed = HubPalette.parseHex(next) {
+                                    pickedColor = Color(parsed)
+                                }
+                            }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Self.quickSeeds, id: \.self) { seed in
+                                let uiColor = HubPalette.parseHex(seed) ?? .systemPink
+                                Button {
+                                    pickedColor = Color(uiColor)
+                                    hexText = seed
+                                } label: {
+                                    Circle()
+                                        .fill(Color(uiColor))
+                                        .frame(width: 30, height: 30)
+                                        .overlay(
+                                            Circle().stroke(
+                                                currentHex == seed ? Color.primary : Color.primary.opacity(0.18),
+                                                lineWidth: currentHex == seed ? 2.5 : 1
+                                            )
+                                        )
+                                }.buttonStyle(.plain)
+                            }
+                        }.padding(.horizontal, 2).padding(.vertical, 6)
+                    }
+                }.listRowBackground(HubTheme.surface)
+            }
+            .listStyle(.insetGrouped).modifier(HubListStyle())
+            .navigationTitle("Custom Color Palette").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        onApply(currentHex)
+                        dismiss()
+                    }
+                }
+            }
+        }.navigationViewStyle(.stack)
     }
 }
 
 private struct GameDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.hubThemeRevision) private var themeRevision
     let game: InstalledGame
     let storage: LibraryStorage
     let onRemove: () -> Void
@@ -444,12 +755,13 @@ private struct GameDetailView: View {
     private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
 
     var body: some View {
+        let _ = themeRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 10) {
                     GameArtwork(catalog: game.catalog)
                     Text(game.title(for: locale)).font(.title2.bold())
-                    HubBadge(title: "Installed")
+                    HubBadge(title: "Installed", success: true)
                     Text(game.profile.EngineBuild).foregroundColor(HubTheme.secondary)
                 }.modifier(HubCard())
                 Button { play() } label: { Label("Play", systemImage: "play.fill") }
@@ -563,6 +875,7 @@ private struct SaveFileItem: Identifiable {
 }
 
 private struct SaveFilesView: View {
+    @Environment(\.hubThemeRevision) private var themeRevision
     let root: URL
     let importDestination: URL
     let storage: LibraryStorage
@@ -583,6 +896,7 @@ private struct SaveFilesView: View {
     private var archive: SaveArchive { SaveArchive(storage: storage, game: game) }
 
     var body: some View {
+        let _ = themeRevision
         List {
             if !claimableSlots.isEmpty {
                 Section {
@@ -599,7 +913,7 @@ private struct SaveFilesView: View {
                     }
                 } footer: {
                     Text("These saves have no recorded owner. Claim them only if they belong to this game.")
-                }
+                }.listRowBackground(HubTheme.surface)
             }
             Section("Backup") {
                 Button {
@@ -615,7 +929,7 @@ private struct SaveFilesView: View {
                 Button(role: .destructive) { clearing = true } label: {
                     Label("Clear saves", systemImage: "trash")
                 }.disabled(items.isEmpty)
-            }
+            }.listRowBackground(HubTheme.surface)
             Section {
                 if items.isEmpty && canAccessSaves { Text("No save files yet.").foregroundStyle(.secondary) }
                 ForEach(items) { item in
@@ -626,8 +940,9 @@ private struct SaveFilesView: View {
                         Label(item.relativePath, systemImage: "doc")
                     }
                 }
-            }
+            }.listRowBackground(HubTheme.surface)
         }
+        .listStyle(.insetGrouped).modifier(HubListStyle())
         .disabled(busy)
         .overlay { if busy { ProgressView().padding(22).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
         .navigationTitle("Save files")

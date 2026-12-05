@@ -20,6 +20,18 @@
             android:text="@string/public_storage_option" />
 
         <TextView
+            android:id="@+id/storage_public_path"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="32dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/ui_text_tertiary"
+            android:textSize="12sp" />
+
+        <TextView
             android:id="@+id/storage_public_benefits"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -37,6 +49,18 @@
             android:layout_height="wrap_content"
             android:minHeight="48dp"
             android:text="@string/private_storage_option" />
+
+        <TextView
+            android:id="@+id/storage_private_path"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="32dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/ui_text_tertiary"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/storage_private_drawbacks"

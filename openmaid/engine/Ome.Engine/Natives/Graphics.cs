@@ -27,10 +27,12 @@ public sealed partial class Graphics
     private readonly Action<string> _print;
     private readonly int _screenWidth;
     private readonly int _screenHeight;
+    private readonly long _managedMemoryCapacityBytes;
     private IGraphicsMovies _movies = NoGraphicsMovies.Instance;
     private volatile IGpuStaticTextureIndex? _gpuStaticTextures;
     private ISurfaceListener[] _listeners = [];
     private const long OomDecodeCooldownMs = 5_000;
+    internal const long UntrustedAvailableMemoryFloorBytes = 256L << 20;
     private Action? _onMemoryPressure;
     private long _lastPressureCompactMs = long.MinValue / 2;
     private long _pressureCompactCooldownMs = 3000;
@@ -92,20 +94,99 @@ public sealed partial class Graphics
     private void MaybeCompactOnSceneUnload()
         => MaybeCompactIfFragmented(commitRatioForFrag: 0.45, fragThresholdBytes: 40L << 20, highCommitRatio: 0.70);
 
+    internal long ManagedMemoryCapacityBytes => _managedMemoryCapacityBytes;
+    internal long PressureCompactCooldownMsForTesting => _pressureCompactCooldownMs;
+
+    internal long ResolveManagedMemoryCapacityBytes(long runtimeAvailableMemoryBytes)
+        => _managedMemoryCapacityBytes > 0 ? _managedMemoryCapacityBytes : runtimeAvailableMemoryBytes;
+
+    internal (bool ShouldCompact, bool HighCommit) EvaluateMemoryPressure(
+        long runtimeAvailableBytes,
+        long committedBytes,
+        long lohFragmentationBytes,
+        double commitRatioForFrag,
+        long fragThresholdBytes,
+        double highCommitRatio)
+    {
+        long available = ResolveManagedMemoryCapacityBytes(runtimeAvailableBytes);
+        if (available <= 0)
+            return (false, false);
+
+        // Mono on libnx/console runtimes without OS memory-limit queries falls back to a 128 MiB
+        // TotalAvailableMemoryBytes (_DEFAULT_MEM_SIZE). When no explicit capacity was provided,
+        // refuse to trigger highCommit thrashing against that untrusted <= 256 MiB floor.
+        bool trustedCapacity = _managedMemoryCapacityBytes > 0 || available > UntrustedAvailableMemoryFloorBytes;
+        if (committedBytes < (long)(available * commitRatioForFrag))
+            return (false, false);
+
+        bool highCommit = trustedCapacity && committedBytes >= (long)(available * highCommitRatio);
+        if (!highCommit && lohFragmentationBytes < fragThresholdBytes)
+            return (false, false);
+
+        return (true, highCommit);
+    }
+
     private void MaybeCompactIfFragmented(double commitRatioForFrag, long fragThresholdBytes, double highCommitRatio)
     {
         long now = Environment.TickCount64;
         if (now - _lastPressureCompactMs < _pressureCompactCooldownMs) return;
 
         GCMemoryInfo info = GC.GetGCMemoryInfo();
-        long available = info.TotalAvailableMemoryBytes;
-        if (available <= 0) return;
-        long committed = info.TotalCommittedBytes;
-        if (committed < (long)(available * commitRatioForFrag)) return;
-
         long lohFrag = info.GenerationInfo.Length > 3 ? info.GenerationInfo[3].FragmentationAfterBytes : 0;
-        bool highCommit = committed >= (long)(available * highCommitRatio);
-        if (!highCommit && lohFrag < fragThresholdBytes) return;
+        MaybeCompactIfFragmentedCore(
+            now,
+            info.TotalAvailableMemoryBytes,
+            info.TotalCommittedBytes,
+            lohFrag,
+            commitRatioForFrag,
+            fragThresholdBytes,
+            highCommitRatio,
+            static () =>
+            {
+                GCMemoryInfo after = GC.GetGCMemoryInfo();
+                return (after.TotalAvailableMemoryBytes, after.TotalCommittedBytes);
+            });
+    }
+
+    internal bool TryCompactIfFragmentedForTesting(
+        long runtimeAvailableBytes,
+        long committedBytes,
+        long lohFragmentationBytes,
+        double commitRatioForFrag = 0.55,
+        long fragThresholdBytes = 48L << 20,
+        double highCommitRatio = 0.72,
+        long? nowMs = null,
+        Func<(long AvailableBytes, long CommittedBytes)>? afterSample = null)
+        => MaybeCompactIfFragmentedCore(
+            nowMs ?? Environment.TickCount64,
+            runtimeAvailableBytes,
+            committedBytes,
+            lohFragmentationBytes,
+            commitRatioForFrag,
+            fragThresholdBytes,
+            highCommitRatio,
+            afterSample ?? (() => (runtimeAvailableBytes, committedBytes)));
+
+    private bool MaybeCompactIfFragmentedCore(
+        long now,
+        long runtimeAvailableBytes,
+        long committedBytes,
+        long lohFragmentationBytes,
+        double commitRatioForFrag,
+        long fragThresholdBytes,
+        double highCommitRatio,
+        Func<(long AvailableBytes, long CommittedBytes)> sampleAfter)
+    {
+        if (now - _lastPressureCompactMs < _pressureCompactCooldownMs) return false;
+
+        (bool shouldCompact, bool highCommit) = EvaluateMemoryPressure(
+            runtimeAvailableBytes,
+            committedBytes,
+            lohFragmentationBytes,
+            commitRatioForFrag,
+            fragThresholdBytes,
+            highCommitRatio);
+        if (!shouldCompact) return false;
 
         _lastPressureCompactMs = now;
         try
@@ -134,9 +215,12 @@ public sealed partial class Graphics
 
         // Back off if committed heap stays above the high-commit watermark after compaction so we never enter
         // a 3-second cache-thrashing loop when retained live surfaces legitimately occupy a large share of the heap.
-        GCMemoryInfo after = GC.GetGCMemoryInfo();
-        if (after.TotalAvailableMemoryBytes > 0
-            && after.TotalCommittedBytes >= (long)(after.TotalAvailableMemoryBytes * highCommitRatio))
+        (long afterRuntimeAvailable, long afterCommitted) = sampleAfter();
+        long afterAvailable = ResolveManagedMemoryCapacityBytes(afterRuntimeAvailable);
+        bool afterTrusted = _managedMemoryCapacityBytes > 0 || afterAvailable > UntrustedAvailableMemoryFloorBytes;
+        if (afterAvailable > 0
+            && afterTrusted
+            && afterCommitted >= (long)(afterAvailable * highCommitRatio))
         {
             _pressureCompactCooldownMs = Math.Min(_pressureCompactCooldownMs * 2, 30_000);
         }
@@ -144,6 +228,7 @@ public sealed partial class Graphics
         {
             _pressureCompactCooldownMs = 3000;
         }
+        return true;
     }
 
     internal byte[] AllocatePixelBytes(int byteLength)
@@ -177,9 +262,12 @@ public sealed partial class Graphics
     /// cref="DecodedImageBudgetBytes"/> by default).</param>
     /// <param name="gameRandom">The game's generator (<see cref="GameRandom"/>); a new one seeded from the tick count
     /// when none is given.</param>
+    /// <param name="managedMemoryCapacityBytes">Optional explicit managed heap capacity override in bytes for hosts
+    /// where <see cref="GCMemoryInfo.TotalAvailableMemoryBytes"/> is unreliable (e.g. Mono-NX's 128 MiB fallback);
+    /// 0 uses the runtime value.</param>
     public Graphics(ResourceMap? resources, FrameClock clock, Sys4LogicalCanvas canvas, TimelineLog? timeline = null,
                     Action<string>? print = null, long decodedImageBudgetBytes = DecodedImageBudgetBytes,
-                    CrtRandom? gameRandom = null)
+                    CrtRandom? gameRandom = null, long managedMemoryCapacityBytes = 0)
     {
         GameRandom = gameRandom ?? CrtRandom.FromTickCount();
         _images = new ByteBudgetCache<int, RgbaImage?>(decodedImageBudgetBytes);
@@ -189,6 +277,7 @@ public sealed partial class Graphics
         _print = print ?? (_ => { });
         _screenWidth = canvas.Width;
         _screenHeight = canvas.Height;
+        _managedMemoryCapacityBytes = managedMemoryCapacityBytes > 0 ? managedMemoryCapacityBytes : 0;
         if (_screenWidth > 0 && _screenHeight > 0) _slotDims[0] = (_screenWidth, _screenHeight);
         State.Live2DScreen = (_screenWidth, _screenHeight);
         CreateCompositeSurfaces();

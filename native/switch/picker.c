@@ -583,11 +583,24 @@ void eushully_switch_video_close(void)
 
 void eushully_switch_video_present(const SDL_Surface *surface)
 {
-    u32 stride;
+    if (!surface || !surface->pixels || !framebuffer.has_init)
+        return;
+    if (surface->w <= 0 || surface->h <= 0 || surface->pitch <= 0)
+        return;
+    u32 stride = 0;
     uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
-    for (int y = 0; y < surface->h; y++)
-        memcpy(pixels + y * stride, (const uint8_t *)surface->pixels + y * surface->pitch,
-               surface->w * sizeof(uint32_t));
+    if (!pixels)
+        return;
+    size_t row_bytes = (size_t)surface->w * sizeof(uint32_t);
+    if ((size_t)surface->pitch < row_bytes)
+        row_bytes = (size_t)surface->pitch;
+    if ((size_t)stride < row_bytes)
+        row_bytes = (size_t)stride;
+    int rows = SDL_min(surface->h, SWITCH_VIDEO_HEIGHT);
+    for (int y = 0; y < rows; y++)
+        memcpy(pixels + (size_t)y * stride,
+               (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
+               row_bytes);
     framebufferEnd(&framebuffer);
 }
 

@@ -12,6 +12,7 @@ void eushully_audio_play(int channel, int loop, float volume_db, int play_id);
 void eushully_audio_stop(int channel);
 void eushully_audio_unload(int channel);
 void eushully_audio_set_paused(int channel, int paused);
+void eushully_audio_set_global_paused(int paused);
 void eushully_audio_set_volume(int channel, float volume_db);
 void eushully_audio_set_bus_volume(int bus, float volume_db);
 void eushully_audio_set_bus_muted(int bus, int muted);
