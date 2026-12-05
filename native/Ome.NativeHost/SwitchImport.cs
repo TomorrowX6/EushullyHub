@@ -135,6 +135,7 @@ internal static class SwitchImport
     }
 
     private static bool IsIni(string name) =>
+        name.Equals("sys5ini.bin", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("sys4ini.bin", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("sys3ini.bin", StringComparison.OrdinalIgnoreCase);
 
@@ -144,7 +145,7 @@ internal static class SwitchImport
         {
             string name = Path.GetFileName(path).ToLowerInvariant();
             return name.EndsWith(".alf") || (name.EndsWith(".bin") && !IsIni(name) &&
-                name is not ("sys4rk.bin" or "sys3rk.bin"));
+                name is not ("sys5rk.bin" or "sys5ab.bin" or "sys4rk.bin" or "sys3rk.bin"));
         }
         if (Directory.EnumerateFiles(game).Any(Payload))
             return true;

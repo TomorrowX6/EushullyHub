@@ -13,17 +13,17 @@ using Xunit;
 public class EushullyFullCatalogTests
 {
     [Fact]
-    public void All23EushullyAndAnastasiaProfilesLoadWithFullOpcodeCoverage()
+    public void All24EushullyAndAnastasiaProfilesLoadWithFullOpcodeCoverage()
     {
         var profiles = GameProfileRegistry.BuiltIn.Profiles;
-        Assert.Equal(23, profiles.Length);
+        Assert.Equal(24, profiles.Length);
 
         var expectedIds = new[]
         {
             "bg2", "genrin2", "kuutei", "meishoku", "tayuuta", "mahou",
             "soukai1", "bg0", "himegari", "soukai2", "verita", "verita-gaiden",
             "eien", "kamidori", "arterial", "koukaku", "ladea", "rhapsody",
-            "sankai", "amayui", "fukan", "tenmei", "labyrinth",
+            "sankai", "amayui", "fukan", "tenmei", "labyrinth", "hyakusen",
         };
         foreach (string id in expectedIds)
             Assert.NotNull(GameProfileRegistry.BuiltIn.Find(id));
@@ -419,6 +419,84 @@ public class EushullyFullCatalogTests
         cells[5] = 16;  // radius
         var calc = map.Call("_CalcSymParams@20", cells);
         Assert.Equal(AgercCallStatus.Done, calc.Status);
+    }
+
+    [Fact]
+    public void Sys5SaveContainersSharedProfileReadTextAndOp264RoundTrip()
+    {
+        // 1. S5SD container + SharedProfile UTF-16LE keys/strings round-trip
+        var ts = new NativeSystemTime(2026, 12, 6, 6, 12, 34, 56, 0);
+        var identity = new NativeSaveIdentity(
+            NativeSaveMagic.S5SD,
+            EngineBuilds.Age502.Rules.Saves.CompatibilityId,
+            "万千定数孤注破晓之刻",
+            SaveVersion1: 3,
+            SaveVersion2: 30,
+            LegacyGameIds: ["百千の定にかわたれし剋"]);
+        var metadata = identity.CreateMetadata(ts, 1234);
+        var sharedPayload = new SharedProfilePayload(
+            catalogCompatibilityValues: [1u, 2u, 3u],
+            integerCells: [new KeyValuePair<int, uint>(0x10, 999u), new KeyValuePair<int, uint>(0x1234, 42u)],
+            stringCells: [new KeyValuePair<int, string>(0x20, "百千の定にかわたれし剋"), new KeyValuePair<int, string>(0x21, "万千定数")],
+            extendedSelectorCounts: new uint[SharedProfilePayloadCodec.ExtendedSelectorCount],
+            extendedValues: [1u, 2u]);
+
+        byte[] logical = SharedProfilePayloadCodec.Encode(sharedPayload, metadata);
+        byte[] container = NativeSaveContainerCodec.Encode(logical, metadata);
+        NativeSaveMetadata headerOnly = NativeSaveContainerCodec.ReadMetadata(container);
+        Assert.Equal(NativeSaveMagic.S5SD, headerOnly.Magic);
+        Assert.Equal("万千定数孤注破晓之刻", headerOnly.GameId);
+        Assert.Equal(3, headerOnly.SaveVersion1);
+        Assert.Equal(30, headerOnly.SaveVersion2);
+
+        NativeSaveDocument decodedDoc = NativeSaveContainerCodec.Decode(container);
+        identity.Validate(decodedDoc.Metadata);
+        SharedProfilePayload decodedShared = SharedProfilePayloadCodec.Decode(decodedDoc.Payload, decodedDoc.Metadata);
+        Assert.Equal(999u, decodedShared.IntegerCells[0x10]);
+        Assert.Equal(42u, decodedShared.IntegerCells[0x1234]);
+        Assert.Equal("百千の定にかわたれし剋", decodedShared.StringCells[0x20]);
+        Assert.Equal("万千定数", decodedShared.StringCells[0x21]);
+
+        // 2. UTF-16LE S3RT ReadTextDatabase round-trip
+        var rtSnap = new ReadTextDatabaseSnapshot([new ReadTextScriptRecord(0x00000005u, [1u, 0u, 1u])]);
+        byte[] rtBytes = ReadTextDatabaseCodec.Encode(rtSnap, identity);
+        Assert.Equal((byte)'S', rtBytes[0]);
+        Assert.Equal(0, rtBytes[1]);
+        ReadTextDatabaseSnapshot rtDecoded = ReadTextDatabaseCodec.Decode(rtBytes, identity);
+        Assert.Equal([1u, 0u, 1u], rtDecoded.Records[0x00000005u]);
+
+        // 3. Opcode 0x264 (set-translation-loop) one-way sawtooth sampling
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS5502");
+        static Operand I(long v) => new(0, v);
+        static Operand F(float v) => new(1, unchecked((uint)BitConverter.SingleToInt32Bits(v)));
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "SYSTEM5.BIN",
+            [
+                (0x264, [I(10), I(1000), F(100f), F(0f), F(0f)]),
+                (0x002, []),
+            ],
+            []);
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(64, 64);
+        var graphics = new Graphics(null, clock, canvas);
+        graphics.CreateSurface(1, 16, 16);
+        graphics.State.BindDraw(10, 1, 0, 0, 16, 16, 0, 0);
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+            graphics: graphics, build: EngineBuilds.Age502);
+        vm.Run();
+        Assert.Equal("exit", vm.HaltReason);
+
+        // First render seeds TranslationCycleStartMs at t=0 -> weight = 0.0
+        var f0 = graphics.State.SnapshotVisibleObjects(0);
+        Assert.Single(f0);
+        Assert.Equal(0.0, f0[0].TranslationCycle.TranslateX, precision: 3);
+        // At t=750ms of 1000ms sawtooth (unlike ping-pong which would be 0.5), weight = 0.75 -> X = 75.0
+        var f750 = graphics.State.SnapshotVisibleObjects(750);
+        Assert.Equal(75.0, f750[0].TranslationCycle.TranslateX, precision: 3);
+        // At t=1250ms -> wraps cleanly to weight = 0.25 -> X = 25.0
+        var f1250 = graphics.State.SnapshotVisibleObjects(1250);
+        Assert.Equal(25.0, f1250[0].TranslationCycle.TranslateX, precision: 3);
     }
 
     [Fact]

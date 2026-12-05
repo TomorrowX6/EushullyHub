@@ -418,7 +418,7 @@ OPCODES: dict[int, tuple[str, int]] = {
     0x0261: ('u00423127', 1),
     0x0262: ('262', 1),
     0x0263: ('263', 1),
-    0x0264: ('264', 5),
+    0x0264: ('set-translation-loop', 5),
     0x02bc: ('u00423020', 11),
     0x02bd: ('set-font-bold', 1),
     0x02be: ('u00423140', 1),

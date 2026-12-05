@@ -4,30 +4,40 @@ using System.Text;
 namespace Ome.Engine.Sys4;
 public static class Sys4Loader
 {
-    private const int HeaderSize = 0x3C, BodyOff = 0x3C, NumFields = 13, ArrayOpcode = 0x64;
+    private const int HeaderSize = 0x3C, BodyOff = 0x3C, Sys5HeaderSize = 0x44, Sys5BodyOff = 0x44, NumFields = 13, ArrayOpcode = 0x64;
 
     public static Script Load(string path, OpcodeTable table)
         => Parse(File.ReadAllBytes(path), table, Path.GetFileName(path));
 
     public static Script Parse(byte[] data, OpcodeTable table, string name = "", uint packedId = 0)
     {
-        if (data.Length < HeaderSize) throw new InvalidDataException($"{name}: too small");
-        if (!(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S'
+        bool isSys5 = data.Length >= Sys5HeaderSize
+            && data[0] == (byte)'S' && data[1] == 0
+            && data[2] == (byte)'Y' && data[3] == 0
+            && data[4] == (byte)'S' && data[5] == 0
+            && data[6] == (byte)'5' && data[7] == 0;
+        int headerSize = isSys5 ? Sys5HeaderSize : HeaderSize;
+        int bodyOff = isSys5 ? Sys5BodyOff : BodyOff;
+        if (data.Length < headerSize) throw new InvalidDataException($"{name}: too small");
+        if (!isSys5 && !(data[0] == (byte)'S' && data[1] == (byte)'Y' && data[2] == (byte)'S'
               && (data[3] == (byte)'4' || data[3] == (byte)'3')))
             throw new InvalidDataException($"{name}: bad magic");
         if (data.Length % 4 != 0) throw new InvalidDataException($"{name}: not dword-aligned");
-        string engineRevision = Encoding.ASCII.GetString(data, 0, 8).TrimEnd('\0', ' ');
+        string engineRevision = isSys5
+            ? Encoding.Unicode.GetString(data, 0, 16).TrimEnd('\0', ' ')
+            : Encoding.ASCII.GetString(data, 0, 8).TrimEnd('\0', ' ');
 
         var fields = new int[NumFields];
-        for (int k = 0; k < NumFields; k++) fields[k] = BitConverter.ToInt32(data, 8 + k * 4);
-        int nbody = (data.Length - BodyOff) / 4;
+        int fieldBase = isSys5 ? 16 : 8;
+        for (int k = 0; k < NumFields; k++) fields[k] = BitConverter.ToInt32(data, fieldBase + k * 4);
+        int nbody = (data.Length - bodyOff) / 4;
         var dw = new uint[nbody];
         if (nbody > 0)
         {
             if (BitConverter.IsLittleEndian)
-                Buffer.BlockCopy(data, BodyOff, dw, 0, nbody * 4);
+                Buffer.BlockCopy(data, bodyOff, dw, 0, nbody * 4);
             else
-                for (int k = 0; k < nbody; k++) dw[k] = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(BodyOff + k * 4, 4));
+                for (int k = 0; k < nbody; k++) dw[k] = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(bodyOff + k * 4, 4));
         }
 
         var header = new ScriptHeader(fields[0], fields[1], fields[2], fields[3], fields[4], fields[5]);
@@ -38,7 +48,7 @@ public static class Sys4Loader
             || messageTableOffset > nbody || messageCount > nbody - messageTableOffset)
             throw new InvalidDataException($"{name}: invalid T1 read-message table");
         var (instrs, idxByOff, strings) = DecodeCode(
-            dw, fields, nbody, table, engineRevision, name, packedId);
+            dw, fields, nbody, table, engineRevision, name, packedId, isSys5);
         int[] messageOffsets = ReadOffsetTable(dw, messageCount, messageTableOffset, nbody, name, "T1 read-message");
         int[] scriptCallOffsets = ReadOffsetTable(dw, fields[9], fields[10], nbody, name, "T2 script-call");
         int[] localCallOffsets = ReadOffsetTable(dw, fields[11], fields[12], nbody, name, "T3 local-call");
@@ -75,7 +85,7 @@ public static class Sys4Loader
 
     private static (Instruction[], Dictionary<int, int>, Dictionary<int, string>)
         DecodeCode(uint[] dw, int[] fields, int nbody, OpcodeTable table,
-                   string engineRevision, string scriptName, uint packedId)
+                   string engineRevision, string scriptName, uint packedId, bool isSys5)
     {
         int codeEnd = fields[8];                       // F8; shrinks to first inline string/array offset
         int estimatedInstrs = Math.Max(16, codeEnd / 5);
@@ -85,7 +95,7 @@ public static class Sys4Loader
         int i = 0;
         int lastOp = -1;
         bool hasAppendedStrings = false;
-        bool checkCp932Fallback = Sys4TextEncoding.ActiveCodePage is 936 or 65001 && !Sys4TextEncoding.IsWordMaiActive;
+        bool checkCp932Fallback = !isSys5 && Sys4TextEncoding.ActiveCodePage is 936 or 65001 && !Sys4TextEncoding.IsWordMaiActive;
         Dictionary<int, byte[]>? rawStrings = checkCp932Fallback ? new Dictionary<int, byte[]>() : null;
         var scriptAcc = default(ScriptCodePageDetector.ScoreAccumulator);
 
@@ -139,7 +149,9 @@ public static class Sys4Loader
                     }
                     else if (!strings.ContainsKey((int)aval))
                     {
-                        var (text, _) = Sys4StringCodec.Decode(dw, (int)aval);
+                        var (text, _) = isSys5
+                            ? Sys4StringCodec.DecodeUtf16(dw, (int)aval)
+                            : Sys4StringCodec.Decode(dw, (int)aval);
                         if (text != null) strings[(int)aval] = text;
                     }
                 }

@@ -458,7 +458,7 @@ struct LibraryStorage {
                 !relParts.contains(where: {
                     $0.lowercased() == Self.patchBackupName
                 }) &&
-                ["SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
+                ["SYS5INI.BIN", "SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
                 roots.insert(Self.canonicalURL(entry.deletingLastPathComponent()))
             }
         }

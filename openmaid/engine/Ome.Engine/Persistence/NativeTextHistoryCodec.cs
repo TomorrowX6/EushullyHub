@@ -19,7 +19,7 @@ public static class NativeTextHistoryCodec
 {
     private const int HeaderSize = 12;
     private const int RecordDwords = 11;
-    private static readonly Encoding NativeEncoding = CreateNativeEncoding();
+    private static Encoding NativeEncoding => Sys4TextEncoding.Replacing;
 
     /// <param name="fontSizes">How the build turned each record's size into its font's height, which the record
     /// keeps (the build's <c>TextRules.FontSizes</c>).</param>
@@ -254,7 +254,4 @@ public static class NativeTextHistoryCodec
 
     private static void WriteInt(Span<byte> destination, int offset, int value)
         => BinaryPrimitives.WriteInt32LittleEndian(destination.Slice(offset, 4), value);
-
-    // A saved string keeps every byte a script string can hold (Sys4TextEncoding).
-    private static Encoding CreateNativeEncoding() => Sys4TextEncoding.Replacing;
 }

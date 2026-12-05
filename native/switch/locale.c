@@ -175,6 +175,7 @@ static const char *const translations[][3] = {
     {"Press X to edit your search or B to clear it.", "Xで検索を変更、Bで解除します。", "按 X 修改搜索，按 B 清除。"},
     {"Copy an extracted game folder to %s", "展開したゲームフォルダーを %s にコピーしてください。", "请将解压后的游戏文件夹复制到 %s"},
     {"%zu of %zu", "%zu / %zu", "%zu / %zu"},
+    {"AGE SYS5  /  LOCAL GAME", "AGE SYS5  /  ローカルゲーム", "AGE SYS5  /  本地游戏"},
     {"AGE SYS4  /  LOCAL GAME", "AGE SYS4  /  ローカルゲーム", "AGE SYS4  /  本地游戏"},
     {"AGE SYS3  /  LOCAL GAME", "AGE SYS3  /  ローカルゲーム", "AGE SYS3  /  本地游戏"},
     {"GLOBAL  /  EUSHULLYHUB", "共通設定  /  EUSHULLYHUB", "全局设置  /  EUSHULLYHUB"},

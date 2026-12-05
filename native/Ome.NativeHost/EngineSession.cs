@@ -487,7 +487,9 @@ internal sealed unsafe class EngineSession : IDisposable
         // when the profile's own persistence policy allows writes!
         if (selectedProfile.Profile.Persistence.WritesEnabled)
         {
-            NativeSaveIdentity saveIdentity = persistence.NativeIdentity.WithCatalogTitleBytes(catalog.RawTitleBytes.Span);
+            NativeSaveIdentity saveIdentity = catalog.IsSys5
+                ? persistence.NativeIdentity.WithAdditionalGameIds([catalog.Title])
+                : persistence.NativeIdentity.WithCatalogTitleBytes(catalog.RawTitleBytes.Span);
             nativeSaveStore = new DirectoryNativeDatStore(persistence.NativePaths.SaveDirectory, saveIdentity);
             foreach (SharedProfileLoadFailure failure in shared.LoadRecovering(nativeSaveStore))
             {
@@ -1536,9 +1538,10 @@ internal sealed unsafe class EngineSession : IDisposable
 
     private static string FindSys4Ini(string gameRoot)
     {
-        return FindFileCaseInsensitive(gameRoot, "SYS4INI.BIN")
+        return FindFileCaseInsensitive(gameRoot, "SYS5INI.BIN")
+            ?? FindFileCaseInsensitive(gameRoot, "SYS4INI.BIN")
             ?? FindFileCaseInsensitive(gameRoot, "SYS3INI.BIN")
-            ?? throw new FileNotFoundException($"SYS4INI.BIN / SYS3INI.BIN not found in {gameRoot}");
+            ?? throw new FileNotFoundException($"SYS5INI.BIN / SYS4INI.BIN / SYS3INI.BIN not found in {gameRoot}");
     }
 
     private static string? FindFileCaseInsensitive(string dir, string fileName)
@@ -1611,8 +1614,16 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             using var fs = File.OpenRead(iniPath);
             if (fs.Length < 0x108) return false;
+            Span<byte> head = stackalloc byte[8];
+            if (fs.Read(head) < 8) return false;
+            bool isSys5 = head[0] == (byte)'S' && head[1] == 0
+                && head[2] == (byte)'5' && head[3] == 0
+                && head[4] == (byte)'I' && head[5] == 0
+                && (head[6] == (byte)'C' || head[6] == (byte)'N') && head[7] == 0;
+            long bankOffset = isSys5 ? 0x1e0 : 0xf0;
+            if (fs.Length < bankOffset + 24) return false;
             Span<byte> buf = stackalloc byte[24];
-            fs.Position = 0xf0;
+            fs.Position = bankOffset;
             if (fs.Read(buf) < 24) return false;
             dims = new int[6];
             for (int i = 0; i < 6; i++)

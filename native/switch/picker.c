@@ -178,7 +178,7 @@ static void heading(View *v, const char *title, const char *subtitle)
 
 static const char *system_name(const SwitchGame *game)
 {
-    return game->system == 4 ? "AGE SYS4" : "AGE SYS3";
+    return game->system == 5 ? "AGE SYS5" : game->system == 4 ? "AGE SYS4" : "AGE SYS3";
 }
 
 static const char *encoding_name(int codepage)
@@ -266,7 +266,7 @@ static void draw_library(View *v, const Hub *hub)
         panel(v, x + 3, 245, 270, 328, 19, active ? v->colors.selected : v->colors.surface);
         if (!draw_artwork(v, game, hub->revision, i - first, x + 12, 254)) {
             panel(v, x + 12, 254, 252, 216, 16, v->colors.selected);
-            label(v, v->large, game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, v->colors.accent);
+            label(v, v->large, game->system == 5 ? "SYS5" : game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, v->colors.accent);
         }
         text(v->renderer, v->normal, game->display_title ? game->display_title : game->name,
              x + 17, 484, 242, v->colors.ink);
@@ -324,6 +324,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         const SwitchGame *game = &hub->games[hub->selected];
         heading(v, game->display_title ? game->display_title : game->name,
                 game->duplicate_title ? game->name :
+                game->system == 5 ? "AGE SYS5  /  LOCAL GAME" :
                 game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
         row(v, PLAY, hub->focus, "Start game", NULL);
         row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));

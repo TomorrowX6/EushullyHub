@@ -29,6 +29,9 @@ public sealed class Sys4AssetCatalog
 {
     private const int ArchiveNameSize = 256;
     private const int RecordSize = 80;
+    private const int Sys5ArchiveNameSize = 512;
+    private const int Sys5RecordSize = 144;
+    private const int Sys5FileNameSize = 128;
     private static readonly Encoding Cp932 = CreateEncoding(932);
     private static readonly Encoding StrictCp932 = CreateStrictEncoding(932);
     private static readonly Encoding StrictCp936 = CreateStrictEncoding(936);
@@ -50,6 +53,7 @@ public sealed class Sys4AssetCatalog
     private readonly Dictionary<int, Sys4AssetCatalog> _appendPacks = new();
 
     public string Magic { get; }
+    public bool IsSys5 => Magic.StartsWith("S5", StringComparison.Ordinal);
     public string Title { get; }
     /// <summary>Raw NUL-trimmed title bytes from catalog header offset +8 (up to 256 bytes).</summary>
     public ReadOnlyMemory<byte> RawTitleBytes { get; }
@@ -99,7 +103,9 @@ public sealed class Sys4AssetCatalog
     {
         var catalog = Parse(File.ReadAllBytes(path), Path.GetFileName(path));
         if (!(catalog.Magic.StartsWith("S4IC", StringComparison.Ordinal)
-              || catalog.Magic.StartsWith("S3IC", StringComparison.Ordinal))) return catalog;
+              || catalog.Magic.StartsWith("S3IC", StringComparison.Ordinal)
+              || catalog.Magic.StartsWith("S5IC", StringComparison.Ordinal)
+              || catalog.Magic.StartsWith("S5IN", StringComparison.Ordinal))) return catalog;
 
         string? root = Path.GetDirectoryName(Path.GetFullPath(path));
         if (root == null) return catalog;
@@ -138,27 +144,59 @@ public sealed class Sys4AssetCatalog
     {
         unreadTrailer = [];
         trailerProblem = null;
-        bool isBase = data.Length >= 4
-            && (data.AsSpan(0, 4).SequenceEqual("S4IC"u8) || data.AsSpan(0, 4).SequenceEqual("S3IC"u8));
-        bool isAppend = data.Length >= 4
-            && (data.AsSpan(0, 4).SequenceEqual("S4AC"u8) || data.AsSpan(0, 4).SequenceEqual("S3AC"u8));
+        bool isSys5Base = data.Length >= 16
+            && data[0] == (byte)'S' && data[1] == 0
+            && data[2] == (byte)'5' && data[3] == 0
+            && data[4] == (byte)'I' && data[5] == 0
+            && (data[6] == (byte)'C' || data[6] == (byte)'N') && data[7] == 0;
+        bool isSys5Append = data.Length >= 16
+            && data[0] == (byte)'S' && data[1] == 0
+            && data[2] == (byte)'5' && data[3] == 0
+            && data[4] == (byte)'A' && data[5] == 0
+            && data[6] == (byte)'C' && data[7] == 0;
+        bool isSys5 = isSys5Base || isSys5Append;
+        bool isSys5Uncompressed = isSys5Base && data[6] == (byte)'N';
+
+        bool isBase = isSys5Base || (data.Length >= 4
+            && (data.AsSpan(0, 4).SequenceEqual("S4IC"u8) || data.AsSpan(0, 4).SequenceEqual("S3IC"u8)));
+        bool isAppend = isSys5Append || (data.Length >= 4
+            && (data.AsSpan(0, 4).SequenceEqual("S4AC"u8) || data.AsSpan(0, 4).SequenceEqual("S3AC"u8)));
         if (!isBase && !isAppend)
-            throw new InvalidDataException($"{name}: expected an S4IC/S3IC or S4AC/S3AC catalog");
+            throw new InvalidDataException($"{name}: expected an S5IC/S4IC/S3IC or S5AC/S4AC/S3AC catalog");
 
-        int expandedSizeOffset = isAppend ? 0x110 : 0x12c;
-        int packedSizeOffset = isAppend ? 0x114 : 0x134;
-        if (data.Length < packedSizeOffset + 4)
-            throw new InvalidDataException($"{name}: catalog header is truncated");
+        byte[] blob;
+        if (isSys5Uncompressed)
+        {
+            if (data.Length < 0x204)
+                throw new InvalidDataException($"{name}: uncompressed SYS5 catalog header is truncated");
+            blob = data.AsSpan(0x200).ToArray();
+        }
+        else
+        {
+            int expandedSizeOffset = isSys5
+                ? (isAppend ? 0x214 : 0x21c)
+                : (isAppend ? 0x110 : 0x12c);
+            int packedSizeOffset = isSys5
+                ? (isAppend ? 0x21c : 0x224)
+                : (isAppend ? 0x114 : 0x134);
+            if (data.Length < packedSizeOffset + 4)
+                throw new InvalidDataException($"{name}: catalog header is truncated");
 
-        uint expandedSize = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(expandedSizeOffset, 4));
-        uint packedSize = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packedSizeOffset, 4));
-        if (packedSize > data.Length - (packedSizeOffset + 4))
-            throw new InvalidDataException($"{name}: packed directory is truncated");
-        if (expandedSize == 0 || expandedSize > int.MaxValue)
-            throw new InvalidDataException($"{name}: invalid expanded size {expandedSize}");
+            uint expandedSize = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(expandedSizeOffset, 4));
+            uint packedSize = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packedSizeOffset, 4));
+            if (packedSize > data.Length - (packedSizeOffset + 4))
+                throw new InvalidDataException($"{name}: packed directory is truncated");
+            if (expandedSize == 0 || expandedSize > int.MaxValue)
+                throw new InvalidDataException($"{name}: invalid expanded size {expandedSize}");
 
-        var blob = LzssDecoder.Decode(data.AsSpan(packedSizeOffset + 4, checked((int)packedSize)),
+            blob = LzssDecoder.Decode(data.AsSpan(packedSizeOffset + 4, checked((int)packedSize)),
                                       checked((int)expandedSize), name);
+        }
+
+        int archiveNameSize = isSys5 ? Sys5ArchiveNameSize : ArchiveNameSize;
+        int recordSize = isSys5 ? Sys5RecordSize : RecordSize;
+        int fileNameSize = isSys5 ? Sys5FileNameSize : 64;
+
         int p = 0;
         uint ReadU32()
         {
@@ -169,46 +207,61 @@ public sealed class Sys4AssetCatalog
         }
 
         uint archiveCount = ReadU32();
-        if (archiveCount is 0 or >= 0x1000 || archiveCount > (blob.Length - p) / ArchiveNameSize)
+        if (archiveCount is 0 or >= 0x1000 || archiveCount > (blob.Length - p) / archiveNameSize)
             throw new InvalidDataException($"{name}: invalid archive count {archiveCount}");
         var archives = new List<string>(checked((int)archiveCount));
-        for (int i = 0; i < archiveCount; i++, p += ArchiveNameSize)
-            archives.Add(ReadCString(blob.AsSpan(p, ArchiveNameSize)));
+        for (int i = 0; i < archiveCount; i++, p += archiveNameSize)
+            archives.Add(isSys5 ? ReadUtf16CString(blob.AsSpan(p, archiveNameSize)) : ReadCString(blob.AsSpan(p, archiveNameSize)));
 
         uint fileCount = ReadU32();
-        if (fileCount is 0 or >= 0x400000 || fileCount > (blob.Length - p) / RecordSize)
+        if (fileCount is 0 or >= 0x400000 || fileCount > (blob.Length - p) / recordSize)
             throw new InvalidDataException($"{name}: invalid file count {fileCount}");
+        int packIdOffset = isSys5 ? 0x210 : 0x108;
         int packId = isAppend
-            ? checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(0x108, 4))) : 0;
+            ? checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packIdOffset, 4))) : 0;
         // AGE uses SAR 24 before indexing its mount table, so selectors with the sign bit set do
         // not address slots 0x80..0xff. Reject them instead of inventing unsigned behavior.
         if (isAppend && packId is not (> 0 and < 0x80))
             throw new InvalidDataException($"{name}: invalid append pack selector {packId}");
 
         var slots = new List<AssetEntry>(checked((int)fileCount));
-        for (int i = 0; i < fileCount; i++, p += RecordSize)
+        for (int i = 0; i < fileCount; i++, p += recordSize)
         {
-            var row = blob.AsSpan(p, RecordSize);
-            string fileName = ReadCString(row[..64]);
-            int archiveId = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(64, 4)));
-            int fileNumber = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(68, 4)));
-            long offset = BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(72, 4));
-            long size = BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(76, 4));
+            var row = blob.AsSpan(p, recordSize);
+            string fileName = isSys5 ? ReadUtf16CString(row[..fileNameSize]) : ReadCString(row[..fileNameSize]);
+            int archiveId = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(fileNameSize, 4)));
+            int fileNumber = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(fileNameSize + 4, 4)));
+            long offset = BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(fileNameSize + 8, 4));
+            long size = BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(fileNameSize + 12, 4));
             string archive = archiveId >= 0 && archiveId < archives.Count ? archives[archiveId] : "";
             bool placeholder = fileName is "" or "@";
             slots.Add(new AssetEntry(fileName, archive, offset, size, i, archiveId, fileNumber,
                                      placeholder, packId));
         }
 
-        string magic = ReadCString(data.AsSpan(0, Math.Min(8, data.Length)));
-        byte[] rawTitleBytes = ReadRawCStringBytes(data.AsSpan(8, Math.Min(256, data.Length - 8)));
-        string title = ReadCString(rawTitleBytes);
-        string? gbkTitle = TryDecodeStrictGbk(rawTitleBytes);
+        string magic;
+        byte[] rawTitleBytes;
+        string title;
+        string? gbkTitle;
+        if (isSys5)
+        {
+            magic = ReadUtf16CString(data.AsSpan(0, Math.Min(16, data.Length))).TrimEnd(' ');
+            title = ReadUtf16CString(data.AsSpan(16, Math.Min(0x1D0, Math.Max(0, data.Length - 16))));
+            rawTitleBytes = Encoding.UTF8.GetBytes(title);
+            gbkTitle = null;
+        }
+        else
+        {
+            magic = ReadCString(data.AsSpan(0, Math.Min(8, data.Length)));
+            rawTitleBytes = ReadRawCStringBytes(data.AsSpan(8, Math.Min(256, data.Length - 8)));
+            title = ReadCString(rawTitleBytes);
+            gbkTitle = TryDecodeStrictGbk(rawTitleBytes);
+        }
         IReadOnlyList<Sys4CatalogFont> fonts = [];
         Sys4StartupSettings startupSettings = !isBase ? Sys4StartupSettings.Empty
             : lenient ? Sys4StartupSettings.ParseTrailerLeniently(
-                blob, ref p, name, out fonts, out unreadTrailer, out trailerProblem)
-            : Sys4StartupSettings.ParseTrailer(blob, ref p, name, out fonts);
+                blob, ref p, name, out fonts, out unreadTrailer, out trailerProblem, wideStrings: isSys5)
+            : Sys4StartupSettings.ParseTrailer(blob, ref p, name, out fonts, wideStrings: isSys5);
         return new Sys4AssetCatalog(magic, title, rawTitleBytes, gbkTitle, packId, archives, slots, startupSettings, fonts);
     }
 
@@ -221,19 +274,22 @@ public sealed class Sys4AssetCatalog
     public void MountAppend(Sys4AssetCatalog append, bool strictTitle = false)
     {
         if (PackId != 0) throw new InvalidOperationException("append catalogs cannot own append mounts");
+        bool isS5Family = (Magic.StartsWith("S5IC", StringComparison.Ordinal) || Magic.StartsWith("S5IN", StringComparison.Ordinal))
+                          && append.Magic.StartsWith("S5AC", StringComparison.Ordinal);
         bool isS4Family = Magic.StartsWith("S4IC", StringComparison.Ordinal)
                           && append.Magic.StartsWith("S4AC", StringComparison.Ordinal);
         bool isS3Family = Magic.StartsWith("S3IC", StringComparison.Ordinal)
                           && append.Magic.StartsWith("S3AC", StringComparison.Ordinal);
-        if (!(append.Magic.StartsWith("S4AC", StringComparison.Ordinal)
+        if (!(append.Magic.StartsWith("S5AC", StringComparison.Ordinal)
+              || append.Magic.StartsWith("S4AC", StringComparison.Ordinal)
               || append.Magic.StartsWith("S3AC", StringComparison.Ordinal)) || append.PackId == 0)
-            throw new InvalidDataException("mounted catalog is not an S4AC/S3AC append pack");
+            throw new InvalidDataException("mounted catalog is not an S5AC/S4AC/S3AC append pack");
         if (!string.Equals(Title, append.Title, StringComparison.Ordinal))
         {
             bool baseTranslated = IsLikelyTranslatedTitle(RawTitleBytes.Span);
             bool appendTranslated = IsLikelyTranslatedTitle(append.RawTitleBytes.Span);
             bool compatibleTranslatedMount = !strictTitle
-                && (isS4Family || isS3Family)
+                && (isS5Family || isS4Family || isS3Family)
                 && (baseTranslated || appendTranslated);
             if (!compatibleTranslatedMount)
                 throw new InvalidDataException($"append title mismatch: {append.Title}");
@@ -377,6 +433,21 @@ public sealed class Sys4AssetCatalog
         if (zero >= 0) bytes = bytes[..zero];
         if (bytes.IsEmpty) return "";
         return Ascii.IsValid(bytes) ? Encoding.ASCII.GetString(bytes) : Cp932.GetString(bytes);
+    }
+
+    private static string ReadUtf16CString(ReadOnlySpan<byte> bytes)
+    {
+        int end = bytes.Length & ~1;
+        for (int i = 0; i < end; i += 2)
+        {
+            if (bytes[i] == 0 && bytes[i + 1] == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end <= 0) return "";
+        return Encoding.Unicode.GetString(bytes[..end]);
     }
 
     private static string? TryDecodeStrictGbk(ReadOnlySpan<byte> bytes)

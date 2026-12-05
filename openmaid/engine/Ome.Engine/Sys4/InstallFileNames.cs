@@ -15,6 +15,9 @@ public static class InstallFileNames
     /// <summary>Classic AGE SYS3 catalog filename.</summary>
     public const string Sys3CatalogName = "SYS3INI.BIN";
 
+    /// <summary>Modern AGE SYS5 catalog filename (UTF-16LE S5IC/S5IN).</summary>
+    public const string Sys5CatalogName = "SYS5INI.BIN";
+
     // Windows and macOS (by default) already match a name whatever its case.
     private static readonly bool NamesMatchExactly = !(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS());
 
@@ -59,11 +62,11 @@ public static class InstallFileNames
     /// <summary>The path of the install's catalog in <paramref name="root"/>, whatever its case; where it would be when
     /// there is none, so that the caller's own check reports it missing.</summary>
     public static string CatalogPath(string root)
-        => Find(root, CatalogName) ?? Find(root, Sys3CatalogName) ?? Path.Combine(root, CatalogName);
+        => Find(root, Sys5CatalogName) ?? Find(root, CatalogName) ?? Find(root, Sys3CatalogName) ?? Path.Combine(root, CatalogName);
 
     /// <summary>Whether <paramref name="root"/> holds the install's catalog, whatever its case.</summary>
     public static bool HasCatalog(string root)
-        => Find(root, CatalogName) != null || Find(root, Sys3CatalogName) != null;
+        => Find(root, Sys5CatalogName) != null || Find(root, CatalogName) != null || Find(root, Sys3CatalogName) != null;
 
     /// <summary>The files in <paramref name="directory"/> that <paramref name="pattern"/> matches whatever the case,
     /// in the order Windows lists them (by name, case ignored), not the file system's own; names that differ only in

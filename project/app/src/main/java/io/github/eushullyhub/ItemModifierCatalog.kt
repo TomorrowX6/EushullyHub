@@ -600,6 +600,41 @@ object ItemModifierCatalog {
             )
         ),
 
+        // 13b. 万千定数孤注破晓之刻 (hyakusen)
+        GameItemModifierSpec(
+            gameId = "hyakusen",
+            banks = listOf(
+                ItemBankSpec(
+                    id = "items",
+                    labelZh = "材料、道具与装备",
+                    labelJa = "素材・アイテム・装備",
+                    labelEn = "Materials, Items & Gear",
+                    storageMode = ItemStorageMode.DIRECT_1D,
+                    stockBase = 0x163C63,
+                    stockCap = 99,
+                    minId = 1,
+                    maxId = 1998,
+                    nameBase = 0x4006B,
+                    catBase = 0x6D9E0D,
+                    auxBase = 0x6D6375,  // displayable flag (0 = dummy / bare weapon template)
+                    aux2Base = 0x6D8A85, // major category (1=Key, 2=Consumable, 3=Material, 4..7=Gear, 8..9=Skills)
+                    obtainedBase = 0x164433,
+                    bookBase = 0x10E5C5,
+                    classify = { _, cat, dispFlag, major ->
+                        when {
+                            dispFlag == 0 || cat < 1 || cat > 20 || major < 1 || major > 7 -> ItemBucket.EXCLUDE
+                            major == 1 -> ItemBucket.KEY
+                            major == 3 -> ItemBucket.MATERIAL
+                            major == 2 -> ItemBucket.CONSUMABLE
+                            major in 4..7 -> ItemBucket.EQUIPMENT
+                            else -> ItemBucket.OTHER
+                        }
+                    },
+                    capForItem = { _, cat, _, major -> if (cat == 1 || major == 1) 1 else 99 }
+                )
+            )
+        ),
+
         // 14. 深山间溪回荡之歌 (tayuuta) — Slot-based 500-slot warehouse
         GameItemModifierSpec(
             gameId = "tayuuta",

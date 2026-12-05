@@ -596,6 +596,44 @@ object GameCatalog {
             )
         ),
         GameDescriptor(
+            id = "hyakusen",
+            titleZh = "万千定数孤注破晓之刻",
+            titleJa = "百千の定にかわたれし剋",
+            titleEn = "Wayblazer Dämmerung",
+            engineBuild = "AGE 5.02",
+            catalogRevision = "S5IC502",
+            catalogTitle = "万千定数孤注破晓之刻",
+            iconRes = R.drawable.ic_game_hyakusen,
+            accentColor = 0xFFD97706.toInt(),
+            iconFrameColor = 0xFF451A03.toInt(),
+            monogram = "百千",
+            releaseYear = 2024,
+            supportsOnlineBaseInstall = true,
+            hasOnlineChinesePack = false,
+            hasChinese = true,
+            modifierPresets = listOf(
+                ModifierPreset("所持金", "所持金", "Gold", 0x1101B4, 1, longArrayOf(100000, 1000000, 9999999)),
+                ModifierPreset("战斗BOOST槽 (0-100)", "戦闘BOOSTゲージ (0-100)", "Battle BOOST (0-100)", 0x10B6E2, 1, longArrayOf(50, 100)),
+                ModifierPreset("战斗当前回合", "戦闘ターン", "Battle Turn", 0x30232D, 1, longArrayOf(1, 5, 10)),
+                ModifierPreset("游戏难度 (1标准/2困难)", "難易度 (1標準/2高難度)", "Difficulty (1-2)", 0x1136F, 1, longArrayOf(1, 2)),
+                ModifierPreset("周回数", "周回数", "Playthrough Count", 0x1136B, 1, longArrayOf(1, 2, 5)),
+                ModifierPreset("关闭随机遇敌 (0开/1关)", "ランダムエンカウントOFF (0/1)", "No Random Encounters", 0x17B743, 1, longArrayOf(0, 1)),
+                ModifierPreset("店铺累计交易额 (店7)", "累計取引額 (店7)", "Shop 7 Trade Total", 0x17E696, 1, longArrayOf(100000, 500000, 2000000)),
+                ModifierPreset("马克 等级", "マルク Lv", "Mark Level", 0x12EF14, 1, longArrayOf(30, 60, 99)),
+                ModifierPreset("马克 信赖值 (0-999)", "マルク 信頼値", "Mark Trust", 0x14A55C, 1, longArrayOf(100, 500, 999)),
+                ModifierPreset("马克 永久HP加成", "マルク 最大HP補正", "Mark Perm HP Bonus", 0x12F0AF, 1, longArrayOf(500, 2000, 5000)),
+                ModifierPreset("马克 永久SP加成", "マルク 最大SP補正", "Mark Perm SP Bonus", 0x12F0B0, 1, longArrayOf(20, 50, 99)),
+                ModifierPreset("马克 永久物攻加成", "マルク 物攻補正", "Mark Perm Phys ATK", 0x12F0B3, 1, longArrayOf(100, 300, 800)),
+                ModifierPreset("马克 永久物防加成", "マルク 物防補正", "Mark Perm Phys DEF", 0x12F0B4, 1, longArrayOf(100, 300, 800)),
+                ModifierPreset("马克 永久魔攻加成", "マルク 魔攻補正", "Mark Perm Mag ATK", 0x12F0B5, 1, longArrayOf(100, 300, 800)),
+                ModifierPreset("马克 永久敏捷加成", "マルク 敏捷補正", "Mark Perm AGI", 0x12F0B9, 1, longArrayOf(20, 50, 99)),
+                ModifierPreset("苏菲亚 等级", "ソフィア Lv", "Sophia Level", 0x12EF15, 1, longArrayOf(30, 60, 99)),
+                ModifierPreset("苏菲亚 永久魔攻加成", "ソフィア 魔攻補正", "Sophia Perm Mag ATK", 0x12F0C1, 1, longArrayOf(100, 300, 800)),
+                ModifierPreset("瑞理 等级", "ルイリ Lv", "Ruiri Level", 0x12EF16, 1, longArrayOf(30, 60, 99)),
+                ModifierPreset("夏洛特 永久魔攻加成", "シャルロット 魔攻補正", "Charlotte Perm Mag ATK", 0x12F0E5, 1, longArrayOf(100, 300, 800))
+            )
+        ),
+        GameDescriptor(
             id = "eien",
             titleZh = "永焰的战姬",
             titleJa = "永焔の戦姫",
@@ -931,7 +969,19 @@ object GameCatalog {
         revMatches.sortedByDescending { it.titleZh.length }.firstOrNull {
             normTitle.contains(it.titleZh, ignoreCase = true)
         }?.let { return it }
-        return revMatches.singleOrNull()
+        revMatches.firstOrNull {
+            normTitle.equals(it.titleJa, ignoreCase = true) || normTitle.equals(it.titleEn, ignoreCase = true)
+        }?.let { return it }
+        revMatches.singleOrNull()?.let { return it }
+        // Fallback for earlier SYS5 catalog patch levels (e.g. S5IC501 -> hyakusen)
+        return GAMES.firstOrNull {
+            normTitle.isNotEmpty() && (
+                normTitle.equals(it.catalogTitle, ignoreCase = true) ||
+                normTitle.equals(it.titleJa, ignoreCase = true) ||
+                normTitle.equals(it.titleZh, ignoreCase = true) ||
+                normTitle.equals(it.titleEn, ignoreCase = true)
+            )
+        }
     }
 
     /** Shows the standard local-game import chooser for an archive/image or a folder (AliceHub style). */

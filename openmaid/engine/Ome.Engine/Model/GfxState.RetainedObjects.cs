@@ -101,9 +101,11 @@ public sealed partial class GfxState
         public long ScaleCycleStartMs = -1;
 
         // Op 0x235 is a separate cyclic translation channel (period obj+0x22c, target matrix obj+0x290).
+        // Op 0x264 drives the same channel with a one-way sawtooth phase [0, 1) instead of triangular ping-pong.
         public long TranslationCyclePeriodMs;
         public (double X, double Y, double Z) TranslationCycleTarget;
         public bool TranslationCycleEnabled;
+        public bool TranslationCycleSawtooth;
         public long TranslationCycleStartMs = -1;
     }
 
@@ -491,6 +493,7 @@ public sealed partial class GfxState
             TranslationCyclePeriodMs = s.TranslationCyclePeriodMs,
             TranslationCycleTarget = s.TranslationCycleTarget,
             TranslationCycleEnabled = s.TranslationCycleEnabled,
+            TranslationCycleSawtooth = s.TranslationCycleSawtooth,
             TranslationCycleStartMs = s.TranslationCycleStartMs,
         };
 

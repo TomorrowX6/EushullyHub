@@ -329,10 +329,21 @@ public sealed class Sys4RegIniStore
     private IniDocument LoadDocument()
     {
         _document = File.Exists(_path)
-            ? IniDocument.Parse(File.ReadAllText(_path, Cp932))
+            ? IniDocument.Parse(ReadIniText(_path))
             : IniDocument.Empty();
         AddMissingNativeKeys();
         return _document;
+    }
+
+    private static string ReadIniText(string path)
+    {
+        byte[] raw = File.ReadAllBytes(path);
+        if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+            return Encoding.Unicode.GetString(raw, 2, (raw.Length - 2) & ~1);
+        // SYS5REG.INI is written as BOM-less UTF-16LE starting with ASCII "[display]".
+        if (raw.Length >= 4 && raw[1] == 0 && raw[3] == 0)
+            return Encoding.Unicode.GetString(raw, 0, raw.Length & ~1);
+        return Cp932.GetString(raw);
     }
 
     private static Encoding CreateCp932()

@@ -131,8 +131,12 @@ class BundledCatalogTests(unittest.TestCase):
             self.assertEqual(fukan_party["stats"][2]["baseAddress"], 0xBD386)
             self.assertEqual(fukan_party["stats"][2]["stride"], 7)
             item_games = [entry["id"] for entry in catalog if "itemModifier" in entry]
-            self.assertEqual(len(item_games), 19)
-            self.assertEqual(sum(len(by_id[gid]["itemModifier"]["banks"]) for gid in item_games), 23)
+            self.assertEqual(len(item_games), 20)
+            self.assertEqual(sum(len(by_id[gid]["itemModifier"]["banks"]) for gid in item_games), 24)
+            hyakusen_entry = by_id["hyakusen"]
+            self.assertEqual(hyakusen_entry["engineBuild"], "AGE 5.02")
+            self.assertEqual(len(hyakusen_entry["characterModifier"]["characters"]), 13)
+            self.assertEqual(hyakusen_entry["itemModifier"]["banks"][0]["stockBase"], 0x163C63)
             tayuuta_bank = by_id["tayuuta"]["itemModifier"]["banks"][0]
             self.assertEqual(tayuuta_bank["storageMode"], "SLOT_WAREHOUSE")
             self.assertEqual(tayuuta_bank["slotCount"], 500)

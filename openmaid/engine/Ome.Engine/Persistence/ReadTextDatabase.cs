@@ -35,6 +35,7 @@ public sealed class ReadTextDatabaseSnapshot
 public static class ReadTextDatabaseCodec
 {
     public const int HeaderSize = 0x114;
+    public const int Sys5HeaderSize = 0x21c;
     public const int RecordSize = 0x0c;
     public const int VersionMajor = 1;
     public const int VersionMinor = 0;
@@ -43,28 +44,54 @@ public static class ReadTextDatabaseCodec
     private static readonly Encoding GbkStrict = CreateGbkStrict();
     private static readonly Encoding Utf8Strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
+    private static bool IsSys5Magic(ReadOnlySpan<byte> source)
+        => source.Length >= 8
+           && source[0] == (byte)'S' && source[1] == 0
+           && source[2] == (byte)'3' && source[3] == 0
+           && source[4] == (byte)'R' && source[5] == 0
+           && source[6] == (byte)'T' && source[7] == 0;
+
     public static byte[] Encode(ReadTextDatabaseSnapshot snapshot, NativeSaveIdentity identity)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(identity);
 
+        bool isSys5 = identity.Magic == NativeSaveMagic.S5SD;
+        int headerSize = isSys5 ? Sys5HeaderSize : HeaderSize;
         KeyValuePair<uint, IReadOnlyList<uint>>[] records =
             snapshot.Records.OrderBy(record => record.Key).ToArray();
-        long length = HeaderSize + checked((long)records.Length * RecordSize);
+        long length = headerSize + checked((long)records.Length * RecordSize);
         foreach (var record in records)
             length = checked(length + (long)record.Value.Count * sizeof(uint));
         if (length > int.MaxValue)
             throw new InvalidDataException("RT.DAT is too large.");
 
         byte[] result = new byte[(int)length];
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0, 4), Magic);
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4, 4), identity.CompatibilityId);
-        WriteGameId(result.AsSpan(8, 0x100), identity.GameId);
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x108, 4), VersionMajor);
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x10c, 4), VersionMinor);
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x110, 4), checked((uint)records.Length));
+        if (isSys5)
+        {
+            result[0] = (byte)'S';
+            result[2] = (byte)'3';
+            result[4] = (byte)'R';
+            result[6] = (byte)'T';
+            uint compat = identity.CompatibilityId;
+            for (int i = 0; i < 4; i++)
+                result[8 + i * 2] = (byte)((compat >> (i * 8)) & 0xff);
+            WriteGameIdUtf16(result.AsSpan(0x10, 0x200), identity.GameId);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x210, 4), VersionMajor);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x214, 4), VersionMinor);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x218, 4), checked((uint)records.Length));
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0, 4), Magic);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(4, 4), identity.CompatibilityId);
+            WriteGameId(result.AsSpan(8, 0x100), identity.GameId);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x108, 4), VersionMajor);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x10c, 4), VersionMinor);
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0x110, 4), checked((uint)records.Length));
+        }
 
-        int position = HeaderSize;
+        int position = headerSize;
         foreach (var record in records)
         {
             BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(position, 4), record.Key);
@@ -87,30 +114,47 @@ public static class ReadTextDatabaseCodec
         NativeSaveIdentity identity)
     {
         ArgumentNullException.ThrowIfNull(identity);
-        if (source.Length < HeaderSize)
+        bool isSys5 = IsSys5Magic(source);
+        int headerSize = isSys5 ? Sys5HeaderSize : HeaderSize;
+        if (source.Length < headerSize)
             throw new InvalidDataException("RT.DAT header is truncated.");
-        if (BinaryPrimitives.ReadUInt32LittleEndian(source) != Magic)
-            throw new InvalidDataException("RT.DAT magic is not S3RT.");
-        // +0x04 is the writing engine's version (NativeSaveIdentity.CompatibilityId); AGE does not check it
-        // (read_text_db_read_file).
-        if (!MatchesGameId(source.Slice(8, 0x100), identity))
-            throw new InvalidDataException("RT.DAT game id mismatch.");
-        uint major = BinaryPrimitives.ReadUInt32LittleEndian(source[0x108..]);
-        uint minor = BinaryPrimitives.ReadUInt32LittleEndian(source[0x10c..]);
+
+        uint major;
+        uint minor;
+        uint rawCount;
+        if (isSys5)
+        {
+            if (!MatchesGameIdUtf16(source.Slice(0x10, 0x200), identity))
+                throw new InvalidDataException("RT.DAT game id mismatch.");
+            major = BinaryPrimitives.ReadUInt32LittleEndian(source[0x210..]);
+            minor = BinaryPrimitives.ReadUInt32LittleEndian(source[0x214..]);
+            rawCount = BinaryPrimitives.ReadUInt32LittleEndian(source[0x218..]);
+        }
+        else
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(source) != Magic)
+                throw new InvalidDataException("RT.DAT magic is not S3RT.");
+            // +0x04 is the writing engine's version (NativeSaveIdentity.CompatibilityId); AGE does not check it
+            // (read_text_db_read_file).
+            if (!MatchesGameId(source.Slice(8, 0x100), identity))
+                throw new InvalidDataException("RT.DAT game id mismatch.");
+            major = BinaryPrimitives.ReadUInt32LittleEndian(source[0x108..]);
+            minor = BinaryPrimitives.ReadUInt32LittleEndian(source[0x10c..]);
+            rawCount = BinaryPrimitives.ReadUInt32LittleEndian(source[0x110..]);
+        }
         if (major != VersionMajor || minor != VersionMinor)
             throw new InvalidDataException(
                 $"RT.DAT version mismatch: expected {VersionMajor}.{VersionMinor}, got {major}.{minor}.");
 
-        uint rawCount = BinaryPrimitives.ReadUInt32LittleEndian(source[0x110..]);
-        if (rawCount > int.MaxValue || rawCount > (uint)((source.Length - HeaderSize) / RecordSize))
+        if (rawCount > int.MaxValue || rawCount > (uint)((source.Length - headerSize) / RecordSize))
             throw new InvalidDataException("RT.DAT script-record count is too large.");
         int count = (int)rawCount;
-        int flagsPosition = checked(HeaderSize + count * RecordSize);
+        int flagsPosition = checked(headerSize + count * RecordSize);
         var records = new List<ReadTextScriptRecord>(count);
         var seen = new HashSet<uint>();
         for (int i = 0; i < count; i++)
         {
-            int recordPosition = HeaderSize + i * RecordSize;
+            int recordPosition = headerSize + i * RecordSize;
             uint scriptId = BinaryPrimitives.ReadUInt32LittleEndian(source[recordPosition..]);
             uint rawMessageCount =
                 BinaryPrimitives.ReadUInt32LittleEndian(source[(recordPosition + 4)..]);
@@ -134,6 +178,32 @@ public static class ReadTextDatabaseCodec
             throw new InvalidDataException(
                 $"RT.DAT has {source.Length - flagsPosition} unexpected trailing byte(s).");
         return new ReadTextDatabaseSnapshot(records);
+    }
+
+    private static void WriteGameIdUtf16(Span<byte> destination, string gameId)
+    {
+        destination.Clear();
+        byte[] encoded = Encoding.Unicode.GetBytes(TruncateAtNul(gameId));
+        if (encoded.Length > destination.Length - 2)
+            throw new InvalidDataException("RT.DAT UTF-16 game id does not fit its 512-byte field.");
+        encoded.CopyTo(destination);
+    }
+
+    private static bool MatchesGameIdUtf16(ReadOnlySpan<byte> source, NativeSaveIdentity identity)
+    {
+        int end = -1;
+        for (int i = 0; i + 1 < source.Length; i += 2)
+        {
+            if (source[i] == 0 && source[i + 1] == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0)
+            throw new InvalidDataException("RT.DAT UTF-16 game id is not NUL-terminated.");
+        string decoded = Encoding.Unicode.GetString(source[..end]);
+        return identity.AcceptsGameId(decoded);
     }
 
     private static void WriteGameId(Span<byte> destination, string gameId)

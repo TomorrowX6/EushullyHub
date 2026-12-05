@@ -418,6 +418,19 @@ public sealed partial class GfxState
         o.TranslationCyclePeriodMs = periodMs;
         o.TranslationCycleTarget = target;
         o.TranslationCycleEnabled = periodMs > 0;
+        o.TranslationCycleSawtooth = false;
+        o.TranslationCycleStartMs = -1;
+    }
+
+    /// <summary>Op 0x264 (AGE 5.02 / SYS5): cyclic identity-to-target translation, sampled with a one-way
+    /// sawtooth phase [0, 1) (e.g. clouds scrolling continuously across the world map).</summary>
+    public void SetTranslationLoop(long handle, long periodMs, (double X, double Y, double Z) target)
+    {
+        var o = GetOrCreate(handle);
+        o.TranslationCyclePeriodMs = periodMs;
+        o.TranslationCycleTarget = target;
+        o.TranslationCycleEnabled = periodMs > 0;
+        o.TranslationCycleSawtooth = true;
         o.TranslationCycleStartMs = -1;
     }
 
@@ -441,6 +454,7 @@ public sealed partial class GfxState
         o.ScaleCycleEnabled = false;
         o.RotationEnabled = false;
         o.TranslationCycleEnabled = false;
+        o.TranslationCycleSawtooth = false;
         o.SrcAnim = false;
 
         // Preserve drop-in numbered-save compatibility for all five cyclic channels. The ten native

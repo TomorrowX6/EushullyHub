@@ -855,7 +855,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         val wrapsRootContent = children.any { child ->
             (child.isDirectory && child.name.equals("mai", ignoreCase = true)) ||
                 (child.isFile && child.name.lowercase(Locale.ROOT).let {
-                    it == "sys4ini.bin" || it == "sys3ini.bin" || it == CN_MARKER ||
+                    it == "sys5ini.bin" || it == "sys4ini.bin" || it == "sys3ini.bin" || it == CN_MARKER ||
                         it.endsWith(".alf") || it.endsWith(".aai")
                 })
         }

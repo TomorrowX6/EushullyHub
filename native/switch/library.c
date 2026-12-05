@@ -21,7 +21,8 @@ static int game_system(const char *path)
             found = 0;
             break;
         }
-        int system = !strcasecmp(entry->d_name, "SYS4INI.BIN") ? 4 :
+        int system = !strcasecmp(entry->d_name, "SYS5INI.BIN") ? 5 :
+                     !strcasecmp(entry->d_name, "SYS4INI.BIN") ? 4 :
                      !strcasecmp(entry->d_name, "SYS3INI.BIN") ? 3 : 0;
         if (system <= found)
             continue;

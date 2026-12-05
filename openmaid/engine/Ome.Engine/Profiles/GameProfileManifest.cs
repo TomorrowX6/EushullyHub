@@ -23,32 +23,64 @@ public sealed record GameCatalogIdentity
         => string.Equals(CatalogRevision, other.CatalogRevision, StringComparison.Ordinal)
            && string.Equals(Title, other.Title, StringComparison.Ordinal);
 
-    /// <summary>Read only the fixed SYS4INI identity header; no directory decompression occurs.</summary>
+    /// <summary>Read only the fixed SYS3INI/SYS4INI/SYS5INI identity header; no directory decompression occurs.</summary>
     public static GameCatalogIdentity ReadSys4IniHeader(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        const int sys5HeaderSize = 16 + 0x1D0;
         const int magicSize = 8;
         const int titleSize = 256;
-        var header = new byte[magicSize + titleSize];
+        var header = new byte[sys5HeaderSize];
+        int total = 0;
         using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            int total = 0;
             while (total < header.Length)
             {
                 int read = stream.Read(header, total, header.Length - total);
                 if (read == 0) break;
                 total += read;
             }
-            if (total < header.Length)
-                throw new InvalidDataException(
-                    $"{Path.GetFileName(path)}: catalog identity header is truncated");
         }
+
+        // Detect UTF-16LE SYS5 catalog header ("S5IC" / "S5IN" / "S5AC")
+        bool isSys5 = total >= 16
+            && header[0] == (byte)'S' && header[1] == 0
+            && header[2] == (byte)'5' && header[3] == 0
+            && (header[4] == (byte)'I' || header[4] == (byte)'A') && header[5] == 0
+            && (header[6] == (byte)'C' || header[6] == (byte)'N') && header[7] == 0;
+        if (isSys5)
+        {
+            if (total < sys5HeaderSize)
+                throw new InvalidDataException(
+                    $"{Path.GetFileName(path)}: SYS5 catalog identity header is truncated");
+            return new GameCatalogIdentity(
+                DecodeFixedUtf16(header.AsSpan(0, 16)),
+                DecodeFixedUtf16(header.AsSpan(16, 0x1D0)));
+        }
+
+        if (total < magicSize + titleSize)
+            throw new InvalidDataException(
+                $"{Path.GetFileName(path)}: catalog identity header is truncated");
 
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         Encoding cp932 = Encoding.GetEncoding(932);
         return new GameCatalogIdentity(
             DecodeFixed(header.AsSpan(0, magicSize), Encoding.ASCII),
             DecodeFixed(header.AsSpan(magicSize, titleSize), cp932));
+    }
+
+    private static string DecodeFixedUtf16(ReadOnlySpan<byte> bytes)
+    {
+        int end = bytes.Length & ~1;
+        for (int i = 0; i < end; i += 2)
+        {
+            if (bytes[i] == 0 && bytes[i + 1] == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+        return Encoding.Unicode.GetString(bytes[..end]);
     }
 
     private static string DecodeFixed(ReadOnlySpan<byte> bytes, Encoding encoding)

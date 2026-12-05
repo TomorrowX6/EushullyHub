@@ -103,5 +103,5 @@ target_link_libraries(EushullyHub PRIVATE
     "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a"
     curl SDL2_image png16 jpeg webp m pthread "-Wl,--end-group")
 
-nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "0.5.7")
+nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "0.5.8")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")

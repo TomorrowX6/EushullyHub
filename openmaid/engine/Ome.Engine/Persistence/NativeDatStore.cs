@@ -321,10 +321,11 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
     {
         string path = Path.Combine(_root, NumberedFileName(slot));
         if (!File.Exists(path)) return null;
+        int headerSize = NativeSaveContainerCodec.HeaderSizeFor(_identity.Magic);
         using var stream = new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.Read, NativeSaveContainerCodec.HeaderSize,
+            path, FileMode.Open, FileAccess.Read, FileShare.Read, headerSize,
             FileOptions.SequentialScan);
-        byte[] header = new byte[NativeSaveContainerCodec.HeaderSize];
+        byte[] header = new byte[headerSize];
         stream.ReadExactly(header);
         NativeSaveMetadata metadata = NativeSaveContainerCodec.ReadMetadata(header);
         _identity.Validate(metadata);

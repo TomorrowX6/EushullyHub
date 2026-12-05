@@ -9,6 +9,7 @@ public enum NativeSaveMagic
 {
     S3SD,
     S4SD,
+    S5SD,
 }
 
 public readonly record struct NativeSystemTime(
@@ -66,15 +67,32 @@ public sealed record NativeSaveEncodingOptions(uint XorSeed, ushort Multiplier)
 public static class NativeSaveContainerCodec
 {
     public const int HeaderSize = 0x124;
+    public const int Sys5HeaderSize = 0x214;
     public const int CodecFrameSize = 0x14;
     public const int FixedPrefixSize = HeaderSize + CodecFrameSize;
-    /// <summary>The game id is a NUL-terminated string in header bytes 0x08..0xf0.</summary>
+    public const int Sys5FixedPrefixSize = Sys5HeaderSize + CodecFrameSize;
+    /// <summary>The game id is a NUL-terminated string in header bytes 0x08..0xf0 (0x10..0x1e0 UTF-16LE for S5SD).</summary>
     public const int GameIdAreaSize = 0xe8;
-    /// <summary>Header +0xf0: the byte length of the checked logical buffer (the payload plus its two CRC
+    public const int Sys5GameIdAreaSize = 0x1d0;
+    /// <summary>Header +0xf0 (or +0x1e0 for S5SD): the byte length of the checked logical buffer (the payload plus its two CRC
     /// DWORDs). AGE's readers allocate <c>length / 4 + 1</c> DWORDs from it before decoding (shared
     /// <c>shared_profile_payload_read</c> and the numbered loader), so a zero makes them decode into a single DWORD
     /// and fail ("out of memory" on load). Every native file holds it; decoding does not need it.</summary>
     public const int CheckedLogicalLengthOffset = 0xf0;
+    public const int Sys5CheckedLogicalLengthOffset = 0x1e0;
+
+    public static int HeaderSizeFor(NativeSaveMagic magic)
+        => magic == NativeSaveMagic.S5SD ? Sys5HeaderSize : HeaderSize;
+
+    public static int FixedPrefixSizeFor(NativeSaveMagic magic)
+        => HeaderSizeFor(magic) + CodecFrameSize;
+
+    private static bool IsSys5Magic(ReadOnlySpan<byte> source)
+        => source.Length >= 8
+           && source[0] == (byte)'S' && source[1] == 0
+           && source[2] == (byte)'5' && source[3] == 0
+           && source[4] == (byte)'S' && source[5] == 0
+           && source[6] == (byte)'D' && source[7] == 0;
 
     private const uint SeedIncrement = 0x0b0b0b0b;
     private const ushort MultiplierIncrement = 0x0b02;
@@ -104,17 +122,22 @@ public static class NativeSaveContainerCodec
         int checkedLogicalLength = checked(payload.Length + 8);
         uint logicalMsb = Crc32Msb(payload);
         uint logicalReflected = Crc32Reflected(payload);
+        int headerSize = HeaderSizeFor(metadata.Magic);
+        int fixedPrefixSize = headerSize + CodecFrameSize;
+        int checkedLogicalOffset = metadata.Magic == NativeSaveMagic.S5SD
+            ? Sys5CheckedLogicalLengthOffset
+            : CheckedLogicalLengthOffset;
 
         if (!Compresses(metadata))
         {
             // Stream directly into the final container with zero intermediate copies or ArrayPool rentals.
             int encodedLength = checked(checkedLogicalLength * 2);
-            byte[] result = new byte[checked(FixedPrefixSize + encodedLength)];
-            WriteHeader(result.AsSpan(0, HeaderSize), metadata);
+            byte[] result = new byte[checked(fixedPrefixSize + encodedLength)];
+            WriteHeader(result.AsSpan(0, headerSize), metadata);
             BinaryPrimitives.WriteUInt32LittleEndian(
-                result.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogicalLength));
+                result.AsSpan(checkedLogicalOffset), checked((uint)checkedLogicalLength));
 
-            Span<byte> encoded = result.AsSpan(FixedPrefixSize, encodedLength);
+            Span<byte> encoded = result.AsSpan(fixedPrefixSize, encodedLength);
             uint seed = options.XorSeed;
             ushort multiplier = options.Multiplier;
             int outOffset = 0;
@@ -123,7 +146,7 @@ public static class NativeSaveContainerCodec
             for (int input = 0; input < payload.Length; input += 4)
                 ExpandDword(BinaryPrimitives.ReadUInt32LittleEndian(payload[input..]), encoded, ref outOffset, ref seed, ref multiplier);
 
-            WriteCodecFrame(result.AsSpan(HeaderSize, CodecFrameSize), encoded, options);
+            WriteCodecFrame(result.AsSpan(headerSize, CodecFrameSize), encoded, options);
             return result;
         }
 
@@ -153,12 +176,12 @@ public static class NativeSaveContainerCodec
         // without allocating or pooling an intermediate wrapper buffer.
         int nativeDwordCount = checked(stored.Length / 4 + 0x0d);
         int encodedCompressedLength = checked(nativeDwordCount * 8);
-        byte[] compressedResult = new byte[checked(FixedPrefixSize + encodedCompressedLength)];
-        WriteHeader(compressedResult.AsSpan(0, HeaderSize), metadata);
+        byte[] compressedResult = new byte[checked(fixedPrefixSize + encodedCompressedLength)];
+        WriteHeader(compressedResult.AsSpan(0, headerSize), metadata);
         BinaryPrimitives.WriteUInt32LittleEndian(
-            compressedResult.AsSpan(CheckedLogicalLengthOffset), checked((uint)checkedLogicalLength));
+            compressedResult.AsSpan(checkedLogicalOffset), checked((uint)checkedLogicalLength));
 
-        Span<byte> compressedEncoded = compressedResult.AsSpan(FixedPrefixSize, encodedCompressedLength);
+        Span<byte> compressedEncoded = compressedResult.AsSpan(fixedPrefixSize, encodedCompressedLength);
         uint cSeed = options.XorSeed;
         ushort cMultiplier = options.Multiplier;
         int cOut = 0;
@@ -184,7 +207,7 @@ public static class NativeSaveContainerCodec
         for (int d = writtenDwords; d < nativeDwordCount; d++)
             ExpandDword(0u, compressedEncoded, ref cOut, ref cSeed, ref cMultiplier);
 
-        WriteCodecFrame(compressedResult.AsSpan(HeaderSize, CodecFrameSize), compressedEncoded, options);
+        WriteCodecFrame(compressedResult.AsSpan(headerSize, CodecFrameSize), compressedEncoded, options);
         return compressedResult;
     }
 
@@ -209,21 +232,24 @@ public static class NativeSaveContainerCodec
 
     public static NativeSaveDocument Decode(ReadOnlySpan<byte> source)
     {
-        if (source.Length < FixedPrefixSize)
+        bool isSys5 = IsSys5Magic(source);
+        int headerSize = isSys5 ? Sys5HeaderSize : HeaderSize;
+        int fixedPrefixSize = headerSize + CodecFrameSize;
+        if (source.Length < fixedPrefixSize)
             throw new InvalidDataException("Native save container is shorter than its fixed header.");
 
         NativeSaveMetadata metadata = ReadMetadata(source);
-        ReadOnlySpan<byte> frame = source.Slice(HeaderSize, CodecFrameSize);
+        ReadOnlySpan<byte> frame = source.Slice(headerSize, CodecFrameSize);
         uint encodedDwordCount = BinaryPrimitives.ReadUInt32LittleEndian(frame);
         if ((encodedDwordCount & 1) != 0)
             throw new InvalidDataException("Native save encoded DWORD count is not even.");
         if (encodedDwordCount > int.MaxValue / 4)
             throw new InvalidDataException("Native save encoded DWORD count is too large.");
         int encodedLength = (int)encodedDwordCount * 4;
-        if (encodedLength > source.Length - FixedPrefixSize)
+        if (encodedLength > source.Length - fixedPrefixSize)
             throw new InvalidDataException("Native save encoded payload is truncated.");
 
-        ReadOnlySpan<byte> encoded = source.Slice(FixedPrefixSize, encodedLength);
+        ReadOnlySpan<byte> encoded = source.Slice(fixedPrefixSize, encodedLength);
         uint expectedMsb = BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]);
         uint expectedReflected = BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]);
         if (Crc32Msb(encoded) != expectedMsb || Crc32Reflected(encoded) != expectedReflected)
@@ -252,7 +278,7 @@ public static class NativeSaveContainerCodec
         return new NativeSaveDocument(
             metadata,
             payload.ToArray(),
-            checked(FixedPrefixSize + encodedLength));
+            checked(fixedPrefixSize + encodedLength));
     }
 
     /// <summary>Whether the logical buffer goes through the LZSS wrapper: where the major version, SaveVersion1 at
@@ -264,6 +290,12 @@ public static class NativeSaveContainerCodec
     /// <summary>Read only the fixed native header, matching metadata-query opcode 0x1a0.</summary>
     public static NativeSaveMetadata ReadMetadata(ReadOnlySpan<byte> source)
     {
+        if (IsSys5Magic(source))
+        {
+            if (source.Length < Sys5HeaderSize)
+                throw new InvalidDataException("Native S5SD save container is shorter than its metadata header.");
+            return ReadSys5Header(source[..Sys5HeaderSize]);
+        }
         if (source.Length < HeaderSize)
             throw new InvalidDataException("Native save container is shorter than its metadata header.");
         return ReadHeader(source[..HeaderSize]);
@@ -289,6 +321,11 @@ public static class NativeSaveContainerCodec
 
     private static void WriteHeader(Span<byte> header, NativeSaveMetadata metadata)
     {
+        if (metadata.Magic == NativeSaveMagic.S5SD)
+        {
+            WriteSys5Header(header, metadata);
+            return;
+        }
         header.Clear();
         WriteMagic(header, metadata.Magic);
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..], metadata.CompatibilityId);
@@ -305,7 +342,34 @@ public static class NativeSaveContainerCodec
                 $"Native save game id must fit in {GameIdAreaSize - 1} Shift-JIS bytes.", nameof(metadata));
         gameId.CopyTo(header[8..]);
 
-        Span<byte> systemTime = header[0x108..0x118];
+        WriteTimestampAndVersions(header, 0x108, metadata);
+    }
+
+    private static void WriteSys5Header(Span<byte> header, NativeSaveMetadata metadata)
+    {
+        header.Clear();
+        header[0] = (byte)'S';
+        header[2] = (byte)'5';
+        header[4] = (byte)'S';
+        header[6] = (byte)'D';
+        uint compat = metadata.CompatibilityId;
+        for (int i = 0; i < 4; i++)
+            header[8 + i * 2] = (byte)((compat >> (i * 8)) & 0xff);
+
+        if (metadata.GameId.Contains('\0'))
+            throw new ArgumentException("Native save game id cannot contain NUL.", nameof(metadata));
+        byte[] gameId = Encoding.Unicode.GetBytes(metadata.GameId);
+        if (gameId.Length > Sys5GameIdAreaSize - 2)
+            throw new ArgumentException(
+                $"Native S5SD save game id must fit in {Sys5GameIdAreaSize - 2} UTF-16LE bytes.", nameof(metadata));
+        gameId.CopyTo(header[0x10..]);
+
+        WriteTimestampAndVersions(header, 0x1f8, metadata);
+    }
+
+    private static void WriteTimestampAndVersions(Span<byte> header, int timeOffset, NativeSaveMetadata metadata)
+    {
+        Span<byte> systemTime = header.Slice(timeOffset, 16);
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime, metadata.Timestamp.Year);
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime[2..], metadata.Timestamp.Month);
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime[4..], metadata.Timestamp.DayOfWeek);
@@ -314,9 +378,53 @@ public static class NativeSaveContainerCodec
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime[10..], metadata.Timestamp.Minute);
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime[12..], metadata.Timestamp.Second);
         BinaryPrimitives.WriteUInt16LittleEndian(systemTime[14..], metadata.Timestamp.Milliseconds);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[0x118..], metadata.AccumulatedPlaySeconds);
-        BinaryPrimitives.WriteInt32LittleEndian(header[0x11c..], metadata.SaveVersion1);
-        BinaryPrimitives.WriteInt32LittleEndian(header[0x120..], metadata.SaveVersion2);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[(timeOffset + 0x10)..], metadata.AccumulatedPlaySeconds);
+        BinaryPrimitives.WriteInt32LittleEndian(header[(timeOffset + 0x14)..], metadata.SaveVersion1);
+        BinaryPrimitives.WriteInt32LittleEndian(header[(timeOffset + 0x18)..], metadata.SaveVersion2);
+    }
+
+    private static NativeSaveMetadata ReadSys5Header(ReadOnlySpan<byte> header)
+    {
+        if (!IsSys5Magic(header))
+            throw new InvalidDataException("Native S5SD save magic is invalid.");
+        Span<byte> compatBytes = stackalloc byte[4];
+        for (int i = 0; i < 4; i++)
+            compatBytes[i] = header[8 + i * 2];
+        uint compatibilityId = BinaryPrimitives.ReadUInt32LittleEndian(compatBytes);
+
+        ReadOnlySpan<byte> gameIdBytes = header.Slice(0x10, Sys5GameIdAreaSize);
+        int end = -1;
+        for (int i = 0; i + 1 < gameIdBytes.Length; i += 2)
+        {
+            if (gameIdBytes[i] == 0 && gameIdBytes[i + 1] == 0)
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0)
+            throw new InvalidDataException("Native S5SD save game id is not NUL-terminated.");
+        string gameId = Encoding.Unicode.GetString(gameIdBytes[..end]);
+
+        ReadOnlySpan<byte> systemTime = header.Slice(0x1f8, 16);
+        var timestamp = new NativeSystemTime(
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[2..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[4..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[6..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[8..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[10..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[12..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(systemTime[14..]));
+
+        return new NativeSaveMetadata(
+            NativeSaveMagic.S5SD,
+            compatibilityId,
+            gameId,
+            timestamp,
+            BinaryPrimitives.ReadUInt32LittleEndian(header[0x208..]),
+            BinaryPrimitives.ReadInt32LittleEndian(header[0x20c..]),
+            BinaryPrimitives.ReadInt32LittleEndian(header[0x210..]));
     }
 
     private static NativeSaveMetadata ReadHeader(ReadOnlySpan<byte> header)

@@ -1,0 +1,75 @@
+{
+  "id": "hyakusen",
+  "displayTitle": "Wayblazer Dämmerung",
+  "catalogIdentities": [
+    {
+      "catalogRevision": "S5IC502",
+      "title": "万千定数孤注破晓之刻"
+    },
+    {
+      "catalogRevision": "S5IC502",
+      "title": "百千の定にかわたれし剋"
+    },
+    {
+      "catalogRevision": "S5IC502",
+      "title": "Wayblazer Dämmerung"
+    },
+    {
+      "catalogRevision": "S5IC502",
+      "title": "萬千定數孤注破曉之刻"
+    },
+    {
+      "catalogRevision": "S5IC501",
+      "title": "百千の定にかわたれし剋"
+    }
+  ],
+  "scriptRevisions": [
+    "SYS5502",
+    "SYS5501"
+  ],
+  "sysFrontendId": "SYS5",
+  "engineBuild": "5.02",
+  "engineAbiId": "SYS5502",
+  "naturalBootScript": "SYSTEM5.BIN",
+  "support": {
+    "play": "P3",
+    "modding": "none"
+  },
+  "textEntry": {
+    "limit": "width",
+    "doubleByteWidth": 18,
+    "singleByteWidth": 9,
+    "maxWidth": 324,
+    "text": {
+      "ja": {
+        "name-entry.title": "コメント編集",
+        "name-entry.prompt": "コメントを入力してください。(最大全角{max}文字)"
+      },
+      "en": {
+        "name-entry.title": "Edit the comment",
+        "name-entry.prompt": "Enter a comment (at most {max} full-width characters)."
+      }
+    }
+  },
+  "metadataReferences": {},
+  "persistence": {
+    "storageNamespace": "hyakusen",
+    "writesEnabled": true,
+    "magic": "S5SD",
+    "gameId": "万千定数孤注破晓之刻",
+    "legacyGameIds": [
+      "百千の定にかわたれし剋",
+      "Wayblazer Dämmerung",
+      "萬千定數孤注破曉之刻"
+    ],
+    "expectedPackedSaveVersion": 330,
+    "bankDimensions": {
+      "integerGlobals": 1566473,
+      "floatGlobals": 21,
+      "stringGlobals": 3010,
+      "pointerGlobals": 1,
+      "floatPointers": 1,
+      "stringPointers": 1
+    }
+  }
+}

@@ -56,7 +56,7 @@ public static class NativeNumberedSaveCodec
     private const int FrameSize = 0x414;
     private const int FixedSuffixSize = 0x414;
     private const int FrameReturnCapacity = 256;
-    private static readonly Encoding NativeEncoding = CreateNativeEncoding();
+    private static Encoding NativeEncoding => Sys4.Sys4TextEncoding.Replacing;
 
     public static byte[] Encode(NativeNumberedSaveState state, int saveVersion1 = 3)
     {
@@ -486,7 +486,4 @@ public static class NativeNumberedSaveCodec
         if (offset < 0 || count < 0 || offset > source.Length - count)
             throw new InvalidDataException($"{name} is truncated.");
     }
-
-    // A saved string keeps every byte a script string can hold (Sys4TextEncoding).
-    private static Encoding CreateNativeEncoding() => Sys4.Sys4TextEncoding.Replacing;
 }

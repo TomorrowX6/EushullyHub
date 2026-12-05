@@ -425,6 +425,19 @@ public static class EngineBuilds
         },
     };
 
+    /// <summary>AGE 5.02, 百千の定にかわたれし剋's (2024, SYS5 Unicode): UTF-16LE catalog/script/save headers
+    /// (<c>S5IC502</c> / <c>SYS5502</c> / <c>S5SD</c>) with 1600×900 canvas and sawtooth translation loop op 0x264.</summary>
+    public static EngineBuild Age502 { get; } = Age485S with
+    {
+        Id = "5.02",
+        AbiId = "SYS5502",
+        Rules = Age485S.Rules with
+        {
+            Saves = new SaveRules(versionStamp: "502 ", numberedGfxRecordSize: NativeGfxSaveLayout.RotationCacheRecordSize,
+                                  floatSectionsFromMinor: 20),
+        },
+    };
+
     /// <summary>AGE 3.37C, 戦女神2's (2002 / 2007 廉価版, SYS3 DirectDraw 2D).</summary>
     public static EngineBuild Age337C { get; } = Age415D with
     {
@@ -493,7 +506,7 @@ public static class EngineBuilds
 
     /// <summary>Every build, parents first.</summary>
     public static IReadOnlyList<EngineBuild> All { get; } =
-        [Age424J, Age415D, Age413C, Age424N, Age424NEien, Age424JSoukai2, Age433G, Age438D, Age443B, Age445D, Age446E, Age448I, Age460B, Age472, Age482J, Age485S, Age337C, Age309H, Age321F, Age330D, Age332I, Age332A];
+        [Age424J, Age415D, Age413C, Age424N, Age424NEien, Age424JSoukai2, Age433G, Age438D, Age443B, Age445D, Age446E, Age448I, Age460B, Age472, Age482J, Age485S, Age502, Age337C, Age309H, Age321F, Age330D, Age332I, Age332A];
 
     public static EngineBuild? Find(string id)
         => All.FirstOrDefault(build => string.Equals(build.Id, id, StringComparison.Ordinal));

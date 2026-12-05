@@ -909,8 +909,10 @@ public sealed partial class GfxState
             if (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)
             {
                 if (o.TranslationCycleStartMs < 0) o.TranslationCycleStartMs = nowMs;
-                double weight = ScaleCycleWeight(
-                    nowMs, o.TranslationCycleStartMs, o.TranslationCyclePeriodMs);
+                double weight = o.TranslationCycleSawtooth
+                    ? (double)(BlendMath.CycleElapsed(nowMs, o.TranslationCycleStartMs) % o.TranslationCyclePeriodMs)
+                      / o.TranslationCyclePeriodMs
+                    : ScaleCycleWeight(nowMs, o.TranslationCycleStartMs, o.TranslationCyclePeriodMs);
                 cycleTranslationX = o.TranslationCycleTarget.X * weight;
                 cycleTranslationY = o.TranslationCycleTarget.Y * weight;
                 cycleTranslationZ = o.TranslationCycleTarget.Z * weight;

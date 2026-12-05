@@ -33,4 +33,28 @@ public static class Sys4StringCodec
         if (s.Length < 1) return ("", 1);
         return (Sys4TextEncoding.Strict.GetString(s), ndwords);
     }
+
+    /// <summary>
+    /// Decodes a SYS5 inline string (UTF-16LE code units stored XOR 0xFFFF in body dwords until NUL 0x0000).
+    /// </summary>
+    public static (string? Text, int NDwords) DecodeUtf16(IReadOnlyList<uint> dwords, int start, int limit = 4096)
+    {
+        int n = dwords.Count, end = Math.Min(start + limit, n);
+        var sb = new StringBuilder();
+        bool sawNul = false;
+        int consumed = 0;
+        for (int j = start; j < end; j++)
+        {
+            consumed++;
+            uint x = dwords[j] ^ 0xFFFFFFFFu;
+            char c0 = (char)(x & 0xFFFFu);
+            if (c0 == '\0') { sawNul = true; break; }
+            sb.Append(c0);
+            char c1 = (char)((x >> 16) & 0xFFFFu);
+            if (c1 == '\0') { sawNul = true; break; }
+            sb.Append(c1);
+        }
+        if (!sawNul) return (null, 0);
+        return (sb.ToString(), consumed);
+    }
 }

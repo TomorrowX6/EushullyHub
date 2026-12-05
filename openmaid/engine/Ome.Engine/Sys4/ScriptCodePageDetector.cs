@@ -70,6 +70,9 @@ public static class ScriptCodePageDetector
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(opcodeTable);
 
+        if (catalog.IsSys5)
+            return new CodePageDetectionResult(65001, 0, 0, 0, 0, 0, 0, 0, "SYS5 native UTF-16LE");
+
         var acc = default(ScoreAccumulator);
         var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenOffsets = new HashSet<int>();
@@ -513,10 +516,13 @@ public static class ScriptCodePageDetector
     }
 
     private static bool IsNonScriptBin(string fileName)
-        => fileName.Equals("SYS4INI.BIN", StringComparison.OrdinalIgnoreCase)
+        => fileName.Equals("SYS5INI.BIN", StringComparison.OrdinalIgnoreCase)
+        || fileName.Equals("SYS4INI.BIN", StringComparison.OrdinalIgnoreCase)
         || fileName.Equals("SYS3INI.BIN", StringComparison.OrdinalIgnoreCase)
         || fileName.Equals("SYS4AB.BIN", StringComparison.OrdinalIgnoreCase)
-        || fileName.Equals("SYS4RK.BIN", StringComparison.OrdinalIgnoreCase);
+        || fileName.Equals("SYS4RK.BIN", StringComparison.OrdinalIgnoreCase)
+        || fileName.Equals("SYS5AB.BIN", StringComparison.OrdinalIgnoreCase)
+        || fileName.Equals("SYS5RK.BIN", StringComparison.OrdinalIgnoreCase);
 
     private static int ScriptPriority(string fileName, string? bootScriptName)
     {

@@ -60,6 +60,16 @@ object GameList {
 
     fun parseSys4IniHeaderBytes(buf: ByteArray): Pair<String, String>? {
         if (buf.size < 264) return null
+        val isSys5 = buf.size >= 480 &&
+            buf[0] == 'S'.code.toByte() && buf[1].toInt() == 0 &&
+            buf[2] == '5'.code.toByte() && buf[3].toInt() == 0 &&
+            buf[4] == 'I'.code.toByte() && buf[5].toInt() == 0 &&
+            (buf[6] == 'C'.code.toByte() || buf[6] == 'N'.code.toByte()) && buf[7].toInt() == 0
+        if (isSys5) {
+            val rev = decodeZeroTermUtf16Le(buf, 0, 16).trim()
+            val title = decodeZeroTermUtf16Le(buf, 16, 0x1D0).trim()
+            return rev to title
+        }
         val rev = decodeZeroTerm(buf, 0, 8, Charsets.US_ASCII).trim()
         if (!rev.startsWith("S4IC") && !rev.startsWith("S3IC")) return null
         var titleLen = 0
@@ -82,28 +92,35 @@ object GameList {
     }
 
     private fun findSys4IniFile(dir: File): File? {
+        File(dir, "SYS5INI.BIN").let { if (it.isFile) return it }
+        File(dir, "sys5ini.bin").let { if (it.isFile) return it }
         File(dir, "SYS4INI.BIN").let { if (it.isFile) return it }
         File(dir, "sys4ini.bin").let { if (it.isFile) return it }
         File(dir, "SYS3INI.BIN").let { if (it.isFile) return it }
         File(dir, "sys3ini.bin").let { if (it.isFile) return it }
         val names = dir.list() ?: return null
+        var sys4Match: String? = null
         var sys3Match: String? = null
         for (n in names) {
-            if (n.equals("SYS4INI.BIN", ignoreCase = true)) {
+            if (n.equals("SYS5INI.BIN", ignoreCase = true)) {
                 val f = File(dir, n)
                 if (f.isFile) return f
+            } else if (sys4Match == null && n.equals("SYS4INI.BIN", ignoreCase = true)) {
+                sys4Match = n
             } else if (sys3Match == null && n.equals("SYS3INI.BIN", ignoreCase = true)) {
                 sys3Match = n
             }
         }
-        return sys3Match?.let { File(dir, it) }?.takeIf { it.isFile }
+        return (sys4Match ?: sys3Match)?.let { File(dir, it) }?.takeIf { it.isFile }
     }
 
     fun readSys4IniHeader(dir: File): Sys4HeaderInfo? {
         val ini = findSys4IniFile(dir) ?: return null
-        if (ini.length() < 264L) return null
+        val fileLen = ini.length()
+        if (fileLen < 264L) return null
         return try {
-            val buf = ByteArray(264)
+            val readLen = minOf(480L, fileLen).toInt()
+            val buf = ByteArray(readLen)
             RandomAccessFile(ini, "r").use { raf ->
                 raf.readFully(buf)
             }
@@ -148,30 +165,39 @@ object GameList {
     fun sampleLooksGbk(gameRoot: File): Boolean {
         if (!gameRoot.isDirectory) return false
 
-        // 1. Check SYS4INI.BIN / SYS3INI.BIN title bytes (offset 8..263, zero-terminated, un-XORed)
+        // 1. Check SYS5INI.BIN / SYS4INI.BIN / SYS3INI.BIN title bytes
         val ini = findSys4IniFile(gameRoot)
         if (ini != null && ini.length() >= 264L) {
-            val titleScore = runCatching {
-                val buf = ByteArray(264)
+            val sys5Chinese = runCatching {
+                val readLen = minOf(480L, ini.length()).toInt()
+                val buf = ByteArray(readLen)
                 RandomAccessFile(ini, "r").use { it.readFully(buf) }
-                if (parseSys4IniHeaderBytes(buf) == null) return@runCatching null
+                val parsed = parseSys4IniHeaderBytes(buf) ?: return@runCatching null
+                if (parsed.first.startsWith("S5")) {
+                    val title = parsed.second
+                    var cjk = 0
+                    var kana = 0
+                    for (ch in title) {
+                        val cp = ch.code
+                        if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF) cjk++
+                        else if (cp in 0x3040..0x30FF) kana++
+                    }
+                    return@runCatching cjk >= 2 && kana == 0
+                }
                 var len = 0
                 while (len < 256 && buf[8 + len].toInt() != 0) len++
-                if (len < 4) return@runCatching null
-                EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
+                if (len < 4) return@runCatching false
+                val score = EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
+                val titleUtf8Cn = score.utf8Invalid == 0 &&
+                    score.utf8Cjk >= 2 &&
+                    score.utf8Cjk > score.utf8Kana * 4
+                val titleGbkCn = score.gbkInvalid == 0 &&
+                    score.sjisKana == 0 &&
+                    score.gb2312L1 >= 2 &&
+                    (score.gbkExt == 0 || score.sjisInvalid > 0 || score.sjisHalfKana >= 2)
+                titleUtf8Cn || titleGbkCn
             }.getOrNull()
-            if (titleScore != null) {
-                val titleUtf8Cn = titleScore.utf8Invalid == 0 &&
-                    titleScore.utf8Cjk >= 2 &&
-                    titleScore.utf8Cjk > titleScore.utf8Kana * 4
-                val titleGbkCn = titleScore.gbkInvalid == 0 &&
-                    titleScore.sjisKana == 0 &&
-                    titleScore.gb2312L1 >= 2 &&
-                    (titleScore.gbkExt == 0 || titleScore.sjisInvalid > 0 || titleScore.sjisHalfKana >= 2)
-                if (titleUtf8Cn || titleGbkCn) {
-                    return true
-                }
-            }
+            if (sys5Chinese == true) return true
         }
 
         // 2. Sample up to 3 loose AGE script `.BIN` files (magic SYS4/SYS3, inline strings XOR 0xFF)
@@ -180,6 +206,9 @@ object GameList {
                 if (!f.isFile) return@filter false
                 val low = f.name.lowercase(Locale.ROOT)
                 low.endsWith(".bin") &&
+                    low != "sys5ini.bin" &&
+                    low != "sys5rk.bin" &&
+                    low != "sys5ab.bin" &&
                     low != "sys4ini.bin" &&
                     low != "sys3ini.bin" &&
                     low != "sys4rk.bin" &&
@@ -546,5 +575,13 @@ object GameList {
         var len = 0
         while (len < maxLen && buf[offset + len].toInt() != 0) len++
         return String(buf, offset, len, cs)
+    }
+
+    private fun decodeZeroTermUtf16Le(buf: ByteArray, offset: Int, maxLen: Int): String {
+        var len = 0
+        while (len + 1 < maxLen && !(buf[offset + len].toInt() == 0 && buf[offset + len + 1].toInt() == 0)) {
+            len += 2
+        }
+        return String(buf, offset, len, Charsets.UTF_16LE)
     }
 }

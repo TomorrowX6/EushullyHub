@@ -359,6 +359,7 @@ object InstallManager {
         ".ds_store", "thumbs.db", "desktop.ini"
     )
     private val CATALOG_ONLY_BINS = setOf(
+        "sys5ini.bin", "sys5rk.bin", "sys5ab.bin",
         "sys4ini.bin", "sys3ini.bin", "sys4rk.bin", "sys3rk.bin"
     )
 
@@ -492,14 +493,14 @@ object InstallManager {
         return try {
             val input = context.contentResolver.openInputStream(docUri) ?: return null
             input.use { stream ->
-                val buf = ByteArray(264)
+                val buf = ByteArray(480)
                 var offset = 0
                 while (offset < buf.size) {
                     val n = stream.read(buf, offset, buf.size - offset)
                     if (n < 0) break
                     offset += n
                 }
-                if (offset < 264) null else buf
+                if (offset < 264) null else buf.copyOf(offset)
             }
         } catch (_: Exception) {
             null
@@ -522,7 +523,8 @@ object InstallManager {
             val (docId, depth) = queue.removeFirst()
             val children = listSafChildren(context, treeUri, docId)
 
-            val iniDoc = children.firstOrNull { !it.isDir && it.name.equals("SYS4INI.BIN", ignoreCase = true) }
+            val iniDoc = children.firstOrNull { !it.isDir && it.name.equals("SYS5INI.BIN", ignoreCase = true) }
+                ?: children.firstOrNull { !it.isDir && it.name.equals("SYS4INI.BIN", ignoreCase = true) }
                 ?: children.firstOrNull { !it.isDir && it.name.equals("SYS3INI.BIN", ignoreCase = true) }
             if (iniDoc != null) {
                 val buf = readSafHeaderBytes(context, iniDoc.uri)

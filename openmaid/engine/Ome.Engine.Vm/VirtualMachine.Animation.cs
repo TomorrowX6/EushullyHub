@@ -49,6 +49,14 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
+    // 0x264 (handle)(period ms)(target translation x/y/z) — one-way sawtooth looping translation
+    private StepResult OpSetTranslationLoop(Instruction ins, int pc)
+    {
+        var a = ins.ArgArray;
+        Gfx.SetTranslationLoop(Read(a[0]), Read(a[1]), (ReadNumber(ins, 2), ReadNumber(ins, 3), ReadNumber(ins, 4)));
+        return StepResult.Next;
+    }
+
     // 0x23c: previous <- current; current <- monotonic time
     private StepResult OpSampleFrameTime(Instruction ins, int pc)
     {

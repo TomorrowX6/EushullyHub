@@ -110,6 +110,7 @@ public sealed partial class VirtualMachine
             ["set-scale-cycle"] = static (vm, ins, pc) => vm.OpSetScaleCycle(ins, pc),
             ["anim-start"] = static (vm, ins, pc) => vm.OpAnimStart(ins, pc),
             ["set-translation-cycle"] = static (vm, ins, pc) => vm.OpSetTranslationCycle(ins, pc),
+            ["set-translation-loop"] = static (vm, ins, pc) => vm.OpSetTranslationLoop(ins, pc),
             ["set-anim-clock"] = static (vm, ins, pc) => vm.OpSetAnimClock(ins, pc),
             ["animate-gfx-srcrect-target"] = static (vm, ins, pc) => vm.OpAnimateGfxSrcrectTarget(ins, pc),
             ["sample-frame-time"] = static (vm, ins, pc) => vm.OpSampleFrameTime(ins, pc),
