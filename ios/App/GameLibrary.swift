@@ -66,15 +66,71 @@ struct LibraryStorage {
         UTType(importedAs: "org.tukaani.xz-archive")
     ]
 
-    var games: URL { documents.resolvingSymlinksInPath().appendingPathComponent("Games", isDirectory: true) }
-    var saves: URL { documents.resolvingSymlinksInPath().appendingPathComponent("Saves", isDirectory: true) }
+    var games: URL { Self.canonicalURL(documents).appendingPathComponent("Games", isDirectory: true) }
+    var saves: URL { Self.canonicalURL(documents).appendingPathComponent("Saves", isDirectory: true) }
+
+    /// Resolves symlinks on the nearest existing ancestor and standardizes the URL
+    /// without following symlinks on trailing non-existent components.
+    /// Prevents false symlink errors on iOS/iPadOS (/var -> /private/var) and LiveContainer.
+    static func canonicalURL(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        let fm = FileManager.default
+        var probe = standardized
+        var tail: [String] = []
+        while !fm.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            tail.append(probe.lastPathComponent)
+            probe = parent
+        }
+        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
+        for part in tail.reversed() {
+            resolved.appendPathComponent(part)
+        }
+        return resolved.standardizedFileURL
+    }
+
+    /// Returns the path components of `url` strictly below `root`, tolerating symlinked
+    /// ancestor prefixes above `root` (e.g. /var vs /private/var or LiveContainer paths)
+    /// while refusing to follow any symlink at or below `root`.
+    static func relativeComponents(of url: URL, under root: URL) -> [String]? {
+        let base = canonicalURL(root)
+        let basePath = base.path
+        let rawBaseComponents = root.standardizedFileURL.pathComponents
+        let targetComponents = url.standardizedFileURL.pathComponents
+
+        if targetComponents.starts(with: base.pathComponents) {
+            return Array(targetComponents.dropFirst(base.pathComponents.count))
+        }
+        if targetComponents.starts(with: rawBaseComponents) {
+            return Array(targetComponents.dropFirst(rawBaseComponents.count))
+        }
+
+        let fm = FileManager.default
+        var cursor = url.standardizedFileURL
+        var suffix: [String] = []
+        while true {
+            if cursor.path == basePath ||
+                ((try? fm.destinationOfSymbolicLink(atPath: cursor.path)) == nil && canonicalURL(cursor).path == basePath) {
+                return suffix.reversed()
+            }
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path {
+                return nil
+            }
+            suffix.append(cursor.lastPathComponent)
+            cursor = parent
+        }
+    }
 
     static func checkedDirectory(_ directory: URL, under root: URL) throws -> URL {
-        let base = root.standardizedFileURL
-        let target = directory.standardizedFileURL
-        guard target.pathComponents.starts(with: base.pathComponents) else { throw LibraryError.unsafeFolder }
+        let base = canonicalURL(root)
+        guard let relative = relativeComponents(of: directory, under: base) else {
+            throw LibraryError.unsafeFolder
+        }
         var result = base
-        for part in target.pathComponents.dropFirst(base.pathComponents.count) {
+        for part in relative {
+            guard part != "." && part != ".." else { throw LibraryError.unsafeFolder }
             result.appendPathComponent(part, isDirectory: true)
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: result.path)) != nil {
                 throw LibraryError.unsafeFolder
@@ -85,7 +141,7 @@ struct LibraryStorage {
 
     func prepare() throws {
         for folder in [games, saves] {
-            let safeFolder = try Self.checkedDirectory(folder, under: documents.resolvingSymlinksInPath())
+            let safeFolder = try Self.checkedDirectory(folder, under: Self.canonicalURL(documents))
             try files.createDirectory(at: safeFolder, withIntermediateDirectories: true)
         }
     }
@@ -192,7 +248,8 @@ struct LibraryStorage {
         defer { Self.saveOwnerLock.unlock() }
         let folder = try Self.checkedDirectory(game.folder, under: games)
         let installed = try recognize(folder: folder)
-        guard installed.root.path == game.root.path, installed.profile.ProfileId == game.profile.ProfileId,
+        guard Self.canonicalURL(installed.root).path == Self.canonicalURL(game.root).path,
+              installed.profile.ProfileId == game.profile.ProfileId,
               installed.profile.IdentityMatched == game.profile.IdentityMatched else { throw LibraryError.missingGame }
         if let sourceSlot, sourceSlot != game.id {
             guard try detachedLegacySaveSlots(for: game, target: target).contains(sourceSlot),
@@ -385,22 +442,24 @@ struct LibraryStorage {
     }
 
     private func recognize(folder: URL) throws -> InstalledGame {
+        let canonicalFolder = Self.canonicalURL(folder)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        let info = try folder.resourceValues(forKeys: keys)
+        let info = try canonicalFolder.resourceValues(forKeys: keys)
         guard info.isSymbolicLink != true else { throw LibraryError.unsafeFolder }
         guard info.isDirectory == true,
-              let entries = files.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
+              let entries = files.enumerator(at: canonicalFolder, includingPropertiesForKeys: Array(keys),
                                              options: []) else { throw LibraryError.missingGame }
         var roots = Set<URL>()
         for case let entry as URL in entries {
             let info = try entry.resourceValues(forKeys: keys)
             if info.isSymbolicLink == true { throw LibraryError.unsafeFolder }
+            let relParts = Self.relativeComponents(of: entry, under: canonicalFolder) ?? []
             if info.isRegularFile == true &&
-                !entry.pathComponents.dropFirst(folder.pathComponents.count).contains(where: {
+                !relParts.contains(where: {
                     $0.lowercased() == Self.patchBackupName
                 }) &&
                 ["SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
-                roots.insert(entry.deletingLastPathComponent())
+                roots.insert(Self.canonicalURL(entry.deletingLastPathComponent()))
             }
         }
         guard roots.count <= 1 else { throw LibraryError.ambiguousGame }
@@ -411,6 +470,6 @@ struct LibraryStorage {
         let JSON = String(cString: result)
         guard status == 0 else { throw LibraryError.engine(JSON) }
         let profile = try JSONDecoder().decode(GameProfile.self, from: Data(JSON.utf8))
-        return InstalledGame(folder: folder, root: root, profile: profile)
+        return InstalledGame(folder: canonicalFolder, root: root, profile: profile)
     }
 }

@@ -13,7 +13,7 @@ struct GamePatches {
     private static let payloadFolders: Set<String> = ["mai", "bgm", "voice", "se", "movie", "data", "script", "cg"]
     let storage: LibraryStorage
     let game: InstalledGame
-    private var root: URL { game.root }
+    private var root: URL { LibraryStorage.canonicalURL(game.root) }
     private var backup: URL { root.appendingPathComponent(LibraryStorage.patchBackupName, isDirectory: true) }
     private var manifest: URL { backup.appendingPathComponent(Self.manifestName) }
 
@@ -126,11 +126,12 @@ struct GamePatches {
 
     private func originals() throws -> [String: Bool] {
         let checked = try LibraryStorage.checkedDirectory(backup, under: root)
-        guard checked.path == backup.path else { throw LibraryError.unsafeFolder }
-        if !FileManager.default.fileExists(atPath: manifest.path) { return [:] }
-        let info = try manifest.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard checked.path == LibraryStorage.canonicalURL(backup).path else { throw LibraryError.unsafeFolder }
+        let manifestFile = checked.appendingPathComponent(Self.manifestName)
+        if !FileManager.default.fileExists(atPath: manifestFile.path) { return [:] }
+        let info = try manifestFile.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true else { throw LibraryError.unsafeFolder }
-        let entries = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: manifest))
+        let entries = try JSONDecoder().decode([String: Bool].self, from: Data(contentsOf: manifestFile))
         guard entries.keys.allSatisfy({
             OnlineManifest.validPath($0) && $0.split(separator: "/").first?.lowercased() != LibraryStorage.patchBackupName
         }) else {

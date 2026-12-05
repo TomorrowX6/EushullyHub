@@ -25,10 +25,10 @@ enum ManagedFiles {
     }
 
     static func relative(_ item: URL, under root: URL) throws -> String {
-        let file = item.standardizedFileURL.pathComponents
-        let parent = root.standardizedFileURL.pathComponents
-        guard file.starts(with: parent), file.count > parent.count else { throw LibraryError.unsafeFolder }
-        let relative = file.dropFirst(parent.count).joined(separator: "/")
+        guard let parts = LibraryStorage.relativeComponents(of: item, under: root), !parts.isEmpty else {
+            throw LibraryError.unsafeFolder
+        }
+        let relative = parts.joined(separator: "/")
         guard OnlineManifest.validPath(relative) else { throw LibraryError.unsafeFolder }
         return relative
     }
@@ -36,7 +36,7 @@ enum ManagedFiles {
     static func destination(_ path: String, under root: URL) throws -> URL {
         guard OnlineManifest.validPath(path) else { throw LibraryError.unsafeFolder }
         let manager = FileManager.default
-        var target = root
+        var target = LibraryStorage.canonicalURL(root)
         for part in path.split(separator: "/").map(String.init) {
             let exact = target.appendingPathComponent(part)
             if !manager.fileExists(atPath: exact.path), manager.fileExists(atPath: target.path),
