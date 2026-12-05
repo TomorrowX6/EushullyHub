@@ -1,7 +1,7 @@
 <div align="center">
   <img src="project/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" height="96" alt="EushullyHub Icon" />
   <h1>EushullyHub</h1>
-  <p><strong>Eushully &amp; Anastasia AGE（SYS3 / SYS4）多平台原生启动器</strong></p>
+  <p><strong>Eushully &amp; Anastasia AGE（SYS3 / SYS4 / SYS5）多平台原生启动器</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv2-blue.svg" alt="License: GPLv2" /></a>
@@ -15,23 +15,23 @@
 
 ---
 
-**EushullyHub** 是在 **Android、iOS / iPadOS 和 Nintendo Switch（Homebrew）** 上运行 Eushully / Anastasia **AGE（SYS3 / SYS4）** 游戏的开源启动器。引擎基于 [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine)：Android 与 iOS 使用 NativeAOT，Switch 使用 [mono-nx](https://github.com/exelix11/mono-nx) 解释执行，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
+**EushullyHub** 是在 **Android、iOS / iPadOS 和 Nintendo Switch（Homebrew）** 上运行 Eushully / Anastasia **AGE（SYS3 / SYS4 / SYS5）** 游戏的开源启动器。引擎基于 [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine)：Android 与 iOS 使用 NativeAOT，Switch 使用 [mono-nx](https://github.com/exelix11/mono-nx) 解释执行，无需 Wine、Winlator 或 x86 转译。**不包含任何游戏本体**，请自行准备有权使用的游戏文件。
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.7](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.7) 的安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.8](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.8) 的安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.7-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-arm64-v8a.apk)（直接安装） |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.7-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-ios-unsigned.ipa)（未签名，需自行签名侧载） |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.7-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.7/EushullyHub-v0.5.7-switch.zip)（整包解压至 SD 卡根目录） |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.8-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.8/EushullyHub-v0.5.8-arm64-v8a.apk)（直接安装） |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.8-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.8/EushullyHub-v0.5.8-ios-unsigned.ipa)（未签名，需自行签名侧载） |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.8-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.8/EushullyHub-v0.5.8-switch.zip)（整包解压至 SD 卡根目录） |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
 ## 核心特性
 
-- **AGE 原生运行**：游戏目录收录 SYS3（3.09H–3.37C）与 SYS4（4.13C–4.85S）共 23 款作品，自动识别 `SYS3INI.BIN` / `SYS4INI.BIN`。
+- **AGE 原生运行**：游戏目录收录 SYS3（3.09H–3.37C）、SYS4（4.13C–4.85S）与 SYS5（5.02）共 24 款作品，自动识别 `SYS3INI.BIN` / `SYS4INI.BIN` / `SYS5INI.BIN`。
 - **本地导入与在线安装**：支持导入已安装的游戏目录或 ZIP（其他格式因平台而异）；可选在线安装，支持断点续传与 SHA-256 校验。
 - **汉化与 MOD 管理**：支持 CP936 / CP932 / UTF-8 编码；应用补丁覆盖文件前会备份，支持还原。
 - **存档管理**：按游戏隔离存档，支持 ZIP 导出与导入。
@@ -41,7 +41,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
 - **Android**：安装 APK（可直接覆盖升级 v0.4.1）→ 导入游戏目录或压缩包 → 开始游戏。可在设置中切换应用专用目录或共享目录（`内部存储 → EushullyHub`）。
 - **iOS / iPadOS**：签名侧载 IPA 后，导入已安装的游戏目录或 ZIP / 7z / RAR / TAR 压缩包。也可在「文件」App 中将每款游戏复制到「我的 iPhone / iPad → EushullyHub → Games」下的独立目录，然后回到应用下拉刷新。
-- **Nintendo Switch**：将整个 ZIP 解压至 SD 卡根目录（不要只复制 NRO）。将已安装的游戏目录放入 `/switch/eushullyhub/games/`，每款游戏的目录顶层须包含 `SYS3INI.BIN` 或 `SYS4INI.BIN`。从 HOME 菜单按住 **R** 启动已安装的游戏，以完整应用模式进入 Homebrew Menu（不要从相册启动），然后选择 **EushullyHub**。
+- **Nintendo Switch**：将整个 ZIP 解压至 SD 卡根目录（不要只复制 NRO）。将已安装的游戏目录放入 `/switch/eushullyhub/games/`，每款游戏的目录顶层须包含 `SYS3INI.BIN`、`SYS4INI.BIN` 或 `SYS5INI.BIN`。从 HOME 菜单按住 **R** 启动已安装的游戏，以完整应用模式进入 Homebrew Menu（不要从相册启动），然后选择 **EushullyHub**。
 
 > **在线下载**功能默认关闭，可在引导页或设置中阅读说明后开启。
 
@@ -67,10 +67,11 @@ Switch 版使用软件渲染。设置中可切换英语、日语和简体中文�
 </details>
 
 <details>
-<summary><strong>支持游戏（23 款：17 款 SYS4 + 6 款 SYS3）</strong></summary>
+<summary><strong>支持游戏（24 款：1 款 SYS5 + 17 款 SYS4 + 6 款 SYS3）</strong></summary>
 
 | 游戏 | ID | 引擎 |
 | :--- | :--- | :--- |
+| **万千定数孤注破晓之刻（百千の定にかわたれし剋）** | `hyakusen` | SYS5 · `5.02` |
 | **战女神ZERO（戦女神ZERO）** | `bg0` | SYS4 · `4.15D` |
 | **战女神VERITA（戦女神VERITA）** | `verita` | SYS4 · `4.24N` |
 | **姬狩 Dungeon Meister** | `himegari` | SYS4 · `4.24J` |
@@ -155,7 +156,7 @@ cmake --build build/linux-x64/eushully_sdl
 # 无游戏文件自检（验证 NativeAOT + FreeType CJK 渲染 + VM）
 ./build/linux-x64/eushully_sdl/eushully-sdl --selftest --codepage 936 --headless --shot /tmp/selftest.bmp --max-frames 30
 
-# 启动任意已移植游戏（自动识别 SYS4INI.BIN / SYS3INI.BIN）
+# 启动任意已移植游戏（自动识别 SYS5INI.BIN / SYS4INI.BIN / SYS3INI.BIN）
 ./build/linux-x64/eushully_sdl/eushully-sdl \
   --game-root /path/to/GameFolder \
   --save-dir /path/to/saves/game \
