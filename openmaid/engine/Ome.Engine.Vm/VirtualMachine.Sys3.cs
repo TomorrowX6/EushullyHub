@@ -238,7 +238,8 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x02d (u004190A0): (aciResId)(src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh) — ACIF alpha-masked blit
+    // 0x02d (u004190A0): (aciResId)(src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bx)(by) — ACIF alpha-masked blit; the
+    // background is read at (bx, by), which need not equal (dx, dy) (戦女神2 portraits blend over a saved copy)
     private StepResult OpSys3MaskedBlend(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -249,13 +250,12 @@ public sealed partial class VirtualMachine
         if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
         if (SurfaceSlotRefused(ins, bg) is { } r2) return r2;
         if (SurfaceSlotRefused(ins, dst) is { } r3) return r3;
-        _ = Read(a[10]);
-        _ = Read(a[11]);
         _graphics.DirectMaskedBlendSurfaceRect(
             aciResId, src, bg, dst,
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            unchecked((int)Read(a[8])), unchecked((int)Read(a[9])));
+            unchecked((int)Read(a[8])), unchecked((int)Read(a[9])),
+            unchecked((int)Read(a[10])), unchecked((int)Read(a[11])));
         return StepResult.Next;
     }
 

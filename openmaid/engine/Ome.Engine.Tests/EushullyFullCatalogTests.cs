@@ -333,7 +333,7 @@ public class EushullyFullCatalogTests
         RgbaSurfaceOps.FillRect(src, 0, 0, 2, 2, 255, 0xff0000);
         RgbaSurfaceOps.FillRect(bg, 0, 0, 2, 2, 255, 0x0000ff);
 
-        Assert.True(RgbaSurfaceOps.MaskedBlendOver(mask, src, bg, dst, 0, 0, 2, 2, 0, 0));
+        Assert.True(RgbaSurfaceOps.MaskedBlendOver(mask, src, bg, dst, 0, 0, 2, 2, 0, 0, 0, 0));
         // Pixel 0 (alpha 0): pure bg blue
         Assert.Equal((0, 0, 255), (dst.Pixels[0], dst.Pixels[1], dst.Pixels[2]));
         // Pixel 2 (alpha 255): pure src red
@@ -341,6 +341,48 @@ public class EushullyFullCatalogTests
         // Pixel 1 (alpha 128): ~half red, ~half blue
         Assert.InRange(dst.Pixels[4], 126, 130);
         Assert.InRange(dst.Pixels[6], 125, 129);
+    }
+
+    [Fact]
+    public void Sys3MaskedBlendReadsBackgroundAtItsOwnOrigin()
+    {
+        // 2x3 mask: transparent top-left/bottom-right, opaque elsewhere.
+        var mask = new AciMask(2, 3, [0, 255, 255, 255, 255, 0]);
+        var src = new RgbaImage(2, 3, new byte[2 * 3 * 4]);
+        RgbaSurfaceOps.FillRect(src, 0, 0, 2, 3, 255, 0xff0000);
+        // The saved background is only as large as the blitted rect: (dx, dy) lies outside it.
+        var bg = new RgbaImage(2, 3, new byte[2 * 3 * 4]);
+        RgbaSurfaceOps.FillRect(bg, 0, 0, 2, 3, 255, 0x00ff00);
+        var dst = new RgbaImage(8, 8, new byte[8 * 8 * 4]);
+
+        Assert.True(RgbaSurfaceOps.MaskedBlendOver(mask, src, bg, dst, 0, 0, 2, 3, 5, 4, 0, 0));
+
+        (byte, byte, byte) Px(int x, int y)
+        {
+            int o = (y * dst.Width + x) * 4;
+            return (dst.Pixels[o], dst.Pixels[o + 1], dst.Pixels[o + 2]);
+        }
+        Assert.Equal(((byte)0, (byte)255, (byte)0), Px(5, 4));
+        Assert.Equal(((byte)255, (byte)0, (byte)0), Px(6, 4));
+        Assert.Equal(((byte)255, (byte)0, (byte)0), Px(5, 6));
+        // The last row is blended too instead of being clipped by the background's height at dy.
+        Assert.Equal(((byte)0, (byte)255, (byte)0), Px(6, 6));
+        Assert.Equal(((byte)0, (byte)0, (byte)0), Px(4, 4));
+    }
+
+    [Fact]
+    public void Sys3MaskedBlendInPlaceReadsShiftedBackgroundBeforeWriting()
+    {
+        var mask = new AciMask(2, 1, [0, 0]);
+        var src = new RgbaImage(2, 1, new byte[8]);
+        var surface = new RgbaImage(4, 1, new byte[16]);
+        RgbaSurfaceOps.FillRect(surface, 0, 0, 1, 1, 255, 0x0000ff);
+        RgbaSurfaceOps.FillRect(surface, 1, 0, 1, 1, 255, 0x00ff00);
+
+        // bg == dst, background one pixel left of the destination: each output pixel copies the original neighbour.
+        Assert.True(RgbaSurfaceOps.MaskedBlendOver(mask, src, surface, surface, 0, 0, 2, 1, 1, 0, 0, 0));
+        Assert.Equal((0, 0, 255), (surface.Pixels[4], surface.Pixels[5], surface.Pixels[6]));
+        Assert.Equal((0, 255, 0), (surface.Pixels[8], surface.Pixels[9], surface.Pixels[10]));
     }
 
     [Fact]

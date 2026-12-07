@@ -1158,7 +1158,7 @@ public sealed partial class Graphics
 
     /// <summary>SYS3 DirectDraw: ACIF alpha-masked blit (op 0x02d, e.g. SO023.ACI).</summary>
     public void DirectMaskedBlendSurfaceRect(long aciResourceId, int sourceSlot, int bgSlot, int destinationSlot,
-                                             int sx, int sy, int sw, int sh, int dx, int dy)
+                                             int sx, int sy, int sw, int sh, int dx, int dy, int bx, int by)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
         AssetEntry? aciEntry = _res?.ResolveAlphaMask(aciResourceId);
@@ -1174,7 +1174,7 @@ public sealed partial class Graphics
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
-        if (RgbaSurfaceOps.MaskedBlendOver(mask, source, bg, updated, sx, sy, sw, sh, dx, dy))
+        if (RgbaSurfaceOps.MaskedBlendOver(mask, source, bg, updated, sx, sy, sw, sh, dx, dy, bx, by))
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot == 0)
