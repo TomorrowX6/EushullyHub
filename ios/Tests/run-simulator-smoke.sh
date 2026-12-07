@@ -21,6 +21,9 @@ trap 'rm -rf -- "$scratch"' EXIT
 xcrun --sdk macosx swiftc "$ios/App/GameLibrary.swift" "$ios/App/GamepadProfile.swift" \
     "$ios/Tests/test_library_storage.swift" -o "$scratch/test-library"
 "$scratch/test-library" "$scratch"
+xcrun --sdk macosx swiftc "$ios/App/OnlineDownloadState.swift" \
+    "$ios/Tests/test_online_download_state.swift" -o "$scratch/test-online-download-state"
+"$scratch/test-online-download-state"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"

@@ -1,4 +1,7 @@
 #define _XOPEN_SOURCE 700
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include "ZipImport.h"
 
 #include <archive.h>
