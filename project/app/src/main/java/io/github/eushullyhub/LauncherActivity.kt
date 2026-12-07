@@ -225,7 +225,7 @@ class LauncherActivity : ThemedActivity() {
             }
             return
         }
-        if (migratingStorage || InstallManager.isInstalling()) return
+        if (migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) return
         if (!migrationCheckInProgress.compareAndSet(false, true)) return
         val appCtx = applicationContext
         try {
@@ -241,7 +241,7 @@ class LauncherActivity : ThemedActivity() {
                     return@execute
                 }
                 runOnUiThread {
-                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling()) {
+                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
                         migrationCheckInProgress.set(false)
                         return@runOnUiThread
                     }

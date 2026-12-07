@@ -292,7 +292,8 @@ object ArchiveExtractor {
         uri: Uri,
         destDir: File,
         onProgress: ((Long, Int) -> Unit)? = null,
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        spaceMarginBytes: Long = STAGE_SPACE_MARGIN_BYTES
     ): ExtractResult {
         ensureLoaded()
         if (isCancelled()) throw InstallCancelledException()
@@ -312,7 +313,7 @@ object ArchiveExtractor {
             var stagedPfd: android.os.ParcelFileDescriptor? = null
             if (nativeIsFdSeekable(fd)) {
                 // Pre-flight disk space check on extraction destination for seekable SAF FDs too.
-                val requiredDest = if (safSize > 0L) safSize + STAGE_SPACE_MARGIN_BYTES else STAGE_SPACE_MARGIN_BYTES
+                val requiredDest = if (safSize > 0L) safSize + spaceMarginBytes else spaceMarginBytes
                 if (StatFs(destDir.absolutePath).availableBytes < requiredDest) {
                     throw IOException(lctx.getString(R.string.import_no_space))
                 }
@@ -320,7 +321,7 @@ object ArchiveExtractor {
             } else {
                 val cacheDir = AppStorage.cacheDir(context)
                 val availBefore = StatFs(cacheDir.absolutePath).availableBytes
-                val requiredBefore = if (safSize > 0L) safSize + STAGE_SPACE_MARGIN_BYTES else STAGE_SPACE_MARGIN_BYTES
+                val requiredBefore = if (safSize > 0L) safSize + spaceMarginBytes else spaceMarginBytes
                 if (availBefore < requiredBefore) {
                     throw IOException(lctx.getString(R.string.import_no_space))
                 }
@@ -339,7 +340,7 @@ object ArchiveExtractor {
                             stagedBytes += n
                             if (stagedBytes - lastSpaceCheck >= STAGE_SPACE_CHECK_INTERVAL_BYTES) {
                                 lastSpaceCheck = stagedBytes
-                                if (StatFs(cacheDir.absolutePath).availableBytes < STAGE_SPACE_MARGIN_BYTES) {
+                                if (StatFs(cacheDir.absolutePath).availableBytes < spaceMarginBytes) {
                                     throw IOException(lctx.getString(R.string.import_no_space))
                                 }
                             }
@@ -347,7 +348,7 @@ object ArchiveExtractor {
                     }
                 }
                 if (isCancelled()) throw InstallCancelledException()
-                val requiredDest = stagedBytes + STAGE_SPACE_MARGIN_BYTES
+                val requiredDest = stagedBytes + spaceMarginBytes
                 if (StatFs(destDir.absolutePath).availableBytes < requiredDest) {
                     throw IOException(lctx.getString(R.string.import_no_space))
                 }
@@ -356,7 +357,7 @@ object ArchiveExtractor {
             }
             try {
                 if (isCancelled()) throw InstallCancelledException()
-                return extractSeekableFd(lctx, useFd, destDir, onProgress, isCancelled)
+                return extractSeekableFd(lctx, useFd, destDir, onProgress, isCancelled, spaceMarginBytes)
             } finally {
                 stagedPfd?.close()
             }
@@ -371,7 +372,8 @@ object ArchiveExtractor {
         fd: Int,
         destDir: File,
         onProgress: ((Long, Int) -> Unit)?,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        spaceMarginBytes: Long = STAGE_SPACE_MARGIN_BYTES
     ): ExtractResult {
         var count = 0
         var written = 0L
@@ -397,7 +399,7 @@ object ArchiveExtractor {
                     written = totalBytesWritten
                     if (totalBytesWritten - lastSpaceCheck >= STAGE_SPACE_CHECK_INTERVAL_BYTES) {
                         lastSpaceCheck = totalBytesWritten
-                        if (StatFs(destDir.absolutePath).availableBytes < STAGE_SPACE_MARGIN_BYTES) {
+                        if (StatFs(destDir.absolutePath).availableBytes < spaceMarginBytes) {
                             throw IOException(lctx.getString(R.string.import_no_space))
                         }
                     }

@@ -259,7 +259,7 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun maybeMigrateToPublicStorage(markSeenIfNoMigration: Boolean = false) {
-        if (migratingStorage || InstallManager.isInstalling()) return
+        if (migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) return
         if (!AppSettings.prefersPublicStorage(this) || !AppStorage.hasPermission(this)) return
         if (!migrationCheckInProgress.compareAndSet(false, true)) return
         val appCtx = applicationContext
@@ -284,7 +284,7 @@ class SettingsActivity : ThemedActivity() {
                     return@execute
                 }
                 mainHandler.post {
-                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling()) {
+                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
                         migrationCheckInProgress.set(false)
                         return@post
                     }
