@@ -357,7 +357,7 @@ object ArchiveExtractor {
             }
             try {
                 if (isCancelled()) throw InstallCancelledException()
-                return extractSeekableFd(lctx, useFd, destDir, onProgress, isCancelled)
+                return extractSeekableFd(lctx, useFd, destDir, onProgress, isCancelled, spaceMarginBytes)
             } finally {
                 stagedPfd?.close()
             }
@@ -372,7 +372,8 @@ object ArchiveExtractor {
         fd: Int,
         destDir: File,
         onProgress: ((Long, Int) -> Unit)?,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        spaceMarginBytes: Long = STAGE_SPACE_MARGIN_BYTES
     ): ExtractResult {
         var count = 0
         var written = 0L
@@ -398,7 +399,7 @@ object ArchiveExtractor {
                     written = totalBytesWritten
                     if (totalBytesWritten - lastSpaceCheck >= STAGE_SPACE_CHECK_INTERVAL_BYTES) {
                         lastSpaceCheck = totalBytesWritten
-                        if (StatFs(destDir.absolutePath).availableBytes < STAGE_SPACE_MARGIN_BYTES) {
+                        if (StatFs(destDir.absolutePath).availableBytes < spaceMarginBytes) {
                             throw IOException(lctx.getString(R.string.import_no_space))
                         }
                     }
