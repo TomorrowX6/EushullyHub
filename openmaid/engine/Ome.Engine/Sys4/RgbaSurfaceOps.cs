@@ -430,21 +430,20 @@ public static class RgbaSurfaceOps
         return true;
     }
 
-    /// <summary>SYS3 ACIF alpha-masked blit (op 0x02d, e.g. SO023.ACI in 戦女神2): the source and mask are read at
-    /// (sx, sy), the background at (bx, by), and the result is written at (dx, dy).</summary>
+    /// <summary>SYS3 ACIF alpha-masked blit (op 0x02d, e.g. SO023.ACI in 戦女神2).</summary>
     public static bool MaskedBlendOver(AciMask mask, RgbaImage source, RgbaImage background, RgbaImage destination,
-                                       int sx, int sy, int sw, int sh, int dx, int dy, int bx, int by)
+                                       int sx, int sy, int sw, int sh, int dx, int dy)
     {
         if (sw <= 0 || sh <= 0) return false;
-        long sX = sx, sY = sy, dX = dx, dY = dy, bX = bx, bY = by, w = sw, h = sh;
-        long minX = System.Math.Min(sX, System.Math.Min(dX, bX));
-        long minY = System.Math.Min(sY, System.Math.Min(dY, bY));
-        if (minX < 0) { long n = -minX; sX += n; dX += n; bX += n; w -= n; }
-        if (minY < 0) { long n = -minY; sY += n; dY += n; bY += n; h -= n; }
+        long sX = sx, sY = sy, dX = dx, dY = dy, w = sw, h = sh;
+        if (sX < 0) { long n = -sX; sX = 0; dX += n; w -= n; }
+        if (sY < 0) { long n = -sY; sY = 0; dY += n; h -= n; }
+        if (dX < 0) { long n = -dX; dX = 0; sX += n; w -= n; }
+        if (dY < 0) { long n = -dY; dY = 0; sY += n; h -= n; }
         w = System.Math.Min(w, System.Math.Min(source.Width, mask.Width) - sX);
         h = System.Math.Min(h, System.Math.Min(source.Height, mask.Height) - sY);
-        w = System.Math.Min(w, System.Math.Min(background.Width - bX, destination.Width - dX));
-        h = System.Math.Min(h, System.Math.Min(background.Height - bY, destination.Height - dY));
+        w = System.Math.Min(w, System.Math.Min(background.Width, destination.Width) - dX);
+        h = System.Math.Min(h, System.Math.Min(background.Height, destination.Height) - dY);
         if (w <= 0 || h <= 0) return false;
 
         int cw = checked((int)w);
@@ -453,10 +452,10 @@ public static class RgbaSurfaceOps
                         && (sX != dX || sY != dY || source.Width != destination.Width)
             ? (byte[])source.Pixels.Clone()
             : source.Pixels;
-        // Background is read before the destination pixel is written; when both share the buffer, stride and
-        // origin, in-place blending needs no full-surface clone.
+        // Background is read at the exact same (dX, dY) pixel before writing destination; when background and
+        // destination share both the buffer and stride, in-place blending needs no full-surface clone.
         byte[] bgBuf = ReferenceEquals(background.Pixels, destination.Pixels)
-                       && (bX != dX || bY != dY || background.Width != destination.Width)
+                       && background.Width != destination.Width
             ? (byte[])background.Pixels.Clone()
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;
@@ -465,7 +464,7 @@ public static class RgbaSurfaceOps
         {
             int mRow = ((int)sY + row) * mask.Width + (int)sX;
             int sOff = (((int)sY + row) * source.Width + (int)sX) * 4;
-            int bOff = (((int)bY + row) * background.Width + (int)bX) * 4;
+            int bOff = (((int)dY + row) * background.Width + (int)dX) * 4;
             int dOff = (((int)dY + row) * destination.Width + (int)dX) * 4;
             for (int col = 0; col < cw; col++, mRow++, sOff += 4, bOff += 4, dOff += 4)
             {

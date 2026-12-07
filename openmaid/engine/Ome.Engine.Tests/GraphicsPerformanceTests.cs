@@ -243,7 +243,7 @@ public sealed class GraphicsPerformanceTests
 
         // Five repeated masked blits with M1 only read and decode M1.ACI once.
         for (int i = 0; i < 5; i++)
-            graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
+            graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
 
         Assert.Equal(1, store.ReadCount("M1.ACI"));
         Assert.Equal(16, graphics.DecodedAlphaMaskBytes);
@@ -253,9 +253,9 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal((byte)((255 * 127 + 127) / 255), dst.Pixels[2]);
 
         // Load M2 (fills 32B budget), re-touch M1 so M2 is LRU, then load M3 -> M2 evicted, M1 stays cached.
-        graphics.DirectMaskedBlendSurfaceRect(ids["M2.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
-        graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
-        graphics.DirectMaskedBlendSurfaceRect(ids["M3.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
+        graphics.DirectMaskedBlendSurfaceRect(ids["M2.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
+        graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
+        graphics.DirectMaskedBlendSurfaceRect(ids["M3.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
 
         Assert.Equal(32, graphics.DecodedAlphaMaskBytes);
         Assert.Equal(2, graphics.DecodedAlphaMaskCount);
@@ -264,8 +264,8 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal(1, store.ReadCount("M3.ACI"));
 
         // M1 is still a cache hit; M2 was evicted so it reads again.
-        graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
-        graphics.DirectMaskedBlendSurfaceRect(ids["M2.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0, 0, 0);
+        graphics.DirectMaskedBlendSurfaceRect(ids["M1.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
+        graphics.DirectMaskedBlendSurfaceRect(ids["M2.ACI"], 1, 2, 3, 0, 0, 4, 4, 0, 0);
         Assert.Equal(1, store.ReadCount("M1.ACI"));
         Assert.Equal(2, store.ReadCount("M2.ACI"));
     }

@@ -81,8 +81,9 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(opaqueFlag) — DirectDraw rect blit
-    // arg8 == 0 uses colorkey/alpha transparency; arg8 != 0 performs an opaque copy.
+    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(keyFlag) — DirectDraw rect blit (BltFast trans flag)
+    // arg8 != 0 (DDBLTFAST_SRCCOLORKEY) uses colorkey/alpha transparency; arg8 == 0 performs an opaque copy.
+    // 戦女神2 draws its standing portraits and message frame with arg8 == 1.
     private StepResult OpSys3BlitSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -95,7 +96,7 @@ public sealed partial class VirtualMachine
             unchecked((int)Read(a[2])), unchecked((int)Read(a[3])),
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            Read(a[8]) == 0);
+            Read(a[8]) != 0);
         return StepResult.Next;
     }
 
@@ -238,8 +239,7 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x02d (u004190A0): (aciResId)(src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bx)(by) — ACIF alpha-masked blit; the
-    // background is read at (bx, by), which need not equal (dx, dy) (戦女神2 portraits blend over a saved copy)
+    // 0x02d (u004190A0): (aciResId)(src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(dw)(dh) — ACIF alpha-masked blit
     private StepResult OpSys3MaskedBlend(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -250,12 +250,13 @@ public sealed partial class VirtualMachine
         if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
         if (SurfaceSlotRefused(ins, bg) is { } r2) return r2;
         if (SurfaceSlotRefused(ins, dst) is { } r3) return r3;
+        _ = Read(a[10]);
+        _ = Read(a[11]);
         _graphics.DirectMaskedBlendSurfaceRect(
             aciResId, src, bg, dst,
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            unchecked((int)Read(a[8])), unchecked((int)Read(a[9])),
-            unchecked((int)Read(a[10])), unchecked((int)Read(a[11])));
+            unchecked((int)Read(a[8])), unchecked((int)Read(a[9])));
         return StepResult.Next;
     }
 
