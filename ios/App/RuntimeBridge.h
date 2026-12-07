@@ -13,6 +13,7 @@ int eushully_ios_play(const char *root, const char *saves, const char *profile,
                      EushullyRuntimeTick _Nonnull tick, EushullyRuntimePointer _Nonnull pointer);
 #endif
 int eushully_ios_selftest(const char *shot);
+int eushully_ios_windowed_selftest(const char *shot, const char *fonts);
 void eushully_ios_exit_game(void);
 void eushully_ios_tick(void);
 void eushully_ios_pointer_moved(int x, int y);

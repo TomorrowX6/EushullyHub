@@ -62,7 +62,6 @@ enum OnlineInstallError: LocalizedError {
     case invalidManifest
     case response
     case digest(String)
-    case alreadyInstalled
     case insufficientStorage(required: Int64, available: Int64)
 
     var errorDescription: String? {
@@ -70,7 +69,6 @@ enum OnlineInstallError: LocalizedError {
         case .invalidManifest: return HubLanguage.text("The download manifest is invalid.")
         case .response: return HubLanguage.text("The download server returned an unexpected response.")
         case .digest(let path): return HubLanguage.text("The download did not match its checksum.") + " " + path
-        case .alreadyInstalled: return HubLanguage.text("This game is already installed.")
         case .insufficientStorage(let required, let available):
             let needStr = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
             let availStr = ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
@@ -121,18 +119,18 @@ struct OnlineGameInstaller {
         let files = manifest.baseFiles
         guard !files.isEmpty else { throw OnlineInstallError.invalidManifest }
         let fm = FileManager.default
+        try storage.requireOnlineGameNotInstalled(game.id)
         let work = try workDirectory(game)
         let downloads = try LibraryStorage.checkedDirectory(work.appendingPathComponent("downloads"), under: work)
         let staging = try LibraryStorage.checkedDirectory(work.appendingPathComponent("staging"), under: work)
-        let destination = try LibraryStorage.checkedDirectory(storage.games.appendingPathComponent(game.id), under: storage.games)
-        guard !fm.fileExists(atPath: destination.path) else { throw OnlineInstallError.alreadyInstalled }
         try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+        try LibraryStorage.excludeFromBackup(work)
         if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
 
         let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
-        let extractBytes = files.filter(\.extract).reduce(Int64(0)) { $0 + $1.size }
+        let workers = min(files.count, min(16, max(1, concurrency)))
         var existingBytes: Int64 = 0
         for (index, entry) in files.enumerated() {
             let target = downloads.appendingPathComponent(Self.cacheName(index, entry))
@@ -141,7 +139,9 @@ struct OnlineGameInstaller {
             }
         }
         let remainingBytes = max(Int64(0), totalBytes - existingBytes)
-        let requiredBytes = remainingBytes + extractBytes + 256 * 1024 * 1024
+        let overhead = Int64(workers) * Self.chunkSize + 64 * 1024 * 1024
+        let (requiredBytes, overflow) = remainingBytes.addingReportingOverflow(overhead)
+        guard !overflow else { throw OnlineInstallError.invalidManifest }
         let volumeValues = try storage.games.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         let availableBytes: Int64? = volumeValues.volumeAvailableCapacityForImportantUsage
             ?? volumeValues.volumeAvailableCapacity.map(Int64.init)
@@ -149,7 +149,6 @@ struct OnlineGameInstaller {
             throw OnlineInstallError.insufficientStorage(required: requiredBytes, available: availableBytes)
         }
 
-        let workers = min(files.count, min(16, max(1, concurrency)))
         try await withThrowingTaskGroup(of: Void.self) { group in
             for worker in 0..<workers {
                 group.addTask {
@@ -182,15 +181,11 @@ struct OnlineGameInstaller {
                 if fm.fileExists(atPath: unpacked.path) { try fm.removeItem(at: unpacked) }
                 try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
                 defer { try? fm.removeItem(at: unpacked) }
-                var message = [CChar](repeating: 0, count: 1024)
-                let capacity = Int32(message.count)
-                guard eushully_extract_zip(downloaded.path, unpacked.path, &message, capacity) == 0 else {
-                    throw LibraryError.engine(String(cString: message))
-                }
+                try ManagedFiles.extract(downloaded, to: unpacked, zipOnly: true)
                 try Self.merge(unpacked, into: staging)
             }
             try Task.checkCancellation()
-            try storage.installOnline(staging, at: destination, gameID: game.id)
+            try storage.installOnline(staging, gameID: game.id)
         } catch {
             for item in moved.reversed() {
                 if fm.fileExists(atPath: item.destination.path), !fm.fileExists(atPath: item.source.path) {
@@ -209,6 +204,7 @@ struct OnlineGameInstaller {
     static func merge(_ source: URL, into destination: URL) throws {
         let fm = FileManager.default
         for entry in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey]) {
+            try Task.checkCancellation()
             let target = destination.appendingPathComponent(entry.lastPathComponent)
             let isDirectory = try entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
             var existingDirectory: ObjCBool = false

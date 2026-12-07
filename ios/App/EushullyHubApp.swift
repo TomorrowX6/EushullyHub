@@ -5,10 +5,14 @@ import UniformTypeIdentifiers
 @main
 struct EushullyHubApp: App {
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
+    @State private var windowedSelftestStarted = false
 
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--openmaid-selftest") {
+            if ProcessInfo.processInfo.arguments.contains("--openmaid-windowed-selftest") {
+                Text("OpenMaid windowed self-test")
+                    .task { await startWindowedSelftest() }
+            } else if ProcessInfo.processInfo.arguments.contains("--openmaid-selftest") {
                 Text("OpenMaid self-test")
                     .task {
                         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -21,6 +25,32 @@ struct EushullyHubApp: App {
                 LauncherView()
                     .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
                     .modifier(HubAppearanceModifier())
+            }
+        }
+    }
+
+    @MainActor private func startWindowedSelftest() async {
+        for _ in 0..<100 {
+            if UIApplication.shared.connectedScenes.contains(where: {
+                $0.activationState == .foregroundActive && ($0 as? UIWindowScene)?.keyWindow != nil
+            }) { break }
+            do { try await Task.sleep(nanoseconds: 100_000_000) }
+            catch { return }
+        }
+        guard !windowedSelftestStarted, !Task.isCancelled else { return }
+        windowedSelftestStarted = true
+        Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                let files = FileManager.default
+                let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let pending = documents.appendingPathComponent(".openmaid-windowed-selftest.bmp")
+                let done = documents.appendingPathComponent("openmaid-windowed-selftest.bmp")
+                let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
+                try? files.removeItem(at: pending)
+                defer { try? files.removeItem(at: pending) }
+                guard eushully_ios_windowed_selftest(pending.path, fonts.path) == 0 else { return }
+                do { try files.moveItem(at: pending, to: done) }
+                catch { NSLog("Cannot publish the windowed self-test bitmap: %@", error.localizedDescription) }
             }
         }
     }

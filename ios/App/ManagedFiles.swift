@@ -56,10 +56,18 @@ enum ManagedFiles {
 
     static func unpack(_ source: URL, to output: URL, zipOnly: Bool) throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        try extract(source, to: output, zipOnly: zipOnly)
+    }
+
+    static func extract(_ source: URL, to output: URL, zipOnly: Bool) throws {
         var message = [CChar](repeating: 0, count: 1024)
         let capacity = Int32(message.count)
-        let result = zipOnly ? eushully_extract_zip(source.path, output.path, &message, capacity)
+        let result = zipOnly ? eushully_extract_zip_bounded(source.path, output.path, UInt64.max, {
+            Task.isCancelled ? 1 : 0
+        }, &message, capacity)
             : eushully_extract_archive(source.path, output.path, nil, &message, capacity)
+        if result == -4 { throw CancellationError() }
+        if result == -3 { throw LibraryError.archiveStorage }
         guard result == 0 else { throw LibraryError.engine(String(cString: message)) }
     }
 
@@ -129,7 +137,7 @@ struct SaveArchive {
             let target = try ManagedFiles.destination(ManagedFiles.relative(file, under: unpacked), under: merged)
             try ManagedFiles.replaceFile(at: target, with: file)
         }
-        try swapSaves(with: merged)
+        try storage.swapSaveFolder(for: game, with: merged)
     }
 
     func remove(_ file: URL) throws {
@@ -147,19 +155,6 @@ struct SaveArchive {
         let manager = FileManager.default
         try manager.createDirectory(at: empty, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: empty) }
-        try swapSaves(with: empty)
-    }
-
-    private func swapSaves(with replacement: URL) throws {
-        let manager = FileManager.default
-        let rollback = storage.saves.appendingPathComponent(".rollback-" + game.id + "-" + UUID().uuidString)
-        try manager.moveItem(at: root, to: rollback)
-        do {
-            try manager.moveItem(at: replacement, to: root)
-        } catch {
-            try manager.moveItem(at: rollback, to: root)
-            throw error
-        }
-        try? manager.removeItem(at: rollback)
+        try storage.swapSaveFolder(for: game, with: empty)
     }
 }
