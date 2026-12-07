@@ -134,7 +134,7 @@ bash ios/build-app.sh sim  # arm64 模拟器应用
 bash native/switch/build.sh
 ```
 
-生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。可通过 `EUSHULLY_SWITCH_VERSION` 设置 Homebrew Menu 显示的版本，默认 `0.5.9`。
+生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。可通过 `EUSHULLY_SWITCH_VERSION` 设置 Homebrew Menu 显示的版本，默认 `0.5.10`。
 
 ### Linux SDL2 桌面原型（x64 / ARM64）
 

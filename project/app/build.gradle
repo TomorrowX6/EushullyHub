@@ -30,7 +30,7 @@ android {
         versionCode (ciRunNumber ? (100 + ciRunNumber.toInteger()) : 1)
         def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
-        versionName (configuredVersionName ? configuredVersionName : "0.5.9-" + readGitCommit(true))
+        versionName (configuredVersionName ? configuredVersionName : "0.5.10-" + readGitCommit(true))
         buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
     }
 
