@@ -103,5 +103,9 @@ target_link_libraries(EushullyHub PRIVATE
     "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a"
     curl SDL2_image png16 jpeg webp m pthread "-Wl,--end-group")
 
-nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "0.5.9")
+set(EUSHULLY_SWITCH_VERSION "" CACHE STRING "Version displayed by the Switch Homebrew Menu")
+if(EUSHULLY_SWITCH_VERSION STREQUAL "")
+    set(EUSHULLY_SWITCH_VERSION "0.5.9")
+endif()
+nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "${EUSHULLY_SWITCH_VERSION}")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")

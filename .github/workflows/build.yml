@@ -14,6 +14,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  EUSHULLY_RELEASE_VERSION: '0.5.9'
+
 jobs:
   ios-ipa:
     name: iOS arm64 unsigned IPA
@@ -22,7 +25,6 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       IOS_BUILD_NUMBER: ${{ github.run_number }}
-      IOS_MARKETING_VERSION: '0.5.9'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -37,6 +39,8 @@ jobs:
         working-directory: ios
         run: dotnet workload install mobile-librarybuilder --skip-manifest-update
       - name: Build and verify unsigned IPA
+        env:
+          IOS_MARKETING_VERSION: ${{ env.EUSHULLY_RELEASE_VERSION }}
         run: |
           bash ios/build-app.sh ipa
           short_sha=$(git rev-parse --short=7 HEAD)
@@ -92,6 +96,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk imagemagick
       - name: Build and verify Switch package
+        env:
+          EUSHULLY_SWITCH_VERSION: ${{ env.EUSHULLY_RELEASE_VERSION }}
         run: |
           bash native/switch/test-library.sh
           bash native/switch/test-storage.sh

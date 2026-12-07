@@ -74,6 +74,25 @@ try
 catch (InvalidDataException) { }
 Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.DAT")) == "original", "Corrupt archive touched saves");
 
+File.Delete(import);
+Zip(import, ("SLOT/SAVE.BAK", "new backup"), ("SLOT/Nested/a.dat", "a"), ("SLOT/Nested/b.dat", "b"));
+saves.Import(restore: false);
+Check(File.ReadAllText(Path.Combine(live, "slot", "SAVE.BAK")) == "new backup", "Save import did not reuse parent casing");
+Check(saves.List().Contains("slot/Nested/a.dat") && saves.List().Contains("slot/Nested/b.dat"),
+    "Save import did not reuse the new nested target directory");
+Check(Directory.GetDirectories(live).Select(Path.GetFileName).SequenceEqual(["slot"]), "Import created a case-variant directory");
+if (!Directory.Exists(Path.Combine(live, "SLOT")))
+{
+    string ambiguous = Directory.CreateDirectory(Path.Combine(live, "SLOT")).FullName;
+    try
+    {
+        saves.Import(restore: false);
+        throw new Exception("Import accepted two differently cased target directories");
+    }
+    catch (InvalidDataException error) when (SwitchZip.ErrorKey(error) == "Conflicting save file or folder names.") { }
+    finally { Directory.Delete(ambiguous); }
+}
+
 var cp932 = CodePagesEncodingProvider.Instance.GetEncoding(932)!;
 string legacyZip = Path.Combine(root, "legacy.zip");
 ZipEncoded(legacyZip, cp932, ("ソ/ソ.dat", "legacy"), ("win\\nested.dat", "backslash"));
@@ -108,8 +127,40 @@ if (OperatingSystem.IsLinux() && Environment.UserName != "root")
     catch (UnauthorizedAccessException) { }
     finally { File.SetUnixFileMode(locked, mode); }
     Check(File.ReadAllBytes(backup).SequenceEqual(before), "Failed restore overwrote its source backup");
+    Check(!Directory.EnumerateFiles(Path.GetDirectoryName(backup)!, "recovery-*.zip").Any(), "Successful rollback left a recovery snapshot");
     restoreSaves.Import(restore: true);
     Check(File.ReadAllText(Path.Combine(locked, "old.dat")) == "preserve me", "Could not retry failed restore");
+
+    string recoveryGame = "recover";
+    string recoveryLive = Directory.CreateDirectory(Path.Combine(root, "saves", recoveryGame)).FullName;
+    string recoveryExchange = Directory.CreateDirectory(Path.Combine(root, "save-zips", recoveryGame)).FullName;
+    string blocked = Directory.CreateDirectory(Path.Combine(recoveryLive, "locked")).FullName;
+    string latest = Path.Combine(recoveryLive, "zz-latest.dat");
+    string oldBackup = Path.Combine(recoveryExchange, "backup.zip");
+    File.WriteAllText(latest, "latest progress");
+    File.WriteAllText(Path.Combine(blocked, "save.dat"), "current save");
+    Zip(oldBackup, ("locked/save.dat", "previous save"));
+    byte[] originalBackup = File.ReadAllBytes(oldBackup);
+    mode = File.GetUnixFileMode(blocked);
+    File.SetUnixFileMode(blocked, mode & ~UnixFileMode.UserWrite);
+    try
+    {
+        new SwitchSaves(root, recoveryGame).Import(restore: true);
+        throw new Exception("Expected both restore and rollback to fail");
+    }
+    catch (IOException error) when (error.InnerException is AggregateException failures)
+    {
+        Check(failures.InnerExceptions.Count == 2 && failures.InnerExceptions.All(ex => ex is UnauthorizedAccessException),
+            "Restore did not encounter two I/O failures");
+        string recovery = Directory.EnumerateFiles(recoveryExchange, "recovery-*.zip").Single();
+        Check(SwitchZip.ErrorKey(error).Contains(recovery, StringComparison.Ordinal), "Error did not report the recovery ZIP path");
+        Check(!File.Exists(latest), "Rollback failure fixture did not remove the live file");
+        Check(File.ReadAllBytes(oldBackup).SequenceEqual(originalBackup), "Double failure overwrote the old backup");
+        using var snapshot = ZipFile.OpenRead(recovery);
+        using var entry = new StreamReader(snapshot.GetEntry(Path.GetFileName(latest))!.Open());
+        Check(entry.ReadToEnd() == "latest progress", "Recovery ZIP did not preserve the original save");
+    }
+    finally { File.SetUnixFileMode(blocked, mode); }
 }
 Console.WriteLine("Switch save manager storage checks passed.");
 

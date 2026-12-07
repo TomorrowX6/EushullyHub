@@ -25,7 +25,7 @@
 | :--- | :--- | :--- |
 | **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.9-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.9/EushullyHub-v0.5.9-arm64-v8a.apk)（直接安装） |
 | **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.9-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.9/EushullyHub-v0.5.9-ios-unsigned.ipa)（未签名，需自行签名侧载） |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.9-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.9/EushullyHub-v0.5.9-switch.zip)（整包解压至 SD 卡根目录） |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.9-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.9/EushullyHub-v0.5.9-switch.zip)（整包解压至 SD 卡根目录；暂不播放游戏内影片） |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
@@ -50,7 +50,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
 列表用方向键或左摇杆选择，**A** 打开详情（启动、查看路径或设置单款游戏的编码），**X** 搜索，**Y** 打开设置，**B** 返回或退出。局内用触屏或左摇杆 / 方向键移动指针，默认 **A/B** 为左 / 右键，**L/R** 滚轮，**ZR** 按住快进。按 **L + R** 或 **+** 打开游戏内菜单，可调整速度、切换持续快进、改键或确认返回列表。可在设置编辑全局手柄配置，或在游戏详情和游戏内菜单编辑该游戏的配置。
 
-存档按游戏保存在 `/switch/eushullyhub/saves/`。在游戏详情打开存档管理，可查看、删除、导出或恢复存档。将待导入的存档 ZIP 命名为 `import.zip`，放在 `/switch/eushullyhub/save-zips/<游戏目录名>/`；导出使用同一目录下的 `export.zip`。删除、导入和恢复前会把当前存档备份到 `backup.zip`。请先退出游戏再管理存档。
+存档按游戏保存在 `/switch/eushullyhub/saves/`。在游戏详情打开存档管理，可查看、删除、导出或恢复存档。将待导入的存档 ZIP 命名为 `import.zip`，放在 `/switch/eushullyhub/save-zips/<游戏目录名>/`；导出使用同一目录下的 `export.zip`。删除、导入或恢复成功后，可在 `backup.zip` 找到操作前的存档。如果导入或恢复失败且无法自动回滚，请先从错误提示所示路径另存 `recovery-*.zip`，再将它作为 `import.zip` 导入。请先退出游戏再管理存档。
 
 也可将游戏文件夹或 ZIP 放入 `/switch/eushullyhub/imports/`，在库中按 **−** 打开导入列表。应用会暂存文件、验证 AGE 游戏，并显示进度；不会覆盖同名游戏。
 
@@ -62,7 +62,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
 游戏详情中的修改器可设置每款游戏的默认速度、开关全局修改或 Ctrl 快进功能并浏览预设。游戏内按 **+** 或 **L+R** 打开菜单，可调整速度、读写 AGE 全局整数或应用匹配游戏的预设；存档仍由游戏本身写入。
 
-Switch 版使用软件渲染。设置中可切换英语、日语和简体中文、调整默认编码、查看游戏/存档/下载缓存占用、清理下载缓存、查看崩溃日志及开源许可证，或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。清理下载缓存会移除可继续的下载，但不会删除已安装的游戏或存档。
+Switch 版使用软件渲染，目前会跳过游戏内影片（包括开场动画等）。设置中可切换英语、日语和简体中文、调整默认编码、查看游戏/存档/下载缓存占用、清理下载缓存、查看崩溃日志及开源许可证，或运行无游戏文件的引擎自检；成功时生成 `/switch/eushullyhub/selftest.bmp`。清理下载缓存会移除可继续的下载，但不会删除已安装的游戏或存档。
 
 </details>
 
@@ -134,7 +134,7 @@ bash ios/build-app.sh sim  # arm64 模拟器应用
 bash native/switch/build.sh
 ```
 
-生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。
+生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。可通过 `EUSHULLY_SWITCH_VERSION` 设置 Homebrew Menu 显示的版本，默认 `0.5.9`。
 
 ### Linux SDL2 桌面原型（x64 / ARM64）
 

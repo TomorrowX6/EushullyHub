@@ -284,6 +284,7 @@ static const char *const translations[][3] = {
     {"No saves found in the ZIP.", "ZIP内にセーブが見つかりません。", "ZIP 中找不到存档。"},
     {"A save file conflicts with an existing folder.", "セーブファイルが既存のフォルダーと競合しています。", "存档文件与现有文件夹冲突。"},
     {"A save folder conflicts with an existing file.", "セーブフォルダーが既存のファイルと競合しています。", "存档文件夹与现有文件冲突。"},
+    {"Conflicting save file or folder names.", "セーブのファイル名またはフォルダー名が競合しています。", "存档文件名或目录名冲突。"},
     {"The game folder is missing.", "ゲームフォルダーが見つかりません。", "找不到游戏文件夹。"},
     {"Restore the original files before applying another patch.", "別のパッチを適用する前に元のファイルを復元してください。", "应用其他补丁前，请先恢复原始文件。"},
     {"No AGE patch files found. Windows executable-only patches are not supported.", "AGEのパッチファイルがありません。Windows実行ファイルのみのパッチには対応していません。", "未找到 AGE 补丁文件。不支持仅包含 Windows 可执行文件的补丁。"},
