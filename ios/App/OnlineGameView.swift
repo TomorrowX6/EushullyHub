@@ -60,13 +60,11 @@ struct OnlineTermsView: View {
 final class OnlineInstallModel: ObservableObject {
     nonisolated static let enabledKey = "hub.onlineInstall"
     nonisolated static let concurrencyKey = "hub.downloadConcurrency"
-    private static let pendingKey = "hub.pendingInstall"
     private static let staleKey = "hub.staleDownloads"
-    @Published private(set) var pendingID = UserDefaults.standard.string(forKey: OnlineInstallModel.pendingKey)
+    @Published private var downloads = OnlineDownloadState()
     @Published private(set) var progress: Double?
-    @Published private(set) var running = false
     @Published private(set) var finishing = false
-    @Published var error: String?
+    @Published private var failure: (gameID: String, message: String)?
     private var operation: Task<Void, Never>?
     private var shouldDiscard = false
     private var counts: [Int: Int64] = [:]
@@ -74,14 +72,23 @@ final class OnlineInstallModel: ObservableObject {
         didSet { UserDefaults.standard.set(staleIDs.sorted(), forKey: Self.staleKey) }
     }
 
+    var running: Bool { !downloads.canStart }
+    var canStart: Bool { downloads.canStart && !finishing }
+
+    func isDownloading(_ id: String) -> Bool { downloads.activeID == id }
+    func isPending(_ id: String) -> Bool { downloads.pendingIDs.contains(id) }
+    func error(for id: String) -> String? { isPending(id) && failure?.gameID == id ? failure?.message : nil }
+
+    func clearError(for id: String) {
+        if failure?.gameID == id { failure = nil }
+    }
+
     func start(_ game: HubCatalogGame, storage: LibraryStorage, concurrency: Int, reload: @escaping () -> Void) {
-        guard !running, !finishing, pendingID == nil || pendingID == game.id else { return }
-        setPending(game.id)
+        guard canStart else { return }
+        downloads.start(game.id)
         staleIDs.remove(game.id)
-        running = true
-        finishing = false
         progress = nil
-        error = nil
+        failure = nil
         counts = [:]
         let installer = OnlineGameInstaller(storage: storage)
         operation = Task {
@@ -91,7 +98,7 @@ final class OnlineInstallModel: ObservableObject {
             defer {
                 if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
                 operation = nil
-                running = false
+                downloads.stop()
                 finishing = false
                 shouldDiscard = false
             }
@@ -101,16 +108,16 @@ final class OnlineInstallModel: ObservableObject {
                 try await installer.install(game, manifest: manifest, concurrency: concurrency) { [weak self] index, bytes in
                     await self?.advance(index: index, bytes: bytes, total: total)
                 }
-                setPending(nil)
+                downloads.removePending(game.id)
                 reload()
             } catch {
                 if shouldDiscard {
                     do {
                         try await Task.detached { try installer.discard(game) }.value
-                        setPending(nil)
-                    } catch { self.error = error.localizedDescription }
+                        downloads.removePending(game.id)
+                    } catch { failure = (game.id, error.localizedDescription) }
                 } else if !Task.isCancelled {
-                    self.error = error.localizedDescription
+                    failure = (game.id, error.localizedDescription)
                 }
             }
         }
@@ -128,34 +135,30 @@ final class OnlineInstallModel: ObservableObject {
     }
 
     func cancel(_ game: HubCatalogGame, storage: LibraryStorage) {
-        guard pendingID == game.id, !finishing else { return }
-        if running {
+        guard isPending(game.id), !finishing else { return }
+        if isDownloading(game.id) {
             shouldDiscard = true
             pause()
         } else {
+            guard canStart else { return }
             finishing = true
             Task {
                 defer { finishing = false }
                 do {
                     try await Task.detached { try OnlineGameInstaller(storage: storage).discard(game) }.value
-                    setPending(nil)
-                } catch { self.error = error.localizedDescription }
+                    downloads.removePending(game.id)
+                } catch { failure = (game.id, error.localizedDescription) }
             }
         }
     }
 
-    private func setPending(_ id: String?) {
-        pendingID = id
-        UserDefaults.standard.set(id, forKey: Self.pendingKey)
-    }
-
     func reconcile(_ games: [InstalledGame], storage: LibraryStorage) async throws {
-        guard !running, !finishing else { return }
-        if let pendingID, games.contains(where: { $0.catalog?.id == pendingID }) {
-            staleIDs.insert(pendingID)
-            setPending(nil)
+        guard canStart else { return }
+        for id in Set(games.compactMap { $0.catalog?.id }).intersection(downloads.pendingIDs) {
+            staleIDs.insert(id)
+            downloads.removePending(id)
         }
-        let staleGames = staleIDs.sorted().filter { $0 != pendingID }.compactMap { HubCatalogGame.byID[$0] }
+        let staleGames = staleIDs.subtracting(downloads.pendingIDs).sorted().compactMap { HubCatalogGame.byID[$0] }
         guard !staleGames.isEmpty else { return }
         finishing = true
         defer { finishing = false }
@@ -229,15 +232,15 @@ struct OnlineGameDetailView: View {
             Button("Keep download", role: .cancel) {}
         }
         .alert("Operation failed", isPresented: Binding(
-            get: { model.error != nil && model.pendingID == game.id },
-            set: { if !$0 { model.error = nil } }
+            get: { model.error(for: game.id) != nil },
+            set: { if !$0 { model.clearError(for: game.id) } }
         )) {
-            Button("OK", role: .cancel) { model.error = nil }
-        } message: { Text(model.error ?? "") }
+            Button("OK", role: .cancel) { model.clearError(for: game.id) }
+        } message: { Text(model.error(for: game.id) ?? "") }
     }
 
     @ViewBuilder private var installActions: some View {
-        if model.running, model.pendingID == game.id {
+        if model.isDownloading(game.id) {
             VStack(alignment: .leading, spacing: 12) {
                 if let progress = model.progress {
                     ProgressView(value: progress) { Text("Downloading game") }
@@ -254,16 +257,16 @@ struct OnlineGameDetailView: View {
             Button {
                 model.start(game, storage: storage, concurrency: concurrency, reload: reload)
             } label: {
-                if model.pendingID == game.id {
+                if model.isPending(game.id) {
                     Label("Resume download", systemImage: "play.fill")
                 } else {
                     Label("Download game", systemImage: "arrow.down.to.line")
                 }
             }.buttonStyle(HubPrimaryButton())
-                .disabled(model.finishing || (model.pendingID != nil && model.pendingID != game.id))
-            if model.pendingID == game.id {
+                .disabled(!model.canStart)
+            if model.isPending(game.id) {
                 Button("Discard download", role: .destructive) { confirmingCancel = true }
-                    .disabled(model.finishing)
+                    .disabled(!model.canStart)
             }
         }
     }

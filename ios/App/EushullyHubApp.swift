@@ -266,7 +266,7 @@ struct LauncherView: View {
                 HStack(spacing: 6) {
                     if game.isInstalled {
                         HubBadge(title: "Installed", success: true)
-                    } else if onlineInstall.running && onlineInstall.pendingID == game.catalog?.id {
+                    } else if let id = game.catalog?.id, onlineInstall.isDownloading(id) {
                         HubBadge(title: "Downloading game", tone: .primary)
                     } else {
                         HubBadge(title: "Not installed")
