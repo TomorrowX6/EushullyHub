@@ -30,7 +30,8 @@ container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
 smoke() {
     local mode="$1" shot="$container/Documents/$1.bmp"
     rm -f "$shot"
-    xcrun simctl launch --terminate-running-process "$device" "$bundle" "--$mode"
+    xcrun simctl launch --terminate-running-process --stdout="$scratch/$mode.stdout" \
+        --stderr="$scratch/$mode.stderr" "$device" "$bundle" "--$mode"
     for ((attempt=0; attempt<30; attempt++)); do
         if [[ -s "$shot" ]]; then
             file "$shot" | grep -F 'PC bitmap'
@@ -38,7 +39,8 @@ smoke() {
         fi
         sleep 1
     done
-    xcrun simctl spawn "$device" log show --last 1m --predicate 'process == "EushullyHub"' || true
+    tail -n 100 "$scratch/$mode.stdout" "$scratch/$mode.stderr" || true
+    xcrun simctl spawn "$device" log show --last 3m --predicate 'process == "EushullyHub"' || true
     echo "$mode did not produce a bitmap" >&2
     return 1
 }

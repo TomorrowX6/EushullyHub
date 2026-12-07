@@ -5,15 +5,13 @@ import UniformTypeIdentifiers
 @main
 struct EushullyHubApp: App {
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
-    @Environment(\.scenePhase) private var scenePhase
     @State private var windowedSelftestStarted = false
 
     var body: some Scene {
         WindowGroup {
             if ProcessInfo.processInfo.arguments.contains("--openmaid-windowed-selftest") {
                 Text("OpenMaid windowed self-test")
-                    .onAppear { startWindowedSelftest() }
-                    .onChange(of: scenePhase) { _ in startWindowedSelftest() }
+                    .task { await startWindowedSelftest() }
             } else if ProcessInfo.processInfo.arguments.contains("--openmaid-selftest") {
                 Text("OpenMaid self-test")
                     .task {
@@ -31,8 +29,15 @@ struct EushullyHubApp: App {
         }
     }
 
-    @MainActor private func startWindowedSelftest() {
-        guard scenePhase == .active, !windowedSelftestStarted else { return }
+    @MainActor private func startWindowedSelftest() async {
+        for _ in 0..<100 {
+            if UIApplication.shared.connectedScenes.contains(where: {
+                $0.activationState == .foregroundActive && ($0 as? UIWindowScene)?.keyWindow != nil
+            }) { break }
+            do { try await Task.sleep(nanoseconds: 100_000_000) }
+            catch { return }
+        }
+        guard !windowedSelftestStarted, !Task.isCancelled else { return }
         windowedSelftestStarted = true
         Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
             MainActor.assumeIsolated {
@@ -43,9 +48,9 @@ struct EushullyHubApp: App {
                 let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
                 try? files.removeItem(at: pending)
                 defer { try? files.removeItem(at: pending) }
-                if eushully_ios_windowed_selftest(pending.path, fonts.path) == 0 {
-                    try? files.moveItem(at: pending, to: done)
-                }
+                guard eushully_ios_windowed_selftest(pending.path, fonts.path) == 0 else { return }
+                do { try files.moveItem(at: pending, to: done) }
+                catch { NSLog("Cannot publish the windowed self-test bitmap: %@", error.localizedDescription) }
             }
         }
     }

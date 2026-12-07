@@ -130,14 +130,18 @@ int eushully_ios_selftest(const char *shot)
 int eushully_ios_windowed_selftest(const char *shot, const char *fonts)
 {
     launcherWindow = activeWindow();
-    if (!launcherWindow) return 1;
+    if (!launcherWindow) {
+        NSLog(@"Windowed self-test could not find an active launcher window");
+        return 1;
+    }
     const char *args[] = {"EushullyHub", "--selftest", "--shot", shot, "--font-dir", fonts,
-                          "--codepage", "936", "--max-frames", "30", NULL};
+                          "--codepage", "936", "--max-frames", "180", NULL};
     SDL_SetMainReady();
     SDL_iPhoneSetEventPump(SDL_TRUE);
     int status = eushully_sdl_main((int)(sizeof(args) / sizeof(args[0])) - 1, (char **)args);
     SDL_iPhoneSetEventPump(SDL_FALSE);
     [launcherWindow makeKeyAndVisible];
     launcherWindow = nil;
+    if (status != 0) NSLog(@"Windowed self-test runtime returned %d", status);
     return status;
 }
