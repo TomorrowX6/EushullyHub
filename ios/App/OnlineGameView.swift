@@ -92,11 +92,20 @@ final class OnlineInstallModel: ObservableObject {
         counts = [:]
         let installer = OnlineGameInstaller(storage: storage)
         operation = Task {
-            let background = UIApplication.shared.beginBackgroundTask(withName: "EushullyHub install") { [weak self] in
-                Task { @MainActor in self?.pause() }
+            var background = UIBackgroundTaskIdentifier.invalid
+            func endBackgroundTask() {
+                guard background != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(background)
+                background = .invalid
+            }
+            background = UIApplication.shared.beginBackgroundTask(withName: "EushullyHub install") { [weak self] in
+                Task { @MainActor in
+                    self?.pause()
+                    endBackgroundTask()
+                }
             }
             defer {
-                if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+                endBackgroundTask()
                 operation = nil
                 downloads.stop()
                 finishing = false

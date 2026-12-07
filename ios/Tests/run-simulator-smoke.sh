@@ -27,16 +27,20 @@ xcrun --sdk macosx swiftc "$ios/App/OnlineDownloadState.swift" \
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 container="$(xcrun simctl get_app_container "$device" "$bundle" data)"
-shot="$container/Documents/openmaid-selftest.bmp"
-rm -f "$shot"
-xcrun simctl launch --terminate-running-process "$device" "$bundle" --openmaid-selftest
-for ((attempt=0; attempt<30; attempt++)); do
-    if [[ -s "$shot" ]]; then
-        file "$shot" | grep -F 'PC bitmap'
-        exit 0
-    fi
-    sleep 1
-done
-xcrun simctl spawn "$device" log show --last 1m --predicate 'process == "EushullyHub"' || true
-echo "OpenMaid self-test did not produce a bitmap" >&2
-exit 1
+smoke() {
+    local mode="$1" shot="$container/Documents/$1.bmp"
+    rm -f "$shot"
+    xcrun simctl launch --terminate-running-process "$device" "$bundle" "--$mode"
+    for ((attempt=0; attempt<30; attempt++)); do
+        if [[ -s "$shot" ]]; then
+            file "$shot" | grep -F 'PC bitmap'
+            return
+        fi
+        sleep 1
+    done
+    xcrun simctl spawn "$device" log show --last 1m --predicate 'process == "EushullyHub"' || true
+    echo "$mode did not produce a bitmap" >&2
+    return 1
+}
+smoke openmaid-selftest
+smoke openmaid-windowed-selftest

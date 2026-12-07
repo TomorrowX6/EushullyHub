@@ -7,12 +7,14 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static int normalize_safe_path(const char *path, char *out, size_t cap)
@@ -55,7 +57,8 @@ static int is_passphrase_error(const char *msg)
 }
 
 static int extract(const char *source, const char *destination, const char *password,
-                   int zip_only, char *error, int error_capacity)
+                   int zip_only, uint64_t max_bytes, EushullyExtractCancelled cancelled,
+                   char *error, int error_capacity)
 {
     char resolved[PATH_MAX];
     if (!realpath(destination, resolved)) {
@@ -63,6 +66,19 @@ static int extract(const char *source, const char *destination, const char *pass
             snprintf(error, (size_t)error_capacity, "Could not resolve the extraction directory");
         return -1;
     }
+    struct statvfs volume;
+    if (statvfs(resolved, &volume) != 0) {
+        if (error_capacity > 0)
+            snprintf(error, (size_t)error_capacity, "Could not check available storage");
+        return -1;
+    }
+    const uint64_t reserve = 64 * 1024 * 1024;
+    uint64_t blocks = volume.f_bavail;
+    uint64_t block_size = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
+    uint64_t available = block_size && blocks > UINT64_MAX / block_size ? UINT64_MAX : blocks * block_size;
+    available = available > reserve ? available - reserve : 0;
+    if (max_bytes > available) max_bytes = available;
+
     struct archive *reader = archive_read_new();
     struct archive *writer = archive_write_disk_new();
     const char *message = "Could not allocate archive reader";
@@ -88,7 +104,9 @@ static int extract(const char *source, const char *destination, const char *pass
         goto done;
     }
 
+    unsigned entries = 0;
     for (;;) {
+        if (cancelled && cancelled()) goto cancelled;
         struct archive_entry *entry;
         int status = archive_read_next_header(reader, &entry);
         if (status == ARCHIVE_EOF) break;
@@ -98,6 +116,10 @@ static int extract(const char *source, const char *destination, const char *pass
                     is_passphrase_error(message)) {
                 result = -2;
             }
+            goto done;
+        }
+        if (++entries > 1000000) {
+            message = "Archive contains too many entries";
             goto done;
         }
         const char *name = archive_entry_pathname(entry);
@@ -116,8 +138,15 @@ static int extract(const char *source, const char *destination, const char *pass
         }
         archive_entry_set_pathname(entry, path);
         archive_entry_set_perm(entry, type == AE_IFDIR ? 0700 : 0600);
+        la_int64_t declared_size = archive_entry_size(entry);
+        uint64_t extent = 0;
+        if (type == AE_IFREG && declared_size > 0) {
+            extent = (uint64_t)declared_size;
+            if (extent > max_bytes) goto storage_limit;
+        }
         archive_write_disk_set_options(writer, type == AE_IFDIR ? base_extract_flags : (base_extract_flags | ARCHIVE_EXTRACT_NO_OVERWRITE));
         if (archive_write_header(writer, entry) != ARCHIVE_OK) {
+            if (archive_errno(writer) == ENOSPC) goto storage_limit;
             message = archive_error_string(writer);
             goto done;
         }
@@ -125,8 +154,16 @@ static int extract(const char *source, const char *destination, const char *pass
             const void *buffer;
             size_t size;
             la_int64_t offset;
-            while ((status = archive_read_data_block(reader, &buffer, &size, &offset)) == ARCHIVE_OK) {
+            for (;;) {
+                if (cancelled && cancelled()) goto cancelled;
+                status = archive_read_data_block(reader, &buffer, &size, &offset);
+                if (status != ARCHIVE_OK) break;
+                if (offset < 0 || (uint64_t)offset > max_bytes || size > max_bytes - (uint64_t)offset)
+                    goto storage_limit;
+                uint64_t end = (uint64_t)offset + size;
+                if (end > extent) extent = end;
                 if (archive_write_data_block(writer, buffer, size, offset) != ARCHIVE_OK) {
+                    if (archive_errno(writer) == ENOSPC) goto storage_limit;
                     message = archive_error_string(writer);
                     goto done;
                 }
@@ -142,11 +179,21 @@ static int extract(const char *source, const char *destination, const char *pass
             }
         }
         if (archive_write_finish_entry(writer) != ARCHIVE_OK) {
+            if (archive_errno(writer) == ENOSPC) goto storage_limit;
             message = archive_error_string(writer);
             goto done;
         }
+        max_bytes -= extent;
     }
     result = 0;
+    goto done;
+storage_limit:
+    message = "Not enough free storage space.";
+    result = -3;
+    goto done;
+cancelled:
+    message = "Archive extraction cancelled";
+    result = -4;
 done:
     if (result != 0 && error_capacity > 0)
         snprintf(error, (size_t)error_capacity, "%s", message ? message : "Could not extract archive");
@@ -157,13 +204,19 @@ done:
 
 int eushully_extract_zip(const char *source, const char *destination, char *error, int error_capacity)
 {
-    return extract(source, destination, NULL, 1, error, error_capacity);
+    return eushully_extract_zip_bounded(source, destination, UINT64_MAX, NULL, error, error_capacity);
+}
+
+int eushully_extract_zip_bounded(const char *source, const char *destination, uint64_t max_bytes,
+                                EushullyExtractCancelled cancelled, char *error, int error_capacity)
+{
+    return extract(source, destination, NULL, 1, max_bytes, cancelled, error, error_capacity);
 }
 
 int eushully_extract_archive(const char *source, const char *destination, const char *password,
                             char *error, int error_capacity)
 {
-    return extract(source, destination, password, 0, error, error_capacity);
+    return extract(source, destination, password, 0, UINT64_MAX, NULL, error, error_capacity);
 }
 
 void *eushully_zip_open(const char *destination)

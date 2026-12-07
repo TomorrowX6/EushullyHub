@@ -33,6 +33,8 @@ enum LibraryError: LocalizedError {
     case saveOwnerConflict
     case unclaimedSaves
     case archivePassword
+    case archiveStorage
+    case alreadyInstalled
     case engine(String)
 
     var errorDescription: String? {
@@ -43,6 +45,8 @@ enum LibraryError: LocalizedError {
         case .saveOwnerConflict: return HubLanguage.text("This save folder belongs to another game. Rename the game folder or import the game through the library.")
         case .unclaimedSaves: return HubLanguage.text("These saves have no recorded owner. Open Save files to recover them.")
         case .archivePassword: return HubLanguage.text("A valid archive password is required.")
+        case .archiveStorage: return HubLanguage.text("Not enough free storage space.")
+        case .alreadyInstalled: return HubLanguage.text("This game is already installed.")
         case .engine(let message): return message
         }
     }
@@ -150,12 +154,22 @@ struct LibraryStorage {
         try prepare()
         return try files.contentsOfDirectory(at: games, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                                              options: .skipsHiddenFiles)
-            .compactMap { try? recognize(folder: $0) }
+            .compactMap { try? recognize(folder: Self.checkedDirectory($0, under: games)) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     func saveFolder(for game: InstalledGame) -> URL {
         saves.appendingPathComponent(game.id, isDirectory: true)
+    }
+
+    func swapSaveFolder(for game: InstalledGame, with replacement: URL) throws {
+        let target = try Self.checkedDirectory(saveFolder(for: game), under: saves)
+        let staged = try Self.checkedDirectory(replacement, under: saves)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        guard renamex_np(target.path, staged.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
     }
 
     func saveFilesFolder(for game: InstalledGame) -> URL {
@@ -195,6 +209,7 @@ struct LibraryStorage {
                 status = eushully_extract_archive(source.path, staging.path, nil, &message, capacity)
             }
             if status == -2 { throw LibraryError.archivePassword }
+            if status == -3 { throw LibraryError.archiveStorage }
             guard status == 0 else {
                 throw LibraryError.engine(String(cString: message))
             }
@@ -202,6 +217,8 @@ struct LibraryStorage {
         }
         let game = try recognize(folder: staging)
         let displayName = name.hasPrefix(".") || name.isEmpty ? "Imported Game" : name
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
         let destination = try installDestination(named: displayName, profile: game.profile)
         try files.moveItem(at: staging, to: destination)
     }
@@ -323,12 +340,29 @@ struct LibraryStorage {
         try prepareSaveFolder(for: game)
     }
 
-    func installOnline(_ staging: URL, at destination: URL, gameID: String) throws {
+    func requireOnlineGameNotInstalled(_ gameID: String) throws {
+        if try installed().contains(where: { profileID($0.profile) == gameID }) {
+            throw LibraryError.alreadyInstalled
+        }
+    }
+
+    static func excludeFromBackup(_ directory: URL) throws {
+        var directory = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+    }
+
+    func installOnline(_ staging: URL, gameID: String) throws {
         let game = try recognize(folder: staging)
         guard game.profile.IdentityMatched, game.profile.ProfileId == gameID else {
             throw LibraryError.missingGame
         }
-        let target = try installDestination(named: destination.lastPathComponent, profile: game.profile)
+        Self.saveOwnerLock.lock()
+        defer { Self.saveOwnerLock.unlock() }
+        try requireOnlineGameNotInstalled(gameID)
+        let target = try installDestination(named: gameID, profile: game.profile)
+        try Self.excludeFromBackup(staging)
         try files.moveItem(at: staging, to: target)
     }
 
@@ -409,8 +443,6 @@ struct LibraryStorage {
     }
 
     private func installDestination(named name: String, profile: GameProfile) throws -> URL {
-        Self.saveOwnerLock.lock()
-        defer { Self.saveOwnerLock.unlock() }
         func slot(_ index: Int) -> String { index == 1 ? name : "\(name) (\(index))" }
         func available(_ key: String) -> URL? {
             let destination = games.appendingPathComponent(key)

@@ -70,6 +70,11 @@ struct LibraryStorageTests {
                            to: backup.appendingPathComponent("SYS4INI.BIN"))
         let patched = try storage.installed()
         precondition(patched.map(\.id) == ["Game"])
+        let alias = storage.games.appendingPathComponent("Alias")
+        try files.createSymbolicLink(at: alias, withDestinationURL: first)
+        let withoutAlias = try storage.installed()
+        precondition(withoutAlias.map(\.id) == ["Game"])
+        try files.removeItem(at: alias)
         let link = backup.appendingPathComponent("link")
         try files.createSymbolicLink(at: link, withDestinationURL: first)
         let unsafe = try storage.installed()
@@ -79,6 +84,22 @@ struct LibraryStorageTests {
         try storage.prepareSaveFolder(for: game)
         let saved = storage.saveFolder(for: game).appendingPathComponent("saved.dat")
         try Data([7]).write(to: saved)
+        let stagedSaves = storage.saves.appendingPathComponent(".test-swap")
+        try files.createDirectory(at: stagedSaves, withIntermediateDirectories: false)
+        let stagedFile = stagedSaves.appendingPathComponent("saved.dat")
+        try Data([8]).write(to: stagedFile)
+        try storage.swapSaveFolder(for: game, with: stagedSaves)
+        let activeSaves = try Data(contentsOf: saved)
+        let previousSaves = try Data(contentsOf: stagedFile)
+        precondition(activeSaves == Data([8]) && previousSaves == Data([7]))
+        try files.removeItem(at: stagedSaves)
+        do {
+            try storage.swapSaveFolder(for: game, with: stagedSaves)
+            preconditionFailure("A missing replacement must not remove the active saves")
+        } catch let error as NSError {
+            precondition(error.domain == NSPOSIXErrorDomain)
+        }
+        precondition(files.fileExists(atPath: saved.path))
         let ini = game.root.appendingPathComponent("SYS4INI.BIN")
         try Data("unidentified".utf8).write(to: ini)
         let patchedProfile = try storage.installed()[0]
@@ -125,7 +146,7 @@ struct LibraryStorageTests {
             if reopenAfterRestore { try storage.prepareSaveFolder(for: recognized) }
             try storage.remove(recognized)
             let reinstall = try source(name)
-            try storage.installOnline(reinstall, at: directory, gameID: name)
+            try storage.installOnline(reinstall, gameID: name)
             let sameGame = try storage.installed().first(where: { $0.id == name })!
             try storage.prepareSaveFolder(for: sameGame)
             precondition(files.fileExists(atPath: retained.path))
@@ -187,7 +208,15 @@ struct LibraryStorageTests {
         let online = try source("online")
         let legacy = storage.saves.appendingPathComponent("online")
         try files.createDirectory(at: legacy, withIntermediateDirectories: false)
-        try storage.installOnline(online, at: storage.games.appendingPathComponent("online"), gameID: "online")
+        let occupyingGame = storage.games.appendingPathComponent("online")
+        try files.copyItem(at: first, to: occupyingGame)
+        try storage.installOnline(online, gameID: "online")
+        let duplicate = try source("online")
+        do {
+            try storage.installOnline(duplicate, gameID: "online")
+            preconditionFailure("The same online profile must not install twice")
+        } catch LibraryError.alreadyInstalled {}
+        try files.removeItem(at: occupyingGame)
         let downloaded = try storage.installed()
         precondition(downloaded.first(where: { $0.id == "online (2)" })?.profile.ProfileId == "online")
         let reinstalledOnline = downloaded.first(where: { $0.id == "online (2)" })!

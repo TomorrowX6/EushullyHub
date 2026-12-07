@@ -9,6 +9,8 @@ import tempfile
 import unittest
 import zipfile
 
+Cancelled = ctypes.CFUNCTYPE(ctypes.c_int)
+
 
 class ZipImportTests(unittest.TestCase):
     @classmethod
@@ -26,6 +28,10 @@ class ZipImportTests(unittest.TestCase):
         cls.extract = lib.eushully_extract_zip
         cls.extract.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
         cls.extract.restype = ctypes.c_int
+        cls.extract_bounded = lib.eushully_extract_zip_bounded
+        cls.extract_bounded.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64,
+                                        Cancelled, ctypes.c_char_p, ctypes.c_int]
+        cls.extract_bounded.restype = ctypes.c_int
         cls.extract_archive = lib.eushully_extract_archive
         cls.extract_archive.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
                                         ctypes.c_char_p, ctypes.c_int]
@@ -69,6 +75,36 @@ class ZipImportTests(unittest.TestCase):
         self.assertNotEqual(result, 0)
         self.assertIn("unsafe path", message)
         self.assertFalse((self.base / "outside").exists())
+
+    def test_limits_total_uncompressed_bytes(self):
+        with zipfile.ZipFile(self.archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("first", b"x" * 4096)
+            archive.writestr("second", b"x" * 4096)
+        self.assertLess(self.archive.stat().st_size, 4096)
+        message = ctypes.create_string_buffer(512)
+        status = self.extract_bounded(bytes(self.archive), bytes(self.stage), 4096,
+                                      Cancelled(), message, len(message))
+        self.assertEqual(status, -3)
+        self.assertIn(b"Not enough free storage space", message.value)
+        self.assertEqual((self.stage / "first").stat().st_size, 4096)
+        self.assertFalse((self.stage / "second").exists())
+
+    def test_cancels_between_data_blocks(self):
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            archive.writestr("large", b"x" * 250_000)
+        calls = 0
+
+        @Cancelled
+        def cancelled():
+            nonlocal calls
+            calls += 1
+            return calls == 3
+
+        message = ctypes.create_string_buffer(512)
+        status = self.extract_bounded(bytes(self.archive), bytes(self.stage), 250_000,
+                                      cancelled, message, len(message))
+        self.assertEqual(status, -4)
+        self.assertEqual(calls, 3)
 
     def test_extracts_xz_compressed_tar_only_in_archive_mode(self):
         self.archive = self.base / "game.tar.xz"

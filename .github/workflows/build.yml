@@ -25,6 +25,8 @@ jobs:
       IOS_MARKETING_VERSION: '0.5.9'
     steps:
       - uses: actions/checkout@v5
+      - name: Check marketing version
+        run: python3 ios/Tests/check_marketing_version.py
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
@@ -41,16 +43,16 @@ jobs:
           bash ios/build-app.sh ipa
           short_sha=$(git rev-parse --short=7 HEAD)
           cp ios/build/EushullyHub.ipa "ios/build/EushullyHub-${short_sha}-ios-unsigned.ipa"
+      - name: Run OpenMaid self-test on the iOS simulator
+        run: |
+          bash ios/build-app.sh sim
+          bash ios/Tests/run-simulator-smoke.sh
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
           name: EushullyHub-ios-unsigned
           path: ios/build/EushullyHub-*-ios-unsigned.ipa
           if-no-files-found: error
-      - name: Run OpenMaid self-test on the iOS simulator
-        run: |
-          bash ios/build-app.sh sim
-          bash ios/Tests/run-simulator-smoke.sh
 
   linux-selftest:
     name: Linux x64 NativeAOT + SDL2 Self-Test
