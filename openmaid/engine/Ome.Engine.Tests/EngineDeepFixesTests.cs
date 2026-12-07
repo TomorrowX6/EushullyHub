@@ -201,6 +201,59 @@ public sealed class EngineDeepFixesTests
         Assert.Throws<InvalidDataException>(() => s4Gbk.MountAppend(s3Append));
     }
 
+    [Fact]
+    public void Sys5MountAppendRejectsMismatchedJapaneseTitlesAndAllowsTranslatedBase()
+    {
+        static byte[] BuildSys5Catalog(string magic, string title, bool isAppend, int packId, string fileName)
+        {
+            // Expanded body: 1 archive (512-byte UTF-16LE name) + 1 file record (144 bytes: 128-byte UTF-16LE name + 4 uints).
+            // Base catalog has an empty startup trailer (12 bytes of zeros: 0 fonts, 0 extra entries, etc. via ParseLeniently or minimal trailer).
+            // Using S5IN (uncompressed base) or S5IC/S5AC (LZSS-compressed): use LiteralLzss with exact SYS5 header offsets.
+            int bodySize = 4 + 512 + 4 + 144;
+            byte[] expanded = new byte[bodySize];
+            int p = 0;
+            BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(p, 4), 1); p += 4;
+            Encoding.Unicode.GetBytes("DATA0.ALF").CopyTo(expanded, p); p += 512;
+            BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(p, 4), 1); p += 4;
+            Encoding.Unicode.GetBytes(fileName).CopyTo(expanded, p);
+
+            byte[] packed = LiteralLzss(expanded);
+            int headerSize = isAppend ? 0x220 : 0x228;
+            byte[] catalog = new byte[headerSize + packed.Length];
+            Encoding.Unicode.GetBytes(magic).CopyTo(catalog, 0);
+            Encoding.Unicode.GetBytes(title).CopyTo(catalog, 0x10);
+            if (isAppend)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(catalog.AsSpan(0x210, 4), checked((uint)packId));
+                BinaryPrimitives.WriteUInt32LittleEndian(catalog.AsSpan(0x214, 4), checked((uint)expanded.Length));
+                BinaryPrimitives.WriteUInt32LittleEndian(catalog.AsSpan(0x21c, 4), checked((uint)packed.Length));
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(catalog.AsSpan(0x21c, 4), checked((uint)expanded.Length));
+                BinaryPrimitives.WriteUInt32LittleEndian(catalog.AsSpan(0x224, 4), checked((uint)packed.Length));
+            }
+            packed.CopyTo(catalog, headerSize);
+            return catalog;
+        }
+
+        // Two distinct native Japanese SYS5 games must throw "append title mismatch" (UTF-8 RawTitleBytes must not bypass).
+        Sys4AssetCatalog jpBase = Sys4AssetCatalog.ParseLeniently(
+            BuildSys5Catalog("S5IC500 ", "百千の定にかわたれし剋", false, 0, "SYSTEM5.BIN"), "SYS5INI.BIN", out _, out _);
+        Sys4AssetCatalog jpOtherAppend = Sys4AssetCatalog.Parse(
+            BuildSys5Catalog("S5AC500 ", "別のゲームタイトル", true, 1, "$1$SC01.BIN"), "APPEND01.AAI");
+        var jpMismatch = Assert.Throws<InvalidDataException>(() => jpBase.MountAppend(jpOtherAppend));
+        Assert.Contains("append title mismatch", jpMismatch.Message);
+
+        // Chinese-translated SYS5 base + official Japanese SYS5 append mounts cleanly unless strictTitle is set.
+        Sys4AssetCatalog cnBase = Sys4AssetCatalog.ParseLeniently(
+            BuildSys5Catalog("S5IC500 ", "百千定数之黄昏时刻", false, 0, "SYSTEM5.BIN"), "SYS5INI.BIN", out _, out _);
+        Sys4AssetCatalog jpAppend = Sys4AssetCatalog.Parse(
+            BuildSys5Catalog("S5AC500 ", "百千の定にかわたれし剋", true, 1, "$1$SC01.BIN"), "APPEND01.AAI");
+        Assert.Throws<InvalidDataException>(() => cnBase.MountAppend(jpAppend, strictTitle: true));
+        cnBase.MountAppend(jpAppend);
+    }
+
     // =========================================================================
     // 3. Late-SYS4 (4.82J / 4.85S) Direct2D / DirectWrite Fixes
     // =========================================================================

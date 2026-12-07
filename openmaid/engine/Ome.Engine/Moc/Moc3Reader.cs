@@ -357,7 +357,13 @@ public static class Moc3Reader
             {
                 int uvBegin = artMeshUvBegins[m];
                 CheckSlice(uvBegin, uvFloats, uvCount, $"artMeshes[{m}].uvs", name);
-                Array.Copy(uvs, uvBegin, meshUvs, 0, uvFloats);
+                // Cubism 3/4 .MOC3 stores OpenGL-convention UVs (v = 0 at texture bottom), whereas
+                // PngDecoder and the GPU/software renderers use top-down textures (v = 0 at top).
+                for (int k = 0; k < uvFloats; k += 2)
+                {
+                    meshUvs[k] = uvs[uvBegin + k];
+                    meshUvs[k + 1] = 1f - uvs[uvBegin + k + 1];
+                }
             }
 
             MocPivots pivots = BuildPivots(artMeshKfbIndices[m], $"artMeshes[{m}]");

@@ -432,16 +432,6 @@ object OnlineInstaller {
             throw e
         }
 
-        staging.listFiles()?.forEach { f ->
-            if (f.isFile && (
-                f.name == STAGING_BASE_ONLY_MARKER ||
-                (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
-                (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
-            )) {
-                f.delete()
-            }
-        }
-
         if (GameCatalog.isGameProcessRunning(context) && AppSettings.getRunningGameId(context) == cleanGameId) {
             val lctx = AppSettings.wrapThemeContext(context)
             throw IOException(
@@ -471,6 +461,17 @@ object OnlineInstaller {
                 if (!finalDir.exists()) old.renameTo(finalDir)
             }
             throw IOException("Failed to finalize install directory: ${finalDir.absolutePath}")
+        }
+        // Remove staging/resume markers only after finalDir is safely in place so a retry
+        // after an aborted finalize (e.g. game running or rename failure) preserves extracted data.
+        finalDir.listFiles()?.forEach { f ->
+            if (f.isFile && (
+                f.name == STAGING_BASE_ONLY_MARKER ||
+                (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
+                (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
+            )) {
+                f.delete()
+            }
         }
         backupOld?.let { runCatching { it.deleteRecursively() } }
         return finalDir

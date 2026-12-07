@@ -65,6 +65,8 @@ public sealed class Live2DCubism3AndBattleFixesTests
         Assert.Equal(MocBlend.Additive, rotDraw.Mesh.Blend);
         Assert.Equal(100f, rotDraw.Points[0], 3);
         Assert.Equal(reverseY ? 80f : 120f, rotDraw.Points[1], 3);
+        // Cubism 3 OpenGL-convention UVs [(0,0), (1,0), (0,1)] must be V-flipped to [(0,1), (1,1), (0,0)] for top-down textures.
+        Assert.Equal([0f, 1f, 1f, 1f, 0f, 0f], rotDraw.Mesh.Uvs);
 
         // Second draw (drawOrder=200): mesh under WarpDeformer (unit square mapped to [0, 0.5] x [0, 0.5]).
         // Point (0.5, 0.5) -> (0.25, 0.25) -> canvas (125, 100 +/- 25).

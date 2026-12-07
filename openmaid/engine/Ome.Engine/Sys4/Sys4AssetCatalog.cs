@@ -286,8 +286,12 @@ public sealed class Sys4AssetCatalog
             throw new InvalidDataException("mounted catalog is not an S5AC/S4AC/S3AC append pack");
         if (!string.Equals(Title, append.Title, StringComparison.Ordinal))
         {
-            bool baseTranslated = IsLikelyTranslatedTitle(RawTitleBytes.Span);
-            bool appendTranslated = IsLikelyTranslatedTitle(append.RawTitleBytes.Span);
+            bool baseTranslated = isS5Family
+                ? IsLikelyTranslatedUnicodeTitle(Title)
+                : IsLikelyTranslatedTitle(RawTitleBytes.Span);
+            bool appendTranslated = isS5Family
+                ? IsLikelyTranslatedUnicodeTitle(append.Title)
+                : IsLikelyTranslatedTitle(append.RawTitleBytes.Span);
             bool compatibleTranslatedMount = !strictTitle
                 && (isS5Family || isS4Family || isS3Family)
                 && (baseTranslated || appendTranslated);
@@ -513,6 +517,22 @@ public sealed class Sys4AssetCatalog
                 hasJapaneseKana = true;
         }
         return hasHalfWidthOrPua && !hasJapaneseKana;
+    }
+
+    /// <summary>Detects whether a UTF-16LE SYS5 catalog header title is likely Chinese-translated rather than
+    /// native Japanese (contains CJK ideographs and no Japanese Hiragana/Katakana).</summary>
+    internal static bool IsLikelyTranslatedUnicodeTitle(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return false;
+        int cjkCount = 0;
+        foreach (char c in title)
+        {
+            if (c is >= '\u3041' and <= '\u30ff')
+                return false;
+            if (c is (>= '\u4e00' and <= '\u9fff') or (>= '\u3400' and <= '\u4dbf'))
+                cjkCount++;
+        }
+        return cjkCount >= 2;
     }
 
 }

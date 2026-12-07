@@ -16,11 +16,9 @@ import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -30,7 +28,6 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class SaveManagerActivity : ThemedActivity(), GameAccentHost {
@@ -436,65 +433,35 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             var rollbackComplete = true
             try {
                 stageDir.mkdirs()
-                val stageResolver = ArchiveExtractor.CaseInsensitivePathResolver(stageDir)
-                var stagedCount = 0
-                var stagedBytes = 0L
-                var lastStageSpaceCheck = 0L
-                val buf = ByteArray(64 * 1024)
 
-                // Phase 1: Extract entire zip into temporary staging dir on the save filesystem and verify integrity first.
-                val ins = contentResolver.openInputStream(uri)
-                    ?: throw IOException("Cannot open selected archive")
-                ins.use { rawIn ->
-                    ZipInputStream(BufferedInputStream(rawIn, 64 * 1024)).use { zis ->
-                        while (true) {
-                            val entry = zis.nextEntry ?: break
-                            if (entry.isDirectory) {
-                                zis.closeEntry()
-                                continue
-                            }
-                            val rel = ArchiveExtractor.sanitizeRelPath(entry.name)
-                            if (rel == null ||
-                                rel.startsWith("__MACOSX/", ignoreCase = true) ||
-                                rel.substringAfterLast('/').equals(".DS_Store", ignoreCase = true)
-                            ) {
-                                zis.closeEntry()
-                                continue
-                            }
-                            val stagedOut = stageResolver.resolveFile(
-                                rawRelPath = rel,
-                                createParentDirs = true
-                            ) ?: throw IOException("Unsafe zip entry: ${entry.name}")
-                            stagedOut.parentFile?.mkdirs()
-                            FileOutputStream(stagedOut).use { fos ->
-                                while (true) {
-                                    val n = zis.read(buf)
-                                    if (n < 0) break
-                                    fos.write(buf, 0, n)
-                                    stagedBytes += n
-                                    if (stagedBytes - lastStageSpaceCheck >= 4L * 1024L * 1024L) {
-                                        lastStageSpaceCheck = stagedBytes
-                                        if (StatFs(workParent.absolutePath).availableBytes < SAVE_SPACE_MARGIN_BYTES) {
-                                            throw IOException(getString(R.string.import_no_space))
-                                        }
-                                    }
-                                }
-                            }
-                            zis.closeEntry()
-                            stagedCount++
-                        }
-                    }
-                }
-
-                if (stagedCount <= 0) {
-                    throw IOException("Archive contains no valid save files")
+                // Phase 1: Extract entire archive into temporary staging dir on the save filesystem via
+                // ArchiveExtractor (handles ZIP/7z/RAR and Shift-JIS/GBK/UTF-8 entry names safely).
+                val extractRes = ArchiveExtractor.extractUriToDirectory(
+                    context = this,
+                    uri = uri,
+                    destDir = stageDir
+                )
+                if (extractRes.passwordProtected) {
+                    throw IOException(getString(R.string.import_encrypted_hint))
                 }
 
                 // Plan targets and enumerate ALL existing case variants before modifying live saves.
                 val canonSave = saveDir.canonicalFile
                 val canonSavePrefix = canonSave.path + File.separator
                 val liveResolver = ArchiveExtractor.CaseInsensitivePathResolver(canonSave)
-                val stagedFiles = stageDir.walkTopDown().filter { it.isFile }.toList()
+                val stagedFiles = stageDir.walkTopDown()
+                    .filter { it.isFile }
+                    .filter { f ->
+                        val rel = ArchiveExtractor.sanitizeRelPath(f.relativeTo(stageDir).path)
+                        rel != null &&
+                            !rel.startsWith("__MACOSX/", ignoreCase = true) &&
+                            !rel.substringAfterLast('/').equals(".DS_Store", ignoreCase = true)
+                    }
+                    .toList()
+                if (stagedFiles.isEmpty()) {
+                    throw IOException("Archive contains no valid save files")
+                }
+                val stagedBytes = stagedFiles.sumOf { it.length() }
                 val seenVariantPaths = HashSet<String>()
                 var existingBackupBytes = 0L
                 val planned = ArrayList<Triple<File, File, List<File>>>(stagedFiles.size)
