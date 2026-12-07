@@ -81,8 +81,9 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(opaqueFlag) — DirectDraw rect blit
-    // arg8 == 0 uses colorkey/alpha transparency; arg8 != 0 performs an opaque copy.
+    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(keyFlag) — DirectDraw rect blit (BltFast trans flag)
+    // arg8 != 0 (DDBLTFAST_SRCCOLORKEY) uses colorkey/alpha transparency; arg8 == 0 performs an opaque copy.
+    // 戦女神2 draws its standing portraits and message frame with arg8 == 1.
     private StepResult OpSys3BlitSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -95,7 +96,7 @@ public sealed partial class VirtualMachine
             unchecked((int)Read(a[2])), unchecked((int)Read(a[3])),
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            Read(a[8]) == 0);
+            Read(a[8]) != 0);
         return StepResult.Next;
     }
 

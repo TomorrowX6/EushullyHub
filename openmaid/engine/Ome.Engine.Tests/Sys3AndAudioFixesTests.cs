@@ -81,7 +81,7 @@ public class Sys3AndAudioFixesTests
         OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS3324");
 
         // Create 120x80 surface in slot 5, assign green colorkey 0x00ff00, fill (0,0) green and (1,0) red,
-        // query 0x013 on slot 5 and absent slot 99, then blit 5 -> 3 (blue) with arg8=0 (transparent).
+        // query 0x013 on slot 5 and absent slot 99, then blit 5 -> 3 (blue) with arg8=1 (transparent).
         Script script = ScriptAssembler.Assemble(
             table,
             "PORTRAIT.BIN",
@@ -98,8 +98,8 @@ public class Sys3AndAudioFixesTests
                 (0x55, [G(15), I(999)]),
                 (0x013, [I(5), G(10), G(11), G(12)]),
                 (0x013, [I(99), G(13), G(14), G(15)]),
-                // Blit 5 -> 3 with arg8 == 0 (transparent): green pixel must stay skipped if colorkey wasn't mutated!
-                (0x011, [I(5), I(3), I(0), I(0), I(2), I(1), I(0), I(0), I(0)]),
+                // Blit 5 -> 3 with arg8 == 1 (transparent): green pixel must stay skipped if colorkey wasn't mutated!
+                (0x011, [I(5), I(3), I(0), I(0), I(2), I(1), I(0), I(0), I(1)]),
                 (0x002, []),
             ],
             []);
@@ -127,7 +127,7 @@ public class Sys3AndAudioFixesTests
     }
 
     [Fact]
-    public void Sys3Op00aAppliesDefaultGreenColorKeyAndBlitFlagsUseZeroForTransparentOneForOpaque()
+    public void Sys3Op00aAppliesDefaultGreenColorKeyAndBlitFlagsSelectTransparency()
     {
         OpcodeTable table = OpcodeTableJson.LoadEmbedded("SYS3324");
 
@@ -164,7 +164,7 @@ public class Sys3AndAudioFixesTests
                 // Load SPRITE.AGF (resId 1) into slot 5 via 0x00a (must attach default #00FF00 colorkey).
                 (0x00a, [I(1), I(5)]),
                 // Destinations filled with pure blue (#0000FF):
-                // slot 3: 0x011 arg8=0 (transparent), slot 4: 0x011 arg8=1 (opaque),
+                // slot 3: 0x011 arg8=1 (transparent), slot 4: 0x011 arg8=0 (opaque),
                 // slot 6: 0x00b arg10=0 (scaled transparent), slot 7: 0x00b arg10=1 (scaled opaque).
                 (0x00d, [I(3), I(4), I(2), I(0)]),
                 (0x020, [I(3), I(0), I(0), I(4), I(2), I(0x0000ff)]),
@@ -174,8 +174,8 @@ public class Sys3AndAudioFixesTests
                 (0x020, [I(6), I(0), I(0), I(8), I(4), I(0x0000ff)]),
                 (0x00d, [I(7), I(8), I(4), I(0)]),
                 (0x020, [I(7), I(0), I(0), I(8), I(4), I(0x0000ff)]),
-                (0x011, [I(5), I(3), I(0), I(0), I(4), I(2), I(0), I(0), I(0)]),
-                (0x011, [I(5), I(4), I(0), I(0), I(4), I(2), I(0), I(0), I(1)]),
+                (0x011, [I(5), I(3), I(0), I(0), I(4), I(2), I(0), I(0), I(1)]),
+                (0x011, [I(5), I(4), I(0), I(0), I(4), I(2), I(0), I(0), I(0)]),
                 (0x00b, [I(5), I(6), I(0), I(0), I(4), I(2), I(0), I(0), I(8), I(4), I(0)]),
                 (0x00b, [I(5), I(7), I(0), I(0), I(4), I(2), I(0), I(0), I(8), I(4), I(1)]),
                 (0x002, []),
@@ -191,7 +191,7 @@ public class Sys3AndAudioFixesTests
 
         Assert.Equal("exit", vm.HaltReason);
 
-        // 0x011 arg8 == 0 (transparent): #00FF00 and alpha==0 stay blue; opaque red draws; alpha==128 blends!
+        // 0x011 arg8 == 1 (transparent): #00FF00 and alpha==0 stay blue; opaque red draws; alpha==128 blends!
         RgbaImage dstTrans = graphics.SurfacePixels(3)!;
         Assert.Equal((0, 0, 255), (dstTrans.Pixels[0], dstTrans.Pixels[1], dstTrans.Pixels[2]));
         Assert.Equal((255, 0, 0), (dstTrans.Pixels[4], dstTrans.Pixels[5], dstTrans.Pixels[6]));
@@ -200,7 +200,7 @@ public class Sys3AndAudioFixesTests
         Assert.Equal(0, dstTrans.Pixels[13]);
         Assert.InRange(dstTrans.Pixels[14], 125, 129);
 
-        // 0x011 arg8 == 1 (opaque): copies raw RGB including #00FF00!
+        // 0x011 arg8 == 0 (opaque): copies raw RGB including #00FF00!
         RgbaImage dstOpaque = graphics.SurfacePixels(4)!;
         Assert.Equal((0, 255, 0), (dstOpaque.Pixels[0], dstOpaque.Pixels[1], dstOpaque.Pixels[2]));
         Assert.Equal((255, 0, 0), (dstOpaque.Pixels[4], dstOpaque.Pixels[5], dstOpaque.Pixels[6]));
