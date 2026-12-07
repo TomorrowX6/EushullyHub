@@ -673,7 +673,7 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 			if (dr == ARCHIVE_EOF) {
 				break;
 			}
-			if (dr < ARCHIVE_OK && dr != ARCHIVE_WARN) {
+			if (dr < ARCHIVE_OK) {
 				const char *err = archive_error_string(a);
 				char msg[512];
 				if (archive_read_has_encrypted_entries(a) > 0) {
