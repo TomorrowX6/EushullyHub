@@ -15,11 +15,17 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
 {
     private const int HostDialogMaxUtf16Chars = 255;
     private const int MaxTextEntryRetries = 32;
+    private const int MaxConsecutiveIdenticalScriptErrors = 4;
+    private const long ScriptErrorBurstWindowMs = 5_000;
 
     private readonly OmeHostCallbacks _cbs;
     private readonly Action<int, string> _log;
     private GameTextEntry _textEntryRule = GameTextEntry.NameEntry;
     private volatile bool _dialogsCancelled;
+    private readonly object _scriptErrorLock = new();
+    private string? _lastScriptErrorKey;
+    private int _consecutiveScriptErrors;
+    private long _lastScriptErrorTimestampMs;
 
     public CallbackFrontEndDevices(OmeHostCallbacks cbs, Action<int, string> log)
     {
@@ -64,6 +70,7 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
 
     public void ShowDiagnostic(DiagnosticBox box)
     {
+        ResetScriptErrorBurstCounter();
         _log(0, $"[dialog] {box.Message.Caption}: {box.Message.Text}");
         if (!_dialogsCancelled && _cbs.DialogMessage != null)
         {
@@ -80,11 +87,39 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
 
     public void ShowScriptError(ScriptErrorBox box)
     {
-        _log(2, $"[script-error] {box.Message.Caption}: {box.Message.Text}");
+        string caption = box.Message.Caption ?? "Script Error";
+        string text = box.Message.Text ?? "";
+        string key = $"{caption}\0{text}";
+        long nowMs = Environment.TickCount64;
+        int consecutive;
+        lock (_scriptErrorLock)
+        {
+            if (string.Equals(key, _lastScriptErrorKey, StringComparison.Ordinal)
+                && unchecked(nowMs - _lastScriptErrorTimestampMs) <= ScriptErrorBurstWindowMs)
+            {
+                _consecutiveScriptErrors++;
+            }
+            else
+            {
+                _lastScriptErrorKey = key;
+                _consecutiveScriptErrors = 1;
+            }
+            _lastScriptErrorTimestampMs = nowMs;
+            consecutive = _consecutiveScriptErrors;
+        }
+
+        if (consecutive > MaxConsecutiveIdenticalScriptErrors)
+        {
+            _log(2, $"[script-error] repeated identical error ({consecutive}x within {ScriptErrorBurstWindowMs}ms); aborting to prevent infinite loop: {caption}: {text}");
+            box.Answer(ScriptErrorChoice.Abort);
+            return;
+        }
+
+        _log(2, $"[script-error] {caption}: {text}");
         if (!_dialogsCancelled && _cbs.DialogMessage != null)
         {
-            byte[] title = Encoding.UTF8.GetBytes((box.Message.Caption ?? "Script Error") + "\0");
-            byte[] body = Encoding.UTF8.GetBytes((box.Message.Text ?? "") + "\0");
+            byte[] title = Encoding.UTF8.GetBytes(caption + "\0");
+            byte[] body = Encoding.UTF8.GetBytes(text + "\0");
             fixed (byte* pT = title)
             fixed (byte* pB = body)
             {
@@ -94,8 +129,19 @@ internal sealed unsafe class CallbackFrontEndDevices : ICursorDevice, IWindowDev
         box.Answer(ScriptErrorChoice.Ignore);
     }
 
+    private void ResetScriptErrorBurstCounter()
+    {
+        lock (_scriptErrorLock)
+        {
+            _lastScriptErrorKey = null;
+            _consecutiveScriptErrors = 0;
+            _lastScriptErrorTimestampMs = 0;
+        }
+    }
+
     public void ShowTextEntry(TextEntry entry)
     {
+        ResetScriptErrorBurstCounter();
         string initialText = entry.Request.CurrentText ?? "";
         if (_dialogsCancelled)
         {

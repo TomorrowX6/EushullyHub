@@ -17,6 +17,9 @@ public sealed partial class VirtualMachine
     // sentinel range) so D2D/DWrite surfaces never collide with script-managed textures.
     internal const int D2DSurfacePoolStart = 2048;
     internal const int D2DSurfacePoolCount = 96;
+
+    internal static bool IsD2DSurfacePoolSlot(long slot)
+        => slot >= D2DSurfacePoolStart && slot < D2DSurfacePoolStart + D2DSurfacePoolCount;
     private static readonly SearchValues<char> LineBreaks = SearchValues.Create("\r\n");
 
     private enum D2DBrushKind { Solid, Radial, Bitmap }
@@ -760,7 +763,7 @@ public sealed partial class VirtualMachine
         double sx = ReadNumber(ins, 3);
         double sy = ReadNumber(ins, 4);
         Gfx.SetObjectAnchor(gfxObj, (px, py, 0));
-        Gfx.SetScaleChannel(gfxObj, 0, 0, (sx, sy, 100));
+        Gfx.SetCurrentScale(gfxObj, (sx, sy, 100));
         return StepResult.Next;
     }
 
@@ -768,7 +771,7 @@ public sealed partial class VirtualMachine
     private StepResult OpD2DSetTranslation(Instruction ins, int pc)
     {
         long gfxObj = Read(ins.ArgArray[0]);
-        Gfx.SetTranslationChannel(gfxObj, 0, 0, (ReadNumber(ins, 1), ReadNumber(ins, 2), 0));
+        Gfx.SetCurrentTranslation(gfxObj, (ReadNumber(ins, 1), ReadNumber(ins, 2), 0));
         return StepResult.Next;
     }
 

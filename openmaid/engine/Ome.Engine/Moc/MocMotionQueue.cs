@@ -61,13 +61,19 @@ public sealed class MocMotionQueue
 
     /// <summary><c>MotionQueueManager::updateParam@0x4bcb50</c>: each motion, oldest first, writes the parameters for
     /// <paramref name="nowMs"/>; one that finishes goes. False when the queue was empty.</summary>
-    public bool Update(MocParameters parameters, long nowMs)
+    public bool Update(MocParameters parameters, long nowMs) => UpdateCore(parameters, pose: null, nowMs);
+
+    /// <summary>Updates both parameters and Cubism 3/4 <see cref="MtnTrackKind.PartOpacity"/> tracks on
+    /// <paramref name="pose"/>.</summary>
+    public bool Update(MocPose pose, long nowMs) => UpdateCore(pose.Parameters, pose, nowMs);
+
+    private bool UpdateCore(MocParameters parameters, MocPose? pose, long nowMs)
     {
         bool updated = false;
         for (int index = 0; index < _entries.Count;)
         {
             Entry entry = _entries[index];
-            UpdateEntry(entry, parameters, nowMs);
+            UpdateEntry(entry, parameters, pose, nowMs);
             updated = true;
             if (entry.Finished) _entries.RemoveAt(index);
             else index++;
@@ -76,7 +82,7 @@ public sealed class MocMotionQueue
     }
 
     // AMotion::updateParam@0x4bfff0.
-    private static void UpdateEntry(Entry entry, MocParameters parameters, long now)
+    private static void UpdateEntry(Entry entry, MocParameters parameters, MocPose? pose, long now)
     {
         if (entry.Finished) return;
         MocMotion motion = entry.Motion;
@@ -91,7 +97,7 @@ public sealed class MocMotionQueue
         float fadeIn = FadeIn(motion.FadeInMs, entry, now);
         float fadeOut = FadeOut(motion.FadeOutMs, entry, now);
         float weight = fadeOut * fadeIn * motion.Weight;
-        UpdateParameters(motion, parameters, now, weight, entry);
+        UpdateParameters(motion, parameters, pose, now, weight, entry);
         if (entry.EndMs > 0 && entry.EndMs < now) entry.Finished = true;
     }
 
@@ -102,8 +108,8 @@ public sealed class MocMotionQueue
         => fadeOutMs == 0 || entry.EndMs < 0 ? 1f : Ease((float)((double)(entry.EndMs - now) / fadeOutMs));
 
     // Live2DMotion::updateParamExe@0x4bdb40.
-    private static void UpdateParameters(MocMotion motion, MocParameters parameters, long now, float weight,
-                                         Entry entry)
+    private static void UpdateParameters(MocMotion motion, MocParameters parameters, MocPose? pose, long now,
+                                         float weight, Entry entry)
     {
         MtnMotion data = motion.Data;
         long elapsed = System.Math.Max(0, now - entry.StartMs);
@@ -118,6 +124,25 @@ public sealed class MocMotionQueue
             int count = track.Values.Count;
             // Native reads values[-1] for a line with none and faults; the port skips the line.
             if (count == 0 || track.Kind == MtnTrackKind.Layout) continue;
+            if (track.Kind == MtnTrackKind.PartOpacity)
+            {
+                if (pose == null) continue;
+                float curOp = pose.GetPartOpacity(track.Name);
+                float opA = track.Values[System.Math.Min(index, count - 1)];
+                float opB = track.Values[System.Math.Min(index + 1, count - 1)];
+                float opVal = System.MathF.Abs(opB - opA) > 0.4f ? opA : opA + (opB - opA) * fraction;
+                float opWritten;
+                if (track.FadeInMs < 0 && track.FadeOutMs < 0) opWritten = curOp + (opVal - curOp) * weight;
+                else
+                {
+                    float trackFadeIn = track.FadeInMs < 0 ? motionFadeIn : FadeIn(track.FadeInMs, entry, now);
+                    float trackFadeOut = track.FadeOutMs < 0 ? motionFadeOut : FadeOut(track.FadeOutMs, entry, now);
+                    float trackWeight = trackFadeOut * motion.Weight * trackFadeIn;
+                    opWritten = curOp + (opVal - curOp) * trackWeight;
+                }
+                pose.SetPartOpacity(track.Name, System.Math.Clamp(opWritten, 0f, 1f));
+                continue;
+            }
             int parameter = parameters.IndexOf(track.Name);
             if (track.Kind == MtnTrackKind.Visible)
             {

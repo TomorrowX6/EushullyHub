@@ -67,9 +67,30 @@ public sealed class ResourceMap
         => ResolveTypedPacked(resourceId, "Live2D", $"a {extension} record",
             entry => entry.Name.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Read a Live2D model record (<see cref="Moc.MocReader"/>). Throws <see cref="Moc.MocFormatException"/>
-    /// for bytes that do not read to their end, where native's load fails.</summary>
-    public Moc.MocModel DecodeLive2DModel(AssetEntry entry) => Moc.MocReader.Read(_store.ReadAll(entry), entry.Name);
+    /// <summary>AGE 4.60B / 4.85S Live2D model file: accepts Cubism 2 (<c>.MOC</c>) and Cubism 3/4 (<c>.MOC3</c>).</summary>
+    public AssetEntry? ResolveLive2DModelFile(long resourceId)
+        => ResolveTypedPacked(resourceId, "Live2D", "a .MOC/.MOC3 record",
+            entry => entry.Name.EndsWith(".MOC", StringComparison.OrdinalIgnoreCase)
+                  || entry.Name.EndsWith(".MOC3", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>AGE 4.60B / 4.85S Live2D motion file: accepts Cubism 2 (<c>.MTN</c>) and Cubism 3/4 (<c>.MOTION3.JSON</c> / <c>.JSON</c>).</summary>
+    public AssetEntry? ResolveLive2DMotionFile(long resourceId)
+        => ResolveTypedPacked(resourceId, "Live2D", "a .MTN/.MOTION3.JSON record",
+            entry => entry.Name.EndsWith(".MTN", StringComparison.OrdinalIgnoreCase)
+                  || entry.Name.EndsWith(".MOTION3.JSON", StringComparison.OrdinalIgnoreCase)
+                  || entry.Name.EndsWith(".JSON", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Read a Live2D model record (<see cref="Moc.MocReader"/> or <see cref="Moc.Moc3Reader"/>). Throws
+    /// <see cref="Moc.MocFormatException"/> for bytes that do not read to their end, where native's load fails.</summary>
+    public Moc.MocModel DecodeLive2DModel(AssetEntry entry)
+    {
+        byte[] bytes = _store.ReadAll(entry);
+        if (entry.Name.EndsWith(".MOC3", StringComparison.OrdinalIgnoreCase)
+            || (bytes.Length >= 4 && bytes[0] == (byte)'M' && bytes[1] == (byte)'O'
+                && bytes[2] == (byte)'C' && bytes[3] == (byte)'3'))
+            return Moc.Moc3Reader.Read(bytes, entry.Name);
+        return Moc.MocReader.Read(bytes, entry.Name);
+    }
 
     /// <summary>Decode a Live2D texture record: a PNG, which age_live2d_model_load_texture@0x478370 hands to D3DX (a
     /// picture load's AGF reader never sees it). Throws <see cref="InvalidDataException"/> for bytes that are no
@@ -82,8 +103,22 @@ public sealed class ResourceMap
         return PngDecoder.Decode(bytes, entry.Name);
     }
 
-    /// <summary>Read a Live2D motion record (<see cref="Moc.MtnReader"/>), which always reads.</summary>
-    public Moc.MtnMotion DecodeLive2DMotion(AssetEntry entry) => Moc.MtnReader.Read(_store.ReadAll(entry));
+    /// <summary>Read a Live2D motion record (<see cref="Moc.MtnReader"/> or <see cref="Moc.Motion3JsonReader"/>).</summary>
+    public Moc.MtnMotion DecodeLive2DMotion(AssetEntry entry)
+    {
+        byte[] bytes = _store.ReadAll(entry);
+        if (entry.Name.EndsWith(".JSON", StringComparison.OrdinalIgnoreCase) || LooksLikeJsonObject(bytes))
+            return Moc.Motion3JsonReader.Read(bytes, entry.Name);
+        return Moc.MtnReader.Read(bytes);
+    }
+
+    private static bool LooksLikeJsonObject(ReadOnlySpan<byte> bytes)
+    {
+        int i = 0;
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) i = 3;
+        while (i < bytes.Length && bytes[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
+        return i < bytes.Length && bytes[i] == (byte)'{';
+    }
 
     /// <summary>Decode a Direct3D .X record (<see cref="XMeshDecoder"/>). Throws <see cref="XMeshFormatException"/> for
     /// bytes that are no text .X file, as D3DX's load fails for a file it cannot read.</summary>

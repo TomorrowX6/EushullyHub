@@ -30,6 +30,11 @@ public sealed partial class VirtualMachine
         // for op 0x215's "no such object", reads a word nothing writes (GfxState.QueryField); others outside the two
         // tables read unrelated memory.
         long record = Read(a[1]);
+        if (IsD2DSurfacePoolSlot(record))
+        {
+            Write(a[0], -1);
+            return StepResult.Next;
+        }
         if (record != -1 && IndexRefused(ins, "surface record", record, 2 * GfxState.SurfaceRecordCount,
                                          IndexTest.Unchecked) is { } refused)
             return refused;

@@ -84,9 +84,10 @@ public sealed class MocMesh(string id, string targetId, MocPivots pivots, int av
     public MocBlend Blend => (MocBlend)((Option >> 1) & 0xf);
 }
 
-/// <summary>A part (<c>PartsData</c>, type <c>0x85</c>): its two leading bits, its id, its deformers and its meshes.
-/// </summary>
-public sealed class MocPart(bool firstBit, bool secondBit, string id, MocDeformer[] deformers, MocMesh[] meshes)
+/// <summary>A part (<c>PartsData</c>, type <c>0x85</c>): its two leading bits, its id, its deformers, its meshes,
+/// and its parent part index (-1 for root parts and all Cubism 2 models).</summary>
+public sealed class MocPart(bool firstBit, bool secondBit, string id, MocDeformer[] deformers, MocMesh[] meshes,
+                            int parentPartIndex = -1)
 {
     /// <summary>The part's first bit, which the port does not read.</summary>
     public bool FirstBit { get; } = firstBit;
@@ -96,14 +97,24 @@ public sealed class MocPart(bool firstBit, bool secondBit, string id, MocDeforme
     public string Id { get; } = id;
     public IReadOnlyList<MocDeformer> Deformers { get; } = deformers;
     public IReadOnlyList<MocMesh> Meshes { get; } = meshes;
+    /// <summary>The index of the parent part in <see cref="MocModel.Parts"/>, or -1 for root / Cubism 2.</summary>
+    public int ParentPartIndex { get; } = parentPartIndex;
 }
 
-/// <summary>A model (<c>ModelImpl</c>, type <c>0x88</c>): its format version, parameters, parts and canvas size.</summary>
-public sealed class MocModel(int version, MocParameter[] parameters, MocPart[] parts, int canvasWidth, int canvasHeight)
+/// <summary>A model (<c>ModelImpl</c>, type <c>0x88</c> for Cubism 2, or <c>.MOC3</c> for Cubism 3/4): its format
+/// version, parameters, parts, canvas size, and optional Cubism 3/4 canvas-transform parameters.</summary>
+public sealed class MocModel(int version, MocParameter[] parameters, MocPart[] parts, int canvasWidth, int canvasHeight,
+                             bool isCubism3 = false, float pixelsPerUnit = 1f, float originX = 0f, float originY = 0f,
+                             bool reverseYCoordinate = false)
 {
     public int Version { get; } = version;
     public IReadOnlyList<MocParameter> Parameters { get; } = parameters;
     public IReadOnlyList<MocPart> Parts { get; } = parts;
     public int CanvasWidth { get; } = canvasWidth;
     public int CanvasHeight { get; } = canvasHeight;
+    public bool IsCubism3 { get; } = isCubism3;
+    public float PixelsPerUnit { get; } = pixelsPerUnit;
+    public float OriginX { get; } = originX;
+    public float OriginY { get; } = originY;
+    public bool ReverseYCoordinate { get; } = reverseYCoordinate;
 }

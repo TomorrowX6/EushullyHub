@@ -20,6 +20,8 @@ public sealed partial class MocPose
     private readonly Deformer[] _deformers;
     private readonly Mesh[] _meshes;
     private readonly float[] _partOpacity;
+    private readonly float[] _effectivePartOpacity;
+    private readonly bool _hasPartHierarchy;
     private readonly int[] _order;
     private readonly MeshOrderComparer _orderComparer;
     private readonly List<MocMeshDraw> _draws = new();
@@ -34,6 +36,8 @@ public sealed partial class MocPose
         Model = model;
         Parameters = new MocParameters(model.Parameters);
         _partOpacity = model.Parts.Select(part => part.SecondBit ? 1f : 0f).ToArray();
+        _effectivePartOpacity = new float[model.Parts.Count];
+        _hasPartHierarchy = model.Parts.Any(part => part.ParentPartIndex >= 0);
 
         var pending = new List<MocDeformer?>();
         var meshes = new List<(MocMesh Mesh, int Part)>();
@@ -69,7 +73,7 @@ public sealed partial class MocPose
         }
         _meshes = meshes.Select(m => new Mesh(m.Mesh, m.Part, new Keys(m.Mesh.Pivots, Parameters),
                                               IsBase(m.Mesh.TargetId) ? -1 : sorted.FindLastIndex(d => d.Id == m.Mesh.TargetId),
-                                              !IsBase(m.Mesh.TargetId), model.Version)).ToArray();
+                                              !IsBase(m.Mesh.TargetId), model.Version, model.IsCubism3)).ToArray();
         _order = new int[_meshes.Length];
         _orderComparer = new MeshOrderComparer(_meshes);
     }
@@ -80,6 +84,15 @@ public sealed partial class MocPose
 
     /// <summary>The meshes the last <see cref="Update"/> left to draw, in draw order.</summary>
     public IReadOnlyList<MocMeshDraw> Draws => _draws;
+
+    /// <summary>Current opacity of the part of that id, or 1 when unknown (last matching part wins).</summary>
+    public float GetPartOpacity(string id)
+    {
+        for (int part = Model.Parts.Count - 1; part >= 0; part--)
+            if (Model.Parts[part].Id == id)
+                return _partOpacity[part];
+        return 1f;
+    }
 
     /// <summary>A part's opacity: 1 for a part the file marks visible, else 0 (<c>live2d_PartsData_init@0x4c9f50</c>);
     /// op 0x351 writes it, unclamped (<c>live2d_ModelContext_setPartsOpacity@0x4c4440</c>). An unknown part does
@@ -133,6 +146,24 @@ public sealed partial class MocPose
         {
             mesh.SetupInterpolate(this);
             mesh.SetupTransform(this);
+            mesh.UpdateOutputPoints(this);
+        }
+        if (_hasPartHierarchy)
+        {
+            int partCount = _partOpacity.Length;
+            for (int p = 0; p < partCount; p++)
+            {
+                float op = _partOpacity[p];
+                int cur = Model.Parts[p].ParentPartIndex;
+                int depth = 0;
+                while ((uint)cur < (uint)partCount && depth < partCount)
+                {
+                    op *= _partOpacity[cur];
+                    cur = Model.Parts[cur].ParentPartIndex;
+                    depth++;
+                }
+                _effectivePartOpacity[p] = op;
+            }
         }
         for (int i = 0; i < _order.Length; i++) _order[i] = i;
         // A stable sort: native files the meshes into draw-order buckets in mesh order.
@@ -143,7 +174,8 @@ public sealed partial class MocPose
             Mesh mesh = _meshes[index];
             if (!mesh.Available || mesh.Outside) continue;
             // live2d_DDTexture_draw@0x4c87b0: (the deformers' × the part's) × its own; a texture below 0 is 1.
-            float opacity = mesh.BaseOpacity * _partOpacity[mesh.Part] * mesh.Opacity;
+            float partOpacity = _hasPartHierarchy ? _effectivePartOpacity[mesh.Part] : _partOpacity[mesh.Part];
+            float opacity = mesh.BaseOpacity * partOpacity * mesh.Opacity;
             int texture = mesh.Data.Texture < 0 ? 1 : mesh.Data.Texture;
             _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, opacity, texture, mesh.Culling));
         }
@@ -191,11 +223,12 @@ public sealed partial class MocPose
         public readonly int Parent;
         public readonly bool InDeformer, Culling;
         public readonly float[] Interpolated, Transformed;
+        public readonly float[]? OutputPoints;
         public int DrawOrder;
         public float Opacity, BaseOpacity = 1f;
         public bool Outside, Available = true;
 
-        public Mesh(MocMesh data, int part, Keys keys, int parent, bool inDeformer, int version)
+        public Mesh(MocMesh data, int part, Keys keys, int parent, bool inDeformer, int version, bool isCubism3)
         {
             Data = data;
             Part = part;
@@ -206,9 +239,10 @@ public sealed partial class MocPose
             Culling = version < 8 || (data.Option & 0x20) == 0;
             Interpolated = new float[2 * data.PointCount];
             Transformed = inDeformer ? new float[2 * data.PointCount] : Interpolated;
+            OutputPoints = isCubism3 ? new float[2 * data.PointCount] : null;
         }
 
-        public float[] PointsToDraw => Transformed;
+        public float[] PointsToDraw => OutputPoints ?? Transformed;
 
         // live2d_DDTexture_setupInterpolate@0x4c85a0 (and IDrawData's): the draw order sets outside; an outside mesh
         // keeps its opacity and points.
@@ -237,6 +271,38 @@ public sealed partial class MocPose
                 Available = true;
             }
             BaseOpacity = deformer.TotalOpacity;
+        }
+
+        // Cubism 3/4 vertices are evaluated in model unit space and projected into canvas pixel space into a
+        // dedicated OutputPoints buffer so Interpolated/Transformed are never mutated in place.
+        public void UpdateOutputPoints(MocPose pose)
+        {
+            if (OutputPoints == null || Outside || !Available) return;
+            MocModel model = pose.Model;
+            float ppu = model.PixelsPerUnit;
+            float ox = model.OriginX;
+            float oy = model.OriginY;
+            float[] src = Transformed;
+            float[] dst = OutputPoints;
+            int n = Data.PointCount;
+            if (model.ReverseYCoordinate)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int k = i << 1;
+                    dst[k] = ox + src[k] * ppu;
+                    dst[k + 1] = oy - src[k + 1] * ppu;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int k = i << 1;
+                    dst[k] = ox + src[k] * ppu;
+                    dst[k + 1] = oy + src[k + 1] * ppu;
+                }
+            }
         }
     }
 }

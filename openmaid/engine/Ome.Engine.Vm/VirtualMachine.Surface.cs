@@ -97,6 +97,12 @@ public sealed partial class VirtualMachine
     {
         var a = ins.ArgArray;
         long slot = Read(a[0]);
+        if (IsD2DSurfacePoolSlot(slot))
+        {
+            var (dw, dh) = _graphics.SurfaceSize((int)slot);
+            Write(a[1], dw); Write(a[2], dh);
+            return StepResult.Next;
+        }
         // gfx_surface_get_size refuses a slot past 999 unsigned, so -1 too, with its trace, and gives 0 x 0, which
         // the handler writes as for any slot. Slot -1 is op 0x215's "no such object": HIDEWIN.BIN passes op 0x215's
         // answer for object 0xcb2a without testing it (both games), Kamidori runs it on every hide, and 4.33G answers

@@ -6,8 +6,9 @@ namespace Ome.Engine.Moc;
 // docs/engine-re.md, "4.60B's Live2D"; docs/superpowers/specs/2026-11-29-live2d-design.md §2.4, §3.1).
 
 /// <summary>What a motion line drives: a parameter, a <c>VISIBLE:</c> line (which sets a parameter of that whole name,
-/// so changes nothing a model draws) or a <c>LAYOUT:</c> line, which native parses and never applies.</summary>
-public enum MtnTrackKind { Parameter, Visible, Layout }
+/// so changes nothing a model draws), a <c>LAYOUT:</c> line (which native parses and never applies), or a Cubism 3/4
+/// <c>PartOpacity</c> curve.</summary>
+public enum MtnTrackKind { Parameter, Visible, Layout, PartOpacity }
 
 /// <summary>One line of a motion: its name (all before <c>=</c>; a <c>VISIBLE:</c> line keeps the prefix, a
 /// <c>LAYOUT:</c> line drops it), what it drives, its values one a frame, and its own fades from <c>$fadein:NAME=</c> and

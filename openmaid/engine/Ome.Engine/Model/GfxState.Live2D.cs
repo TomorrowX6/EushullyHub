@@ -535,7 +535,7 @@ public sealed partial class GfxState
             }
             else slot.MotionAPlaying = false;
         }
-        slot.Queue.Update(pose.Parameters, nowMs);
+        slot.Queue.Update(pose, nowMs);
     }
 
     /// <summary>gfx_model_map_clear@0x4a9d10 on the Live2D map: a numbered load (under set:CreateObject bit 1) and

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Ome.Engine.Model;
 using Ome.Engine.Moc;
 using Ome.Engine.Sys4;
@@ -19,12 +20,15 @@ public sealed partial class Graphics
     private readonly ByteBudgetCache<int, MtnMotion> _live2DMotions = new(Live2DMotionCacheCapacity);
 
     /// <summary>Op 0x341 (gfx_live2d_slot_load_model@0x4a1860): the slot releases what it held, then loads the
-    /// <c>.MOC</c>. False, the slot left empty, when the record does not load; <paramref name="name"/> names it for
-    /// native's error.</summary>
+    /// <c>.MOC</c> or <c>.MOC3</c>. False, the slot left empty, when a Cubism 2 <c>.MOC</c> does not load;
+    /// <paramref name="name"/> names it for native's error. A Cubism 3/4 <c>.MOC3</c> that fails format parsing
+    /// logs a warning and degrades gracefully to a placeholder slot (<c>model: null</c>) so subsequent Live2D slot ops
+    /// (<c>0x345</c>/<c>0x352</c>/<c>0x34e</c>) never halt battle.</summary>
     public bool LoadLive2DModel(int slot, long resourceId, out string name)
     {
         State.ReleaseLive2DSlot(slot);
-        if (!FindLive2DFile(resourceId, ".MOC", out name, out AssetEntry? entry)) return false;
+        if (!FindLive2DModelFile(resourceId, out name, out AssetEntry? entry)) return false;
+        bool isCubism3 = entry != null && entry.Name.EndsWith(".MOC3", StringComparison.OrdinalIgnoreCase);
         MocModel? model = null;
         if (entry != null && !_live2DModels.TryGet(entry.PackedId, out model))
         {
@@ -38,17 +42,26 @@ public sealed partial class Graphics
                                                       or OutOfMemoryException)
                 {
                     _print($"Live2D model read failed {entry.Name}: {exception.Message}");
-                    return false;
+                    if (isCubism3 && exception is MocFormatException or InvalidDataException)
+                        model = null;
+                    else
+                        return false;
                 }
             }
             catch (Exception exception) when (exception is MocFormatException or IOException
                                                   or InvalidDataException or UnauthorizedAccessException)
             {
                 _print($"Live2D model read failed {entry.Name}: {exception.Message}");
-                return false;
+                if (isCubism3 && exception is MocFormatException or InvalidDataException)
+                    model = null;
+                else
+                    return false;
             }
-            _live2DModels.Set(entry.PackedId, model, 1);
-            _live2DModels.Trim();
+            if (model != null)
+            {
+                _live2DModels.Set(entry.PackedId, model, 1);
+                _live2DModels.Trim();
+            }
         }
         State.LoadLive2DModel(slot, resourceId, model);
         _timeline?.Event("live2d-model-load", new() { ["slot"] = slot, ["resource"] = resourceId, ["name"] = name });
@@ -62,10 +75,11 @@ public sealed partial class Graphics
 
     /// <summary>Op 0x34e (gfx_live2d_slot_load_motion@0x4a19f0): motion A (<paramref name="which"/> 0) or B, starting
     /// now. False when the record does not load or the slot holds no model. A motion file always reads
-    /// (live2d_Live2DMotion_loadMotion@0x4be490 skips what it does not understand); it is read once a run.</summary>
+    /// (live2d_Live2DMotion_loadMotion@0x4be490 skips what it does not understand; malformed <c>.MOTION3.JSON</c>
+    /// degrades to an empty motion); it is read once a run.</summary>
     public bool LoadLive2DMotion(int slot, long resourceId, long which, bool loop, out string name)
     {
-        if (!FindLive2DFile(resourceId, ".MTN", out name, out AssetEntry? entry)) return false;
+        if (!FindLive2DMotionFile(resourceId, out name, out AssetEntry? entry)) return false;
         MtnMotion? motion = null;
         if (entry != null && !_live2DMotions.TryGet(entry.PackedId, out motion))
         {
@@ -74,15 +88,24 @@ public sealed partial class Graphics
             {
                 RecoverMemoryPressure();
                 try { motion = _res!.DecodeLive2DMotion(entry); }
-                catch (Exception exception) when (exception is IOException or InvalidDataException
-                                                      or UnauthorizedAccessException or OutOfMemoryException)
+                catch (Exception exception) when (exception is JsonException or InvalidDataException)
+                {
+                    _print($"Live2D motion JSON parse failed {entry.Name}: {exception.Message}");
+                    motion = Motion3JsonReader.Empty;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                                                      or OutOfMemoryException)
                 {
                     _print($"Live2D motion read failed {entry.Name}: {exception.Message}");
                     return false;
                 }
             }
-            catch (Exception exception) when (exception is IOException or InvalidDataException
-                                                  or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is JsonException or InvalidDataException)
+            {
+                _print($"Live2D motion JSON parse failed {entry.Name}: {exception.Message}");
+                motion = Motion3JsonReader.Empty;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 _print($"Live2D motion read failed {entry.Name}: {exception.Message}");
                 return false;
@@ -168,6 +191,30 @@ public sealed partial class Graphics
         if (_res == null) return true;
         name = _res.RecordName(resourceId) ?? name;
         entry = _res.ResolveLive2DFile(resourceId, extension);
+        if (entry == null) return false;
+        name = entry.Name;
+        return true;
+    }
+
+    private bool FindLive2DModelFile(long resourceId, out string name, out AssetEntry? entry)
+    {
+        name = resourceId.ToString(CultureInfo.InvariantCulture);
+        entry = null;
+        if (_res == null) return true;
+        name = _res.RecordName(resourceId) ?? name;
+        entry = _res.ResolveLive2DModelFile(resourceId);
+        if (entry == null) return false;
+        name = entry.Name;
+        return true;
+    }
+
+    private bool FindLive2DMotionFile(long resourceId, out string name, out AssetEntry? entry)
+    {
+        name = resourceId.ToString(CultureInfo.InvariantCulture);
+        entry = null;
+        if (_res == null) return true;
+        name = _res.RecordName(resourceId) ?? name;
+        entry = _res.ResolveLive2DMotionFile(resourceId);
         if (entry == null) return false;
         name = entry.Name;
         return true;

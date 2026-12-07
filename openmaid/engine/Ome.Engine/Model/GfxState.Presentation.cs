@@ -113,6 +113,21 @@ public sealed partial class GfxState
         if (removed > 0) MarkRetainedMutation();
     }
 
+    /// <summary>Op 0x224: clear all queued transition commands (surface alpha, patterned surface, radial/directional blur).</summary>
+    public void ClearTransitionCommands()
+    {
+        bool hadAny = _scene.SurfaceTransitions.Count > 0
+                      || _scene.PatternedSurfaceTransitions.Count > 0
+                      || _scene.RadialBlurTransitions.Count > 0
+                      || _scene.DirectionalBlurTransitions.Count > 0;
+        if (!hadAny) return;
+        _scene.SurfaceTransitions.Clear();
+        _scene.PatternedSurfaceTransitions.Clear();
+        _scene.RadialBlurTransitions.Clear();
+        _scene.DirectionalBlurTransitions.Clear();
+        MarkRetainedMutation();
+    }
+
     public void QueueMovieMaskTransition(MovieMaskTransitionRequest request)
     {
         _scene.MovieMaskTransitions[request.SurfaceSlot] = new MovieMaskTransition

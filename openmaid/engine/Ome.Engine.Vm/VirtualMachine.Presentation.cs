@@ -291,9 +291,10 @@ public sealed partial class VirtualMachine
         _waits.WaitForForegroundTransition(Gfx); return StepResult.Next;
     }
 
-    // 0x224: retained compositor does not use this native queue
+    // 0x224: clear queued graphics transition commands (manager +0x418)
     private StepResult OpClearGfxCommandQueue(Instruction ins, int pc)
     {
+        Gfx.ClearTransitionCommands();
         return StepResult.Next;
     }
 

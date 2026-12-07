@@ -761,7 +761,8 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         long targetFree = Math.Max(_textures.Bytes / 2, texBytes);
         if (_textures.EvictLruBytes(targetFree) > 0 && UploadPixels(texId, source, colorKey, isUpdate))
             return true;
-        _hadResidentMiss = true;
+        // Do not flag _hadResidentMiss on permanent upload failures (e.g. texture exceeds GL_MAX_TEXTURE_SIZE
+        // or VRAM remains exhausted after eviction): redrawing cannot cure them and would livelock presentation.
         return false;
     }
 

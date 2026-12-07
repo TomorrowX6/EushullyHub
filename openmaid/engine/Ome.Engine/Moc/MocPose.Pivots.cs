@@ -44,12 +44,12 @@ public sealed partial class MocPose
             else if (c == 1)
             {
                 index = 0;
-                if (v <= values[0] - PivotEpsilon || v >= values[0] + PivotEpsilon) outside = true;
+                if (!Model.IsCubism3 && (v <= values[0] - PivotEpsilon || v >= values[0] + PivotEpsilon)) outside = true;
             }
             else if (v < values[0] - PivotEpsilon)
             {
                 index = 0;
-                outside = true;
+                if (!Model.IsCubism3) outside = true;
             }
             else if (v < values[0] + PivotEpsilon) index = 0;
             else
@@ -69,7 +69,7 @@ public sealed partial class MocPose
                     found = true;
                     break;
                 }
-                if (!found) outside = true;
+                if (!found && !Model.IsCubism3) outside = true;
             }
             _lower[p] = index;
             _parameterT[p] = t;

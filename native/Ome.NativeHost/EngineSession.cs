@@ -137,6 +137,8 @@ internal sealed unsafe class EngineSession : IDisposable
     private volatile bool _redrawPending;
     private volatile bool _redrawClearPending;
     private int _pendingTrimLevel;
+    private int _consecutiveGpuResidentMisses;
+    private const int MaxConsecutiveGpuResidentMisses = 2;
     private readonly object _scanGate = new();
     private readonly List<int> _scanAddrs = new();
     private readonly List<int> _scanPrevVals = new();
@@ -758,6 +760,10 @@ internal sealed unsafe class EngineSession : IDisposable
         outW = _canvas.Width;
         outH = _canvas.Height;
         if (_disposed) return -1;
+        // Check VM termination BEFORE RunFrameTurn: once the engine thread exits (_engineThreadId == 0),
+        // RunFrameTurn runs PresentTurn synchronously on the caller thread, so any infinite cyclic
+        // animation (ContinuousChannel) would return frame != null forever and mask a VM halt as a 60 FPS freeze.
+        if (_done) return ResolveCompletedSessionStatus();
 
         int trimLevel = Interlocked.Exchange(ref _pendingTrimLevel, 0);
         if (trimLevel > 0)
@@ -855,9 +861,14 @@ internal sealed unsafe class EngineSession : IDisposable
             {
                 if (gpuResidentMiss)
                 {
-                    RequestRedraw(clearBackbuffer: frameClearedBackbuffer);
-                    return 0;
+                    if (++_consecutiveGpuResidentMisses <= MaxConsecutiveGpuResidentMisses)
+                    {
+                        RequestRedraw(clearBackbuffer: frameClearedBackbuffer);
+                        return 0;
+                    }
+                    Log(1, $"[render] GPU resident-miss redraw cap ({MaxConsecutiveGpuResidentMisses}) reached; presenting frame");
                 }
+                _consecutiveGpuResidentMisses = 0;
                 outPixels = null;
                 outW = frameW;
                 outH = frameH;
@@ -865,40 +876,43 @@ internal sealed unsafe class EngineSession : IDisposable
             }
             if (_disposed || _renderer == null || !_pixelBufferHandle.IsAllocated)
                 return -1;
+            _consecutiveGpuResidentMisses = 0;
             outPixels = (byte*)_pixelBufferHandle.AddrOfPinnedObject();
             outW = _renderer.Width;
             outH = _renderer.Height;
             return 1;
         }
 
-        if (_done)
-        {
-            if (_vmFailure != null)
-            {
-                if (string.IsNullOrEmpty(_lastError))
-                {
-                    try { _lastError = FormatBoundedError(_vmFailure.ToString()); }
-                    catch { _lastError = _vmFailure is OutOfMemoryException ? "Out of memory" : _vmFailure.GetType().Name; }
-                }
-                return -2;
-            }
-            if (_vm.CompatibilityFailure is { } compat)
-            {
-                string formatted = FormatBoundedError(compat.ToString());
-                _lastError = formatted;
-                Log(2, $"[vm] compatibility failure: {formatted}");
-                return -2;
-            }
-            if (_vm.HaltReason is { } halt && halt != "exit" && halt != "exit-request")
-            {
-                string formatted = FormatBoundedError(halt);
-                _lastError = formatted;
-                Log(2, $"[vm] halted: {formatted}");
-                return -2;
-            }
-            return -1;
-        }
+        if (_done) return ResolveCompletedSessionStatus();
         return 0;
+    }
+
+    private int ResolveCompletedSessionStatus()
+    {
+        if (_vmFailure != null)
+        {
+            if (string.IsNullOrEmpty(_lastError))
+            {
+                try { _lastError = FormatBoundedError(_vmFailure.ToString()); }
+                catch { _lastError = _vmFailure is OutOfMemoryException ? "Out of memory" : _vmFailure.GetType().Name; }
+            }
+            return -2;
+        }
+        if (_vm.CompatibilityFailure is { } compat)
+        {
+            string formatted = FormatBoundedError(compat.ToString());
+            _lastError = formatted;
+            Log(2, $"[vm] compatibility failure: {formatted}");
+            return -2;
+        }
+        if (_vm.HaltReason is { } halt && halt != "exit" && halt != "exit-request")
+        {
+            string formatted = FormatBoundedError(halt);
+            _lastError = formatted;
+            Log(2, $"[vm] halted: {formatted}");
+            return -2;
+        }
+        return -1;
     }
 
     public void PointerMoved(int x, int y) => _waits.PointerMoved(x, y);

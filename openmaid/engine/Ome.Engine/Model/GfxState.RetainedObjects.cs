@@ -327,7 +327,10 @@ public sealed partial class GfxState
 
     public void Release(long handle)
     {
-        bool removedTransition = _scene.RadialBlurTransitions.Remove(handle)
+        bool removedTransition = RemoveSurfaceTransitionsByCommandKey(
+                                     handle, handle == long.MaxValue ? long.MaxValue : handle + 1,
+                                     includesMax: handle == long.MaxValue)
+                                 | _scene.RadialBlurTransitions.Remove(handle)
                                  | _scene.DirectionalBlurTransitions.Remove(handle)
                                  | _scene.PatternedSurfaceTransitions.Remove(handle);
         // AGE 4.38D's erase workers (0x4942a0, 0x494440) take the handle out of the polygon map too, 4.43B's
@@ -362,6 +365,7 @@ public sealed partial class GfxState
 
         bool mutated = RemoveSortedRange(_scene.Objects, _scene.OrderedObjectHandles, handle, endExclusive, includesMax);
         mutated |= RemoveSortedRange(_scene.Polygons, _scene.OrderedPolygonHandles, handle, endExclusive, includesMax);
+        mutated |= RemoveSurfaceTransitionsByCommandKey(handle, endExclusive, includesMax);
         mutated |= RemoveDictionaryRange(_scene.RadialBlurTransitions, handle, endExclusive, includesMax);
         mutated |= RemoveDictionaryRange(_scene.DirectionalBlurTransitions, handle, endExclusive, includesMax);
         mutated |= RemoveDictionaryRange(_scene.PatternedSurfaceTransitions, handle, endExclusive, includesMax);
@@ -441,12 +445,40 @@ public sealed partial class GfxState
         _scene.OrderedPolygonHandles.Clear();
         _scene.Models.Clear();              // and 4.43B's (0x49a530) the model map (gfx_model_map_clear@0x498c80)
         _scene.Live2DModels.Clear();        // and 4.60B's (0x4ab7a0) the Live2D map too; the slots stay loaded
+        _scene.SurfaceTransitions.Clear();
         _scene.RadialBlurTransitions.Clear();
         _scene.DirectionalBlurTransitions.Clear();
         _scene.PatternedSurfaceTransitions.Clear();
         CurrentObject = 0;
         ClearAnimationServiceForObjectClear();
         MarkRetainedMutation();
+    }
+
+    private bool RemoveSurfaceTransitionsByCommandKey(long start, long endExclusive, bool includesMax)
+    {
+        int count = _scene.SurfaceTransitions.Count;
+        if (count == 0) return false;
+        int[]? rented = null;
+        Span<int> slots = count <= 16
+            ? stackalloc int[16]
+            : (rented = System.Buffers.ArrayPool<int>.Shared.Rent(count));
+        int matchCount = 0;
+        try
+        {
+            foreach (var pair in _scene.SurfaceTransitions)
+            {
+                long key = pair.Value.CommandKey;
+                if (key >= start && (includesMax || key < endExclusive))
+                    slots[matchCount++] = pair.Key;
+            }
+            for (int i = 0; i < matchCount; i++)
+                _scene.SurfaceTransitions.Remove(slots[i]);
+            return matchCount > 0;
+        }
+        finally
+        {
+            if (rented != null) System.Buffers.ArrayPool<int>.Shared.Return(rented);
+        }
     }
 
     /// <summary>retained_gfx_objects_clear@0x47cab0 (op 0x1f6 and scene_context_init_reset): op 0x238's window
