@@ -439,7 +439,8 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 val extractRes = ArchiveExtractor.extractUriToDirectory(
                     context = this,
                     uri = uri,
-                    destDir = stageDir
+                    destDir = stageDir,
+                    spaceMarginBytes = SAVE_SPACE_MARGIN_BYTES
                 )
                 if (extractRes.passwordProtected) {
                     throw IOException(getString(R.string.import_encrypted_hint))
