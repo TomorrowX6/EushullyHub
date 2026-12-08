@@ -19,13 +19,13 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.10](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.10) 的安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/EushullyHub/releases/latest) 获取安装包（开发构建见 [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.11](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.11) 的安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.10-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.10/EushullyHub-v0.5.10-arm64-v8a.apk)（直接安装） |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.10-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.10/EushullyHub-v0.5.10-ios-unsigned.ipa)（未签名，需自行签名侧载） |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.10-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.10/EushullyHub-v0.5.10-switch.zip)（整包解压至 SD 卡根目录；暂不播放游戏内影片） |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.11-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.11/EushullyHub-v0.5.11-arm64-v8a.apk)（直接安装） |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.11-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.11/EushullyHub-v0.5.11-ios-unsigned.ipa)（未签名，需自行签名侧载） |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.11-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.11/EushullyHub-v0.5.11-switch.zip)（整包解压至 SD 卡根目录；暂不播放游戏内影片） |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
@@ -134,7 +134,7 @@ bash ios/build-app.sh sim  # arm64 模拟器应用
 bash native/switch/build.sh
 ```
 
-生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。可通过 `EUSHULLY_SWITCH_VERSION` 设置 Homebrew Menu 显示的版本，默认 `0.5.10`。
+生成 `build/switch/EushullyHub-Switch.zip`。脚本下载并校验固定版本的 mono-nx SDK 和 FFmpeg，并在 devkitPro 容器中构建 NRO。可通过 `EUSHULLY_SWITCH_VERSION` 设置 Homebrew Menu 显示的版本，默认 `0.5.11`。
 
 ### Linux SDL2 桌面原型（x64 / ARM64）
 
