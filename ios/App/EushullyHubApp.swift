@@ -68,6 +68,7 @@ struct LauncherView: View {
     @State private var games: [InstalledGame] = []
     @State private var isImporting = false
     @State private var working = false
+    @State private var needsReload = false
     @State private var error: String?
     @State private var query = ""
     @State private var settings = false
@@ -315,14 +316,20 @@ struct LauncherView: View {
     }
 
     @MainActor private func reload() async {
-        guard !working else { return }
+        if working {
+            needsReload = true
+            return
+        }
         working = true
         defer { working = false }
-        do {
-            let storage = storage
-            games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
-            try await onlineInstall.reconcile(games, storage: storage)
-        } catch { self.error = error.localizedDescription }
+        repeat {
+            needsReload = false
+            do {
+                let storage = storage
+                games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
+                try await onlineInstall.reconcile(games, storage: storage)
+            } catch { self.error = error.localizedDescription }
+        } while needsReload
     }
 
     @MainActor private func importGame(_ result: Result<URL, Error>, password: String? = nil) async {

@@ -92,6 +92,7 @@ final class OnlineInstallModel: ObservableObject {
         counts = [:]
         let installer = OnlineGameInstaller(storage: storage)
         operation = Task {
+            UIApplication.shared.isIdleTimerDisabled = true
             var background = UIBackgroundTaskIdentifier.invalid
             func endBackgroundTask() {
                 guard background != .invalid else { return }
@@ -105,6 +106,7 @@ final class OnlineInstallModel: ObservableObject {
                 }
             }
             defer {
+                UIApplication.shared.isIdleTimerDisabled = false
                 endBackgroundTask()
                 operation = nil
                 downloads.stop()

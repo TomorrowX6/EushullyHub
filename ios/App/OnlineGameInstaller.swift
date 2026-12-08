@@ -93,7 +93,7 @@ struct OnlineGameInstaller {
     }
 
     private static func request(_ url: URL) -> URLRequest {
-        var request = URLRequest(url: url, timeoutInterval: 30)
+        var request = URLRequest(url: url, timeoutInterval: 90)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         return request
@@ -125,6 +125,7 @@ struct OnlineGameInstaller {
         let staging = try LibraryStorage.checkedDirectory(work.appendingPathComponent("staging"), under: work)
         try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
         try LibraryStorage.excludeFromBackup(work)
+        Self.recoverStagedFiles(files: files, from: staging, to: downloads)
         if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
@@ -133,8 +134,11 @@ struct OnlineGameInstaller {
         let workers = min(files.count, min(16, max(1, concurrency)))
         var existingBytes: Int64 = 0
         for (index, entry) in files.enumerated() {
-            let target = downloads.appendingPathComponent(Self.cacheName(index, entry))
-            if let size = try? Self.fileSize(target) {
+            let verified = downloads.appendingPathComponent(Self.verifiedName(index, entry))
+            let partial = downloads.appendingPathComponent(Self.cacheName(index, entry))
+            if fm.fileExists(atPath: verified.path), let size = try? Self.fileSize(verified) {
+                existingBytes += min(size, entry.size)
+            } else if let size = try? Self.fileSize(partial) {
                 existingBytes += min(size, entry.size)
             }
         }
@@ -155,7 +159,8 @@ struct OnlineGameInstaller {
                     for index in stride(from: worker, to: files.count, by: workers) {
                         let entry = files[index]
                         let target = downloads.appendingPathComponent(Self.cacheName(index, entry))
-                        try await Self.download(entry, game: game, to: target) { bytes in
+                        let verified = downloads.appendingPathComponent(Self.verifiedName(index, entry))
+                        try await Self.download(entry, game: game, to: target, verified: verified) { bytes in
                             await progress(index, bytes)
                         }
                     }
@@ -168,7 +173,9 @@ struct OnlineGameInstaller {
         do {
             for (index, entry) in files.enumerated() where !entry.extract {
                 try Task.checkCancellation()
-                let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let verified = downloads.appendingPathComponent(Self.verifiedName(index, entry))
+                let partial = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let downloaded = fm.fileExists(atPath: verified.path) ? verified : partial
                 let output = Self.fileURL(staging, path: entry.path)
                 try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.moveItem(at: downloaded, to: output)
@@ -176,7 +183,9 @@ struct OnlineGameInstaller {
             }
             for (index, entry) in files.enumerated() where entry.extract {
                 try Task.checkCancellation()
-                let downloaded = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let verified = downloads.appendingPathComponent(Self.verifiedName(index, entry))
+                let partial = downloads.appendingPathComponent(Self.cacheName(index, entry))
+                let downloaded = fm.fileExists(atPath: verified.path) ? verified : partial
                 let unpacked = try LibraryStorage.checkedDirectory(work.appendingPathComponent("unpacked"), under: work)
                 if fm.fileExists(atPath: unpacked.path) { try fm.removeItem(at: unpacked) }
                 try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
@@ -201,6 +210,26 @@ struct OnlineGameInstaller {
         "\(index)-\(entry.sha256).part"
     }
 
+    private static func verifiedName(_ index: Int, _ entry: OnlineManifest.Entry) -> String {
+        "\(index)-\(entry.sha256).ok"
+    }
+
+    private static func recoverStagedFiles(files: [OnlineManifest.Entry], from staging: URL, to downloads: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: staging.path) else { return }
+        for (index, entry) in files.enumerated() where !entry.extract {
+            let staged = fileURL(staging, path: entry.path)
+            let verified = downloads.appendingPathComponent(verifiedName(index, entry))
+            let partial = downloads.appendingPathComponent(cacheName(index, entry))
+            guard fm.fileExists(atPath: staged.path),
+                  !fm.fileExists(atPath: verified.path),
+                  !fm.fileExists(atPath: partial.path),
+                  let size = try? fileSize(staged),
+                  size == entry.size else { continue }
+            try? fm.moveItem(at: staged, to: partial)
+        }
+    }
+
     static func merge(_ source: URL, into destination: URL) throws {
         let fm = FileManager.default
         for entry in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isDirectoryKey]) {
@@ -219,11 +248,20 @@ struct OnlineGameInstaller {
         }
     }
 
-    static func download(_ entry: OnlineManifest.Entry, game: HubCatalogGame, to target: URL,
+    static func download(_ entry: OnlineManifest.Entry, game: HubCatalogGame, to target: URL, verified: URL,
                          progress: @escaping @Sendable (Int64) async -> Void) async throws {
         let url = fileURL(baseURL(game).appendingPathComponent("files"), path: entry.key)
         let fm = FileManager.default
+        if (try? fm.destinationOfSymbolicLink(atPath: verified.path)) != nil { throw LibraryError.unsafeFolder }
         if (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil { throw LibraryError.unsafeFolder }
+        if fm.fileExists(atPath: verified.path) {
+            if (try? fileSize(verified)) == entry.size {
+                if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
+                await progress(entry.size)
+                return
+            }
+            try? fm.removeItem(at: verified)
+        }
         for attempt in 0..<3 {
             do {
                 var offset = try fileSize(target)
@@ -255,7 +293,6 @@ struct OnlineGameInstaller {
                         guard response.statusCode == 206,
                               response.value(forHTTPHeaderField: "Content-Range")?.lowercased() == range,
                               try fileSize(chunk) == end - offset + 1 else {
-                            if response.statusCode == 206, offset > 0 { try fm.removeItem(at: target) }
                             throw OnlineInstallError.response
                         }
                         try append(chunk, to: target, offset: offset)
@@ -263,7 +300,11 @@ struct OnlineGameInstaller {
                     }
                     await progress(offset)
                 }
-                if try digest(target) == entry.sha256 { return }
+                if try digest(target) == entry.sha256 {
+                    if fm.fileExists(atPath: verified.path) { try? fm.removeItem(at: verified) }
+                    try fm.moveItem(at: target, to: verified)
+                    return
+                }
                 try fm.removeItem(at: target)
                 throw OnlineInstallError.digest(entry.path)
             } catch {
@@ -287,9 +328,16 @@ struct OnlineGameInstaller {
         defer { try? input.close(); try? output.close() }
         try output.truncate(atOffset: UInt64(offset))
         try output.seek(toOffset: UInt64(offset))
-        while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
-            try Task.checkCancellation()
-            try output.write(contentsOf: data)
+        while true {
+            let shouldContinue: Bool = try autoreleasepool {
+                try Task.checkCancellation()
+                guard let data = try input.read(upToCount: 256 * 1024), !data.isEmpty else {
+                    return false
+                }
+                try output.write(contentsOf: data)
+                return true
+            }
+            if !shouldContinue { break }
         }
     }
 
@@ -297,9 +345,16 @@ struct OnlineGameInstaller {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         var digest = SHA256()
-        while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
-            try Task.checkCancellation()
-            digest.update(data: data)
+        while true {
+            let shouldContinue: Bool = try autoreleasepool {
+                try Task.checkCancellation()
+                guard let data = try input.read(upToCount: 256 * 1024), !data.isEmpty else {
+                    return false
+                }
+                digest.update(data: data)
+                return true
+            }
+            if !shouldContinue { break }
         }
         return digest.finalize().map { String(format: "%02x", Int($0)) }.joined()
     }
