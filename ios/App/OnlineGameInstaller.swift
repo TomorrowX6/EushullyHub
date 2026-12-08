@@ -248,20 +248,22 @@ struct OnlineGameInstaller {
         }
     }
 
-    static func download(_ entry: OnlineManifest.Entry, game: HubCatalogGame, to target: URL, verified: URL,
+    static func download(_ entry: OnlineManifest.Entry, game: HubCatalogGame, to target: URL, verified: URL? = nil,
                          progress: @escaping @Sendable (Int64) async -> Void) async throws {
         let url = fileURL(baseURL(game).appendingPathComponent("files"), path: entry.key)
         let fm = FileManager.default
-        if (try? fm.destinationOfSymbolicLink(atPath: verified.path)) != nil { throw LibraryError.unsafeFolder }
-        if (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil { throw LibraryError.unsafeFolder }
-        if fm.fileExists(atPath: verified.path) {
-            if (try? fileSize(verified)) == entry.size {
-                if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
-                await progress(entry.size)
-                return
+        if let verified {
+            if (try? fm.destinationOfSymbolicLink(atPath: verified.path)) != nil { throw LibraryError.unsafeFolder }
+            if fm.fileExists(atPath: verified.path) {
+                if (try? fileSize(verified)) == entry.size {
+                    if fm.fileExists(atPath: target.path) { try? fm.removeItem(at: target) }
+                    await progress(entry.size)
+                    return
+                }
+                try? fm.removeItem(at: verified)
             }
-            try? fm.removeItem(at: verified)
         }
+        if (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil { throw LibraryError.unsafeFolder }
         for attempt in 0..<3 {
             do {
                 var offset = try fileSize(target)
@@ -301,8 +303,10 @@ struct OnlineGameInstaller {
                     await progress(offset)
                 }
                 if try digest(target) == entry.sha256 {
-                    if fm.fileExists(atPath: verified.path) { try? fm.removeItem(at: verified) }
-                    try fm.moveItem(at: target, to: verified)
+                    if let verified {
+                        if fm.fileExists(atPath: verified.path) { try? fm.removeItem(at: verified) }
+                        try fm.moveItem(at: target, to: verified)
+                    }
                     return
                 }
                 try fm.removeItem(at: target)
