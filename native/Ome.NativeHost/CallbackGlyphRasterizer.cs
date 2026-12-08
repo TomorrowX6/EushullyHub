@@ -119,7 +119,79 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         var (natural, face) = RasterizeNatural(request);
         // FreeType applies FT_GlyphSlot_Embolden for weight >= 600; only synthesize bold when no native rasterizer ran.
         bool simulated = _cbs.FontRasterize == null && request.Weight >= 700;
-        return (GdiGlyphRealization.Draw(natural, face, request, simulated), face, simulated);
+        GlyphMask mask = GdiGlyphRealization.Draw(natural, face, request, simulated);
+        if (face == null && IsMonospacedFallbackFace(request.FontFace))
+            mask = FitMonospacedFallbackMask(mask, request);
+        return (mask, face, simulated);
+    }
+
+    internal static bool IsMonospacedFallbackFace(string? fontFace)
+    {
+        if (string.IsNullOrWhiteSpace(fontFace)) return false;
+        ReadOnlySpan<char> name = fontFace.AsSpan().Trim();
+        if (name.Length > 0 && name[0] == '@')
+            name = name[1..].TrimStart();
+        if (name.IsEmpty) return false;
+
+        // Explicitly exclude proportional variants (ＭＳ Ｐゴシック, MS PGothic, PMingLiU, etc.).
+        if (name.StartsWith("ＭＳ Ｐ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("ＭＳ　Ｐ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("ＭＳＰ", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("MS P", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("PMingLiU", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("PMingLiU-", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return name.Equals("ＭＳ ゴシック", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ＭＳ　ゴシック", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("MS Gothic", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ＭＳ 明朝", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ＭＳ　明朝", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("MS Mincho", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ＭＳゴシック", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ＭＳ明朝", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("FixedSys", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Terminal", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("SimSun", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("NSimSun", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("MingLiU", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static GlyphMask FitMonospacedFallbackMask(GlyphMask mask, GlyphRasterRequest request)
+    {
+        int halfCell = request.RequestedWidth != 0
+            ? Math.Abs(request.RequestedWidth)
+            : Math.Max(1, request.PixelHeight / 2);
+        int cells = CharacterCells.HalfCells(request);
+        int targetAdvance = Math.Max(1, cells * halfCell);
+
+        GlyphMask fitted = mask;
+        if (fitted.Width > targetAdvance)
+        {
+            double narrowScale = (double)targetAdvance / fitted.Width;
+            while (Math.Ceiling(fitted.Width * narrowScale) > targetAdvance)
+                narrowScale = Math.BitDecrement(narrowScale);
+            fitted = GlyphMaskNarrowing.Resize(fitted, narrowScale);
+        }
+
+        int originX = Math.Clamp(fitted.OriginX, 0, Math.Max(0, targetAdvance - fitted.Width));
+        int cellWidth = Math.Max(fitted.Width, targetAdvance);
+        if (fitted.OriginX == originX && fitted.CellAdvanceX == targetAdvance && fitted.CellWidth == cellWidth)
+            return fitted;
+
+        return new GlyphMask(
+            fitted.Width,
+            fitted.Height,
+            fitted.Stride,
+            originX,
+            fitted.OriginY,
+            targetAdvance,
+            fitted.CellAdvanceY,
+            cellWidth,
+            fitted.CellHeight,
+            fitted.Coverage.Span,
+            fitted.Ascent,
+            fitted.Monochrome);
     }
 
     private (GlyphMask Mask, OpenTypeFace? Face) RasterizeNatural(GlyphRasterRequest request)

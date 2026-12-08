@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
@@ -57,6 +58,7 @@ public sealed partial class Graphics
         public ByteBudgetCache<(int AssetId, long ColorKey), CachedColorKeyedImage> ColorKeyedImages =
             new(ColorKeyedImageBudgetBytes);
         public ByteBudgetCache<int, AciMask?> AciMasks = new(DecodedAlphaMaskBudgetBytes);
+        public readonly Dictionary<int, bool> DecodedHasEmbeddedAlpha = new();
     }
 
     private static readonly string?[] SurfaceSlotNames = new string?[1000];
@@ -1062,20 +1064,31 @@ public sealed partial class Graphics
     }
 
     /// <summary>SYS3 DirectDraw: blit rect from <paramref name="sourceSlot"/> into <paramref name="destinationSlot"/>
-    /// (op 0x011). When <paramref name="useKey"/> is true, respects alpha and colorkey.</summary>
+    /// (op 0x011). When <paramref name="useKey"/> is true, respects alpha and colorkey; when false, blends embedded
+    /// ACIF alpha without colorkeying if present, otherwise performs a raw opaque copy preserving colorkey pixels.</summary>
     public void DirectBlitSurfaceRect(int sourceSlot, int destinationSlot,
                                       int sx, int sy, int sw, int sh,
                                       int dx, int dy, bool useKey)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out bool hasEmbeddedAlpha);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || sw <= 0 || sh <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
-        long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
-        bool wrote = useKey
-            ? RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, key)
-            : RgbaSurfaceOps.CopyRect(source, updated, sx, sy, sw, sh, dx, dy);
+        bool wrote;
+        if (useKey)
+        {
+            long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
+            wrote = RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, key);
+        }
+        else if (hasEmbeddedAlpha)
+        {
+            wrote = RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, colorKey: -1);
+        }
+        else
+        {
+            wrote = RgbaSurfaceOps.CopyRect(source, updated, sx, sy, sw, sh, dx, dy);
+        }
         if (wrote)
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
@@ -1094,14 +1107,24 @@ public sealed partial class Graphics
                                            int dx, int dy, int dw, int dh, bool useKey)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out bool hasEmbeddedAlpha);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
-        long key = useKey ? _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1) : -1;
-        bool wrote = useKey
-            ? RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key)
-            : RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh);
+        bool wrote;
+        if (useKey)
+        {
+            long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
+            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key);
+        }
+        else if (hasEmbeddedAlpha)
+        {
+            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, colorKey: -1);
+        }
+        else
+        {
+            wrote = RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
         if (wrote)
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
@@ -1118,7 +1141,7 @@ public sealed partial class Graphics
                                       int x, int y, int w, int h, int alpha, long rgb)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || w <= 0 || h <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
@@ -1140,8 +1163,8 @@ public sealed partial class Graphics
                                             int dx, int dy, int alpha)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
-        RgbaImage? bg = GetSurfacePixelsInternal(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
+        RgbaImage? bg = GetRawDirectDrawSurfacePixels(bgSlot, out _) ?? EnsureDirectDrawDestination(bgSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
@@ -1170,8 +1193,8 @@ public sealed partial class Graphics
         }
         AciMask? mask = DecodeAlphaMask(aciEntry);
         if (mask == null) return;
-        RgbaImage? source = GetSurfacePixelsInternal(sourceSlot);
-        RgbaImage? bg = GetSurfacePixelsInternal(bgSlot) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
+        RgbaImage? bg = GetRawDirectDrawSurfacePixels(bgSlot, out _) ?? EnsureDirectDrawDestination(bgSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
@@ -1199,7 +1222,7 @@ public sealed partial class Graphics
     /// <summary>SYS3 DirectDraw: flip/present backbuffer slot 1 onto primary display slot 0 (op 0x00c).</summary>
     public void DirectFlipPrimarySurface()
     {
-        if (GetSurfacePixelsInternal(1) is { } back)
+        if (GetRawDirectDrawSurfacePixels(1, out _) is { } back)
             DirectBlitSurfaceRect(1, 0, 0, 0, back.Width, back.Height, 0, 0, useKey: false);
         _scene.DirectDrawLastWrittenSlot = 0;
         RequestPresentation();
@@ -1220,7 +1243,7 @@ public sealed partial class Graphics
         for (long n = remaining / 10; n != 0; n /= 10) digitCount++;
 
         State.MarkSurfaceContentWritten(destinationSlot);
-        RgbaImage? source = GetSurfacePixelsInternal(style.SurfaceSlot);
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(style.SurfaceSlot, out _);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null) return true;
 
@@ -1294,7 +1317,7 @@ public sealed partial class Graphics
 
     private RgbaImage? EnsureDirectDrawDestination(int slot)
     {
-        if (GetSurfacePixelsInternal(slot) is { } existing) return existing;
+        if (GetRawDirectDrawSurfacePixels(slot, out _) is { } existing) return existing;
         if (_slotDims.TryGetValue(slot, out var dim) && dim.W > 0 && dim.H > 0)
         {
             var blank = new RgbaImage(dim.W, dim.H, AllocatePixelBytes(checked(dim.W * dim.H * 4)));
@@ -1316,6 +1339,54 @@ public sealed partial class Graphics
             return sys;
         }
         return null;
+    }
+
+    private RgbaImage? GetRawDirectDrawSurfacePixels(int slot, out bool hasEmbeddedAlpha)
+    {
+        if (_surfaceImages.TryGetValue(slot, out RgbaImage? mutable))
+        {
+            hasEmbeddedAlpha = false;
+            return mutable;
+        }
+        if (_surfaceResources.TryGetValue(slot, out long resourceId)
+            && ResolveResIdTexture(resourceId) is { } resolved)
+        {
+            hasEmbeddedAlpha = HasEmbeddedAlpha(resolved);
+            return resolved.Image;
+        }
+        hasEmbeddedAlpha = false;
+        return null;
+    }
+
+    private bool HasEmbeddedAlpha(SurfaceTexture texture)
+    {
+        if (texture.IsDynamic) return HasNonOpaqueAlpha(texture.Image);
+        if (_surfaceCoW.DecodedHasEmbeddedAlpha.TryGetValue(texture.AssetId, out bool cached))
+            return cached;
+        bool hasAlpha = HasNonOpaqueAlpha(texture.Image);
+        _surfaceCoW.DecodedHasEmbeddedAlpha[texture.AssetId] = hasAlpha;
+        return hasAlpha;
+    }
+
+    private static bool HasNonOpaqueAlpha(RgbaImage image)
+    {
+        byte[] pixels = image.Pixels;
+        if (BitConverter.IsLittleEndian)
+        {
+            ReadOnlySpan<uint> span = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
+            for (int i = 0; i < span.Length; i++)
+            {
+                if ((span[i] & 0xff00_0000u) != 0xff00_0000u)
+                    return true;
+            }
+            return false;
+        }
+        for (int i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] != 255)
+                return true;
+        }
+        return false;
     }
 
     private RgbaImage? GetSurfacePixelsInternal(int slot)
@@ -1734,6 +1805,7 @@ public sealed partial class Graphics
     public void ForgetDecodedImages()
     {
         _images.Clear();
+        _surfaceCoW.DecodedHasEmbeddedAlpha.Clear();
         _oomDecodeRetryAfterMs.Clear();
         _surfaceCoW.ColorKeyedImages.Clear();
         _surfaceCoW.AciMasks.Clear();

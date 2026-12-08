@@ -57,7 +57,7 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x00d (u004181A0): (slot)(width)(height)(flags) — allocate blank DirectDraw surface (opaque black)
+    // 0x00d (u004181A0): (slot)(width)(height)(flags) — allocate blank DirectDraw surface (opaque black, default #00FF00 colorkey)
     private StepResult OpSys3CreateSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -69,6 +69,7 @@ public sealed partial class VirtualMachine
         _graphics.CreateSurface(slot, w, h, flags);
         if (w > 0 && h > 0)
             _graphics.FillSurfaceRect(new SurfaceRectFill(slot, 0, 0, w, h, 255, 0));
+        _graphics.SetSurfaceColorKey(slot, 0x00ff00);
         return StepResult.Next;
     }
 
@@ -81,9 +82,9 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(keyFlag) — DirectDraw rect blit (BltFast trans flag)
-    // arg8 != 0 (DDBLTFAST_SRCCOLORKEY) uses colorkey/alpha transparency; arg8 == 0 performs an opaque copy.
-    // 戦女神2 draws its standing portraits and message frame with arg8 == 1.
+    // 0x011 (u00418330): (src)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(opaqueFlag) — DirectDraw rect blit
+    // arg8 == 0 uses colorkey/alpha transparency (matching 0x00b's arg10 == 0); arg8 != 0 performs an opaque copy
+    // (or blends embedded ACIF alpha when the loaded AGF carries a non-opaque alpha channel).
     private StepResult OpSys3BlitSurface(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -96,7 +97,7 @@ public sealed partial class VirtualMachine
             unchecked((int)Read(a[2])), unchecked((int)Read(a[3])),
             unchecked((int)Read(a[4])), unchecked((int)Read(a[5])),
             unchecked((int)Read(a[6])), unchecked((int)Read(a[7])),
-            Read(a[8]) != 0);
+            Read(a[8]) == 0);
         return StepResult.Next;
     }
 
@@ -380,19 +381,31 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x13c (u0041F7E0): (param) — SYS3 map/helper control
+    // 0x13c (u0041F7E0): (queue_id) — rewind integer queue peek cursor to current read head
     private StepResult OpSys3Helper13c(Instruction ins, int pc)
     {
-        _ = Read(ins.ArgArray[0]);
-        return StepResult.Next;
+        int queueId = unchecked((int)Read(ins.ArgArray[0]));
+        if (CollectionIdRefused(ins, "queue", queueId, "ResetPeekQ") is { } refused) return refused;
+        return CollectionStep(_memory.ResetQueuePeek(queueId), "queue", queueId);
     }
 
-    // 0x13d (u0041F840): (a)(b)(c) — SYS3 map/helper update
+    // 0x13d (u0041F840): (queue_id, out_success, out_value) — non-destructively read next queued integer
     private StepResult OpSys3Helper13d(Instruction ins, int pc)
     {
-        _ = Read(ins.ArgArray[0]);
-        _ = Read(ins.ArgArray[1]);
-        _ = Read(ins.ArgArray[2]);
+        Operand[] a = ins.ArgArray;
+        int queueId = unchecked((int)Read(a[0]));
+        if (CollectionIdRefused(ins, "queue", queueId, "PeekQ") is { } refused) return refused;
+        ScriptCollectionStatus status = _memory.TryPeekNextQueue(queueId, out bool taken, out int value);
+        if (status != ScriptCollectionStatus.Done) return CollectionStep(status, "queue", queueId);
+        if (taken)
+        {
+            Write(a[1], 1);
+            Write(a[2], value);
+        }
+        else
+        {
+            Write(a[1], 0);
+        }
         return StepResult.Next;
     }
 

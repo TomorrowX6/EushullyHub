@@ -53,7 +53,7 @@ public sealed partial class ScriptMemory
         // Native constructs the queues and the stacks, empty, on every scene reset and when the engine starts
         // (scene_context_init_reset: SYS4422 0x40b689, 4.38D 0x40c962), so a queue no script has reset is empty, not
         // missing: Arterial's VISEEK uses queue 0 without resetting it.
-        public readonly Queue<int>[] Queues = CreateQueues();
+        public readonly IntQueue[] Queues = CreateQueues();
         public readonly Stack<int>[] Stacks = CreateStacks();
         // The writer record (ScriptMemory.Writers.cs), filled while it is on.
         public readonly Dictionary<GlobalCell, string> Writers = new();
@@ -308,6 +308,24 @@ public sealed partial class ScriptMemory
         return ScriptCollectionStatus.Done;
     }
 
+    /// <summary>Op 0x13c: rewind the queue's non-destructive peek cursor to its current read head.</summary>
+    public ScriptCollectionStatus ResetQueuePeek(int id)
+    {
+        if ((uint)id >= (uint)_scene.Queues.Length) return ScriptCollectionStatus.OutOfRange;
+        _scene.Queues[id].ResetPeek();
+        return ScriptCollectionStatus.Done;
+    }
+
+    /// <summary>Op 0x13d: read the next queued value without dequeuing; <paramref name="taken"/> is false at end.</summary>
+    public ScriptCollectionStatus TryPeekNextQueue(int id, out bool taken, out int value)
+    {
+        taken = false;
+        value = 0;
+        if ((uint)id >= (uint)_scene.Queues.Length) return ScriptCollectionStatus.OutOfRange;
+        taken = _scene.Queues[id].TryPeekNext(out value);
+        return ScriptCollectionStatus.Done;
+    }
+
     /// <summary>Op 0x13e: how many of the queue's values no op 0x134 has taken yet (native's end index less its read
     /// index, 0 when they meet).</summary>
     public ScriptCollectionStatus QueueCount(int id, out int count)
@@ -400,12 +418,68 @@ public sealed partial class ScriptMemory
         _scene.Writers.Clear();
     }
 
-    private static Queue<int>[] CreateQueues()
+    private static IntQueue[] CreateQueues()
     {
-        var queues = new Queue<int>[CollectionSlots];
+        var queues = new IntQueue[CollectionSlots];
         for (int i = 0; i < queues.Length; i++)
-            queues[i] = new Queue<int>(0x100);
+            queues[i] = new IntQueue(0x100);
         return queues;
+    }
+
+    /// <summary>Native AGE <c>CIntQueue</c> semantics: FIFO read head plus an independent non-destructive peek cursor
+    /// rewound by op 0x13c (<see cref="ResetPeek"/>) and advanced by op 0x13d (<see cref="TryPeekNext"/>).</summary>
+    private sealed class IntQueue
+    {
+        private readonly List<int> _items;
+        private int _readIndex;
+        private int _peekIndex;
+
+        public IntQueue(int capacity) => _items = new List<int>(capacity);
+
+        public int Count => _items.Count - _readIndex;
+
+        public void Clear()
+        {
+            _items.Clear();
+            _readIndex = 0;
+            _peekIndex = 0;
+        }
+
+        public void Enqueue(int value)
+        {
+            if (_readIndex >= 256 && _readIndex >= _items.Count - _readIndex)
+            {
+                _items.RemoveRange(0, _readIndex);
+                _peekIndex = Math.Max(0, _peekIndex - _readIndex);
+                _readIndex = 0;
+            }
+            _items.Add(value);
+        }
+
+        public bool TryDequeue(out int value)
+        {
+            if (_readIndex < _items.Count)
+            {
+                value = _items[_readIndex++];
+                if (_peekIndex < _readIndex) _peekIndex = _readIndex;
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+
+        public void ResetPeek() => _peekIndex = _readIndex;
+
+        public bool TryPeekNext(out int value)
+        {
+            if (_peekIndex < _items.Count)
+            {
+                value = _items[_peekIndex++];
+                return true;
+            }
+            value = 0;
+            return false;
+        }
     }
 
     private static Stack<int>[] CreateStacks()

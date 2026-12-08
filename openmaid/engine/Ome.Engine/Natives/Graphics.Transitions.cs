@@ -279,7 +279,7 @@ public sealed partial class Graphics
     private void SyncDirectDrawPrimaryAfterTransition(int targetSurface, long fillRgbIfNegative)
     {
         if (DrawMode != 0) return;
-        if (targetSurface >= 0 && GetSurfacePixelsInternal(targetSurface) is { } src)
+        if (targetSurface >= 0 && GetRawDirectDrawSurfacePixels(targetSurface, out _) is { } src)
         {
             if (targetSurface != 0)
                 DirectBlitSurfaceRect(targetSurface, 0, 0, 0, src.Width, src.Height, 0, 0, useKey: false);

@@ -105,7 +105,7 @@ target_link_libraries(EushullyHub PRIVATE
 
 set(EUSHULLY_SWITCH_VERSION "" CACHE STRING "Version displayed by the Switch Homebrew Menu")
 if(EUSHULLY_SWITCH_VERSION STREQUAL "")
-    set(EUSHULLY_SWITCH_VERSION "0.5.11")
+    set(EUSHULLY_SWITCH_VERSION "0.5.12")
 endif()
 nx_generate_nacp(EushullyHub.nacp NAME "EushullyHub" AUTHOR "EushullyHub" VERSION "${EUSHULLY_SWITCH_VERSION}")
 nx_create_nro(EushullyHub NACP EushullyHub.nacp ICON "${SWITCH_ICON}")
