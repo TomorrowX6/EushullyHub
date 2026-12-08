@@ -801,7 +801,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 if (!bak.exists() && variantRel !in addedSet && variantLow != CN_MARKER) {
                     bak.parentFile?.mkdirs()
                     try {
-                        variant.copyTo(bak, overwrite = false)
+                        variant.copyTo(bak, overwrite = false, bufferSize = 256 * 1024)
                     } catch (e: Throwable) {
                         runCatching { bak.delete() }
                         throw e
@@ -816,7 +816,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             }
             if (existedBefore || !src.renameTo(dst)) {
-                src.copyTo(dst, overwrite = true)
+                src.copyTo(dst, overwrite = true, bufferSize = 256 * 1024)
                 src.delete()
             }
         }
@@ -839,7 +839,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         try {
             tmp.writeText(content)
             if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+                tmp.copyTo(target, overwrite = true, bufferSize = 256 * 1024)
                 tmp.delete()
             }
         } catch (t: Throwable) {
@@ -933,7 +933,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
                             val dst = File(canonRoot, rel).canonicalFile
                             if (!dst.path.startsWith(canonPrefix)) return@forEach
                             dst.parentFile?.mkdirs()
-                            bak.copyTo(dst, overwrite = true)
+                            bak.copyTo(dst, overwrite = true, bufferSize = 256 * 1024)
                             restoredPaths.add(dst.path)
                             restoredPathsLower.add(dst.path.lowercase(Locale.ROOT))
                         }
@@ -1001,18 +1001,42 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
     }
 
+    private class BackupViewHolder(
+        val title: TextView,
+        val meta: TextView
+    )
+
     private inner class BackupAdapter : BaseAdapter() {
+        private val backupTagLabel: String by lazy { getString(R.string.mod_mgr_tag_backup) }
+
         override fun getCount(): Int = backedUpFiles.size
         override fun getItem(position: Int): BackupFileItem = backedUpFiles[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(this@ModManagerActivity)
-                .inflate(R.layout.list_item_entry, parent, false)
+            val view: View
+            val holder: BackupViewHolder
+            if (convertView != null && convertView.tag is BackupViewHolder) {
+                view = convertView
+                holder = view.tag as BackupViewHolder
+            } else {
+                view = LayoutInflater.from(this@ModManagerActivity)
+                    .inflate(R.layout.list_item_entry, parent, false)
+                val chip1 = view.findViewById<TextView>(R.id.chip1)
+                chip1.visibility = View.VISIBLE
+                chip1.text = backupTagLabel
+                UiKit.styleChip(chip1, UiKit.Tone.WARNING)
+                view.findViewById<View>(R.id.chip2)?.visibility = View.GONE
+                view.findViewById<View>(R.id.chip3)?.visibility = View.GONE
+                holder = BackupViewHolder(
+                    title = view.findViewById(R.id.title),
+                    meta = view.findViewById(R.id.meta)
+                )
+                view.tag = holder
+            }
             val item = getItem(position)
-            view.findViewById<TextView>(R.id.title).text = item.relativePath
-            view.findViewById<TextView>(R.id.meta).text = OnlineInstaller.formatSize(item.sizeBytes)
-            UiKit.bindChips(view, listOf(UiKit.Chip(getString(R.string.mod_mgr_tag_backup), UiKit.Tone.WARNING)))
+            holder.title.text = item.relativePath
+            holder.meta.text = OnlineInstaller.formatSize(item.sizeBytes)
             return view
         }
     }

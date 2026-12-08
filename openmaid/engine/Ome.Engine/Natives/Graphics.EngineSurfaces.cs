@@ -77,9 +77,15 @@ public sealed partial class Graphics
     /// </summary>
     public void UseFadeScratch(int surfaceSlot)
     {
+        // Mark scratch surface 32 created and immediately released without allocating and discarding a full-screen
+        // LOH RGBA buffer just to update the surface-record created flag.
         var (width, height) = TransitionSize(surfaceSlot);
-        CreateSurface(ScratchSurface, width, height);
-        ReleaseSurface(ScratchSurface);
+        ReleaseSurfacePixels(ScratchSurface);
+        State.CreateSurface(ScratchSurface);
+        State.ClearSurface(ScratchSurface);
+        _surfaceCoW.Version++;
+        OpTrace?.Invoke($"create-texture slot={ScratchSurface} {width}x{height}");
+        OpTrace?.Invoke($"release-surface slot={ScratchSurface}");
     }
 
     /// <summary>

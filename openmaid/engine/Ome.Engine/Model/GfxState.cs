@@ -33,6 +33,12 @@ public sealed partial class GfxState
         // Native composition is handle-ascending z order. Mutations maintain this small index so snapshots do
         // not rebuild/sort a dictionary-sized LINQ buffer, while hot handle lookup remains O(1).
         public readonly List<long> OrderedObjectHandles = new();
+        // Generation-cached animation indices so 60 Hz ConsumePresentationReasons / presentation polls skip
+        // scanning all Objects.Values when zero animated objects exist.
+        public long AnimSummaryGeneration = -1;
+        public readonly List<GfxObject> ActiveContinuousObjects = new();
+        public readonly List<GfxObject> ActiveOneShotObjects = new();
+        public readonly List<GfxObject> ActiveSrcAnimObjects = new();
         // AGE 4.38D's polygon objects: a second map keyed by the same handles (native owner +0x42c), with its own
         // ascending index. The frame walk merges the two (GfxState.Polygons.cs).
         public readonly Dictionary<long, GfxPolygon> Polygons = new();

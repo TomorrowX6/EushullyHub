@@ -38,6 +38,11 @@ internal sealed unsafe class CallbackAudioDevice : IAudioDevice, IStreamedAudioD
         byte[]? chunk = null;
         try
         {
+            // Release any previous clip on this channel before allocating the transient native input buffer
+            // so switching large WAV BGM tracks never holds 3 copies live simultaneously.
+            if (_cbs.AudioUnload != null)
+                _cbs.AudioUnload(channel);
+
             chunk = ArrayPool<byte>.Shared.Rent(Math.Min(StreamCopyChunkBytes, totalBytes));
             nativeBuf = (byte*)NativeMemory.Alloc((nuint)totalBytes);
             int offset = 0;

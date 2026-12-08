@@ -11,13 +11,12 @@ public sealed partial class MocPose
         private const float DegreesToRadians = 0.017453292f;   // 0x52f1b0
         private const float RadiansToDegrees = 57.29578f;      // 0x52f1b4
 
-        private readonly float[] _corner = new float[64];
         private MocAffine _interpolated;
         private MocAffine? _transformed;                        // +0x24: only under another deformer
         private readonly float[] _point = new float[2], _probe = new float[2];
 
         // live2d_BDAffine_setupInterpolate@0x4ccfb0: each field linearly between the corners' keys (the rotation in
-        // degrees, unwrapped); the reflect flags are the first corner's.
+        // degrees, unwrapped); the reflect flags are the first corner's. Fused across all 5 fields with zero delegates.
         public override void SetupInterpolate(MocPose pose)
         {
             bool outside = false;
@@ -25,46 +24,113 @@ public sealed partial class MocPose
             Outside = outside;
             InterpolateOpacity(pose, n);
             IReadOnlyList<MocAffine> keys = data.Affines;
-            MocAffine first = keys[pose._corner[0]];
-            _interpolated = new MocAffine(Field(pose, n, a => a.OriginX), Field(pose, n, a => a.OriginY),
-                                          Field(pose, n, a => a.ScaleX), Field(pose, n, a => a.ScaleY),
-                                          Field(pose, n, a => a.RotationDegrees), first.ReflectX, first.ReflectY);
-        }
-
-        private float Field(MocPose pose, int n, Func<MocAffine, float> field)
-        {
-            int corners = 1 << n;
-            float[] c = corners <= _corner.Length ? _corner : new float[corners];
-            for (int j = 0; j < corners; j++) c[j] = field(data.Affines[pose._corner[j]]);
+            int[] c = pose._corner;
             float[] t = pose._t;
-            float Two(int b)
-            {
-                float v01 = (c[b + 1] - c[b]) * t[0] + c[b];
-                float v23 = (c[b + 3] - c[b + 2]) * t[0] + c[b + 2];
-                return (v23 - v01) * t[1] + v01;
-            }
-            float Three(int b) => Two(b + 4) * t[2] + Two(b) * (1f - t[2]);
             switch (n)
             {
-                case 0: return c[0];
-                case 1: return (c[1] - c[0]) * t[0] + c[0];
-                case 2: return Two(0);
-                case 3: return Three(0);
-                case 4: return Three(8) * t[3] + Three(0) * (1f - t[3]);
+                case 0:
+                    _interpolated = keys[c[0]];
+                    return;
+                case 1:
+                {
+                    MocAffine a0 = keys[c[0]], a1 = keys[c[1]];
+                    _interpolated = BlendLinear(in a0, in a1, t[0]);
+                    return;
+                }
+                case 2:
+                {
+                    _interpolated = BlendTwo(keys, c, 0, t[0], t[1]);
+                    return;
+                }
+                case 3:
+                {
+                    _interpolated = BlendThree(keys, c, 0, t[0], t[1], t[2]);
+                    return;
+                }
+                case 4:
+                {
+                    MocAffine lo = BlendThree(keys, c, 0, t[0], t[1], t[2]);
+                    MocAffine hi = BlendThree(keys, c, 8, t[0], t[1], t[2]);
+                    _interpolated = BlendWeighted(in lo, in hi, t[3]);
+                    return;
+                }
                 default:
                 {
                     // As the interpolators do: even and odd corners summed apart, then the two, then native's tail
                     // for an odd count (always 0 here; it turns a -0 into +0).
-                    float even = 0f, odd = 0f;
+                    int corners = 1 << n;
+                    float evenOx = 0f, oddOx = 0f;
+                    float evenOy = 0f, oddOy = 0f;
+                    float evenSx = 0f, oddSx = 0f;
+                    float evenSy = 0f, oddSy = 0f;
+                    float evenRot = 0f, oddRot = 0f;
+                    MocAffine first = keys[c[0]];
                     for (int j = 0; j < corners; j++)
                     {
-                        float term = pose.Weight(j, n) * c[j];
-                        if ((j & 1) == 0) even += term;
-                        else odd += term;
+                        float w = pose.Weight(j, n);
+                        MocAffine a = keys[c[j]];
+                        if ((j & 1) == 0)
+                        {
+                            evenOx += w * a.OriginX;
+                            evenOy += w * a.OriginY;
+                            evenSx += w * a.ScaleX;
+                            evenSy += w * a.ScaleY;
+                            evenRot += w * a.RotationDegrees;
+                        }
+                        else
+                        {
+                            oddOx += w * a.OriginX;
+                            oddOy += w * a.OriginY;
+                            oddSx += w * a.ScaleX;
+                            oddSy += w * a.ScaleY;
+                            oddRot += w * a.RotationDegrees;
+                        }
                     }
-                    return (odd + even) + 0f;
+                    _interpolated = new MocAffine(
+                        (oddOx + evenOx) + 0f,
+                        (oddOy + evenOy) + 0f,
+                        (oddSx + evenSx) + 0f,
+                        (oddSy + evenSy) + 0f,
+                        (oddRot + evenRot) + 0f,
+                        first.ReflectX, first.ReflectY);
+                    return;
                 }
             }
+        }
+
+        private static MocAffine BlendLinear(in MocAffine a, in MocAffine b, float t) => new(
+            (b.OriginX - a.OriginX) * t + a.OriginX,
+            (b.OriginY - a.OriginY) * t + a.OriginY,
+            (b.ScaleX - a.ScaleX) * t + a.ScaleX,
+            (b.ScaleY - a.ScaleY) * t + a.ScaleY,
+            (b.RotationDegrees - a.RotationDegrees) * t + a.RotationDegrees,
+            a.ReflectX, a.ReflectY);
+
+        private static MocAffine BlendWeighted(in MocAffine lo, in MocAffine hi, float t)
+        {
+            float u = 1f - t;
+            return new(
+                hi.OriginX * t + lo.OriginX * u,
+                hi.OriginY * t + lo.OriginY * u,
+                hi.ScaleX * t + lo.ScaleX * u,
+                hi.ScaleY * t + lo.ScaleY * u,
+                hi.RotationDegrees * t + lo.RotationDegrees * u,
+                lo.ReflectX, lo.ReflectY);
+        }
+
+        private static MocAffine BlendTwo(IReadOnlyList<MocAffine> keys, int[] c, int b, float t0, float t1)
+        {
+            MocAffine a0 = keys[c[b]], a1 = keys[c[b + 1]], a2 = keys[c[b + 2]], a3 = keys[c[b + 3]];
+            MocAffine v01 = BlendLinear(in a0, in a1, t0);
+            MocAffine v23 = BlendLinear(in a2, in a3, t0);
+            return BlendLinear(in v01, in v23, t1);
+        }
+
+        private static MocAffine BlendThree(IReadOnlyList<MocAffine> keys, int[] c, int b, float t0, float t1, float t2)
+        {
+            MocAffine lo = BlendTwo(keys, c, b, t0, t1);
+            MocAffine hi = BlendTwo(keys, c, b + 4, t0, t1);
+            return BlendWeighted(in lo, in hi, t2);
         }
 
         // live2d_BDAffine_setupTransform@0x4cdb40: under another deformer, the origin goes through it and the

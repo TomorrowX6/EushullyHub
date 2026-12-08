@@ -20,6 +20,7 @@ public sealed partial class MocPose
     // linear pivot indices and the interpolating parameters' t, in order.
     private int[] _lower = new int[4], _corner = new int[2];
     private float[] _parameterT = new float[4], _t = new float[1];
+    private float[][] _cornerPoints = new float[64][];
 
     /// <summary><c>live2d_PivotManager_calcPivotValue@0x4cab10</c> and <c>calcPivotIndexies@0x4cad50</c>: where each
     /// parameter lies among its pivots, and the 2^n corners of the n parameters that lie between two. Sets
@@ -205,26 +206,57 @@ public sealed partial class MocPose
             float t0 = _t[0], t1 = _t[1], t2 = _t[2], t3 = _t[3];
             float u0 = 1f - t0, u1 = 1f - t1, u2 = 1f - t2, u3 = 1f - t3;
             int[] c = _corner;
-            for (int i = 0; i < 2 * count; i++)
+            float[] p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15;
+            if (pivotPoints is float[][] raw)
             {
-                float Pair(int b) => pivotPoints[c[b]][i] * u0 + pivotPoints[c[b + 1]][i] * t0;
-                float Two(int b) => Pair(b) * u1 + Pair(b + 2) * t1;
-                float Three(int b) => Two(b) * u2 + Two(b + 4) * t2;
-                destination[i] = Three(0) * u3 + Three(8) * t3;
+                p0 = raw[c[0]]; p1 = raw[c[1]]; p2 = raw[c[2]]; p3 = raw[c[3]];
+                p4 = raw[c[4]]; p5 = raw[c[5]]; p6 = raw[c[6]]; p7 = raw[c[7]];
+                p8 = raw[c[8]]; p9 = raw[c[9]]; p10 = raw[c[10]]; p11 = raw[c[11]];
+                p12 = raw[c[12]]; p13 = raw[c[13]]; p14 = raw[c[14]]; p15 = raw[c[15]];
+            }
+            else
+            {
+                p0 = pivotPoints[c[0]]; p1 = pivotPoints[c[1]]; p2 = pivotPoints[c[2]]; p3 = pivotPoints[c[3]];
+                p4 = pivotPoints[c[4]]; p5 = pivotPoints[c[5]]; p6 = pivotPoints[c[6]]; p7 = pivotPoints[c[7]];
+                p8 = pivotPoints[c[8]]; p9 = pivotPoints[c[9]]; p10 = pivotPoints[c[10]]; p11 = pivotPoints[c[11]];
+                p12 = pivotPoints[c[12]]; p13 = pivotPoints[c[13]]; p14 = pivotPoints[c[14]]; p15 = pivotPoints[c[15]];
+            }
+            int total = 2 * count;
+            for (int i = 0; i < total; i++)
+            {
+                float two0 = (p0[i] * u0 + p1[i] * t0) * u1 + (p2[i] * u0 + p3[i] * t0) * t1;
+                float two4 = (p4[i] * u0 + p5[i] * t0) * u1 + (p6[i] * u0 + p7[i] * t0) * t1;
+                float three0 = two0 * u2 + two4 * t2;
+                float two8 = (p8[i] * u0 + p9[i] * t0) * u1 + (p10[i] * u0 + p11[i] * t0) * t1;
+                float two12 = (p12[i] * u0 + p13[i] * t0) * u1 + (p14[i] * u0 + p15[i] * t0) * t1;
+                float three8 = two8 * u2 + two12 * t2;
+                destination[i] = three0 * u3 + three8 * t3;
             }
             return;
         }
         // Five or more: each corner's weight times its points, even and odd corners summed apart, as the other
         // interpolators do.
         int corners = 1 << n;
+        if (_cornerPoints.Length < corners) _cornerPoints = new float[corners][];
+        float[][] cornerPts = _cornerPoints;
+        int[] cornerIdx = _corner;
+        if (pivotPoints is float[][] rawPts)
+        {
+            for (int j = 0; j < corners; j++) cornerPts[j] = rawPts[cornerIdx[j]];
+        }
+        else
+        {
+            for (int j = 0; j < corners; j++) cornerPts[j] = pivotPoints[cornerIdx[j]];
+        }
         Span<float> weights = corners <= 64 ? stackalloc float[corners] : new float[corners];
         for (int j = 0; j < corners; j++) weights[j] = Weight(j, n);
-        for (int i = 0; i < 2 * count; i++)
+        int len = 2 * count;
+        for (int i = 0; i < len; i++)
         {
             float even = 0f, odd = 0f;
             for (int j = 0; j < corners; j++)
             {
-                float term = pivotPoints[_corner[j]][i] * weights[j];
+                float term = cornerPts[j][i] * weights[j];
                 if ((j & 1) == 0) even += term;
                 else odd += term;
             }

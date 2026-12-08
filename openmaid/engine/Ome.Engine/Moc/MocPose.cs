@@ -21,12 +21,14 @@ public sealed partial class MocPose
     private readonly Mesh[] _meshes;
     private readonly float[] _partOpacity;
     private readonly float[] _effectivePartOpacity;
+    private readonly Dictionary<string, int> _partIndices;
     private readonly bool _hasPartHierarchy;
     private readonly int[] _order;
     private readonly MeshOrderComparer _orderComparer;
     private readonly List<MocMeshDraw> _draws = new();
     private float[] _lastParameters = [];
     private bool _dirty = true;
+    private long _poseGeneration;
 
     /// <summary><c>live2d_ModelContext_init@0x4c5050</c>: the parts in file order, their deformers sorted so each comes
     /// after the one it sits in (one whose target is in no part is dropped: never updated and no one's parent), each
@@ -37,6 +39,9 @@ public sealed partial class MocPose
         Parameters = new MocParameters(model.Parameters);
         _partOpacity = model.Parts.Select(part => part.SecondBit ? 1f : 0f).ToArray();
         _effectivePartOpacity = new float[model.Parts.Count];
+        _partIndices = new Dictionary<string, int>(model.Parts.Count, StringComparer.Ordinal);
+        for (int part = 0; part < model.Parts.Count; part++)
+            _partIndices[model.Parts[part].Id] = part;
         _hasPartHierarchy = model.Parts.Any(part => part.ParentPartIndex >= 0);
 
         var pending = new List<MocDeformer?>();
@@ -85,30 +90,33 @@ public sealed partial class MocPose
     /// <summary>The meshes the last <see cref="Update"/> left to draw, in draw order.</summary>
     public IReadOnlyList<MocMeshDraw> Draws => _draws;
 
+    /// <summary>Monotonically incremented whenever <see cref="Update"/> actually recomputes the pose.</summary>
+    public long PoseGeneration => _poseGeneration;
+
+    internal bool TryGetPartIndex(string id, out int index) => _partIndices.TryGetValue(id, out index);
+
+    internal float GetPartOpacityByIndex(int index) => _partOpacity[index];
+
+    internal void SetPartOpacityByIndex(int index, float opacity)
+    {
+        if (System.BitConverter.SingleToInt32Bits(_partOpacity[index]) != System.BitConverter.SingleToInt32Bits(opacity))
+        {
+            _partOpacity[index] = opacity;
+            _dirty = true;
+        }
+    }
+
     /// <summary>Current opacity of the part of that id, or 1 when unknown (last matching part wins).</summary>
     public float GetPartOpacity(string id)
-    {
-        for (int part = Model.Parts.Count - 1; part >= 0; part--)
-            if (Model.Parts[part].Id == id)
-                return _partOpacity[part];
-        return 1f;
-    }
+        => _partIndices.TryGetValue(id, out int part) ? _partOpacity[part] : 1f;
 
     /// <summary>A part's opacity: 1 for a part the file marks visible, else 0 (<c>live2d_PartsData_init@0x4c9f50</c>);
     /// op 0x351 writes it, unclamped (<c>live2d_ModelContext_setPartsOpacity@0x4c4440</c>). An unknown part does
     /// nothing; of two parts of one id the last is written.</summary>
     public void SetPartOpacity(string id, float opacity)
     {
-        for (int part = Model.Parts.Count - 1; part >= 0; part--)
-            if (Model.Parts[part].Id == id)
-            {
-                if (System.BitConverter.SingleToInt32Bits(_partOpacity[part]) != System.BitConverter.SingleToInt32Bits(opacity))
-                {
-                    _partOpacity[part] = opacity;
-                    _dirty = true;
-                }
-                return;
-            }
+        if (_partIndices.TryGetValue(id, out int part))
+            SetPartOpacityByIndex(part, opacity);
     }
 
     /// <summary><c>live2d_ModelContext_update@0x4c4c40</c> and the mesh walk of <c>draw@0x4c4320</c>: each deformer in
@@ -136,21 +144,11 @@ public sealed partial class MocPose
         for (int i = 0; i < paramCount; i++)
             _lastParameters[i] = Parameters[i];
         _dirty = false;
+        _poseGeneration++;
 
-        foreach (Deformer deformer in _deformers)
-        {
-            deformer.SetupInterpolate(this);
-            deformer.SetupTransform(this);
-        }
-        foreach (Mesh mesh in _meshes)
-        {
-            mesh.SetupInterpolate(this);
-            mesh.SetupTransform(this);
-            mesh.UpdateOutputPoints(this);
-        }
+        int partCount = _partOpacity.Length;
         if (_hasPartHierarchy)
         {
-            int partCount = _partOpacity.Length;
             for (int p = 0; p < partCount; p++)
             {
                 float op = _partOpacity[p];
@@ -165,19 +163,49 @@ public sealed partial class MocPose
                 _effectivePartOpacity[p] = op;
             }
         }
-        for (int i = 0; i < _order.Length; i++) _order[i] = i;
-        // A stable sort: native files the meshes into draw-order buckets in mesh order.
-        System.Array.Sort(_order, _orderComparer);
-        _draws.Clear();
-        foreach (int index in _order)
+        else if (partCount > 0)
         {
-            Mesh mesh = _meshes[index];
-            if (!mesh.Available || mesh.Outside) continue;
-            // live2d_DDTexture_draw@0x4c87b0: (the deformers' × the part's) × its own; a texture below 0 is 1.
-            float partOpacity = _hasPartHierarchy ? _effectivePartOpacity[mesh.Part] : _partOpacity[mesh.Part];
+            System.Array.Copy(_partOpacity, _effectivePartOpacity, partCount);
+        }
+
+        foreach (Deformer deformer in _deformers)
+        {
+            deformer.SetupInterpolate(this);
+            deformer.SetupTransform(this);
+        }
+
+        int visibleCount = 0;
+        for (int i = 0; i < _meshes.Length; i++)
+        {
+            Mesh mesh = _meshes[i];
+            float partOpacity = _effectivePartOpacity[mesh.Part];
+            if (partOpacity <= 0f) continue;
+            if (mesh.InDeformer && mesh.Parent >= 0)
+            {
+                Deformer parent = _deformers[mesh.Parent];
+                if (parent.Outside || parent.TotalOpacity <= 0f) continue;
+            }
+            mesh.SetupInterpolate(this);
+            if (mesh.Outside || mesh.Opacity <= 0f) continue;
+            mesh.SetupTransform(this);
+            if (!mesh.Available) continue;
+            // live2d_DDTexture_draw@0x4c87b0: (the deformers' × the part's) × its own; skip invisible draws.
             float opacity = mesh.BaseOpacity * partOpacity * mesh.Opacity;
+            if (opacity <= 0f) continue;
+            mesh.UpdateOutputPoints(this);
+            mesh.EffectiveOpacity = opacity;
+            _order[visibleCount++] = i;
+        }
+
+        // A stable sort: native files the meshes into draw-order buckets in mesh order.
+        if (visibleCount > 1)
+            System.Array.Sort(_order, 0, visibleCount, _orderComparer);
+        _draws.Clear();
+        for (int k = 0; k < visibleCount; k++)
+        {
+            Mesh mesh = _meshes[_order[k]];
             int texture = mesh.Data.Texture < 0 ? 1 : mesh.Data.Texture;
-            _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, opacity, texture, mesh.Culling));
+            _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, mesh.EffectiveOpacity, texture, mesh.Culling));
         }
     }
 
@@ -225,7 +253,7 @@ public sealed partial class MocPose
         public readonly float[] Interpolated, Transformed;
         public readonly float[]? OutputPoints;
         public int DrawOrder;
-        public float Opacity, BaseOpacity = 1f;
+        public float Opacity, BaseOpacity = 1f, EffectiveOpacity;
         public bool Outside, Available = true;
 
         public Mesh(MocMesh data, int part, Keys keys, int parent, bool inDeformer, int version, bool isCubism3)
@@ -250,10 +278,11 @@ public sealed partial class MocPose
         {
             bool outside = false;
             int n = pose.Locate(Keys, ref outside);
-            DrawOrder = pose.InterpolateInt(Data.PivotDrawOrder, n);
             Outside = outside;
             if (Outside) return;
             Opacity = pose.InterpolateFloat(Data.PivotOpacity, n);
+            if (Opacity <= 0f) return;
+            DrawOrder = pose.InterpolateInt(Data.PivotDrawOrder, n);
             pose.InterpolatePoints(Data.PivotPoints, Data.PointCount, n, Interpolated);
         }
 

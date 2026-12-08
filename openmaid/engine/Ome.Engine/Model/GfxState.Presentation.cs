@@ -241,6 +241,36 @@ public sealed partial class GfxState
     /// tick and op 0x20c renders at once, so a channel starts with them. The compositor samples only at its next
     /// frame, so the host stamps them when the op runs. Visible objects only: gfx_render_frame samples only
     /// those.</summary>
+    private void EnsureObjectAnimationSummary()
+    {
+        if (_scene.AnimSummaryGeneration == _mutationGeneration) return;
+        _scene.AnimSummaryGeneration = _mutationGeneration;
+        _scene.ActiveContinuousObjects.Clear();
+        _scene.ActiveOneShotObjects.Clear();
+        _scene.ActiveSrcAnimObjects.Clear();
+        if (_scene.Objects.Count == 0) return;
+        foreach (GfxObject o in _scene.Objects.Values)
+        {
+            if (!o.Visible) continue;
+            bool hasOneShot = o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled
+                              || o.TranslationEnabled || o.SrcOneShotEnabled;
+            if (hasOneShot)
+                _scene.ActiveOneShotObjects.Add(o);
+            if (hasOneShot
+                || (o.ColorAnim && o.ColorPeriod > 0)
+                || (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0)
+                || (o.RotationEnabled && o.RotationPeriodMs > 0)
+                || (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0))
+            {
+                _scene.ActiveContinuousObjects.Add(o);
+            }
+            if (o.SrcAnim && o.SrcPeriod > 0 && o.SrcFrameCount >= 1)
+            {
+                _scene.ActiveSrcAnimObjects.Add(o);
+            }
+        }
+    }
+
     public int SeedOneShotChannels(long nowMs)
     {
         int seeded = 0;
@@ -254,8 +284,11 @@ public sealed partial class GfxState
                 seeded++;
             }
         }
-        foreach (var o in _scene.Objects.Values)
+        EnsureObjectAnimationSummary();
+        List<GfxObject> oneShots = _scene.ActiveOneShotObjects;
+        for (int i = 0; i < oneShots.Count; i++)
         {
+            GfxObject o = oneShots[i];
             if (!o.Visible || o.OneShotStartMs >= 0) continue;
             if (!(o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled || o.TranslationEnabled
                   || o.SrcOneShotEnabled)) continue;
@@ -331,8 +364,11 @@ public sealed partial class GfxState
     {
         if (HasActiveForegroundTransitions(nowMs) || HasRunningChannels(_scene.RangeTransform, nowMs))
             return true;
-        foreach (GfxObject o in _scene.Objects.Values)
+        EnsureObjectAnimationSummary();
+        List<GfxObject> oneShots = _scene.ActiveOneShotObjects;
+        for (int i = 0; i < oneShots.Count; i++)
         {
+            GfxObject o = oneShots[i];
             if (o.Visible && (o.OneShotAnimationControlFlags & 1) == 0 && HasRunningChannels(o, nowMs))
                 return true;
         }
@@ -353,8 +389,13 @@ public sealed partial class GfxState
     public bool HasRunningFiniteAnimation(long nowMs)
     {
         if (HasActiveTimedPresentation(nowMs)) return true;
-        foreach (GfxObject o in _scene.Objects.Values)
+        EnsureObjectAnimationSummary();
+        List<GfxObject> oneShots = _scene.ActiveOneShotObjects;
+        for (int i = 0; i < oneShots.Count; i++)
+        {
+            GfxObject o = oneShots[i];
             if (o.Visible && HasRunningChannels(o, nowMs)) return true;
+        }
         return false;
     }
 
@@ -434,16 +475,25 @@ public sealed partial class GfxState
             _scene.RangeTransform.ScaleEnabled || _scene.RangeTransform.RotationChannelEnabled ||
             _scene.RangeTransform.TranslationEnabled)
             return true;
-        foreach (GfxObject o in _scene.Objects.Values)
+        EnsureObjectAnimationSummary();
+        List<GfxObject> continuousObjects = _scene.ActiveContinuousObjects;
+        for (int i = 0; i < continuousObjects.Count; i++)
         {
+            GfxObject o = continuousObjects[i];
             if (o.Visible &&
                 (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
                  o.TranslationEnabled || o.SrcOneShotEnabled ||
-                 (o.SrcAnim && o.SrcPeriod > 0) ||
                  (o.ColorAnim && o.ColorPeriod > 0) ||
                  (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
                  (o.RotationEnabled && o.RotationPeriodMs > 0) ||
                  (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)))
+                return true;
+        }
+        List<GfxObject> srcAnims = _scene.ActiveSrcAnimObjects;
+        for (int i = 0; i < srcAnims.Count; i++)
+        {
+            GfxObject o = srcAnims[i];
+            if (o.Visible && o.SrcAnim && o.SrcPeriod > 0)
                 return true;
         }
         if (_scene.Polygons.Count > 0)
@@ -664,6 +714,8 @@ public sealed partial class GfxState
             reasons |= GfxPresentationReason.RetainedMutation;
         }
 
+        EnsureObjectAnimationSummary();
+
         bool continuous = HasActiveSurfaceTransition(nowMs) ||
             HasActivePatternedTransition(nowMs) ||
             HasActiveRadialBlurTransition(nowMs) ||
@@ -672,8 +724,10 @@ public sealed partial class GfxState
             _scene.RangeTransform.TranslationEnabled;
         if (!continuous)
         {
-            foreach (GfxObject o in _scene.Objects.Values)
+            List<GfxObject> continuousObjects = _scene.ActiveContinuousObjects;
+            for (int i = 0; i < continuousObjects.Count; i++)
             {
+                GfxObject o = continuousObjects[i];
                 if (o.Visible &&
                     (o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
                      o.TranslationEnabled || o.SrcOneShotEnabled ||
@@ -703,8 +757,10 @@ public sealed partial class GfxState
         if (continuous)
             reasons |= GfxPresentationReason.ContinuousChannel;
 
-        foreach (var o in _scene.Objects.Values)
+        List<GfxObject> srcAnims = _scene.ActiveSrcAnimObjects;
+        for (int i = 0; i < srcAnims.Count; i++)
         {
+            GfxObject o = srcAnims[i];
             if (!o.Visible || !o.SrcAnim || o.SrcPeriod <= 0 || o.SrcFrameCount < 1) continue;
             if (o.SrcStart < 0)
             {
@@ -900,7 +956,11 @@ public sealed partial class GfxState
             if (!o.OneShotColorEnabled && !o.ScaleEnabled && !o.RotationChannelEnabled && !o.TranslationEnabled
                 && !o.SrcOneShotEnabled)
             {
-                if (hadOneShot) o.OneShotAnimationControlFlags &= ~1L;
+                if (hadOneShot)
+                {
+                    o.OneShotAnimationControlFlags &= ~1L;
+                    _scene.AnimSummaryGeneration = -1;
+                }
                 o.OneShotStartMs = -1;
             }
 

@@ -13,11 +13,71 @@ namespace Ome.Engine.Natives;
 // that does not read, where native's read or parse fails.
 public sealed partial class Graphics
 {
-    private const int Live2DModelCacheCapacity = 32;
+#if EUSHULLY_ANDROID
+    public const long Live2DModelCacheBudgetBytes = 32L * 1024 * 1024;
+#else
+    public const long Live2DModelCacheBudgetBytes = 128L * 1024 * 1024;
+#endif
     private const int Live2DMotionCacheCapacity = 128;
 
-    private readonly ByteBudgetCache<int, MocModel> _live2DModels = new(Live2DModelCacheCapacity);
+    private ByteBudgetCache<int, MocModel> _live2DModels = new(Live2DModelCacheBudgetBytes);
     private readonly ByteBudgetCache<int, MtnMotion> _live2DMotions = new(Live2DMotionCacheCapacity);
+
+    internal long Live2DModelCacheBytes => _live2DModels.Bytes;
+    internal long Live2DModelCacheBudget => _live2DModels.BudgetBytes;
+    internal int Live2DModelCacheCount => _live2DModels.Count;
+
+    public void SetLive2DModelCacheBudget(long budgetBytes)
+        => _live2DModels = new ByteBudgetCache<int, MocModel>(budgetBytes);
+
+    internal static long EstimateMocModelBytes(MocModel model)
+    {
+        long bytes = 256; // MocModel object + list headers
+        bytes += (long)model.Parameters.Count * 64;
+        for (int p = 0; p < model.Parts.Count; p++)
+        {
+            MocPart part = model.Parts[p];
+            bytes += 128;
+            for (int d = 0; d < part.Deformers.Count; d++)
+            {
+                MocDeformer deformer = part.Deformers[d];
+                bytes += 128 + EstimatePivotsBytes(deformer.Pivots);
+                if (deformer.PivotOpacity != null)
+                    bytes += (long)deformer.PivotOpacity.Count * sizeof(float) + 24;
+                if (deformer is MocRotationDeformer rot)
+                {
+                    bytes += (long)rot.Affines.Count * 24 + 24;
+                }
+                else if (deformer is MocWarpDeformer warp)
+                {
+                    bytes += (long)warp.PivotPoints.Count * 32 + 24;
+                    for (int k = 0; k < warp.PivotPoints.Count; k++)
+                        bytes += (long)warp.PivotPoints[k].Length * sizeof(float);
+                }
+            }
+            for (int m = 0; m < part.Meshes.Count; m++)
+            {
+                MocMesh mesh = part.Meshes[m];
+                bytes += 192 + EstimatePivotsBytes(mesh.Pivots);
+                bytes += (long)mesh.PivotDrawOrder.Count * sizeof(int) + 24;
+                bytes += (long)mesh.PivotOpacity.Count * sizeof(float) + 24;
+                bytes += (long)mesh.Indices.Count * sizeof(int) + 24;
+                bytes += (long)mesh.Uvs.Count * sizeof(float) + 24;
+                bytes += (long)mesh.PivotPoints.Count * 32 + 24;
+                for (int k = 0; k < mesh.PivotPoints.Count; k++)
+                    bytes += (long)mesh.PivotPoints[k].Length * sizeof(float);
+            }
+        }
+        return Math.Max(1024L, bytes);
+
+        static long EstimatePivotsBytes(MocPivots pivots)
+        {
+            long sum = 48;
+            for (int i = 0; i < pivots.Parameters.Count; i++)
+                sum += 64 + (long)pivots.Parameters[i].Values.Length * sizeof(float);
+            return sum;
+        }
+    }
 
     /// <summary>Op 0x341 (gfx_live2d_slot_load_model@0x4a1860): the slot releases what it held, then loads the
     /// <c>.MOC</c> or <c>.MOC3</c>. False, the slot left empty, when a Cubism 2 <c>.MOC</c> does not load;
@@ -59,7 +119,7 @@ public sealed partial class Graphics
             }
             if (model != null)
             {
-                _live2DModels.Set(entry.PackedId, model, 1);
+                _live2DModels.Set(entry.PackedId, model, EstimateMocModelBytes(model));
                 _live2DModels.Trim();
             }
         }

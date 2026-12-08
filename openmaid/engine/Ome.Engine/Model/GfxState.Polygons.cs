@@ -274,17 +274,21 @@ public sealed partial class GfxState
             return lowered;
         PolygonVertex[] source = polygon.Vertices;
         int triangles = polygon.List ? source.Length / 3 : System.Math.Max(0, source.Length - 2);
+        uint shownColor = polygon.ShownColor;
         var vertices = new List<FramePolygonVertex>(triangles * 3);
         for (int triangle = 0; triangle < triangles; triangle++)
         {
-            PolygonVertex a, b, c;
-            if (polygon.List) (a, b, c) = (source[3 * triangle], source[3 * triangle + 1], source[3 * triangle + 2]);
-            else (a, b, c) = (source[polygon.Fan ? 0 : triangle], source[triangle + 1], source[triangle + 2]);
+            int ia, ib, ic;
+            if (polygon.List) { ia = 3 * triangle; ib = ia + 1; ic = ia + 2; }
+            else { ia = polygon.Fan ? 0 : triangle; ib = triangle + 1; ic = triangle + 2; }
+            ref readonly PolygonVertex a = ref source[ia];
+            ref readonly PolygonVertex b = ref source[ib];
+            ref readonly PolygonVertex c = ref source[ic];
             float cross = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
             if (!polygon.Fan && !polygon.List && (triangle & 1) == 1) cross = -cross;
             // On a screen whose y runs down, a positive cross product is a clockwise winding.
             if (Culled(cross, cullMode)) continue;
-            ClipToDepthRange([a, b, c], vertices, Lower);
+            ClipToDepthRange(in a, in b, in c, shownColor, vertices);
         }
         FramePolygonBlend blend = polygon.BlendMode switch
         {
@@ -294,13 +298,10 @@ public sealed partial class GfxState
             _ => FramePolygonBlend.Alpha,
         };
         polygon.Geometry = new FramePolygonGeometry(vertices.ToArray(), blend);
-        polygon.GeometryColor = polygon.ShownColor;
+        polygon.GeometryColor = shownColor;
         polygon.GeometryBlendMode = polygon.BlendMode;
         polygon.GeometryCullMode = cullMode;
         return polygon.Geometry;
-
-        FramePolygonVertex Lower(PolygonVertex vertex)
-            => new(vertex.X, vertex.Y, ModulatePolygonColor(vertex.Argb, polygon.ShownColor), vertex.U, vertex.V);
     }
 
     // Whether Direct3D culls a triangle of the cross product's winding: D3DCULL_NONE (1) none, D3DCULL_CW (2) a
@@ -331,42 +332,74 @@ public sealed partial class GfxState
 
     // The part of a triangle at depths 0 to 1, as triangles fanned from its first corner: none when it lies wholly
     // outside, the triangle itself when wholly inside. A corner the cut makes takes each attribute in proportion.
-    private static void ClipToDepthRange(PolygonVertex[] corners, List<FramePolygonVertex> output,
-                                         Func<PolygonVertex, FramePolygonVertex> lower)
+    private static void ClipToDepthRange(in PolygonVertex a, in PolygonVertex b, in PolygonVertex c,
+                                         uint shownColor, List<FramePolygonVertex> output)
     {
-        if (corners.All(corner => corner.Z is >= 0f and <= 1f))
+        if (a.Z is >= 0f and <= 1f && b.Z is >= 0f and <= 1f && c.Z is >= 0f and <= 1f)
         {
-            foreach (PolygonVertex corner in corners) output.Add(lower(corner));
+            output.Add(LowerVertex(in a, shownColor));
+            output.Add(LowerVertex(in b, shownColor));
+            output.Add(LowerVertex(in c, shownColor));
             return;
         }
-        List<PolygonVertex> kept = Cut(Cut([.. corners], z => z), z => 1f - z);
-        for (int index = 1; index + 1 < kept.Count; index++)
+        if ((a.Z < 0f && b.Z < 0f && c.Z < 0f) || (a.Z > 1f && b.Z > 1f && c.Z > 1f))
+            return;
+
+        // Clipping a triangle against 2 parallel depth planes yields at most 5 vertices (stackalloc 8 for margin).
+        Span<PolygonVertex> buf0 = stackalloc PolygonVertex[8];
+        Span<PolygonVertex> buf1 = stackalloc PolygonVertex[8];
+        buf0[0] = a;
+        buf0[1] = b;
+        buf0[2] = c;
+        int count = CutNear(buf0, 3, buf1);
+        if (count < 3) return;
+        count = CutFar(buf1, count, buf0);
+        for (int index = 1; index + 1 < count; index++)
         {
-            output.Add(lower(kept[0]));
-            output.Add(lower(kept[index]));
-            output.Add(lower(kept[index + 1]));
+            output.Add(LowerVertex(in buf0[0], shownColor));
+            output.Add(LowerVertex(in buf0[index], shownColor));
+            output.Add(LowerVertex(in buf0[index + 1], shownColor));
         }
 
-        // Keeps the side where inside(z) >= 0 (Sutherland and Hodgman).
-        static List<PolygonVertex> Cut(List<PolygonVertex> polygon, Func<float, float> inside)
+        static FramePolygonVertex LowerVertex(in PolygonVertex vertex, uint color)
+            => new(vertex.X, vertex.Y, ModulatePolygonColor(vertex.Argb, color), vertex.U, vertex.V);
+
+        // Keeps z >= 0 (Sutherland-Hodgman).
+        static int CutNear(ReadOnlySpan<PolygonVertex> input, int inputCount, Span<PolygonVertex> result)
         {
-            var result = new List<PolygonVertex>(polygon.Count + 1);
-            for (int index = 0; index < polygon.Count; index++)
+            int outCount = 0;
+            for (int index = 0; index < inputCount; index++)
             {
-                PolygonVertex from = polygon[index], to = polygon[(index + 1) % polygon.Count];
-                float d0 = inside(from.Z), d1 = inside(to.Z);
-                if (d0 >= 0) result.Add(from);
-                if ((d0 >= 0) != (d1 >= 0)) result.Add(Between(from, to, d0 / (d0 - d1)));
+                ref readonly PolygonVertex from = ref input[index];
+                ref readonly PolygonVertex to = ref input[index + 1 < inputCount ? index + 1 : 0];
+                float d0 = from.Z, d1 = to.Z;
+                if (d0 >= 0f) result[outCount++] = from;
+                if ((d0 >= 0f) != (d1 >= 0f)) result[outCount++] = Between(in from, in to, d0 / (d0 - d1));
             }
-            return result;
+            return outCount;
         }
 
-        static PolygonVertex Between(PolygonVertex from, PolygonVertex to, float t)
+        // Keeps 1 - z >= 0 (Sutherland-Hodgman).
+        static int CutFar(ReadOnlySpan<PolygonVertex> input, int inputCount, Span<PolygonVertex> result)
+        {
+            int outCount = 0;
+            for (int index = 0; index < inputCount; index++)
+            {
+                ref readonly PolygonVertex from = ref input[index];
+                ref readonly PolygonVertex to = ref input[index + 1 < inputCount ? index + 1 : 0];
+                float d0 = 1f - from.Z, d1 = 1f - to.Z;
+                if (d0 >= 0f) result[outCount++] = from;
+                if ((d0 >= 0f) != (d1 >= 0f)) result[outCount++] = Between(in from, in to, d0 / (d0 - d1));
+            }
+            return outCount;
+        }
+
+        static PolygonVertex Between(in PolygonVertex from, in PolygonVertex to, float t)
         {
             uint argb = 0;
             for (int shift = 24; shift >= 0; shift -= 8)
             {
-                float channel = ((from.Argb >> shift) & 0xff) * (1 - t) + ((to.Argb >> shift) & 0xff) * t;
+                float channel = ((from.Argb >> shift) & 0xff) * (1f - t) + ((to.Argb >> shift) & 0xff) * t;
                 argb |= (uint)System.Math.Clamp((int)MathF.Round(channel), 0, 255) << shift;
             }
             return new PolygonVertex(from.X + (to.X - from.X) * t, from.Y + (to.Y - from.Y) * t,

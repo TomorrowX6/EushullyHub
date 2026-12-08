@@ -132,6 +132,7 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
 
     override fun onResume() {
         super.onResume()
+        AppSettings.invalidateGamePrefCache()
         refreshHeader()
     }
 
@@ -389,19 +390,42 @@ class GameModifierActivity : ThemedActivity(), GameAccentHost {
             .also(::trackDialog)
     }
 
+    private class PreviewViewHolder(
+        val title: TextView,
+        val meta: TextView,
+        val chip1: TextView
+    )
+
     private inner class ModifierPreviewAdapter : BaseAdapter() {
         override fun getCount(): Int = previewRows.size
         override fun getItem(position: Int): PreviewRow = previewRows[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(this@GameModifierActivity)
-                .inflate(R.layout.list_item_entry, parent, false)
+            val view: View
+            val holder: PreviewViewHolder
+            if (convertView != null && convertView.tag is PreviewViewHolder) {
+                view = convertView
+                holder = view.tag as PreviewViewHolder
+            } else {
+                view = LayoutInflater.from(this@GameModifierActivity)
+                    .inflate(R.layout.list_item_entry, parent, false)
+                val chip1 = view.findViewById<TextView>(R.id.chip1)
+                chip1.visibility = View.VISIBLE
+                UiKit.styleAccentChip(chip1, descriptor.accentColor)
+                view.findViewById<View>(R.id.chip2)?.visibility = View.GONE
+                view.findViewById<View>(R.id.chip3)?.visibility = View.GONE
+                holder = PreviewViewHolder(
+                    title = view.findViewById(R.id.title),
+                    meta = view.findViewById(R.id.meta),
+                    chip1 = chip1
+                )
+                view.tag = holder
+            }
             val row = getItem(position)
-            view.findViewById<TextView>(R.id.title).text = row.title
-            view.findViewById<TextView>(R.id.meta).text = row.meta
-            UiKit.bindChips(view, listOf(UiKit.Chip(row.chip, UiKit.Tone.PRIMARY)))
-            view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
+            holder.title.text = row.title
+            holder.meta.text = row.meta
+            holder.chip1.text = row.chip
             return view
         }
     }

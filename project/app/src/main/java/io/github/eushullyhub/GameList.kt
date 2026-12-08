@@ -1,15 +1,19 @@
 package io.github.eushullyhub
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class Sys4HeaderInfo(
     val revision: String,
     val title: String,
-    val sys4IniFile: File
+    val sys4IniFile: File,
+    val titleLooksChinese: Boolean = false
 )
 
 data class InstalledGame(
@@ -41,6 +45,10 @@ object GameList {
         "mai", "savedata", "directx", "redist", "__macosx",
         "movie", "bgm", "se", "voice", ".eushullyhub_backup", ".git"
     )
+    private val CUSTOM_ID_SANITIZE_REGEX = Regex("[^a-z0-9_]")
+    private val catalogIndexMap: Map<String, Int> by lazy {
+        GameCatalog.GAMES.withIndex().associate { (index, desc) -> desc.id to index }
+    }
 
     private data class EncodingScore(
         var gb2312L1: Int = 0,
@@ -114,6 +122,32 @@ object GameList {
         return (sys4Match ?: sys3Match)?.let { File(dir, it) }?.takeIf { it.isFile }
     }
 
+    private fun evaluateHeaderTitleLooksChinese(buf: ByteArray, rev: String, title: String): Boolean {
+        if (rev.startsWith("S5")) {
+            var cjk = 0
+            var kana = 0
+            for (ch in title) {
+                val cp = ch.code
+                if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF) cjk++
+                else if (cp in 0x3040..0x30FF) kana++
+            }
+            return cjk >= 2 && kana == 0
+        }
+        if (buf.size < 264) return false
+        var len = 0
+        while (len < 256 && buf[8 + len].toInt() != 0) len++
+        if (len < 4) return false
+        val score = EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
+        val titleUtf8Cn = score.utf8Invalid == 0 &&
+            score.utf8Cjk >= 2 &&
+            score.utf8Cjk > score.utf8Kana * 4
+        val titleGbkCn = score.gbkInvalid == 0 &&
+            score.sjisKana == 0 &&
+            score.gb2312L1 >= 2 &&
+            (score.gbkExt == 0 || score.sjisInvalid > 0 || score.sjisHalfKana >= 2)
+        return titleUtf8Cn || titleGbkCn
+    }
+
     fun readSys4IniHeader(dir: File): Sys4HeaderInfo? {
         val ini = findSys4IniFile(dir) ?: return null
         val fileLen = ini.length()
@@ -125,16 +159,19 @@ object GameList {
                 raf.readFully(buf)
             }
             val (rev, title) = parseSys4IniHeaderBytes(buf) ?: return null
-            Sys4HeaderInfo(rev, title, ini)
+            val titleCn = evaluateHeaderTitleLooksChinese(buf, rev, title)
+            Sys4HeaderInfo(rev, title, ini, titleCn)
         } catch (_: Exception) {
             null
         }
     }
 
-    fun detectMaiPatch(gameRoot: File): Boolean {
+    fun detectMaiPatch(gameRoot: File): Boolean = detectMaiPatchInternal(gameRoot, null)
+
+    private fun detectMaiPatchInternal(gameRoot: File, cachedRootFiles: Array<File>?): Boolean {
         val maiDir = File(gameRoot, "mai").takeIf { it.isDirectory }
             ?: File(gameRoot, "MAI").takeIf { it.isDirectory }
-            ?: gameRoot.listFiles()?.firstOrNull {
+            ?: (cachedRootFiles ?: gameRoot.listFiles())?.firstOrNull {
                 it.isDirectory && it.name.equals("mai", ignoreCase = true)
             } ?: return false
         val directWord = File(maiDir, "word.mai")
@@ -153,55 +190,55 @@ object GameList {
     }
 
     fun detectChinesePatchHint(gameRoot: File, hasMai: Boolean = detectMaiPatch(gameRoot)): Boolean {
+        return detectChinesePatchHintInternal(gameRoot, hasMai, null, null)
+    }
+
+    private fun detectChinesePatchHintInternal(
+        gameRoot: File,
+        hasMai: Boolean,
+        header: Sys4HeaderInfo?,
+        cachedRootFiles: Array<File>?
+    ): Boolean {
         if (hasMai) return true
         if (File(gameRoot, "cn_patch.marker").isFile) return true
-        return sampleLooksGbk(gameRoot)
+        if (header?.titleLooksChinese == true) return true
+        return sampleLooksGbkInternal(gameRoot, header, cachedRootFiles)
     }
 
     /**
      * Inspects actual bytes of SYS4INI.BIN/SYS3INI.BIN title and loose AGE script `.BIN` files
      * to detect genuine GBK Chinese patches without false positives on Japanese CP932 games.
      */
-    fun sampleLooksGbk(gameRoot: File): Boolean {
+    fun sampleLooksGbk(gameRoot: File): Boolean = sampleLooksGbkInternal(gameRoot, null, null)
+
+    private data class GbkSampleCacheEntry(val signature: String, val looksGbk: Boolean)
+
+    private val gbkSampleCache = ConcurrentHashMap<String, GbkSampleCacheEntry>()
+
+    private fun sampleLooksGbkInternal(
+        gameRoot: File,
+        preReadHeader: Sys4HeaderInfo?,
+        cachedRootFiles: Array<File>?
+    ): Boolean {
         if (!gameRoot.isDirectory) return false
 
-        // 1. Check SYS5INI.BIN / SYS4INI.BIN / SYS3INI.BIN title bytes
-        val ini = findSys4IniFile(gameRoot)
-        if (ini != null && ini.length() >= 264L) {
-            val sys5Chinese = runCatching {
-                val readLen = minOf(480L, ini.length()).toInt()
+        // 1. Check SYS5INI.BIN / SYS4INI.BIN / SYS3INI.BIN title bytes (reuse preReadHeader when available)
+        val iniFile = preReadHeader?.sys4IniFile ?: findSys4IniFile(gameRoot)
+        if (preReadHeader != null) {
+            if (preReadHeader.titleLooksChinese) return true
+        } else if (iniFile != null && iniFile.length() >= 264L) {
+            val headerCn = runCatching {
+                val readLen = minOf(480L, iniFile.length()).toInt()
                 val buf = ByteArray(readLen)
-                RandomAccessFile(ini, "r").use { it.readFully(buf) }
-                val parsed = parseSys4IniHeaderBytes(buf) ?: return@runCatching null
-                if (parsed.first.startsWith("S5")) {
-                    val title = parsed.second
-                    var cjk = 0
-                    var kana = 0
-                    for (ch in title) {
-                        val cp = ch.code
-                        if (cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF) cjk++
-                        else if (cp in 0x3040..0x30FF) kana++
-                    }
-                    return@runCatching cjk >= 2 && kana == 0
-                }
-                var len = 0
-                while (len < 256 && buf[8 + len].toInt() != 0) len++
-                if (len < 4) return@runCatching false
-                val score = EncodingScore().also { scoreTextRun(buf, 8, 8 + len, it) }
-                val titleUtf8Cn = score.utf8Invalid == 0 &&
-                    score.utf8Cjk >= 2 &&
-                    score.utf8Cjk > score.utf8Kana * 4
-                val titleGbkCn = score.gbkInvalid == 0 &&
-                    score.sjisKana == 0 &&
-                    score.gb2312L1 >= 2 &&
-                    (score.gbkExt == 0 || score.sjisInvalid > 0 || score.sjisHalfKana >= 2)
-                titleUtf8Cn || titleGbkCn
-            }.getOrNull()
-            if (sys5Chinese == true) return true
+                RandomAccessFile(iniFile, "r").use { it.readFully(buf) }
+                val parsed = parseSys4IniHeaderBytes(buf) ?: return@runCatching false
+                evaluateHeaderTitleLooksChinese(buf, parsed.first, parsed.second)
+            }.getOrDefault(false)
+            if (headerCn) return true
         }
 
         // 2. Sample up to 3 loose AGE script `.BIN` files (magic SYS4/SYS3, inline strings XOR 0xFF)
-        val binCandidates = gameRoot.listFiles()
+        val binCandidates = (cachedRootFiles ?: gameRoot.listFiles())
             ?.filter { f ->
                 if (!f.isFile) return@filter false
                 val low = f.name.lowercase(Locale.ROOT)
@@ -219,6 +256,19 @@ object GameList {
             .orEmpty()
 
         if (binCandidates.isEmpty()) return false
+
+        val cacheKey = gameRoot.absolutePath
+        val signature = buildString {
+            if (iniFile != null) {
+                append(iniFile.name).append(':').append(iniFile.length()).append(':').append(iniFile.lastModified())
+            }
+            for (f in binCandidates) {
+                append('|').append(f.name).append(':').append(f.length()).append(':').append(f.lastModified())
+            }
+        }
+        gbkSampleCache[cacheKey]?.let { cached ->
+            if (cached.signature == signature) return cached.looksGbk
+        }
 
         val scriptScore = EncodingScore()
         for (binFile in binCandidates) {
@@ -271,7 +321,9 @@ object GameList {
             scriptScore.utf8Cjk > scriptScore.utf8Kana * 4 &&
             scriptScore.utf8Invalid * 20 <= utf8Total
 
-        return looksGbk || looksUtf8Cn
+        val result = looksGbk || looksUtf8Cn
+        gbkSampleCache[cacheKey] = GbkSampleCacheEntry(signature, result)
+        return result
     }
 
     private fun scoreTextRun(buf: ByteArray, start: Int, end: Int, out: EncodingScore): Boolean {
@@ -438,7 +490,228 @@ object GameList {
         return null
     }
 
+    private const val SCAN_CACHE_PREFS = "eushullyhub_scan_cache"
+    private const val KEY_SCAN_SNAPSHOT = "snapshot_v1"
+
+    @Volatile
+    private var memoryCachedGames: List<InstalledGame>? = null
+
+    @Volatile
+    private var lastSavedSnapshotJson: String? = null
+
+    fun findCachedDescriptorById(id: String): GameDescriptor? {
+        if (id.isBlank()) return null
+        return memoryCachedGames?.firstOrNull { it.descriptor.id == id }?.descriptor
+    }
+
+    private fun sortGames(
+        context: Context,
+        games: List<InstalledGame>,
+        sortMode: GameSortMode
+    ): List<InstalledGame> = when (sortMode) {
+        GameSortMode.NAME -> games.sortedWith(
+            compareBy<InstalledGame> { it.descriptor.localizedTitle(context).lowercase() }
+        )
+        GameSortMode.RELEASE_DATE -> games.sortedWith(
+            compareByDescending<InstalledGame> { it.descriptor.releaseYear }
+                .thenBy { catalogIndex(it) }
+        )
+        GameSortMode.CATALOG -> games.sortedWith(
+            compareByDescending<InstalledGame> { it.isInstalled }
+                .thenByDescending { GameCatalog.hasChineseTranslation(context, it) }
+                .thenBy { catalogIndex(it) }
+        )
+    }
+
+    /**
+     * Returns an instant first-frame game list from in-memory or SharedPreferences cache
+     * (zero filesystem scanning) so [LauncherActivity] never shows a blank screen while
+     * [scanAll] refreshes real disk state in the background.
+     */
+    fun loadCachedSnapshot(
+        context: Context,
+        sortMode: GameSortMode = AppSettings.getGameSortMode(context)
+    ): Pair<List<InstalledGame>, Boolean> {
+        memoryCachedGames?.let { cached ->
+            return sortGames(context, cached, sortMode) to true
+        }
+
+        val raw = runCatching {
+            context.applicationContext
+                .getSharedPreferences(SCAN_CACHE_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_SCAN_SNAPSHOT, null)
+        }.getOrNull()
+
+        if (!raw.isNullOrBlank()) {
+            val parsed = parseSnapshotJson(raw)
+            if (parsed != null) {
+                lastSavedSnapshotJson = raw
+                memoryCachedGames = parsed
+                return sortGames(context, parsed, sortMode) to true
+            }
+        }
+
+        val fallback = GameCatalog.GAMES.map { desc ->
+            InstalledGame(desc, null, null, false, false)
+        }
+        return sortGames(context, fallback, sortMode) to false
+    }
+
+    private fun parseSnapshotJson(raw: String): List<InstalledGame>? = runCatching {
+        val rootObj = JSONObject(raw)
+
+        val gbkObj = rootObj.optJSONObject("g")
+        if (gbkObj != null) {
+            val keys = gbkObj.keys()
+            while (keys.hasNext()) {
+                val path = keys.next()
+                val entry = gbkObj.optJSONObject(path) ?: continue
+                val sig = entry.optString("s", "")
+                if (sig.isNotEmpty()) {
+                    gbkSampleCache.putIfAbsent(path, GbkSampleCacheEntry(sig, entry.optBoolean("v", false)))
+                }
+            }
+        }
+
+        val builtInMap = HashMap<String, JSONObject>()
+        val builtInArr = rootObj.optJSONArray("b")
+        if (builtInArr != null) {
+            for (i in 0 until builtInArr.length()) {
+                val obj = builtInArr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                if (id.isNotEmpty()) builtInMap[id] = obj
+            }
+        }
+
+        val builtIn = GameCatalog.GAMES.map { desc ->
+            val obj = builtInMap[desc.id]
+            val rootPath = obj?.optString("r", "")?.takeIf { it.isNotEmpty() }
+            val iniPath = obj?.optString("i", "")?.takeIf { it.isNotEmpty() }
+            val rev = obj?.optString("v", "")?.takeIf { it.isNotEmpty() }
+            if (rootPath != null && iniPath != null && rev != null) {
+                val hdr = Sys4HeaderInfo(
+                    revision = rev,
+                    title = obj.optString("t", ""),
+                    sys4IniFile = File(iniPath),
+                    titleLooksChinese = obj.optBoolean("tc", false)
+                )
+                InstalledGame(
+                    descriptor = desc,
+                    gameRoot = File(rootPath),
+                    header = hdr,
+                    hasChinesePatchHint = obj.optBoolean("c", false),
+                    hasMaiPatch = obj.optBoolean("m", false)
+                )
+            } else {
+                InstalledGame(desc, null, null, false, false)
+            }
+        }
+
+        val customList = ArrayList<InstalledGame>()
+        val customArr = rootObj.optJSONArray("u")
+        if (customArr != null) {
+            for (i in 0 until customArr.length()) {
+                val obj = customArr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                val rootPath = obj.optString("r", "")
+                val iniPath = obj.optString("i", "")
+                val rev = obj.optString("v", "")
+                if (id.isEmpty() || rootPath.isEmpty() || iniPath.isEmpty() || rev.isEmpty()) continue
+                val title = obj.optString("t", id)
+                val hdr = Sys4HeaderInfo(
+                    revision = rev,
+                    title = title,
+                    sys4IniFile = File(iniPath),
+                    titleLooksChinese = obj.optBoolean("tc", false)
+                )
+                val customDesc = GameDescriptor(
+                    id = id,
+                    titleZh = title.ifBlank { id },
+                    titleJa = title.ifBlank { id },
+                    titleEn = title.ifBlank { id },
+                    engineBuild = rev,
+                    catalogRevision = rev,
+                    catalogTitle = title,
+                    accentColor = 0xFF64748B.toInt(),
+                    iconFrameColor = 0xFF283244.toInt(),
+                    monogram = "AGE"
+                )
+                customList += InstalledGame(
+                    descriptor = customDesc,
+                    gameRoot = File(rootPath),
+                    header = hdr,
+                    hasChinesePatchHint = obj.optBoolean("c", false),
+                    hasMaiPatch = obj.optBoolean("m", false)
+                )
+            }
+        }
+
+        builtIn + customList
+    }.getOrNull()
+
+    private fun saveCachedSnapshot(context: Context, games: List<InstalledGame>) {
+        memoryCachedGames = games
+        runCatching {
+            val builtInArr = JSONArray()
+            val customArr = JSONArray()
+            val activeRoots = HashSet<String>()
+            for (g in games) {
+                val root = g.gameRoot ?: continue
+                val hdr = g.header ?: continue
+                activeRoots += root.absolutePath
+                val obj = JSONObject().apply {
+                    put("id", g.descriptor.id)
+                    put("r", root.absolutePath)
+                    put("i", hdr.sys4IniFile.absolutePath)
+                    put("v", hdr.revision)
+                    if (hdr.title.isNotEmpty()) put("t", hdr.title)
+                    if (hdr.titleLooksChinese) put("tc", true)
+                    if (g.hasChinesePatchHint) put("c", true)
+                    if (g.hasMaiPatch) put("m", true)
+                }
+                if (GameCatalog.findById(g.descriptor.id) != null) {
+                    builtInArr.put(obj)
+                } else {
+                    customArr.put(obj)
+                }
+            }
+            val gbkObj = JSONObject()
+            for (rootPath in activeRoots) {
+                val entry = gbkSampleCache[rootPath] ?: continue
+                gbkObj.put(rootPath, JSONObject().apply {
+                    put("s", entry.signature)
+                    if (entry.looksGbk) put("v", true)
+                })
+            }
+            val encoded = JSONObject().apply {
+                put("b", builtInArr)
+                if (customArr.length() > 0) put("u", customArr)
+                if (gbkObj.length() > 0) put("g", gbkObj)
+            }.toString()
+            if (encoded != lastSavedSnapshotJson) {
+                lastSavedSnapshotJson = encoded
+                context.applicationContext
+                    .getSharedPreferences(SCAN_CACHE_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_SCAN_SNAPSHOT, encoded)
+                    .apply()
+            }
+        }
+    }
+
     fun scanAll(context: Context, sortMode: GameSortMode = AppSettings.getGameSortMode(context)): List<InstalledGame> {
+        // Hydrate persisted GBK signature cache once if scanAll() is called before loadCachedSnapshot().
+        if (gbkSampleCache.isEmpty() && lastSavedSnapshotJson == null) {
+            runCatching {
+                val raw = context.applicationContext
+                    .getSharedPreferences(SCAN_CACHE_PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_SCAN_SNAPSHOT, null)
+                if (!raw.isNullOrBlank()) {
+                    parseSnapshotJson(raw)
+                }
+            }
+        }
+
         val detectedById = mutableMapOf<String, Pair<File, Sys4HeaderInfo>>()
         val customEntries = mutableListOf<InstalledGame>()
         val seenCustomIds = HashSet<String>()
@@ -456,7 +729,7 @@ object GameList {
                 if (desc != null) {
                     detectedById.putIfAbsent(desc.id, root to header)
                 } else {
-                    val customId = "custom_" + folder.name.lowercase().replace(Regex("[^a-z0-9_]"), "_")
+                    val customId = "custom_" + folder.name.lowercase().replace(CUSTOM_ID_SANITIZE_REGEX, "_")
                     if (seenCustomIds.add(customId)) {
                         val customDesc = GameDescriptor(
                             id = customId,
@@ -470,8 +743,9 @@ object GameList {
                             iconFrameColor = 0xFF283244.toInt(),
                             monogram = "AGE"
                         )
-                        val hasMai = detectMaiPatch(root)
-                        val hasCn = detectChinesePatchHint(root, hasMai)
+                        val rootFiles = root.listFiles()
+                        val hasMai = detectMaiPatchInternal(root, rootFiles)
+                        val hasCn = detectChinesePatchHintInternal(root, hasMai, header, rootFiles)
                         customEntries += InstalledGame(customDesc, root, header, hasCn, hasMai)
                     }
                 }
@@ -481,38 +755,36 @@ object GameList {
         val builtIn = GameCatalog.GAMES.map { desc ->
             val found = detectedById[desc.id]
             val root = found?.first
-            val hasMai = root?.let { detectMaiPatch(it) } ?: false
-            val hasCn = root?.let { detectChinesePatchHint(it, hasMai) } ?: false
-            InstalledGame(
-                descriptor = desc,
-                gameRoot = root,
-                header = found?.second,
-                hasChinesePatchHint = hasCn,
-                hasMaiPatch = hasMai
-            )
+            val header = found?.second
+            if (root != null && header != null) {
+                val rootFiles = root.listFiles()
+                val hasMai = detectMaiPatchInternal(root, rootFiles)
+                val hasCn = detectChinesePatchHintInternal(root, hasMai, header, rootFiles)
+                InstalledGame(
+                    descriptor = desc,
+                    gameRoot = root,
+                    header = header,
+                    hasChinesePatchHint = hasCn,
+                    hasMaiPatch = hasMai
+                )
+            } else {
+                InstalledGame(
+                    descriptor = desc,
+                    gameRoot = null,
+                    header = null,
+                    hasChinesePatchHint = false,
+                    hasMaiPatch = false
+                )
+            }
         }
 
         val all = builtIn + customEntries
-        return when (sortMode) {
-            GameSortMode.NAME -> all.sortedWith(
-                compareBy<InstalledGame> { it.descriptor.localizedTitle(context).lowercase() }
-            )
-            GameSortMode.RELEASE_DATE -> all.sortedWith(
-                compareByDescending<InstalledGame> { it.descriptor.releaseYear }
-                    .thenBy { catalogIndex(it) }
-            )
-            GameSortMode.CATALOG -> all.sortedWith(
-                compareByDescending<InstalledGame> { it.isInstalled }
-                    .thenByDescending { GameCatalog.hasChineseTranslation(context, it) }
-                    .thenBy { catalogIndex(it) }
-            )
-        }
+        saveCachedSnapshot(context, all)
+        return sortGames(context, all, sortMode)
     }
 
-    private fun catalogIndex(game: InstalledGame): Int {
-        val idx = GameCatalog.GAMES.indexOfFirst { it.id == game.descriptor.id }
-        return if (idx < 0) 999 else idx
-    }
+    private fun catalogIndex(game: InstalledGame): Int =
+        catalogIndexMap[game.descriptor.id] ?: 999
 
     fun findInstalledById(context: Context, id: String): InstalledGame? {
         if (id.isBlank()) return null
@@ -529,8 +801,9 @@ object GameList {
                         val matched = GameCatalog.findByCatalog(header.revision, header.title)
                             ?: GameCatalog.findById(exactDir.name)
                         if (matched?.id == id) {
-                            val hasMai = detectMaiPatch(root)
-                            val hasCn = detectChinesePatchHint(root, hasMai)
+                            val rootFiles = root.listFiles()
+                            val hasMai = detectMaiPatchInternal(root, rootFiles)
+                            val hasCn = detectChinesePatchHintInternal(root, hasMai, header, rootFiles)
                             return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
                         }
                     }
@@ -545,8 +818,9 @@ object GameList {
                     val matched = GameCatalog.findByCatalog(header.revision, header.title)
                         ?: GameCatalog.findById(folder.name)
                     if (matched?.id == id) {
-                        val hasMai = detectMaiPatch(root)
-                        val hasCn = detectChinesePatchHint(root, hasMai)
+                        val rootFiles = root.listFiles()
+                        val hasMai = detectMaiPatchInternal(root, rootFiles)
+                        val hasCn = detectChinesePatchHintInternal(root, hasMai, header, rootFiles)
                         return InstalledGame(builtInDesc, root, header, hasCn, hasMai)
                     }
                 }
@@ -558,6 +832,7 @@ object GameList {
 
     fun deleteGame(context: Context, game: InstalledGame): Boolean {
         val root = game.gameRoot ?: return false
+        var deleted = false
         for (gamesDir in AppStorage.gameRoots(context)) {
             val canonGames = gamesDir.canonicalFile
             var target = root.canonicalFile
@@ -565,10 +840,29 @@ object GameList {
                 target = target.parentFile!!
             }
             if (target.parentFile == canonGames) {
-                return target.deleteRecursively()
+                deleted = target.deleteRecursively()
+                break
             }
         }
-        return root.deleteRecursively()
+        if (!deleted && root.exists()) {
+            deleted = root.deleteRecursively()
+        }
+        if (deleted) {
+            gbkSampleCache.remove(root.absolutePath)
+            memoryCachedGames?.let { current ->
+                val updated = current.mapNotNull { item ->
+                    if (item.descriptor.id != game.descriptor.id) {
+                        item
+                    } else if (GameCatalog.findById(item.descriptor.id) != null) {
+                        InstalledGame(item.descriptor, null, null, false, false)
+                    } else {
+                        null
+                    }
+                }
+                saveCachedSnapshot(context, updated)
+            }
+        }
+        return deleted
     }
 
     private fun decodeZeroTerm(buf: ByteArray, offset: Int, maxLen: Int, cs: Charset): String {

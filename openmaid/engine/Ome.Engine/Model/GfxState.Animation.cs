@@ -187,6 +187,7 @@ public sealed partial class GfxState
             if ((o.OneShotAnimationControlFlags & 1) != 0) continue;
             CommitOneShotChannels(o);
         }
+        _scene.AnimSummaryGeneration = -1;
         // gfx_render_polygon reads the same force flag (manager +0xb590) as the one-shot evaluator.
         ForceCompletePolygonFades();
     }

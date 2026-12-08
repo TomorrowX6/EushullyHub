@@ -24,13 +24,19 @@ android {
         minSdkVersion 26
         targetSdkVersion 34
         ndk { abiFilters 'arm64-v8a' }
-        def ciRunNumber = (project.findProperty('APP_VERSION_CODE')
-                ?: System.getenv('APP_VERSION_CODE')
-                ?: System.getenv('GITHUB_RUN_NUMBER'))?.toString()?.trim()
-        versionCode (ciRunNumber ? (100 + ciRunNumber.toInteger()) : 1)
         def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
-        versionName (configuredVersionName ? configuredVersionName : "0.5.10-" + readGitCommit(true))
+        def resolvedVersionName = configuredVersionName ? configuredVersionName : "0.5.11-" + readGitCommit(true)
+        def explicitVersionCode = (project.findProperty('APP_VERSION_CODE')
+                ?: System.getenv('APP_VERSION_CODE'))?.toString()?.trim()
+        def semverMatch = (resolvedVersionName =~ /^(\d+)\.(\d+)\.(\d+)/)
+        def semverVersionCode = semverMatch.find()
+                ? (semverMatch.group(1).toInteger() * 10000
+                        + semverMatch.group(2).toInteger() * 100
+                        + semverMatch.group(3).toInteger())
+                : 511
+        versionCode (explicitVersionCode ? explicitVersionCode.toInteger() : semverVersionCode)
+        versionName (configuredVersionName ? configuredVersionName : "0.5.11-" + readGitCommit(true))
         buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
     }
 

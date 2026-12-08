@@ -325,10 +325,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     when (which) {
                         0 -> ErrorReportKit.showFromFile(this, f)
                         1 -> ErrorReportKit.shareFromFile(this, f)
-                        2 -> {
-                            val report = ErrorReportKit.buildFromLogFile(this, f)
-                            ErrorReportKit.startExport(this, report.exportText, f.name)
-                        }
+                        2 -> ErrorReportKit.exportFromFile(this, f, f.name)
                         3 -> deleteSingleFile(f)
                     }
                 }
@@ -385,11 +382,11 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 val os = contentResolver.openOutputStream(uri)
                     ?: throw IOException("Cannot open export destination")
                 os.use { rawOut ->
-                    ZipOutputStream(BufferedOutputStream(rawOut, 64 * 1024)).use { zos ->
+                    ZipOutputStream(BufferedOutputStream(rawOut, 256 * 1024)).use { zos ->
                         snapshot.forEach { f ->
                             val rel = f.canonicalFile.relativeTo(base).path.replace('\\', '/')
                             zos.putNextEntry(ZipEntry(rel))
-                            FileInputStream(f).use { it.copyTo(zos) }
+                            FileInputStream(f).use { it.copyTo(zos, bufferSize = 256 * 1024) }
                             zos.closeEntry()
                         }
                     }
@@ -433,7 +430,6 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
             var rollbackComplete = true
             try {
                 stageDir.mkdirs()
-
                 // Phase 1: Extract entire archive into temporary staging dir on the save filesystem via
                 // ArchiveExtractor (handles ZIP/7z/RAR and Shift-JIS/GBK/UTF-8 entry names safely).
                 val extractRes = ArchiveExtractor.extractUriToDirectory(
@@ -523,9 +519,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                     val tmp = File(toParent, ".${to.name}.$stamp.tmp")
                     try {
-                        from.copyTo(tmp, overwrite = true)
+                        from.copyTo(tmp, overwrite = true, bufferSize = 256 * 1024)
                         if (!tmp.renameTo(to)) {
-                            tmp.copyTo(to, overwrite = true)
+                            tmp.copyTo(to, overwrite = true, bufferSize = 256 * 1024)
                             tmp.delete()
                         }
                         from.delete()
@@ -565,7 +561,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 if (bak.renameTo(origLive)) {
                                     true
                                 } else {
-                                    bak.copyTo(origLive, overwrite = true)
+                                    bak.copyTo(origLive, overwrite = true, bufferSize = 256 * 1024)
                                     val ok = origLive.isFile && origLive.length() == bak.length()
                                     if (ok) bak.delete()
                                     ok
@@ -625,26 +621,62 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private class SaveViewHolder(
+        val title: TextView,
+        val meta: TextView,
+        val chip1: TextView,
+        var chipMode: Int = 0 // 0=unset, 1=log, 2=accent
+    )
+
     private inner class SaveFileAdapter : BaseAdapter() {
+        private val logTagLabel: String by lazy { getString(R.string.save_tag_log) }
+
         override fun getCount(): Int = files.size
         override fun getItem(position: Int): SaveFileItem = files[position]
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(this@SaveManagerActivity)
-                .inflate(R.layout.list_item_entry, parent, false)
-            val item = getItem(position)
-            view.findViewById<TextView>(R.id.title).text = item.relativePath
-            view.findViewById<TextView>(R.id.meta).text =
-                "${(item.sizeBytes + 1023) / 1024} KB · ${dateFmt.format(Date(item.lastModifiedMs))}"
-            val chips = when {
-                item.isLog -> listOf(UiKit.Chip(getString(R.string.save_tag_log), UiKit.Tone.WARNING))
-                item.extensionUpper.isNotEmpty() -> listOf(UiKit.Chip(item.extensionUpper, UiKit.Tone.PRIMARY))
-                else -> emptyList()
+            val view: View
+            val holder: SaveViewHolder
+            if (convertView != null && convertView.tag is SaveViewHolder) {
+                view = convertView
+                holder = view.tag as SaveViewHolder
+            } else {
+                view = LayoutInflater.from(this@SaveManagerActivity)
+                    .inflate(R.layout.list_item_entry, parent, false)
+                holder = SaveViewHolder(
+                    title = view.findViewById(R.id.title),
+                    meta = view.findViewById(R.id.meta),
+                    chip1 = view.findViewById(R.id.chip1)
+                )
+                view.findViewById<View>(R.id.chip2)?.visibility = View.GONE
+                view.findViewById<View>(R.id.chip3)?.visibility = View.GONE
+                view.tag = holder
             }
-            UiKit.bindChips(view, chips)
-            if (chips.isNotEmpty() && !item.isLog) {
-                view.findViewById<TextView>(R.id.chip1)?.let { UiKit.styleAccentChip(it, descriptor.accentColor) }
+            val item = getItem(position)
+            holder.title.text = item.relativePath
+            holder.meta.text =
+                "${(item.sizeBytes + 1023) / 1024} KB · ${dateFmt.format(Date(item.lastModifiedMs))}"
+            when {
+                item.isLog -> {
+                    holder.chip1.visibility = View.VISIBLE
+                    holder.chip1.text = logTagLabel
+                    if (holder.chipMode != 1) {
+                        UiKit.styleChip(holder.chip1, UiKit.Tone.WARNING)
+                        holder.chipMode = 1
+                    }
+                }
+                item.extensionUpper.isNotEmpty() -> {
+                    holder.chip1.visibility = View.VISIBLE
+                    holder.chip1.text = item.extensionUpper
+                    if (holder.chipMode != 2) {
+                        UiKit.styleAccentChip(holder.chip1, descriptor.accentColor)
+                        holder.chipMode = 2
+                    }
+                }
+                else -> {
+                    holder.chip1.visibility = View.GONE
+                }
             }
             return view
         }

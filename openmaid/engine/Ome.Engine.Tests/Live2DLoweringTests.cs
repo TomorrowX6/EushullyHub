@@ -49,12 +49,15 @@ public sealed class Live2DLoweringTests
 
         FrameDescription frame = graphics.LowerFrame(clock.NowMs);
 
-        Assert.Equal([FrameItemKind.Polygon, FrameItemKind.Polygon], frame.Items.Select(item => item.Kind));
-        Assert.All(frame.Items, item => Assert.Null(item.Pixels));
-        // B first, by its lower draw order; each item one mesh's triangle, white at the mesh's opacity.
-        Assert.Equal(50.5f, frame.Items[0].Polygon!.Vertices[0].X);
-        Assert.Equal(0.5f, frame.Items[1].Polygon!.Vertices[0].X);
-        Assert.All(frame.Items, item => Assert.All(item.Polygon!.Vertices, v => Assert.Equal(0xffffffffu, v.Argb)));
+        // Consecutive meshes sharing (TextureResourceId, Blend) coalesce into a single polygon batch in draw order.
+        FrameItem batched = Assert.Single(frame.Items);
+        Assert.Equal(FrameItemKind.Polygon, batched.Kind);
+        Assert.Null(batched.Pixels);
+        Assert.Equal(6, batched.Polygon!.Vertices.Length);
+        // B first (draw order 400), then A (draw order 600), white at each mesh's opacity.
+        Assert.Equal(50.5f, batched.Polygon.Vertices[0].X);
+        Assert.Equal(0.5f, batched.Polygon.Vertices[3].X);
+        Assert.All(batched.Polygon.Vertices, v => Assert.Equal(0xffffffffu, v.Argb));
     }
 
     [Fact]
@@ -87,11 +90,83 @@ public sealed class Live2DLoweringTests
 
         FrameDescription frame = graphics.LowerFrame(clock.NowMs);
 
-        // gfx_render_frame's walk (0x4b06d0): the Live2D record's two meshes, the polygon (a strip of four, two
-        // triangles), then the object.
-        Assert.Equal([FrameItemKind.Polygon, FrameItemKind.Polygon, FrameItemKind.Polygon, FrameItemKind.Texture],
+        // gfx_render_frame's walk (0x4b06d0): the Live2D record's coalesced same-texture batch (6 verts),
+        // the polygon (a strip of four, two triangles = 6 verts), then the object.
+        Assert.Equal([FrameItemKind.Polygon, FrameItemKind.Polygon, FrameItemKind.Texture],
                      frame.Items.Select(item => item.Kind));
-        Assert.Equal([3, 3, 6], frame.Items.Take(3).Select(item => item.Polygon!.Vertices.Length));
+        Assert.Equal([6, 6], frame.Items.Take(2).Select(item => item.Polygon!.Vertices.Length));
+    }
+
+    [Fact]
+    public void BatchingPreservesStrictZOrderAcrossTextureAndBlendBarriersAndCachesByPoseGeneration()
+    {
+        // Four meshes in draw order 100, 200, 300, 400:
+        // M1 (tex 0, Normal) + M2 (tex 0, Normal) -> coalesce into batch 0 (6 verts)
+        // M3 (tex 1, Normal) -> barrier: batch 1 (3 verts)
+        // M4 (tex 0, Normal) -> must NOT merge with batch 0 across M3: batch 2 (3 verts)
+        // M5 (tex 0, Additive) -> barrier: batch 3 (3 verts)
+        // M6 (tex 0, Normal, opacity 0) -> zero-alpha skipped
+        var w = new MocTestWriter();
+        MocModel model = MocReader.Read(w.File(m => m.Model(
+            () => m.Array(() => m.ParamDef("PARAM_A", 0, 1, 0)),
+            () => m.Array(() => m.Part("PARTS", false, true, () => m.Array(), () => m.Array(
+                () => m.Mesh("M1", "DST_BASE", () => m.Pivots(("PARAM_A", [0f, 1f])), 100, [100, 100], [1f, 1f],
+                             texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[1, 0, 11, 0, 1, 10], [2, 0, 12, 0, 2, 10]], uvs: Uvs, option: 0x20),
+                () => m.Mesh("M2", "DST_BASE", () => m.Pivots(), 200, [200], [0.5f],
+                             texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[10, 0, 20, 0, 10, 10]], uvs: Uvs, option: 0x20),
+                () => m.Mesh("M3", "DST_BASE", () => m.Pivots(), 300, [300], [1f],
+                             texture: 1, pointCount: 3, indices: [0, 1, 2],
+                             points: [[20, 0, 30, 0, 20, 10]], uvs: Uvs, option: 0x20),
+                () => m.Mesh("M4", "DST_BASE", () => m.Pivots(), 400, [400], [1f],
+                             texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[30, 0, 40, 0, 30, 10]], uvs: Uvs, option: 0x20),
+                () => m.Mesh("M5", "DST_BASE", () => m.Pivots(), 500, [500], [1f],
+                             texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[40, 0, 50, 0, 40, 10]], uvs: Uvs, option: 0x22),
+                () => m.Mesh("M6", "DST_BASE", () => m.Pivots(), 600, [600], [0.001f],
+                             texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[50, 0, 60, 0, 50, 10]], uvs: Uvs, option: 0x20)))),
+            64, 64)));
+
+        var gfx = new GfxState { Live2DScreen = (64, 64) };
+        gfx.LoadLive2DModel(0, 0x1234, model);
+        gfx.LoadLive2DTexture(0, 0, 0x100);
+        gfx.LoadLive2DTexture(0, 1, 0x200);
+        gfx.SetLive2DModelSlot(Handle, 0);
+
+        Live2DRenderState first = Assert.Single(gfx.SnapshotVisibleObjects(0)).Live2D!;
+        Assert.Equal(4, first.Meshes.Count);
+        Assert.Equal((0x100L, FramePolygonBlend.Alpha, 6), (first.Meshes[0].TextureResourceId, first.Meshes[0].Geometry.Blend, first.Meshes[0].Geometry.Vertices.Length));
+        Assert.Equal((0x200L, FramePolygonBlend.Alpha, 3), (first.Meshes[1].TextureResourceId, first.Meshes[1].Geometry.Blend, first.Meshes[1].Geometry.Vertices.Length));
+        Assert.Equal((0x100L, FramePolygonBlend.Alpha, 3), (first.Meshes[2].TextureResourceId, first.Meshes[2].Geometry.Blend, first.Meshes[2].Geometry.Vertices.Length));
+        Assert.Equal((0x100L, FramePolygonBlend.Additive, 3), (first.Meshes[3].TextureResourceId, first.Meshes[3].Geometry.Blend, first.Meshes[3].Geometry.Vertices.Length));
+        // Z-order inside batch 0: M1 (1.5f) followed by M2 (10.5f) with distinct per-vertex alpha!
+        Assert.Equal(1.5f, first.Meshes[0].Geometry.Vertices[0].X);
+        Assert.Equal(0xffffffffu, first.Meshes[0].Geometry.Vertices[0].Argb);
+        Assert.Equal(10.5f, first.Meshes[0].Geometry.Vertices[3].X);
+        Assert.Equal(0x7fffffffu, first.Meshes[0].Geometry.Vertices[3].Argb);
+
+        // Unchanged second snapshot must reuse the exact cached Live2DMeshRenderState[] with zero rebuild!
+        Live2DRenderState second = Assert.Single(gfx.SnapshotVisibleObjects(16)).Live2D!;
+        Assert.Same(first.Meshes, second.Meshes);
+
+        // Changing a parameter bumps PoseGeneration and rebuilds geometry.
+        MocPose pose = gfx.TryGetLive2DSlot(0)!.Pose!;
+        long genBefore = pose.PoseGeneration;
+        pose.Parameters.Set(0, 1f);
+        Live2DRenderState third = Assert.Single(gfx.SnapshotVisibleObjects(32)).Live2D!;
+        Assert.Equal(genBefore + 1, pose.PoseGeneration);
+        Assert.NotSame(first.Meshes, third.Meshes);
+        Assert.Equal(2.5f, third.Meshes[0].Geometry.Vertices[0].X);
+
+        // Changing world transform invalidates the lowered cache even when PoseGeneration is unchanged.
+        gfx.SetLive2DModelTranslation(Handle, 10f, 0f, 0f);
+        Live2DRenderState fourth = Assert.Single(gfx.SnapshotVisibleObjects(48)).Live2D!;
+        Assert.Equal(genBefore + 1, pose.PoseGeneration);
+        Assert.NotSame(third.Meshes, fourth.Meshes);
+        Assert.Equal(12.5f, fourth.Meshes[0].Geometry.Vertices[0].X);
     }
 
     [Fact]

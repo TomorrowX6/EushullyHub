@@ -948,6 +948,7 @@ object GameCatalog {
     fun descriptorFor(context: Context, id: String?): GameDescriptor {
         findById(id)?.let { return it }
         if (!id.isNullOrBlank()) {
+            GameList.findCachedDescriptorById(id)?.let { return it }
             GameList.findInstalledById(context, id)?.descriptor?.let { return it }
         }
         return GAMES.first()

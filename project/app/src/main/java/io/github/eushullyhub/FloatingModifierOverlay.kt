@@ -93,7 +93,10 @@ class FloatingModifierOverlay(
 
     private fun dp(v: Int): Int = UiKit.dpInt(activity, v)
 
-    private fun gameAccent(): Int = GameCatalog.descriptorFor(activity, gameId).accentColor
+    private val cachedDescriptor: GameDescriptor = GameCatalog.descriptorFor(activity, gameId)
+    private val accentColor: Int = cachedDescriptor.accentColor
+
+    private fun gameAccent(): Int = accentColor
 
     private fun themedContext(): ContextThemeWrapper = ContextThemeWrapper(
         AppSettings.wrapThemeContext(activity),
@@ -310,11 +313,22 @@ class FloatingModifierOverlay(
     }
 
     private fun attachDraggableClick(target: View, onClick: () -> Unit) {
+        val touchSlopPx = dp(6)
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
         var startTop = 0
         var dragging = false
+
+        fun commitDragPosition(v: View, params: FrameLayout.LayoutParams) {
+            val parentW = rootOverlay?.width ?: activity.resources.displayMetrics.widthPixels
+            val parentH = rootOverlay?.height ?: activity.resources.displayMetrics.heightPixels
+            params.leftMargin = (startLeft + v.translationX).toInt().coerceIn(0, (parentW - v.width).coerceAtLeast(0))
+            params.topMargin = (startTop + v.translationY).toInt().coerceIn(0, (parentH - v.height).coerceAtLeast(0))
+            v.translationX = 0f
+            v.translationY = 0f
+            v.layoutParams = params
+        }
 
         target.setOnTouchListener { v, event ->
             val params = v.layoutParams as FrameLayout.LayoutParams
@@ -329,25 +343,38 @@ class FloatingModifierOverlay(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downRawX).toInt()
-                    val dy = (event.rawY - downRawY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) dragging = true
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && (abs(dx) > touchSlopPx || abs(dy) > touchSlopPx)) {
+                        dragging = true
+                    }
                     if (dragging) {
                         val parentW = rootOverlay?.width ?: activity.resources.displayMetrics.widthPixels
                         val parentH = rootOverlay?.height ?: activity.resources.displayMetrics.heightPixels
-                        params.leftMargin = (startLeft + dx).coerceIn(0, (parentW - v.width).coerceAtLeast(0))
-                        params.topMargin = (startTop + dy).coerceIn(0, (parentH - v.height).coerceAtLeast(0))
-                        v.layoutParams = params
+                        val maxLeft = (parentW - v.width).coerceAtLeast(0).toFloat()
+                        val maxTop = (parentH - v.height).coerceAtLeast(0).toFloat()
+                        val clampedLeft = (startLeft + dx).coerceIn(0f, maxLeft)
+                        val clampedTop = (startTop + dy).coerceIn(0f, maxTop)
+                        v.translationX = clampedLeft - startLeft
+                        v.translationY = clampedTop - startTop
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     v.alpha = 0.82f
-                    if (!dragging) onClick()
+                    if (dragging) {
+                        commitDragPosition(v, params)
+                    } else {
+                        onClick()
+                    }
+                    dragging = false
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     v.alpha = 0.82f
+                    if (dragging) {
+                        commitDragPosition(v, params)
+                    }
                     dragging = false
                     true
                 }
@@ -358,7 +385,7 @@ class FloatingModifierOverlay(
 
     private fun showMainMenuDialog() {
         if (activity.isFinishing || activity.isDestroyed) return
-        val desc = GameCatalog.descriptorFor(activity, gameId)
+        val desc = cachedDescriptor
         val curSpeed = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(activity, gameId))
         val items = arrayOf(
             "${activity.getString(R.string.ingame_speed)} · $curSpeed",
@@ -1542,6 +1569,21 @@ class FloatingModifierOverlay(
         lateinit var renderFilteredList: () -> Unit
         lateinit var reloadActiveBank: (Boolean) -> Unit
 
+        class DirectItemRowBinding(
+            var item: LiveItemEntry,
+            val metaTv: TextView,
+            val accentText: Int,
+            val secondaryText: Int
+        )
+
+        val directRowBindings = HashMap<Int, DirectItemRowBinding>()
+
+        fun formatDirectMeta(entry: LiveItemEntry): String {
+            val sb = StringBuilder("#${entry.id}  ·  ${entry.stock} / ${entry.cap}")
+            if (entry.bucket == ItemBucket.KEY) sb.append("  [").append(tr("重要", "重要", "KEY")).append("]")
+            return sb.toString()
+        }
+
         fun updateBankChipStyles() {
             for ((idx, btn) in bankButtons.withIndex()) {
                 styleFilterChip(btn, selected = idx == selectedBankIdx, accent = accent, enabled = true)
@@ -1664,16 +1706,36 @@ class FloatingModifierOverlay(
                     vals[pos] = 1L
                 }
                 val written = writeGlobalIntBatchSafe(addrs, vals)
-                val refreshed = if (written >= 0 && !dialogDismissed.get()) loadBankSnapshotOnIo(bank) else null
+                val readBack = if (written >= 0 && !dialogDismissed.get()) {
+                    val rb = runCatching { EushullyBridge.nativeReadGlobalInt(effStockBase + item.id) }
+                        .getOrDefault(Long.MIN_VALUE)
+                    if (rb != Long.MIN_VALUE) rb else newValue
+                } else {
+                    newValue
+                }
                 activity.runOnUiThread {
                     writeBusy.set(false)
                     triggerView?.isEnabled = true
                     if (written >= 0) {
                         onModified?.invoke()
-                        if (isDialogAlive() && gen == loadGen.get() && refreshed != null) {
-                            currentSnapshot = refreshed
-                            updateFilterChipLabelsAndStyles(refreshed)
-                            renderFilteredList()
+                        if (isDialogAlive() && gen == loadGen.get()) {
+                            val snap = currentSnapshot
+                            if (snap != null && snap.bank === bank && snap.faction == faction) {
+                                val updatedItem = item.copy(stock = readBack)
+                                val updatedItems = snap.items.map {
+                                    if (it.id == item.id) updatedItem else it
+                                }
+                                currentSnapshot = snap.copy(items = updatedItems)
+                                directRowBindings[item.id]?.let { binding ->
+                                    binding.item = updatedItem
+                                    binding.metaTv.text = formatDirectMeta(updatedItem)
+                                    binding.metaTv.setTextColor(
+                                        if (updatedItem.stock > 0L) binding.accentText else binding.secondaryText
+                                    )
+                                }
+                            } else {
+                                reloadActiveBank(true)
+                            }
                         }
                         toast("${item.name} → $newValue")
                     } else {
@@ -2126,6 +2188,7 @@ class FloatingModifierOverlay(
 
         renderFilteredList = {
             val snap = currentSnapshot
+            directRowBindings.clear()
             listContainer.removeAllViews()
             rebuildBulkBar(snap)
 
@@ -2265,11 +2328,7 @@ class FloatingModifierOverlay(
                                 if (item.bucket == ItemBucket.KEY) sb.append("  [").append(tr("剧情", "重要", "KEY")).append("]")
                                 sb.toString()
                             }
-                            else -> {
-                                val sb = StringBuilder("#${item.id}  ·  ${item.stock} / ${item.cap}")
-                                if (item.bucket == ItemBucket.KEY) sb.append("  [").append(tr("重要", "重要", "KEY")).append("]")
-                                sb.toString()
-                            }
+                            else -> formatDirectMeta(item)
                         }
                         val metaTv = TextView(ctx).apply {
                             text = metaStr
@@ -2325,14 +2384,17 @@ class FloatingModifierOverlay(
                             }
 
                             else -> {
+                                val rowBinding = DirectItemRowBinding(item, metaTv, accentText, secondaryText)
+                                directRowBindings[item.id] = rowBinding
                                 if (item.cap <= 1) {
                                     val bOne = compactButton(ctx, "+1", accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
-                                        setOnClickListener { v -> runSingleDirectWrite(bank, item, 1L, v) }
+                                        setOnClickListener { v -> runSingleDirectWrite(bank, rowBinding.item, 1L, v) }
                                     }
                                     val bEdit = compactButton(ctx, tr("改", "変", "Set"), accent, primary = false, textSizeSp = 11.5f, padHDp = 8).apply {
                                         setOnClickListener {
-                                            showExactValueDialog("${item.name} (#${item.id})", item.stock) { exact ->
-                                                runSingleDirectWrite(bank, item, exact)
+                                            val cur = rowBinding.item
+                                            showExactValueDialog("${cur.name} (#${cur.id})", cur.stock) { exact ->
+                                                runSingleDirectWrite(bank, cur, exact)
                                             }
                                         }
                                     }
@@ -2342,17 +2404,22 @@ class FloatingModifierOverlay(
                                     val step = if (bank.storageMode == ItemStorageMode.RESOURCES_7) 1000L else 10L
                                     val bPlus = compactButton(ctx, "+$step", accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
                                         setOnClickListener { v ->
-                                            val next = (item.stock + step).coerceAtMost(item.cap.toLong())
-                                            runSingleDirectWrite(bank, item, next, v)
+                                            val cur = rowBinding.item
+                                            val next = (cur.stock + step).coerceAtMost(cur.cap.toLong())
+                                            runSingleDirectWrite(bank, cur, next, v)
                                         }
                                     }
                                     val bMax = compactButton(ctx, tr("满额", "最大", "Max"), accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
-                                        setOnClickListener { v -> runSingleDirectWrite(bank, item, item.cap.toLong(), v) }
+                                        setOnClickListener { v ->
+                                            val cur = rowBinding.item
+                                            runSingleDirectWrite(bank, cur, cur.cap.toLong(), v)
+                                        }
                                     }
                                     val bEdit = compactButton(ctx, tr("改", "変", "Set"), accent, primary = false, textSizeSp = 11.5f, padHDp = 7).apply {
                                         setOnClickListener {
-                                            showExactValueDialog("${item.name} (#${item.id})", item.stock) { exact ->
-                                                runSingleDirectWrite(bank, item, exact)
+                                            val cur = rowBinding.item
+                                            showExactValueDialog("${cur.name} (#${cur.id})", cur.stock) { exact ->
+                                                runSingleDirectWrite(bank, cur, exact)
                                             }
                                         }
                                     }

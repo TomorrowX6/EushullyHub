@@ -59,6 +59,8 @@ class LauncherActivity : ThemedActivity() {
     private var storagePermissionPrompted = false
     @Volatile private var migratingStorage = false
     private val migrationCheckInProgress = AtomicBoolean(false)
+    @Volatile private var lastCheckedStorageModeKey: String? = null
+    @Volatile private var migrationCheckedForCurrentMode: Boolean = false
     private var searchBackCallback: Any? = null
     private var cachedRunningGameId: String? = null
     private var lastInstallingStateKey: String? = null
@@ -137,10 +139,17 @@ class LauncherActivity : ThemedActivity() {
 
         fabImport.setOnClickListener { showImportDialog() }
 
+        val (initialGames, fromCache) = GameList.loadCachedSnapshot(this)
+        allGames = initialGames
+        hasLoadedGames = fromCache
+        cachedRunningGameId = AppSettings.getRunningGameId(this)
+
         if (savedInstanceState?.getBoolean(STATE_SEARCH_VISIBLE) == true) {
             searchBar.visibility = View.VISIBLE
             searchInput.setText(savedInstanceState.getString(STATE_SEARCH_QUERY).orEmpty())
             registerSearchBackCallback()
+        } else {
+            applyFilter("")
         }
 
         if (!AppSettings.isOnboardingComplete(this) && !onboardingLaunched) {
@@ -197,9 +206,17 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private fun checkPublicStorageState() {
-        if (!AppSettings.isOnboardingComplete(this)) return
-        if (!AppSettings.prefersPublicStorage(this)) return
-        if (!AppStorage.hasPermission(this)) {
+        val onboardingComplete = AppSettings.isOnboardingComplete(this)
+        val prefersPublic = AppSettings.prefersPublicStorage(this)
+        val hasPerm = AppStorage.hasPermission(this)
+        val modeKey = "$onboardingComplete:$prefersPublic:$hasPerm"
+        if (lastCheckedStorageModeKey != modeKey) {
+            lastCheckedStorageModeKey = modeKey
+            migrationCheckedForCurrentMode = false
+        }
+        if (!onboardingComplete) return
+        if (!prefersPublic) return
+        if (!hasPerm) {
             if (!storagePermissionPrompted) {
                 storagePermissionPrompted = true
                 AlertDialog.Builder(this)
@@ -225,71 +242,77 @@ class LauncherActivity : ThemedActivity() {
             }
             return
         }
+        if (migrationCheckedForCurrentMode) return
         if (migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) return
         if (!migrationCheckInProgress.compareAndSet(false, true)) return
         val appCtx = applicationContext
-        try {
-            scanExecutor.execute {
-                val hasDataToMigrate = try {
-                    AppStorage.ensurePublicDirectories(appCtx)
-                    AppStorage.hasPrivateDataToMigrate(appCtx)
-                } catch (_: Throwable) {
-                    false
+        Thread({
+            var checkSucceeded = false
+            val hasDataToMigrate = try {
+                AppStorage.ensurePublicDirectories(appCtx)
+                val res = AppStorage.hasPrivateDataToMigrate(appCtx)
+                checkSucceeded = true
+                res
+            } catch (_: Throwable) {
+                false
+            }
+            if (!hasDataToMigrate) {
+                if (checkSucceeded && lastCheckedStorageModeKey == modeKey) {
+                    migrationCheckedForCurrentMode = true
                 }
-                if (!hasDataToMigrate) {
+                migrationCheckInProgress.set(false)
+                return@Thread
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
                     migrationCheckInProgress.set(false)
-                    return@execute
+                    return@runOnUiThread
                 }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
-                        migrationCheckInProgress.set(false)
-                        return@runOnUiThread
-                    }
-                    migratingStorage = true
-                    val dlg = InstallManager.showIndefiniteDialog(
+                migratingStorage = true
+                val dlg = InstallManager.showIndefiniteDialog(
+                    this,
+                    getString(R.string.storage_location),
+                    GamepadBridge.tr(
                         this,
-                        getString(R.string.storage_location),
-                        GamepadBridge.tr(
-                            this,
-                            "正在将游戏与存档迁移至公共目录 EushullyHub…",
-                            "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
-                            "Migrating games and saves to EushullyHub shared folder..."
-                        ),
-                        UiKit.primaryColor(this)
-                    )
-                    Thread({
-                        val moved = try {
-                            val count = AppStorage.migratePrivateToPublic(appCtx)
-                            ErrorReportKit.markExistingCrashesSeen(appCtx)
-                            count
-                        } finally {
-                            migratingStorage = false
-                            migrationCheckInProgress.set(false)
+                        "正在将游戏与存档迁移至公共目录 EushullyHub…",
+                        "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
+                        "Migrating games and saves to EushullyHub shared folder..."
+                    ),
+                    UiKit.primaryColor(this)
+                )
+                Thread({
+                    val moved = try {
+                        val count = AppStorage.migratePrivateToPublic(appCtx)
+                        ErrorReportKit.markExistingCrashesSeen(appCtx)
+                        if (lastCheckedStorageModeKey == modeKey) {
+                            migrationCheckedForCurrentMode = true
                         }
-                        runOnUiThread {
-                            try { dlg.dismiss() } catch (_: Throwable) {}
-                            if (!isFinishing && !isDestroyed) {
-                                reloadGames()
-                                if (moved > 0) {
-                                    Toast.makeText(
+                        count
+                    } finally {
+                        migratingStorage = false
+                        migrationCheckInProgress.set(false)
+                    }
+                    runOnUiThread {
+                        try { dlg.dismiss() } catch (_: Throwable) {}
+                        if (!isFinishing && !isDestroyed) {
+                            reloadGames()
+                            if (moved > 0) {
+                                Toast.makeText(
+                                    this,
+                                    GamepadBridge.tr(
                                         this,
-                                        GamepadBridge.tr(
-                                            this,
-                                            "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                            "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                            "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
-                                        ),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
+                                        "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                        "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                        "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
-                    }, "EushullyStorageMigration").apply { isDaemon = true }.start()
-                }
+                    }
+                }, "EushullyStorageMigration").apply { isDaemon = true }.start()
             }
-        } catch (_: RejectedExecutionException) {
-            migrationCheckInProgress.set(false)
-        }
+        }, "EushullyMigrationCheck").apply { isDaemon = true }.start()
     }
 
     override fun onPause() {
@@ -388,9 +411,15 @@ class LauncherActivity : ThemedActivity() {
                 }.getOrElse { emptyList() }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || scanGeneration.get() != gen) return@runOnUiThread
+                    val currentFavs = AppSettings.getFavoriteGameIds(this)
+                    val changed = !hasLoadedGames || scanned != allGames || currentFavs != lastRenderedFavoriteIds
                     hasLoadedGames = true
                     allGames = scanned
-                    applyFilter(searchInput.text?.toString().orEmpty())
+                    if (changed) {
+                        applyFilter(searchInput.text?.toString().orEmpty())
+                    } else {
+                        adapter.notifyDataSetChanged()
+                    }
                 }
             }
         } catch (_: RejectedExecutionException) {

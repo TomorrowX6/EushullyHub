@@ -449,6 +449,213 @@ public sealed class GraphicsAuditFixesTests
         pose.SetPartOpacity("PARTS", 0.25f);
         pose.Update();
         Assert.Equal(0.25f, Assert.Single(pose.Draws).Opacity, 5);
+        Assert.Equal(3, pose.PoseGeneration);
+    }
+
+    // ---- 7. Package D/E Native Engine Optimizations Regression Tests ----
+
+    [Fact]
+    public void UseFadeScratch_MarksRecordCreatedWithoutAllocatingScratchPixels()
+    {
+        var graphics = new Graphics(null, new FrameClock(), new Sys4LogicalCanvas(1024, 576));
+        int allocCalls = 0;
+        graphics.RawPixelAllocatorForTesting = n =>
+        {
+            allocCalls++;
+            return new byte[n];
+        };
+
+        graphics.UseFadeScratch(Graphics.CompositeSurface);
+
+        Assert.Equal(0, allocCalls);
+        Assert.DoesNotContain(Graphics.ScratchSurface, graphics.LiveSurfaceSlots());
+        graphics.State.SnapshotSurfaceRecords();
+        byte[] records = graphics.State.CaptureNativeSurfaceRecords();
+        Assert.Equal(-1, BitConverter.ToInt32(records, Graphics.ScratchSurface * 20));
+        Assert.Equal(1, BitConverter.ToInt32(records, Graphics.ScratchSurface * 20 + 0x10));
+    }
+
+    [Fact]
+    public void AcquireOrCreateWriteTarget_CopyPixelsFalse_ReusesPrivateAndCowBackBuffersCleared()
+    {
+        var graphics = new Graphics(null, new FrameClock(), new Sys4LogicalCanvas(16, 16));
+        graphics.CreateSurface(5, 8, 8);
+        graphics.State.BindDraw(100, 5, 0, 0, 8, 8, 0, 0);
+
+        // Private buffer reused in-place and cleared when copyPixels: false.
+        graphics.FillSurfaceRect(new SurfaceRectFill(5, 0, 0, 8, 8, 255, 0x112233));
+        RgbaImage priv = graphics.AcquireOrCreateWriteTarget(5, 8, 8, out bool inPlace1, copyPixels: false);
+        Assert.True(inPlace1);
+        Assert.Equal(0, priv.Pixels[0]);
+        Assert.Equal(0, priv.Pixels[3]);
+        priv.Pixels[0] = 0xAA;
+        priv.Pixels[3] = 0xFF;
+        graphics.CommitPrivateWriteTarget(5, priv, inPlace1);
+
+        // Expose to frame 1 -> becomes shared.
+        FrameDescription f1 = graphics.LowerFrame(0);
+        byte[] bufA = Assert.Single(f1.Items).Pixels!.Pixels;
+        Assert.Same(priv.Pixels, bufA);
+        f1.Clear();
+
+        // Next redraw gets alternate buffer B, cleared.
+        RgbaImage second = graphics.AcquireOrCreateWriteTarget(5, 8, 8, out bool inPlace2, copyPixels: false);
+        Assert.False(inPlace2);
+        Assert.NotSame(bufA, second.Pixels);
+        Assert.Equal(0, second.Pixels[0]);
+        second.Pixels[0] = 0xBB;
+        second.Pixels[3] = 0xFF;
+        graphics.CommitPrivateWriteTarget(5, second, inPlace2);
+        FrameDescription f2 = graphics.LowerFrame(16);
+        byte[] bufB = Assert.Single(f2.Items).Pixels!.Pixels;
+        Assert.Same(second.Pixels, bufB);
+        f2.Clear();
+
+        // Third redraw reuses retired bufA with zero allocation and clears its stale bytes!
+        RgbaImage third = graphics.AcquireOrCreateWriteTarget(5, 8, 8, out bool inPlace3, copyPixels: false);
+        Assert.False(inPlace3);
+        Assert.Same(bufA, third.Pixels);
+        Assert.Equal(0, third.Pixels[0]);
+        Assert.Equal(0, third.Pixels[3]);
+    }
+
+    [Fact]
+    public void Live2DModelCache_EnforcesEstimatedByteBudgetInsteadOfFlatCount()
+    {
+        var w = new MocTestWriter();
+        byte[] mocBytes = w.File(m => m.Model(
+            () => m.Array(() => m.ParamDef("PARAM_A", 0, 1, 0)),
+            () => m.Array(() => m.Part("PARTS", false, true, () => m.Array(), () => m.Array(
+                () => m.Mesh("M", "DST_BASE", () => m.Pivots(("PARAM_A", [0f, 1f])),
+                             500, [500, 500], [1f, 1f], texture: 0, pointCount: 3, indices: [0, 1, 2],
+                             points: [[0, 0, 10, 0, 0, 10], [5, 0, 15, 0, 5, 10]], uvs: [0, 0, 1, 0, 0, 1])))),
+            64, 64));
+
+        Sys4AssetCatalog catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["A.MOC", "B.MOC"], "S4IC460 ", "L2dBudget"));
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["A.MOC"] = mocBytes,
+            ["B.MOC"] = mocBytes,
+        });
+        var graphics = new Graphics(new ResourceMap(catalog, store), new FrameClock(), new Sys4LogicalCanvas(64, 64));
+        long idA = catalog.ResolveName("A.MOC")!.PackedId;
+        long idB = catalog.ResolveName("B.MOC")!.PackedId;
+
+        MocModel parsed = MocReader.Read(mocBytes);
+        long modelBytes = Graphics.EstimateMocModelBytes(parsed);
+        Assert.True(modelBytes >= 1024);
+
+        // Set budget large enough for 1 model but smaller than 2 models.
+        graphics.SetLive2DModelCacheBudget(modelBytes + 128);
+        Assert.True(graphics.LoadLive2DModel(0, idA, out _));
+        Assert.Equal(1, graphics.Live2DModelCacheCount);
+        Assert.Equal(modelBytes, graphics.Live2DModelCacheBytes);
+
+        // Loading B must evict A under byte budget!
+        Assert.True(graphics.LoadLive2DModel(1, idB, out _));
+        Assert.Equal(1, graphics.Live2DModelCacheCount);
+        Assert.Equal(modelBytes, graphics.Live2DModelCacheBytes);
+    }
+
+    [Fact]
+    public void ConsumePresentationReasons_FastPathTracksContinuousOneShotAndSrcAnimAcrossLifecycle()
+    {
+        var gfx = new GfxState();
+        gfx.SetSurface(1, 0x100, -1);
+        for (long h = 1; h <= 200; h++)
+            gfx.BindDraw(h, 1, 0, 0, 16, 16, 0, 0);
+
+        // Initial mutation consumed; steady-state idle has zero animated objects -> None.
+        Assert.Equal(GfxPresentationReason.RetainedMutation, gfx.ConsumePresentationReasons(0));
+        Assert.Equal(GfxPresentationReason.None, gfx.ConsumePresentationReasons(16));
+
+        // Arm one-shot translation on handle 50 -> ContinuousChannel until completed.
+        gfx.SetTranslationChannel(50, 0, 100, (10, 0, 0));
+        GfxPresentationReason r1 = gfx.ConsumePresentationReasons(100);
+        Assert.True((r1 & GfxPresentationReason.RetainedMutation) != 0);
+        Assert.True((r1 & GfxPresentationReason.ContinuousChannel) != 0);
+        Assert.Equal(GfxPresentationReason.ContinuousChannel, gfx.ConsumePresentationReasons(150));
+
+        // Snapshot at 100 seeds start=100; snapshot at 250 finishes the one-shot channel.
+        _ = gfx.SnapshotVisibleObjects(100);
+        _ = gfx.SnapshotVisibleObjects(250);
+        Assert.Equal(GfxPresentationReason.None, gfx.ConsumePresentationReasons(266));
+
+        // Arm discrete SrcAnim on handle 75 (period 50ms, 4 frames) -> DiscreteSourceCell only on cell boundary.
+        gfx.SetSrcRect(75, frameCount: 4, columns: 4, period: 50);
+        GfxPresentationReason r2 = gfx.ConsumePresentationReasons(300);
+        Assert.True((r2 & GfxPresentationReason.RetainedMutation) != 0);
+        Assert.Equal(GfxPresentationReason.None, gfx.ConsumePresentationReasons(320));
+        Assert.Equal(GfxPresentationReason.DiscreteSourceCell, gfx.ConsumePresentationReasons(360));
+
+        // Clearing cyclic animation returns steady-state to None.
+        gfx.ResetCyclicAnimationChannels(75);
+        _ = gfx.ConsumePresentationReasons(370);
+        Assert.Equal(GfxPresentationReason.None, gfx.ConsumePresentationReasons(500));
+    }
+
+    [Fact]
+    public void PngDecoder_MultiIdatAndSingleIdatWithAllRowFiltersDecodeIdentically()
+    {
+        byte[][] rows = new byte[8][];
+        for (int y = 0; y < 8; y++)
+        {
+            rows[y] = new byte[12 * 4];
+            for (int x = 0; x < 12; x++)
+            {
+                rows[y][x * 4] = (byte)((x * 19 + y * 7) & 0xff);
+                rows[y][x * 4 + 1] = (byte)((x * 3 + y * 29) & 0xff);
+                rows[y][x * 4 + 2] = (byte)((x * 11 ^ y * 13) & 0xff);
+                rows[y][x * 4 + 3] = (byte)(128 + ((x + y) & 0x7f));
+            }
+        }
+        byte[] raw = FilterRows(rows, 4, filter: 4);
+        byte[] singleIdatPng = BuildPng(12, 8, 8, 6, raw);
+        RgbaImage decodedSingle = PngDecoder.Decode(singleIdatPng, "single.png");
+
+        // Build equivalent PNG split across 5 tiny IDAT chunks to exercise the pre-sized multi-IDAT path.
+        using var multiMs = new MemoryStream();
+        multiMs.Write(PngDecoder.Signature);
+        void WriteChunk(string type, ReadOnlySpan<byte> data)
+        {
+            Span<byte> word = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(word, data.Length);
+            multiMs.Write(word);
+            byte[] body = new byte[4 + data.Length];
+            for (int i = 0; i < 4; i++) body[i] = (byte)type[i];
+            data.CopyTo(body.AsSpan(4));
+            multiMs.Write(body);
+            uint crc = 0xffffffffu;
+            foreach (byte b in body)
+            {
+                crc ^= b;
+                for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xedb88320u ^ (crc >> 1) : crc >> 1;
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(word, crc ^ 0xffffffffu);
+            multiMs.Write(word);
+        }
+        var ihdr = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(ihdr, 12);
+        BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4), 8);
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        WriteChunk("IHDR", ihdr);
+        byte[] compressed;
+        using (var zOut = new MemoryStream())
+        {
+            using (var zlib = new ZLibStream(zOut, CompressionLevel.Fastest, leaveOpen: true))
+                zlib.Write(raw);
+            compressed = zOut.ToArray();
+        }
+        int step = Math.Max(1, compressed.Length / 5);
+        for (int off = 0; off < compressed.Length; off += step)
+            WriteChunk("IDAT", compressed.AsSpan(off, Math.Min(step, compressed.Length - off)));
+        WriteChunk("IEND", []);
+
+        RgbaImage decodedMulti = PngDecoder.Decode(multiMs.ToArray(), "multi.png");
+        Assert.Equal(decodedSingle.Width, decodedMulti.Width);
+        Assert.Equal(decodedSingle.Height, decodedMulti.Height);
+        Assert.Equal(decodedSingle.Pixels, decodedMulti.Pixels);
     }
 
     // ---- helpers ----

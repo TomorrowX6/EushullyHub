@@ -9,6 +9,7 @@
 
 #ifdef EUSHULLY_HAVE_FFMPEG
 #include <libavcodec/avcodec.h>
+#include <libavutil/buffer.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
@@ -64,6 +65,7 @@ typedef struct {
     AVCodecContext* avctx;
     AVPacket*       avpkt;
     AVFrame*        avframe;
+    AVBufferRef*    xwma_pkt_buf;
     size_t          xwma_pos;
     int             xwma_block_align;
     int             xwma_frame_pos;
@@ -342,6 +344,9 @@ static void destroy_audio_source(AudioSource* src) {
     }
     if (src->avctx) {
         avcodec_free_context(&src->avctx);
+    }
+    if (src->xwma_pkt_buf) {
+        av_buffer_unref(&src->xwma_pkt_buf);
     }
 #endif
     if (src->mem.data) {
@@ -947,8 +952,9 @@ static AudioSource* open_xwma_stream(const uint8_t* data, int len) {
     src->avctx = ctx;
     src->avpkt = av_packet_alloc();
     src->avframe = av_frame_alloc();
+    src->xwma_pkt_buf = av_buffer_allocz((size_t)info.block_align + AV_INPUT_BUFFER_PADDING_SIZE);
     src->mem.data = (uint8_t*)malloc(info.data_size);
-    if (!src->avpkt || !src->avframe || !src->mem.data) {
+    if (!src->avpkt || !src->avframe || !src->xwma_pkt_buf || !src->mem.data) {
         destroy_audio_source(src);
         return NULL;
     }
@@ -998,7 +1004,9 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
 
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
-    if (!pkt || !frame) {
+    AVBufferRef* pkt_buf = av_buffer_allocz((size_t)info.block_align + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!pkt || !frame || !pkt_buf) {
+        av_buffer_unref(&pkt_buf);
         av_frame_free(&frame);
         av_packet_free(&pkt);
         avcodec_free_context(&ctx);
@@ -1018,6 +1026,7 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
 
     int16_t* pcm = (int16_t*)malloc(cap_frames * (size_t)out_ch * sizeof(int16_t));
     if (!pcm) {
+        av_buffer_unref(&pkt_buf);
         av_frame_free(&frame);
         av_packet_free(&pkt);
         avcodec_free_context(&ctx);
@@ -1036,15 +1045,27 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
         size_t pkt_sz = (size_t)info.block_align;
         if (pkt_sz > left) pkt_sz = left;
 
-        av_packet_unref(pkt);
-        if (av_new_packet(pkt, (int)pkt_sz) < 0) {
-            oom = 1;
-            break;
+        int sr;
+        if (pkt_sz <= (size_t)info.block_align && av_buffer_is_writable(pkt_buf)) {
+            memcpy(pkt_buf->data, raw + pos, pkt_sz);
+            memset(pkt_buf->data + pkt_sz, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+            pkt->buf = pkt_buf;
+            pkt->data = pkt_buf->data;
+            pkt->size = (int)pkt_sz;
+            sr = avcodec_send_packet(ctx, pkt);
+            pkt->buf = NULL;
+            pkt->data = NULL;
+            pkt->size = 0;
+        } else {
+            av_packet_unref(pkt);
+            if (av_new_packet(pkt, (int)pkt_sz) < 0) {
+                oom = 1;
+                break;
+            }
+            memcpy(pkt->data, raw + pos, pkt_sz);
+            sr = avcodec_send_packet(ctx, pkt);
+            av_packet_unref(pkt);
         }
-        memcpy(pkt->data, raw + pos, pkt_sz);
-
-        int sr = avcodec_send_packet(ctx, pkt);
-        av_packet_unref(pkt);
 
         if (sr == AVERROR(EAGAIN)) {
             // Drain pending output frames, then retry this packet without advancing pos.
@@ -1101,6 +1122,7 @@ static AudioSource* decode_xwma_short(const uint8_t* data, int len) {
     av_frame_free(&frame);
     av_packet_free(&pkt);
     avcodec_free_context(&ctx);
+    av_buffer_unref(&pkt_buf);
 
     if (oom || used_frames == 0) {
         free(pcm);
@@ -1207,15 +1229,28 @@ static void xwma_stream_refill(AudioSource* src) {
         size_t pkt_sz = (size_t)src->xwma_block_align;
         if (pkt_sz > left) pkt_sz = left;
 
-        av_packet_unref(src->avpkt);
-        if (av_new_packet(src->avpkt, (int)pkt_sz) < 0) {
-            src->eof = 1;
-            break;
+        int sr;
+        if (src->xwma_pkt_buf && pkt_sz <= (size_t)src->xwma_block_align
+            && av_buffer_is_writable(src->xwma_pkt_buf)) {
+            memcpy(src->xwma_pkt_buf->data, src->mem.data + src->xwma_pos, pkt_sz);
+            memset(src->xwma_pkt_buf->data + pkt_sz, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+            src->avpkt->buf = src->xwma_pkt_buf;
+            src->avpkt->data = src->xwma_pkt_buf->data;
+            src->avpkt->size = (int)pkt_sz;
+            sr = avcodec_send_packet(src->avctx, src->avpkt);
+            src->avpkt->buf = NULL;
+            src->avpkt->data = NULL;
+            src->avpkt->size = 0;
+        } else {
+            av_packet_unref(src->avpkt);
+            if (av_new_packet(src->avpkt, (int)pkt_sz) < 0) {
+                src->eof = 1;
+                break;
+            }
+            memcpy(src->avpkt->data, src->mem.data + src->xwma_pos, pkt_sz);
+            sr = avcodec_send_packet(src->avctx, src->avpkt);
+            av_packet_unref(src->avpkt);
         }
-        memcpy(src->avpkt->data, src->mem.data + src->xwma_pos, pkt_sz);
-
-        int sr = avcodec_send_packet(src->avctx, src->avpkt);
-        av_packet_unref(src->avpkt);
 
         if (sr == AVERROR(EAGAIN)) {
             if (++eagain_retries > 8) {
@@ -1936,6 +1971,23 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
         return;
     }
 
+    // Detach and destroy any existing source on this channel BEFORE decoding/allocating the replacement
+    // so large WAV BGM swaps never keep 3 copies (old PCM + transient WAV buffer + new PCM) live simultaneously.
+    SDL_LockMutex(g_mtx);
+    if (!g_audio_active) {
+        SDL_UnlockMutex(g_mtx);
+        return;
+    }
+    AudioChannel* ch_pre = &g_ch[channel];
+    AudioSource* old_src = ch_pre->source;
+    ch_pre->source = NULL;
+    ch_pre->playing = 0;
+    ch_pre->paused = 0;
+    ch_pre->play_id = 0;
+    ch_pre->pos = 0.0;
+    SDL_UnlockMutex(g_mtx);
+    destroy_audio_source(old_src);
+
     // Decode or open Vorbis/xWMA stream BEFORE acquiring g_mtx so the audio callback never stalls!
     AudioSource* next_src = NULL;
     if (data && len > 0) {
@@ -1978,7 +2030,7 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
         return;
     }
     AudioChannel* c = &g_ch[channel];
-    AudioSource* old_src = c->source;
+    AudioSource* prev_src = c->source;
     c->playing = 0;
     c->paused = 0;
     c->play_id = 0;
@@ -1988,8 +2040,8 @@ void eushully_audio_load(int channel, int bus, const uint8_t* data, int len, int
     c->gain = 1.0f;
     SDL_UnlockMutex(g_mtx);
 
-    // Free old channel buffer/Vorbis state AFTER releasing g_mtx!
-    destroy_audio_source(old_src);
+    // Free any concurrently installed channel source AFTER releasing g_mtx!
+    destroy_audio_source(prev_src);
 }
 
 void eushully_audio_play(int channel, int loop, float volume_db, int play_id) {

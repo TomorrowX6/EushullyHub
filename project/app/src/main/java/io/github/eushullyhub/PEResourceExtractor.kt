@@ -1,6 +1,5 @@
 package io.github.eushullyhub
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -327,7 +326,32 @@ class PEResourceExtractor private constructor(
         }
     }
 
-    // Reconstruct an icon file from RT_GROUP_ICON / RT_ICON resources.
+    private class GroupIconEntry(
+        val rawWidth: Int,
+        val rawHeight: Int,
+        val colorCount: Int,
+        val reserved: Int,
+        val planes: Int,
+        val bitCount: Int,
+        val declaredBytes: Int,
+        val iconId: Int
+    ) {
+        val effWidth: Int get() = if (rawWidth == 0) 256 else rawWidth
+        val effHeight: Int get() = if (rawHeight == 0) 256 else rawHeight
+        val effSize: Int get() = maxOf(effWidth, effHeight)
+        val effBpp: Int
+            get() = when {
+                bitCount >= 32 -> 32
+                bitCount == 0 && effSize >= 256 -> 32
+                bitCount > 0 -> bitCount
+                else -> 0
+            }
+        val likelyPng: Boolean
+            get() = effSize >= 128 && declaredBytes in 1 until (effWidth * effHeight * 4)
+    }
+
+    // Reconstruct a single-frame icon file (best resolution >= 48px, preferring PNG/32bpp)
+    // from RT_GROUP_ICON / RT_ICON resources without reading/packing all unused frames.
     // https://devblogs.microsoft.com/oldnewthing/20120720-00/?p=7083
     fun extractIcon(): ByteArray? {
         return try {
@@ -348,65 +372,76 @@ class PEResourceExtractor private constructor(
                     return@withChannel null
                 }
 
-                val out = ByteArrayOutputStream()
-                // Write 6-byte ICONDIR header
-                out.write(0)
-                out.write(0)
-                out.write(type and 0xff)
-                out.write((type shr 8) and 0xff)
-                out.write(count and 0xff)
-                out.write((count shr 8) and 0xff)
                 buf.position(6)
-
-                var offsetInFileLong = 6L + count.toLong() * 16L
-                val entryHeader = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-                val icons = Array(count) {
+                val entries = ArrayList<GroupIconEntry>(count)
+                repeat(count) {
                     val width = buf.get().toInt() and 0xFF
                     val height = buf.get().toInt() and 0xFF
                     val colorCount = buf.get().toInt() and 0xFF
                     val entryReserved = buf.get().toInt() and 0xFF
                     val planes = buf.short.toInt() and 0xFFFF
                     val bitCount = buf.short.toInt() and 0xFFFF
-                    val declaredBytes = buf.int // dwBytesInRes (may be validated against actual size)
+                    val declaredBytes = buf.int
                     val iconId = buf.short.toInt() and 0xFFFF
+                    entries.add(
+                        GroupIconEntry(
+                            rawWidth = width,
+                            rawHeight = height,
+                            colorCount = colorCount,
+                            reserved = entryReserved,
+                            planes = planes,
+                            bitCount = bitCount,
+                            declaredBytes = declaredBytes,
+                            iconId = iconId
+                        )
+                    )
+                }
 
-                    val iconBytes = iconResources.getDirectory(iconId)?.getFirstResource()
-                        ?: return@withChannel null
+                // Rank candidates: prefer >= 48px, then 32/24bpp (or PNG), then highest resolution,
+                // then highest bpp, then PNG-compressed over raw uncompressed BMP of the same size.
+                entries.sortWith(
+                    compareByDescending<GroupIconEntry> { it.effSize >= 48 }
+                        .thenByDescending { it.effBpp >= 24 }
+                        .thenByDescending { it.effSize }
+                        .thenByDescending { it.effBpp }
+                        .thenByDescending { it.likelyPng }
+                        .thenByDescending { it.declaredBytes }
+                )
+
+                for (entry in entries) {
+                    val iconBytes = iconResources.getDirectory(entry.iconId)?.getFirstResource()
+                        ?: continue
                     if (iconBytes.isEmpty() || iconBytes.size > MAX_RESOURCE_SIZE) {
-                        return@withChannel null
+                        continue
                     }
-                    if (offsetInFileLong + iconBytes.size.toLong() > MAX_TOTAL_ICO_SIZE.toLong()) {
-                        return@withChannel null
+                    if (22L + iconBytes.size.toLong() > MAX_TOTAL_ICO_SIZE.toLong()) {
+                        continue
                     }
-                    val actualBytesInRes = if (declaredBytes > 0 && declaredBytes == iconBytes.size) {
-                        declaredBytes
+                    val actualBytesInRes = if (entry.declaredBytes > 0 && entry.declaredBytes == iconBytes.size) {
+                        entry.declaredBytes
                     } else {
                         iconBytes.size
                     }
 
-                    entryHeader.clear()
-                    entryHeader.put(width.toByte())
-                    entryHeader.put(height.toByte())
-                    entryHeader.put(colorCount.toByte())
-                    entryHeader.put(entryReserved.toByte())
-                    entryHeader.putShort(planes.toShort())
-                    entryHeader.putShort(bitCount.toShort())
-                    entryHeader.putInt(actualBytesInRes)
-                    out.write(entryHeader.array(), 0, 12)
-
-                    val offsetInFile = offsetInFileLong.toInt()
-                    out.write(offsetInFile and 0xff)
-                    out.write((offsetInFile shr 8) and 0xff)
-                    out.write((offsetInFile shr 16) and 0xff)
-                    out.write((offsetInFile shr 24) and 0xff)
-
-                    offsetInFileLong += iconBytes.size.toLong()
-                    iconBytes
+                    val out = ByteArray(22 + iconBytes.size)
+                    val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+                    // 6-byte ICONDIR header (single best frame)
+                    outBuf.putShort(0)
+                    outBuf.putShort(type.toShort())
+                    outBuf.putShort(1)
+                    // 16-byte ICONDIRENTRY
+                    outBuf.put(entry.rawWidth.toByte())
+                    outBuf.put(entry.rawHeight.toByte())
+                    outBuf.put(entry.colorCount.toByte())
+                    outBuf.put(entry.reserved.toByte())
+                    outBuf.putShort(entry.planes.toShort())
+                    outBuf.putShort(entry.bitCount.toShort())
+                    outBuf.putInt(actualBytesInRes)
+                    outBuf.putInt(22)
+                    System.arraycopy(iconBytes, 0, out, 22, iconBytes.size)
+                    return@withChannel out
                 }
-                for (icon in icons) {
-                    out.write(icon)
-                }
-                out.toByteArray()
+                null
             }
         } catch (e: CancellationException) {
             throw e

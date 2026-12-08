@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class GameSortMode(val key: String) {
     CATALOG("catalog"),
@@ -462,8 +463,16 @@ object AppSettings {
 
     // --- Cross-process atomic file-backed settings ---
 
+    private val SAFE_PREF_REGEX = Regex("[^A-Za-z0-9._-]")
+    private const val GAME_PREF_MISSING = "\u0000__MISSING__"
+    private val gamePrefCache = ConcurrentHashMap<String, String>()
+
+    fun invalidateGamePrefCache() {
+        gamePrefCache.clear()
+    }
+
     private fun safePrefFileName(key: String): String {
-        val safe = key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val safe = key.replace(SAFE_PREF_REGEX, "_")
         if (safe == key && safe.isNotEmpty() && safe != "." && safe != "..") return safe
         val crc = java.util.zip.CRC32()
         crc.update(key.toByteArray(Charsets.UTF_8))
@@ -486,21 +495,39 @@ object AppSettings {
     }
 
     private fun writeGamePrefFile(context: Context, key: String, value: String) {
+        val trimmed = value.trim()
+        gamePrefCache[key] = trimmed
         try {
             val dir = File(context.applicationContext.filesDir, GAME_PREFS_DIR_NAME)
-            writeFileAtomically(File(dir, safePrefFileName(key)), value)
+            writeFileAtomically(File(dir, safePrefFileName(key)), trimmed)
+        } catch (_: Throwable) {
+        }
+    }
+
+    @Suppress("unused")
+    private fun deleteGamePrefFile(context: Context, key: String) {
+        gamePrefCache[key] = GAME_PREF_MISSING
+        try {
+            val dir = File(context.applicationContext.filesDir, GAME_PREFS_DIR_NAME)
+            val f = File(dir, safePrefFileName(key))
+            if (f.exists()) f.delete()
         } catch (_: Throwable) {
         }
     }
 
     private fun readGamePrefFile(context: Context, key: String): String? {
-        return try {
+        gamePrefCache[key]?.let { cached ->
+            return if (cached == GAME_PREF_MISSING) null else cached
+        }
+        val resolved = try {
             val dir = File(context.applicationContext.filesDir, GAME_PREFS_DIR_NAME)
             val f = File(dir, safePrefFileName(key))
             if (f.isFile) f.readText(Charsets.UTF_8).trim() else null
         } catch (_: Throwable) {
             null
         }
+        gamePrefCache[key] = resolved ?: GAME_PREF_MISSING
+        return resolved
     }
 
     // --- Script Encoding ---
@@ -584,10 +611,12 @@ object AppSettings {
 
     fun setRunningGameIdSync(context: Context, gameId: String?) {
         val clean = gameId?.trim().orEmpty()
+        // Write atomic cross-process marker file synchronously (fast, no full SharedPreferences XML fsync),
+        // and persist SharedPreferences asynchronously so the UI thread never blocks on commit().
+        writeRunningGameFile(context, clean)
         val ed = prefs(context).edit()
         if (clean.isEmpty()) ed.remove(KEY_RUNNING_GAME_ID) else ed.putString(KEY_RUNNING_GAME_ID, clean)
-        ed.commit()
-        writeRunningGameFile(context, clean)
+        ed.apply()
     }
 
     fun clearRunningGameIdSync(context: Context) {
@@ -874,7 +903,7 @@ object AppStorage {
                     return false
                 }
             } else {
-                src.copyTo(tmp, overwrite = true)
+                src.copyTo(tmp, overwrite = true, bufferSize = 256 * 1024)
                 if (tmp.length() != src.length()) {
                     tmp.delete()
                     return false
@@ -897,7 +926,7 @@ object AppStorage {
         src.listFiles()?.forEach { child ->
             val target = File(dst, child.name)
             if (child.isDirectory) copyDirRecursive(child, target)
-            else child.copyTo(target, overwrite = true)
+            else child.copyTo(target, overwrite = true, bufferSize = 256 * 1024)
         }
     }
 

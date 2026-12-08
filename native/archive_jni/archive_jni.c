@@ -311,11 +311,116 @@ static int write_all_fd(int fd, const uint8_t *buf, size_t len, int *out_errno)
 	return 0;
 }
 
-struct extracted_path {
+struct extracted_path_slot {
 	char *name;
 	char *path;
-	struct extracted_path *next;
+	uint64_t hash;
 };
+
+struct extracted_path_table {
+	struct extracted_path_slot *slots;
+	size_t cap;
+	size_t count;
+};
+
+static uint64_t path_hash_fnv1a(const char *s)
+{
+	uint64_t h = 14695981039346656037ULL;
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+		h ^= (uint64_t)*p;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static int path_table_grow(struct extracted_path_table *t)
+{
+	size_t new_cap = (t->cap == 0) ? 256u : (t->cap * 2u);
+	if (new_cap < t->cap || new_cap > SIZE_MAX / sizeof(struct extracted_path_slot)) {
+		return -1;
+	}
+	struct extracted_path_slot *next = (struct extracted_path_slot *)calloc(new_cap, sizeof(*next));
+	if (!next) {
+		return -1;
+	}
+	size_t mask = new_cap - 1u;
+	for (size_t i = 0; i < t->cap; i++) {
+		if (!t->slots[i].name) continue;
+		size_t idx = (size_t)t->slots[i].hash & mask;
+		while (next[idx].name) idx = (idx + 1u) & mask;
+		next[idx] = t->slots[i];
+	}
+	free(t->slots);
+	t->slots = next;
+	t->cap = new_cap;
+	return 0;
+}
+
+static int path_table_put(struct extracted_path_table *t, char *name, char *path)
+{
+	if (t->cap == 0 || (t->count + 1u) * 2u >= t->cap) {
+		if (path_table_grow(t) != 0) return -1;
+	}
+	uint64_t h = path_hash_fnv1a(name);
+	size_t mask = t->cap - 1u;
+	size_t idx = (size_t)h & mask;
+	for (;;) {
+		struct extracted_path_slot *slot = &t->slots[idx];
+		if (!slot->name) {
+			slot->name = name;
+			slot->path = path;
+			slot->hash = h;
+			t->count++;
+			return 0;
+		}
+		if (slot->hash == h && strcmp(slot->name, name) == 0) {
+			free(name);
+			free(slot->path);
+			slot->path = path;
+			return 0;
+		}
+		idx = (idx + 1u) & mask;
+	}
+}
+
+static const char *path_table_find(const struct extracted_path_table *t, const char *name)
+{
+	if (!t->slots || t->cap == 0) return NULL;
+	uint64_t h = path_hash_fnv1a(name);
+	size_t mask = t->cap - 1u;
+	size_t idx = (size_t)h & mask;
+	for (size_t step = 0; step < t->cap; step++) {
+		const struct extracted_path_slot *slot = &t->slots[idx];
+		if (!slot->name) return NULL;
+		if (slot->hash == h && strcmp(slot->name, name) == 0) return slot->path;
+		idx = (idx + 1u) & mask;
+	}
+	return NULL;
+}
+
+static void path_table_free(struct extracted_path_table *t)
+{
+	if (t->slots) {
+		for (size_t i = 0; i < t->cap; i++) {
+			free(t->slots[i].name);
+			free(t->slots[i].path);
+		}
+		free(t->slots);
+		t->slots = NULL;
+	}
+	t->cap = 0;
+	t->count = 0;
+}
+
+static int archive_format_supports_hardlinks(struct archive *a)
+{
+	int base_fmt = archive_format(a) & ARCHIVE_FORMAT_BASE_MASK;
+	/* ZIP and 7-Zip formats never emit hardlinks; skip recording tens of thousands of paths in RAM. */
+	if (base_fmt == ARCHIVE_FORMAT_ZIP || base_fmt == ARCHIVE_FORMAT_7ZIP) {
+		return 0;
+	}
+	return 1;
+}
 
 static int copy_link_target(const char *source, const char *destination)
 {
@@ -502,7 +607,8 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 	archive_read_support_filter_all(a);
 
 	int extracted_files = -1;
-	struct extracted_path *paths = NULL;
+	struct extracted_path_table paths = { NULL, 0, 0 };
+	int track_hardlinks = -1;
 	char *pending_path = NULL;
 
 	if (archive_read_open_fd(a, (int)fd, 131072) != ARCHIVE_OK) {
@@ -620,6 +726,10 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 			goto cleanup;
 		}
 
+		if (track_hardlinks < 0) {
+			track_hardlinks = archive_format_supports_hardlinks(a);
+		}
+
 		pending_path = utf8_out_path;
 		const char *hardlink = archive_entry_hardlink(entry);
 		if (hardlink) {
@@ -628,14 +738,13 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 				throw_io_exception(env, "Invalid or escaping archive hard link target");
 				goto cleanup;
 			}
-			struct extracted_path *source = paths;
-			while (source && strcmp(source->name, target)) source = source->next;
+			const char *source_path = path_table_find(&paths, target);
 			free(target);
-			if (!source) {
+			if (!source_path) {
 				throw_io_exception(env, "Archive hard link target was not previously extracted");
 				goto cleanup;
 			}
-			if (replace_hard_link(source->path, pending_path) != 0) {
+			if (replace_hard_link(source_path, pending_path) != 0) {
 				int link_error = errno;
 				char msg[512];
 				snprintf(msg, sizeof(msg), "Cannot create archive hard link: %s%s",
@@ -767,19 +876,16 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 			goto cleanup;
 		}
 	entry_complete:;
-		char *name = relative_link_name(raw_path);
-		if (name) {
-			struct extracted_path *saved = malloc(sizeof(*saved));
-			if (!saved) {
-				free(name);
-				throw_io_exception(env, "Out of memory recording extracted archive path");
-				goto cleanup;
+		if (track_hardlinks > 0) {
+			char *name = relative_link_name(raw_path);
+			if (name) {
+				if (path_table_put(&paths, name, pending_path) != 0) {
+					free(name);
+					throw_io_exception(env, "Out of memory recording extracted archive path");
+					goto cleanup;
+				}
+				pending_path = NULL;
 			}
-			saved->name = name;
-			saved->path = pending_path;
-			saved->next = paths;
-			paths = saved;
-			pending_path = NULL;
 		}
 		free(pending_path);
 		pending_path = NULL;
@@ -797,13 +903,7 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 
 cleanup:
 	free(pending_path);
-	while (paths) {
-		struct extracted_path *next = paths->next;
-		free(paths->name);
-		free(paths->path);
-		free(paths);
-		paths = next;
-	}
+	path_table_free(&paths);
 	archive_read_free(a);
 	return (jint)extracted_files;
 }

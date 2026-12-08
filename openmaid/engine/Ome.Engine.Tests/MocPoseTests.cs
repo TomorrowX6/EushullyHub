@@ -190,10 +190,11 @@ public sealed class MocPoseTests
         pose.Update();
         Assert.Equal(0.25f, Assert.Single(pose.Draws).Opacity);
 
-        // A part the file does not mark visible starts at 0 and is still drawn; op 0x351 sets it.
+        // A part the file does not mark visible starts at 0 and is culled until op 0x351 raises its opacity above 0.
         pose = new MocPose(Faded(false));
         pose.Update();
-        Assert.Equal(0f, Assert.Single(pose.Draws).Opacity);
+        Assert.Equal(0f, pose.GetPartOpacity("PARTS"));
+        Assert.Empty(pose.Draws);
         pose.SetPartOpacity("PARTS", 2f);
         pose.Update();
         Assert.Equal(0.5f, Assert.Single(pose.Draws).Opacity);

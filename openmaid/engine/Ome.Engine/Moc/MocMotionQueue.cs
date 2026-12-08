@@ -126,8 +126,8 @@ public sealed class MocMotionQueue
             if (count == 0 || track.Kind == MtnTrackKind.Layout) continue;
             if (track.Kind == MtnTrackKind.PartOpacity)
             {
-                if (pose == null) continue;
-                float curOp = pose.GetPartOpacity(track.Name);
+                if (pose == null || !pose.TryGetPartIndex(track.Name, out int partIndex)) continue;
+                float curOp = pose.GetPartOpacityByIndex(partIndex);
                 float opA = track.Values[System.Math.Min(index, count - 1)];
                 float opB = track.Values[System.Math.Min(index + 1, count - 1)];
                 float opVal = System.MathF.Abs(opB - opA) > 0.4f ? opA : opA + (opB - opA) * fraction;
@@ -140,7 +140,7 @@ public sealed class MocMotionQueue
                     float trackWeight = trackFadeOut * motion.Weight * trackFadeIn;
                     opWritten = curOp + (opVal - curOp) * trackWeight;
                 }
-                pose.SetPartOpacity(track.Name, System.Math.Clamp(opWritten, 0f, 1f));
+                pose.SetPartOpacityByIndex(partIndex, System.Math.Clamp(opWritten, 0f, 1f));
                 continue;
             }
             int parameter = parameters.IndexOf(track.Name);

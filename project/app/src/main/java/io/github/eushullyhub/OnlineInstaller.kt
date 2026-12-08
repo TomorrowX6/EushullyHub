@@ -5,6 +5,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -15,7 +16,6 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -111,7 +111,7 @@ object OnlineInstaller {
             URLEncoder.encode(it, "UTF-8").replace("+", "%20")
         }
         val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
-        downloadWithResume(
+        val streamedSha = downloadWithResume(
             url = fileUrl,
             partFile = partFile,
             expectedSize = entry.size,
@@ -122,14 +122,14 @@ object OnlineInstaller {
         }
         checkAbort()
         onProgress(entry.size, entry.size, "verify")
-        val actualSha = sha256Hex(partFile, ::checkAbort)
+        val actualSha = streamedSha ?: sha256Hex(partFile, ::checkAbort)
         if (actualSha != entry.sha256) {
             partFile.delete()
             throw IOException("SHA-256 mismatch for ${entry.path}")
         }
         if (destZip.exists()) destZip.delete()
         if (!partFile.renameTo(destZip)) {
-            partFile.copyTo(destZip, overwrite = true)
+            partFile.copyTo(destZip, overwrite = true, bufferSize = 256 * 1024)
             partFile.delete()
         }
     }
@@ -272,7 +272,7 @@ object OnlineInstaller {
         val totalBytes = baseTotalBytes
         val fileCount = baseFiles.size
         val completedFiles = AtomicInteger(0)
-        val fileBytesMap = ConcurrentHashMap<String, Long>()
+        val totalDownloadedBytes = AtomicLong(0L)
         val windowStartMs = AtomicLong(SystemClock.elapsedRealtime())
         val windowBytes = AtomicLong(0L)
         val lastSpeedBps = AtomicLong(0L)
@@ -282,16 +282,22 @@ object OnlineInstaller {
         fun reportProgress(currentFile: String, phase: String, deltaBytes: Long = 0L, force: Boolean = false) {
             if (deltaBytes > 0L) windowBytes.addAndGet(deltaBytes)
             val now = SystemClock.elapsedRealtime()
+            if (!force) {
+                val prev = lastReportMs.get()
+                if (now - prev < 250L) return
+                if (!lastReportMs.compareAndSet(prev, now)) return
+            }
             synchronized(reportLock) {
-                if (!force && now - lastReportMs.get() < 250L) return
-                lastReportMs.set(now)
+                if (force) {
+                    lastReportMs.set(now)
+                }
                 val dt = now - windowStartMs.get()
                 if (dt >= 750L) {
                     val wb = windowBytes.getAndSet(0L)
                     lastSpeedBps.set((wb * 1000L) / dt.coerceAtLeast(1L))
                     windowStartMs.set(now)
                 }
-                val sum = fileBytesMap.values.sum().coerceAtMost(totalBytes)
+                val sum = totalDownloadedBytes.get().coerceIn(0L, totalBytes)
                 val idx = completedFiles.get().coerceIn(0, fileCount).let { if (it < fileCount) it + 1 else fileCount }
                 onProgress(
                     OnlineInstallProgress(
@@ -337,6 +343,15 @@ object OnlineInstaller {
                     try {
                         if (stopWorkers.get()) return@submit
                         checkAbort()
+                        var lastEntryBytes = 0L
+                        fun updateEntryBytes(nextRaw: Long) {
+                            val clamped = nextRaw.coerceIn(0L, entry.size)
+                            val diff = clamped - lastEntryBytes
+                            if (diff != 0L) {
+                                lastEntryBytes = clamped
+                                totalDownloadedBytes.addAndGet(diff)
+                            }
+                        }
                         val alreadyDone = downloadAndVerifyEntry(
                             cdnBase = cdnBase,
                             staging = staging,
@@ -347,11 +362,11 @@ object OnlineInstaller {
                             },
                             activeConnections = activeConnections,
                             onFileProgress = { bytesInFile, delta, phase ->
-                                fileBytesMap[entry.path] = bytesInFile.coerceAtMost(entry.size)
+                                updateEntryBytes(bytesInFile)
                                 reportProgress(entry.path, phase, delta, force = phase != "download")
                             }
                         )
-                        fileBytesMap[entry.path] = entry.size
+                        updateEntryBytes(entry.size)
                         if (!entry.extract || alreadyDone) {
                             completedFiles.incrementAndGet()
                         }
@@ -555,7 +570,7 @@ object OnlineInstaller {
         }
         val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
 
-        downloadWithResume(
+        val streamedSha = downloadWithResume(
             url = fileUrl,
             partFile = partFile,
             expectedSize = entry.size,
@@ -566,8 +581,12 @@ object OnlineInstaller {
         }
 
         checkAbort()
-        onFileProgress(entry.size, 0L, "verify")
-        val actualSha = sha256Hex(partFile, checkAbort)
+        val actualSha = if (streamedSha != null) {
+            streamedSha
+        } else {
+            onFileProgress(entry.size, 0L, "verify")
+            sha256Hex(partFile, checkAbort)
+        }
         if (actualSha != entry.sha256) {
             partFile.delete()
             throw IOException("SHA-256 mismatch for ${entry.path}")
@@ -576,12 +595,18 @@ object OnlineInstaller {
         val dest = if (entry.extract) pendingZip else target
         if (dest.exists()) dest.delete()
         if (!partFile.renameTo(dest)) {
-            partFile.copyTo(dest, overwrite = true)
+            partFile.copyTo(dest, overwrite = true, bufferSize = 256 * 1024)
             partFile.delete()
         }
         return !entry.extract
     }
 
+    /**
+     * Downloads [url] to [partFile] with HTTP Range resume.
+     * When starting cleanly from byte 0, computes SHA-256 incrementally while streaming and
+     * returns the hex digest to avoid a full-file re-read; returns `null` when resuming from
+     * an existing partial file so the caller falls back to [sha256Hex].
+     */
     private fun downloadWithResume(
         url: String,
         partFile: File,
@@ -589,7 +614,7 @@ object OnlineInstaller {
         checkAbort: () -> Unit,
         activeConnections: MutableSet<HttpURLConnection>?,
         onBytes: (doneInFile: Long, deltaBytes: Long) -> Unit
-    ) {
+    ): String? {
         var lastErr: Exception? = null
         var rangeResets = 0
         for (attempt in 0 until 5) {
@@ -601,7 +626,7 @@ object OnlineInstaller {
             }
             if (existing == expectedSize && expectedSize > 0L) {
                 onBytes(expectedSize, 0L)
-                return
+                return null
             }
             if (existing > 0L) {
                 onBytes(existing, 0L)
@@ -654,14 +679,16 @@ object OnlineInstaller {
                     else -> throw IOException("HTTP $code for $url")
                 }
 
-                val buf = ByteArray(128 * 1024)
-                BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
-                    FileOutputStream(partFile, append).use { output ->
+                val digest = if (!append && written == 0L) MessageDigest.getInstance("SHA-256") else null
+                val buf = ByteArray(256 * 1024)
+                BufferedInputStream(conn.inputStream, 256 * 1024).use { input ->
+                    BufferedOutputStream(FileOutputStream(partFile, append), 256 * 1024).use { output ->
                         while (true) {
                             checkAbort()
                             val n = input.read(buf)
                             if (n < 0) break
                             output.write(buf, 0, n)
+                            digest?.update(buf, 0, n)
                             written += n
                             onBytes(written, n.toLong())
                         }
@@ -672,7 +699,7 @@ object OnlineInstaller {
                     throw IOException("Truncated download: got $written / $expectedSize bytes")
                 }
                 onBytes(written, 0L)
-                return
+                return digest?.let { digestToHex(it.digest()) }
             } catch (e: InstallPausedException) {
                 throw e
             } catch (e: InstallCancelledException) {
@@ -707,8 +734,8 @@ object OnlineInstaller {
         destDir.mkdirs()
         val canonRoot = destDir.canonicalPath + File.separator
         val resolver = ArchiveExtractor.CaseInsensitivePathResolver(destDir)
-        val buf = ByteArray(64 * 1024)
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 64 * 1024)).use { zis ->
+        val buf = ByteArray(256 * 1024)
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 256 * 1024)).use { zis ->
             while (true) {
                 checkAbort()
                 val entry = zis.nextEntry ?: break
@@ -732,7 +759,7 @@ object OnlineInstaller {
                         createParentDirs = true
                     ) ?: throw IOException("Zip slip detected: ${entry.name}")
                     outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { fos ->
+                    BufferedOutputStream(FileOutputStream(outFile), 256 * 1024).use { fos ->
                         while (true) {
                             checkAbort()
                             val n = zis.read(buf)
@@ -765,6 +792,18 @@ object OnlineInstaller {
         return out
     }
 
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+    private fun digestToHex(digest: ByteArray): String {
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = HEX_CHARS[v ushr 4]
+            chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(chars)
+    }
+
     private fun sha256Hex(file: File, checkAbort: () -> Unit = {}): String {
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(256 * 1024)
@@ -776,9 +815,6 @@ object OnlineInstaller {
                 md.update(buf, 0, n)
             }
         }
-        val digest = md.digest()
-        val sb = StringBuilder(digest.size * 2)
-        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
-        return sb.toString()
+        return digestToHex(md.digest())
     }
 }

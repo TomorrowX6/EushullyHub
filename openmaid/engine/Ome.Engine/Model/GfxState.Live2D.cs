@@ -55,6 +55,14 @@ public sealed partial class GfxState
         /// <summary>The clock at which the slot's motions last stepped: a snapshot at that moment or before it does not
         /// step them again (<see cref="UpdateLive2DMotions"/>).</summary>
         public long LastStepMs = long.MinValue;
+        // Cached lowered geometry keyed by (PoseGeneration, world transform, screen size, textures, texture colors)
+        // so unchanged frames reuse immutable mesh batches with zero heap allocations.
+        internal Live2DMeshRenderState[]? CachedLoweredMeshes;
+        internal long CachedPoseGeneration = -1;
+        internal Matrix4x4 CachedWorld;
+        internal (int Width, int Height) CachedScreen;
+        internal readonly long[] CachedTextures = new long[Live2DTextureCount];
+        internal readonly Vector3[] CachedTextureColors = new Vector3[Live2DTextureCount];
     }
 
     private readonly Live2DSlot?[] _live2DSlots = new Live2DSlot?[Live2DSlotCount];
@@ -399,114 +407,167 @@ public sealed partial class GfxState
     // The triangles are gathered in one list kept for every mesh, and each mesh gets an array of its own: a frame's
     // geometry is never changed once made, since a held snapshot (a transition's) draws it again.
     private readonly List<FramePolygonVertex> _live2DVertices = new();
+    private readonly List<Live2DMeshRenderState> _live2DMeshBatch = new();
 
     private Live2DMeshRenderState[] LowerLive2DMeshes(Live2DSlot slot, MocPose pose, Matrix4x4 world)
     {
+        if (slot.CachedLoweredMeshes is { } cached
+            && slot.CachedPoseGeneration == pose.PoseGeneration
+            && slot.CachedWorld == world
+            && slot.CachedScreen == Live2DScreen
+            && slot.Textures.AsSpan().SequenceEqual(slot.CachedTextures)
+            && slot.TextureColors.AsSpan().SequenceEqual(slot.CachedTextureColors))
+        {
+            return cached;
+        }
+
         IReadOnlyList<MocMeshDraw> draws = pose.Draws;
-        var meshes = new Live2DMeshRenderState[draws.Count];
         float offsetX = Live2DScreen.Width * 0.5f + 0.5f, offsetY = Live2DScreen.Height * 0.5f + 0.5f;
         Span<FramePolygonVertex> stackVertices = stackalloc FramePolygonVertex[256];
         FramePolygonVertex[]? rented = null;
+        List<FramePolygonVertex> vertices = _live2DVertices;
+        List<Live2DMeshRenderState> batches = _live2DMeshBatch;
+        vertices.Clear();
+        batches.Clear();
+        bool hasBatch = false;
+        long batchTexture = -1;
+        FramePolygonBlend batchBlend = FramePolygonBlend.Alpha;
         try
         {
             for (int m = 0; m < draws.Count; m++)
             {
                 MocMeshDraw draw = draws[m];
-                MocMesh mesh = draw.Mesh;
                 uint alpha = (uint)System.Math.Clamp((int)(draw.Opacity * 255f), 0, 255);
-                Vector3 color = (uint)draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
-                uint argb = alpha << 24 | Channel(color.X) << 16 | Channel(color.Y) << 8 | Channel(color.Z);
+                if (alpha == 0) continue;
+
+                MocMesh mesh = draw.Mesh;
                 IReadOnlyList<int> indices = mesh.Indices;
-                IReadOnlyList<float> uvs = mesh.Uvs;
-                List<FramePolygonVertex> vertices = _live2DVertices;
-                vertices.Clear();
-
                 int indexCount = indices.Count;
-                if (indexCount >= 3)
-                {
-                    float[] points = draw.Points;
-                    int pointCount = System.Math.Min(points.Length, uvs.Count) >> 1;
-                    if (pointCount > stackVertices.Length && (rented == null || rented.Length < pointCount))
-                    {
-                        if (rented != null)
-                        {
-                            FramePolygonVertex[] prevRented = rented;
-                            rented = null;
-                            System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(prevRented);
-                        }
-                        rented = System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Rent(pointCount);
-                    }
-                    Span<FramePolygonVertex> transformed = pointCount <= stackVertices.Length
-                        ? stackVertices[..pointCount]
-                        : rented.AsSpan(0, pointCount);
-
-                    if (uvs is float[] uvArray)
-                    {
-                        for (int v = 0; v < pointCount; v++)
-                        {
-                            int pair = v << 1;
-                            Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
-                            transformed[v] = new FramePolygonVertex(
-                                p.X + offsetX, p.Y + offsetY, argb, uvArray[pair], uvArray[pair + 1]);
-                        }
-                    }
-                    else
-                    {
-                        for (int v = 0; v < pointCount; v++)
-                        {
-                            int pair = v << 1;
-                            Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
-                            transformed[v] = new FramePolygonVertex(
-                                p.X + offsetX, p.Y + offsetY, argb, uvs[pair], uvs[pair + 1]);
-                        }
-                    }
-
-                    bool culling = draw.Culling;
-                    if (indices is int[] indexArray)
-                    {
-                        for (int i = 0; i + 2 < indexCount; i += 3)
-                        {
-                            int ia = indexArray[i], ib = indexArray[i + 1], ic = indexArray[i + 2];
-                            if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
-                                continue;
-                            FramePolygonVertex a = transformed[ia];
-                            FramePolygonVertex b = transformed[ib];
-                            FramePolygonVertex c = transformed[ic];
-                            // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
-                            if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
-                            vertices.Add(a);
-                            vertices.Add(b);
-                            vertices.Add(c);
-                        }
-                    }
-                    else
-                    {
-                        for (int i = 0; i + 2 < indexCount; i += 3)
-                        {
-                            int ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
-                            if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
-                                continue;
-                            FramePolygonVertex a = transformed[ia];
-                            FramePolygonVertex b = transformed[ib];
-                            FramePolygonVertex c = transformed[ic];
-                            // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
-                            if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
-                            vertices.Add(a);
-                            vertices.Add(b);
-                            vertices.Add(c);
-                        }
-                    }
-                }
+                if (indexCount < 3) continue;
 
                 FramePolygonBlend blend = mesh.Blend == MocBlend.Additive ? FramePolygonBlend.Additive : FramePolygonBlend.Alpha;
                 long texture = (uint)draw.Texture < Live2DTextureCount ? slot.Textures[draw.Texture] : -1;
-                meshes[m] = new Live2DMeshRenderState(new FramePolygonGeometry(vertices.ToArray(), blend), texture);
+
+                // Strictly preserve Z-order: only coalesce consecutive draws sharing (TextureResourceId, Blend).
+                if (hasBatch && (texture != batchTexture || blend != batchBlend))
+                {
+                    if (vertices.Count > 0)
+                    {
+                        batches.Add(new Live2DMeshRenderState(
+                            new FramePolygonGeometry(vertices.ToArray(), batchBlend), batchTexture));
+                        vertices.Clear();
+                    }
+                    hasBatch = false;
+                }
+
+                Vector3 color = (uint)draw.Texture < Live2DTextureCount ? slot.TextureColors[draw.Texture] : Vector3.One;
+                uint argb = alpha << 24 | Channel(color.X) << 16 | Channel(color.Y) << 8 | Channel(color.Z);
+                IReadOnlyList<float> uvs = mesh.Uvs;
+                float[] points = draw.Points;
+                int pointCount = System.Math.Min(points.Length, uvs.Count) >> 1;
+                if (pointCount <= 0) continue;
+
+                if (pointCount > stackVertices.Length && (rented == null || rented.Length < pointCount))
+                {
+                    if (rented != null)
+                    {
+                        FramePolygonVertex[] prevRented = rented;
+                        rented = null;
+                        System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(prevRented);
+                    }
+                    rented = System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Rent(pointCount);
+                }
+                Span<FramePolygonVertex> transformed = pointCount <= stackVertices.Length
+                    ? stackVertices[..pointCount]
+                    : rented.AsSpan(0, pointCount);
+
+                if (uvs is float[] uvArray)
+                {
+                    for (int v = 0; v < pointCount; v++)
+                    {
+                        int pair = v << 1;
+                        Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
+                        transformed[v] = new FramePolygonVertex(
+                            p.X + offsetX, p.Y + offsetY, argb, uvArray[pair], uvArray[pair + 1]);
+                    }
+                }
+                else
+                {
+                    for (int v = 0; v < pointCount; v++)
+                    {
+                        int pair = v << 1;
+                        Vector3 p = Vector3.Transform(new Vector3(points[pair], points[pair + 1], 0f), world);
+                        transformed[v] = new FramePolygonVertex(
+                            p.X + offsetX, p.Y + offsetY, argb, uvs[pair], uvs[pair + 1]);
+                    }
+                }
+
+                int beforeVerts = vertices.Count;
+                bool culling = draw.Culling;
+                if (indices is int[] indexArray)
+                {
+                    for (int i = 0; i + 2 < indexCount; i += 3)
+                    {
+                        int ia = indexArray[i], ib = indexArray[i + 1], ic = indexArray[i + 2];
+                        if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
+                            continue;
+                        FramePolygonVertex a = transformed[ia];
+                        FramePolygonVertex b = transformed[ib];
+                        FramePolygonVertex c = transformed[ic];
+                        // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
+                        if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
+                        vertices.Add(a);
+                        vertices.Add(b);
+                        vertices.Add(c);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i + 2 < indexCount; i += 3)
+                    {
+                        int ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+                        if ((uint)ia >= (uint)pointCount || (uint)ib >= (uint)pointCount || (uint)ic >= (uint)pointCount)
+                            continue;
+                        FramePolygonVertex a = transformed[ia];
+                        FramePolygonVertex b = transformed[ib];
+                        FramePolygonVertex c = transformed[ic];
+                        // D3DCULL_CCW on a y-down screen: a negative signed area is counter-clockwise.
+                        if (culling && (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X) < 0) continue;
+                        vertices.Add(a);
+                        vertices.Add(b);
+                        vertices.Add(c);
+                    }
+                }
+
+                if (vertices.Count > beforeVerts && !hasBatch)
+                {
+                    hasBatch = true;
+                    batchTexture = texture;
+                    batchBlend = blend;
+                }
+            }
+
+            if (hasBatch && vertices.Count > 0)
+            {
+                batches.Add(new Live2DMeshRenderState(
+                    new FramePolygonGeometry(vertices.ToArray(), batchBlend), batchTexture));
             }
         }
         finally
         {
+            vertices.Clear();
             if (rented != null) System.Buffers.ArrayPool<FramePolygonVertex>.Shared.Return(rented);
         }
+
+        Live2DMeshRenderState[] meshes = batches.Count == 0 ? [] : batches.ToArray();
+        batches.Clear();
+
+        slot.CachedLoweredMeshes = meshes;
+        slot.CachedPoseGeneration = pose.PoseGeneration;
+        slot.CachedWorld = world;
+        slot.CachedScreen = Live2DScreen;
+        System.Array.Copy(slot.Textures, slot.CachedTextures, Live2DTextureCount);
+        System.Array.Copy(slot.TextureColors, slot.CachedTextureColors, Live2DTextureCount);
         return meshes;
 
         static uint Channel(float value)

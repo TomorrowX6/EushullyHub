@@ -1,6 +1,7 @@
 package io.github.eushullyhub
 
 import android.app.AlertDialog
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -44,7 +45,9 @@ import android.widget.TextView
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared AliceHub look-and-feel helpers for EushullyHub screens.
@@ -380,10 +383,72 @@ internal object UiKit {
     private class PendingIconTarget(
         val frameRef: WeakReference<View>,
         val iconRef: WeakReference<ImageView>,
-        val frameWidth: Int
+        val frameWidth: Int,
+        val fullBleed: Boolean
     )
 
     private val inFlightIconLoads = HashMap<String, MutableList<PendingIconTarget>>()
+    private val trimMemoryRegistered = AtomicBoolean(false)
+
+    private fun ensureTrimMemoryRegistered(context: Context) {
+        if (!trimMemoryRegistered.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: return
+        appCtx.registerComponentCallbacks(object : ComponentCallbacks2 {
+            @Suppress("DEPRECATION")
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                ) {
+                    synchronized(iconBitmapCache) {
+                        iconBitmapCache.evictAll()
+                    }
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            override fun onLowMemory() {
+                synchronized(iconBitmapCache) {
+                    iconBitmapCache.evictAll()
+                }
+            }
+        })
+    }
+
+    private fun computeBoundedSampleSize(srcW: Int, srcH: Int, maxPx: Int): Int {
+        var sampleSize = 1
+        while ((srcW / sampleSize) > maxPx || (srcH / sampleSize) > maxPx) {
+            sampleSize *= 2
+        }
+        return sampleSize
+    }
+
+    private fun decodeBoundedFile(path: String, maxPx: Int = 256): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeBoundedSampleSize(w, h, maxPx)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    private fun decodeBoundedBytes(bytes: ByteArray, maxPx: Int = 256): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeBoundedSampleSize(w, h, maxPx)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
 
     private fun saveCachedIconPng(cachedPng: File, bmp: Bitmap) {
         runCatching {
@@ -440,20 +505,24 @@ internal object UiKit {
 
         val cachedPng = File(AppStorage.iconCacheDir(context), "${desc.id}_${gameRoot.name.hashCode()}.png")
         if (cachedPng.isFile && cachedPng.length() > 64L) {
-            val bmp = runCatching { BitmapFactory.decodeFile(cachedPng.absolutePath) }.getOrNull()
+            val bmp = runCatching { decodeBoundedFile(cachedPng.absolutePath, 256) }.getOrNull()
             if (bmp != null) {
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
                 return bmp
             }
         }
 
+        var rootFiles: Array<File>? = null
+        fun listRootFiles(): Array<File> =
+            rootFiles ?: (gameRoot.listFiles() ?: emptyArray()).also { rootFiles = it }
+
         // Fast path: crisp pre-extracted icon.png shipped inside R2 game patch bundles (no Windows .exe needed)
         val directIcon = File(gameRoot, "icon.png").takeIf { it.isFile && it.length() > 64L }
-            ?: gameRoot.listFiles()?.firstOrNull {
+            ?: listRootFiles().firstOrNull {
                 it.isFile && it.name.equals("icon.png", ignoreCase = true) && it.length() > 64L
             }
         if (directIcon != null) {
-            val bmp = runCatching { BitmapFactory.decodeFile(directIcon.absolutePath) }.getOrNull()
+            val bmp = runCatching { decodeBoundedFile(directIcon.absolutePath, 256) }.getOrNull()
             if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
                 saveCachedIconPng(cachedPng, bmp)
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
@@ -461,16 +530,24 @@ internal object UiKit {
             }
         }
 
-        val exeFiles = gameRoot.listFiles()?.filter {
-            it.isFile && it.name.endsWith(".exe", ignoreCase = true)
-        }?.sortedWith(compareByDescending<File> {
-            val n = it.name.lowercase()
-            n.contains("age") || n.contains("zero") || n.contains("戦")
-        }.thenByDescending { it.length() }).orEmpty()
+        val exeFiles = listRootFiles()
+            .asSequence()
+            .filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
+            .map { f ->
+                val n = f.name.lowercase(Locale.ROOT)
+                val preferred = n.contains("age") || n.contains("zero") || n.contains("戦")
+                Triple(f, preferred, f.length())
+            }
+            .sortedWith(
+                compareByDescending<Triple<File, Boolean, Long>> { it.second }
+                    .thenByDescending { it.third }
+            )
+            .map { it.first }
+            .toList()
 
         for (exe in exeFiles) {
             val icoBytes = runCatching { PEResourceExtractor.create(exe)?.extractIcon() }.getOrNull() ?: continue
-            val bmp = runCatching { BitmapFactory.decodeByteArray(icoBytes, 0, icoBytes.size) }.getOrNull()
+            val bmp = runCatching { decodeBoundedBytes(icoBytes, 256) }.getOrNull()
             if (bmp != null && bmp.width >= 16 && bmp.height >= 16) {
                 saveCachedIconPng(cachedPng, bmp)
                 synchronized(iconBitmapCache) { iconBitmapCache.put(cacheKey, bmp) }
@@ -545,6 +622,57 @@ internal object UiKit {
         return bmp
     }
 
+    private fun enqueueAsyncIconLoad(
+        frame: View,
+        iconView: ImageView,
+        frameWidth: Int,
+        iconKey: String,
+        fullBleed: Boolean,
+        loader: () -> Bitmap?
+    ) {
+        val target = PendingIconTarget(WeakReference(frame), WeakReference(iconView), frameWidth, fullBleed)
+        val shouldStart = synchronized(inFlightIconLoads) {
+            val existing = inFlightIconLoads[iconKey]
+            if (existing != null) {
+                if (existing.none { it.iconRef.get() === iconView }) {
+                    existing.add(target)
+                }
+                false
+            } else {
+                inFlightIconLoads[iconKey] = mutableListOf(target)
+                true
+            }
+        }
+        if (!shouldStart) return
+
+        iconIoExecutor.execute {
+            val bmp = try {
+                loader()
+            } catch (_: Throwable) {
+                null
+            }
+            val waiters = synchronized(inFlightIconLoads) {
+                inFlightIconLoads.remove(iconKey)
+            }.orEmpty()
+            if (bmp != null && !bmp.isRecycled && waiters.isNotEmpty()) {
+                iconMainHandler.post {
+                    if (bmp.isRecycled) return@post
+                    for (waiter in waiters) {
+                        val targetFrame = waiter.frameRef.get() ?: continue
+                        val targetIcon = waiter.iconRef.get() ?: continue
+                        if (targetIcon.tag == iconKey) {
+                            if (waiter.fullBleed) {
+                                applyFullBleedIcon(targetFrame, targetIcon, bmp)
+                            } else {
+                                applyExeIcon(targetFrame, targetIcon, bmp, waiter.frameWidth)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun bindGameIcon(
         frame: View,
         iconView: ImageView,
@@ -554,6 +682,7 @@ internal object UiKit {
         radiusDp: Float
     ) {
         val ctx = frame.context
+        ensureTrimMemoryRegistered(ctx)
         val frameTag = "${desc.iconFrameColor}:$radiusDp"
         if (frame.tag != frameTag) {
             frame.background = GradientDrawable().apply {
@@ -565,10 +694,24 @@ internal object UiKit {
         }
 
         val frameWidth = frame.layoutParams?.width?.takeIf { it > 0 } ?: dpInt(ctx, 64)
-        val builtInBmp = if (desc.iconRes != 0) decodeCachedBuiltInIcon(ctx, desc.iconRes, frameWidth) else null
-        if (builtInBmp != null) {
-            iconView.tag = "res:${desc.id}:${desc.iconRes}"
-            applyFullBleedIcon(frame, iconView, builtInBmp)
+        if (desc.iconRes != 0) {
+            val clampedPx = frameWidth.coerceIn(64, 512)
+            val resCacheKey = "res:${desc.iconRes}:$clampedPx"
+            iconView.tag = resCacheKey
+            val cachedResBmp = synchronized(iconBitmapCache) {
+                iconBitmapCache.get(resCacheKey)?.takeIf { !it.isRecycled }
+            }
+            if (cachedResBmp != null) {
+                applyFullBleedIcon(frame, iconView, cachedResBmp)
+                return
+            }
+            // Show monogram immediately on cache miss; decode bundled icon bitmap off-thread.
+            applyFullBleedIcon(frame, iconView, renderMonogramEmblem(desc, installed, frameWidth))
+            val appCtx = ctx.applicationContext
+            val resId = desc.iconRes
+            enqueueAsyncIconLoad(frame, iconView, frameWidth, resCacheKey, fullBleed = true) {
+                decodeCachedBuiltInIcon(appCtx, resId, clampedPx)
+            }
             return
         }
 
@@ -592,43 +735,9 @@ internal object UiKit {
         // Render monogram immediately on the UI thread; decode cached PNG or extract .exe icon off-thread.
         applyFullBleedIcon(frame, iconView, renderMonogramEmblem(desc, true, frameWidth))
 
-        val target = PendingIconTarget(WeakReference(frame), WeakReference(iconView), frameWidth)
-        val shouldStart = synchronized(inFlightIconLoads) {
-            val existing = inFlightIconLoads[iconKey]
-            if (existing != null) {
-                if (existing.none { it.iconRef.get() === iconView }) {
-                    existing.add(target)
-                }
-                false
-            } else {
-                inFlightIconLoads[iconKey] = mutableListOf(target)
-                true
-            }
-        }
-        if (!shouldStart) return
-
         val appCtx = ctx.applicationContext
-        iconIoExecutor.execute {
-            val bmp = try {
-                extractOrLoadGameExeIcon(appCtx, desc, gameRoot)
-            } catch (_: Throwable) {
-                null
-            }
-            val waiters = synchronized(inFlightIconLoads) {
-                inFlightIconLoads.remove(iconKey)
-            }.orEmpty()
-            if (bmp != null && !bmp.isRecycled && waiters.isNotEmpty()) {
-                iconMainHandler.post {
-                    if (bmp.isRecycled) return@post
-                    for (waiter in waiters) {
-                        val targetFrame = waiter.frameRef.get() ?: continue
-                        val targetIcon = waiter.iconRef.get() ?: continue
-                        if (targetIcon.tag == iconKey) {
-                            applyExeIcon(targetFrame, targetIcon, bmp, waiter.frameWidth)
-                        }
-                    }
-                }
-            }
+        enqueueAsyncIconLoad(frame, iconView, frameWidth, iconKey, fullBleed = false) {
+            extractOrLoadGameExeIcon(appCtx, desc, gameRoot)
         }
     }
 

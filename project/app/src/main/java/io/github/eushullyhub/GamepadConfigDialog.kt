@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -51,6 +52,10 @@ class GamepadConfigController(
     private val handler = Handler(Looper.getMainLooper())
     private var pollActive = false
     private var pollAliveCheck: () -> Boolean = { true }
+    private var inputManager: InputManager? = null
+    private var inputDeviceListener: InputManager.InputDeviceListener? = null
+    private var lastPadConnected: Boolean? = null
+    private var lastPadName: String? = null
     private var presetConfirmDialog: AlertDialog? = null
 
     private var scopeSwitch: Switch? = null
@@ -119,28 +124,47 @@ class GamepadConfigController(
         refreshAllUi()
     }
 
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            if (!pollActive || !pollAliveCheck()) {
-                pollActive = false
-                return
-            }
-            refreshPadBadge()
-            handler.postDelayed(this, 600L)
-        }
-    }
-
     fun startPolling(aliveCheck: () -> Boolean) {
         pollAliveCheck = aliveCheck
         if (!pollActive) {
             pollActive = true
-            handler.post(pollRunnable)
+            val im = uiCtx.getSystemService(Context.INPUT_SERVICE) as? InputManager
+            if (im != null && inputDeviceListener == null) {
+                val listener = object : InputManager.InputDeviceListener {
+                    override fun onInputDeviceAdded(deviceId: Int) {
+                        GamepadBridge.invalidateDeviceCaps(deviceId)
+                        if (pollActive && pollAliveCheck()) refreshPadBadge()
+                    }
+
+                    override fun onInputDeviceChanged(deviceId: Int) {
+                        GamepadBridge.invalidateDeviceCaps(deviceId)
+                        if (pollActive && pollAliveCheck()) refreshPadBadge()
+                    }
+
+                    override fun onInputDeviceRemoved(deviceId: Int) {
+                        GamepadBridge.invalidateDeviceCaps(deviceId)
+                        if (pollActive && pollAliveCheck()) refreshPadBadge()
+                    }
+                }
+                inputManager = im
+                inputDeviceListener = listener
+                runCatching { im.registerInputDeviceListener(listener, handler) }
+            }
+            if (pollAliveCheck()) {
+                refreshPadBadge()
+            }
         }
     }
 
     fun stopPolling() {
         pollActive = false
-        handler.removeCallbacks(pollRunnable)
+        val listener = inputDeviceListener
+        val im = inputManager
+        inputDeviceListener = null
+        inputManager = null
+        if (listener != null && im != null) {
+            runCatching { im.unregisterInputDeviceListener(listener) }
+        }
         presetConfirmDialog?.let { dlg ->
             presetConfirmDialog = null
             try {
@@ -401,6 +425,8 @@ class GamepadConfigController(
             ellipsize = TextUtils.TruncateAt.END
         }
         padBadgeTv = padTv
+        lastPadConnected = null
+        lastPadName = null
         row.addView(padTv)
         return row
     }
@@ -518,8 +544,13 @@ class GamepadConfigController(
     private fun refreshPadBadge() {
         val tv = padBadgeTv ?: return
         val pads = GamepadBridge.queryConnectedControllers(uiCtx)
-        if (pads.isNotEmpty()) {
-            tv.text = pads.first().name
+        val connected = pads.isNotEmpty()
+        val padName = pads.firstOrNull()?.name
+        if (lastPadConnected == connected && lastPadName == padName) return
+        lastPadConnected = connected
+        lastPadName = padName
+        if (connected) {
+            tv.text = padName
             UiKit.styleChip(tv, UiKit.Tone.SUCCESS, dot = true)
         } else {
             tv.text = tr("未接入手柄", "未接続", "No controller")

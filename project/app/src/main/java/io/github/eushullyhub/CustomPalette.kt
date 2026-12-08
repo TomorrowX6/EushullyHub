@@ -63,9 +63,18 @@ object CustomPalette {
         return (rgb and 0x00FFFFFF) or 0xFF000000.toInt()
     }
 
+    private class CachedDerived(val seed: Int, val tokens: Tokens)
+
+    @Volatile private var cachedLight: CachedDerived? = null
+    @Volatile private var cachedDark: CachedDerived? = null
+
     @JvmStatic
     fun derive(seedColor: Int, night: Boolean): Tokens {
         val opaqueSeed = sanitizeSeed(seedColor)
+        val cached = if (night) cachedDark else cachedLight
+        if (cached != null && cached.seed == opaqueSeed) {
+            return cached.tokens
+        }
         val hsv = FloatArray(3)
         Color.colorToHSV(opaqueSeed, hsv)
         val hue = hsv[0]
@@ -74,7 +83,7 @@ object CustomPalette {
         val isNeutral = rawSat < 0.08f
         val tintSat = if (isNeutral) rawSat else rawSat.coerceIn(0.30f, 0.85f)
 
-        return if (!night) {
+        val result = if (!night) {
             val primary = tuneLightPrimary(hue, rawSat, rawVal, opaqueSeed)
             val onPrimary = UiKit.contrastOn(primary)
             val hueTint = Color.HSVToColor(floatArrayOf(hue, tintSat, 0.90f))
@@ -122,6 +131,9 @@ object CustomPalette {
                 tonePrimaryFg = tonePrimaryFg,
             )
         }
+        val entry = CachedDerived(opaqueSeed, result)
+        if (night) cachedDark = entry else cachedLight = entry
+        return result
     }
 
     @JvmStatic

@@ -167,8 +167,12 @@ class EushullyActivity : SDLActivity() {
         val im = getSystemService(Context.INPUT_SERVICE) as? InputManager ?: return
         if (inputDeviceListener != null) return
         val listener = object : InputManager.InputDeviceListener {
-            override fun onInputDeviceAdded(deviceId: Int) = Unit
-            override fun onInputDeviceChanged(deviceId: Int) = Unit
+            override fun onInputDeviceAdded(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCaps(deviceId)
+            }
+            override fun onInputDeviceChanged(deviceId: Int) {
+                GamepadBridge.invalidateDeviceCaps(deviceId)
+            }
             override fun onInputDeviceRemoved(deviceId: Int) {
                 GamepadBridge.onAndroidControllerRemoved(deviceId)
             }
@@ -206,6 +210,7 @@ class EushullyActivity : SDLActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppSettings.invalidateGamePrefCache()
         floatingOverlay?.syncVisibility()
         floatingOverlay?.refreshSpeedBadge()
         reloadGamepadProfile()
@@ -312,8 +317,9 @@ class EushullyActivity : SDLActivity() {
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         gamepadConfigDialog = null
         floatingOverlay?.detach()
-        // Synchronously commit runningGameId removal before killing the isolated :game process.
+        // Synchronously clear runningGameId marker file and flush any queued gamepad profile write before killing :game.
         AppSettings.clearRunningGameIdSync(this)
+        GamepadBridge.flushPendingProfileWrites()
         exitRequested = true
         runCatching { EushullyBridge.nativeRequestQuit() }
         if (!mBrokenLibraries) {

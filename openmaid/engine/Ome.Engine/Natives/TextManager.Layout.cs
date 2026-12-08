@@ -732,7 +732,8 @@ public sealed partial class TextManager
             : (batch.Layout.Width, batch.Layout.Height);
         if (width <= 0 || height <= 0) return;
 
-        var updated = new RgbaImage(width, height, _graphics.AllocatePixelBytes(checked(width * height * 4)));
+        RgbaImage updated = _graphics.AcquireOrCreateWriteTarget(
+            binding.SourceSurfaceSlot, width, height, out bool inPlace, copyPixels: false);
         TextPipeline text = batch.Presented != null ? _presentedText!.Value : ActiveText;
         List<int>? penRights = batch.Presented == null ? new List<int>(batch.Records.Count) : null;
         IReadOnlyList<(AdvRetainedGlyphRecord Cell, bool IsRuby)> cells = batch.Presented is { } presented
@@ -758,7 +759,7 @@ public sealed partial class TextManager
             RebuildRetainedWaitIndicator(binding.LayoutSlot);
         }
 
-        _graphics.PublishSurfacePixels(binding.SourceSurfaceSlot, updated);
+        _graphics.CommitPrivateWriteTarget(binding.SourceSurfaceSlot, updated, inPlace, updateSize: true);
         gfx.CreateSurface(binding.SourceSurfaceSlot);
         gfx.EraseRange(binding.FirstObjectHandle, binding.ObjectCapacity);
         if (bind && presentation != null)
@@ -912,7 +913,8 @@ public sealed partial class TextManager
 
         var liveIndexes = new List<int>();
         IReadOnlyList<AdvTextRedrawRecord> records = LiveRedrawRecords(live, liveIndexes);
-        var updated = new RgbaImage(dimensions.W, dimensions.H, _graphics.AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4)));
+        RgbaImage updated = _graphics.AcquireOrCreateWriteTarget(
+            binding.SourceSurfaceSlot, dimensions.W, dimensions.H, out bool inPlace, copyPixels: false);
         _scene.RetainedTextLayouts.TryGetValue(slot, out RetainedAdvTextLayoutPresentation? presentation);
         // gfx_object_query_bound_source_slot: native binds nothing unless the first object shows the layout's surface.
         int published = presentation != null && binding.FirstObjectHandle >= 0 && binding.ObjectCapacity > 0
@@ -928,7 +930,7 @@ public sealed partial class TextManager
                 Presented = presented,
             };
             RedrawPresented(updated, binding, batch, presented, presentedText.Value);
-            _graphics.PublishSurfacePixels(binding.SourceSurfaceSlot, updated);
+            _graphics.CommitPrivateWriteTarget(binding.SourceSurfaceSlot, updated, inPlace, updateSize: true);
             gfx.CreateSurface(binding.SourceSurfaceSlot);
             if (published > 0 && presentation != null)
             {
@@ -977,7 +979,7 @@ public sealed partial class TextManager
                 }
                 drawn += characters;
             }
-            _graphics.PublishSurfacePixels(binding.SourceSurfaceSlot, updated);
+            _graphics.CommitPrivateWriteTarget(binding.SourceSurfaceSlot, updated, inPlace, updateSize: true);
             gfx.CreateSurface(binding.SourceSurfaceSlot);
             if (published > 0)
             {

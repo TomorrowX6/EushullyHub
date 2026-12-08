@@ -15,6 +15,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -433,12 +436,29 @@ object GamepadBridge {
         var ry = 0f
     }
 
-    private var physButtonsMask = 0
+    private val KEYS_WASD = intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
+    private val KEYS_ARROWS = intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
+    private val stickNextScratch = BooleanArray(4)
+    private val dpadNextScratch = BooleanArray(4)
+    private val physDpadRawScratch = BooleanArray(4)
+    private val physDpadModeScratch = BooleanArray(4)
+    private val aggDpadDigScratch = BooleanArray(4)
+    private val aggDpadHatScratch = BooleanArray(4)
+    private val motionAxesScratch = FloatArray(8)
+
+    @Volatile private var physButtonsMask = 0
     private var physEffectiveMask = 0
     private var physLtEffective = false
     private var physRtEffective = false
-    private var physAxes = FloatArray(8)
+    private val physAxes = FloatArray(8)
     private val physDevices = HashMap<Int, PhysicalDeviceState>()
+
+    fun getPhysicalButtonsMask(): Int = physButtonsMask
+
+    fun copyPhysicalAxes(dest: FloatArray) {
+        val n = minOf(dest.size, physAxes.size)
+        System.arraycopy(physAxes, 0, dest, 0, n)
+    }
     private var ctrlLatched = false
     private var cursorX = 400f
     private var cursorY = 300f
@@ -522,14 +542,18 @@ object GamepadBridge {
         mainHandler.post { onCtrlToggleChanged?.invoke(latched) }
     }
 
+    private fun applyActiveProfile(profile: GamepadProfile) {
+        activeProfile = profile
+        if (!profile.physical.enabled) {
+            physDevices.clear()
+            releasePhysicalToggleBindings()
+        }
+        recomputePhysicalAggregate()
+    }
+
     fun nativeSetGamepadConfigJson(json: String) {
         runCatching {
-            activeProfile = GamepadProfile.fromJson(JSONObject(json))
-            if (!activeProfile.physical.enabled) {
-                physDevices.clear()
-                releasePhysicalToggleBindings()
-            }
-            recomputePhysicalAggregate()
+            applyActiveProfile(GamepadProfile.fromJson(JSONObject(json)))
         }
     }
 
@@ -554,11 +578,7 @@ object GamepadBridge {
         val prevMode = stickDirModes[sourceId]
         val dirs = stickDirStates[sourceId]
         if (prevMode == STICK_ARROWS || prevMode == STICK_WASD) {
-            val keys = if (prevMode == STICK_WASD) {
-                intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
-            } else {
-                intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
-            }
+            val keys = if (prevMode == STICK_WASD) KEYS_WASD else KEYS_ARROWS
             for (i in 0 until 4) {
                 if (dirs[i]) {
                     dirs[i] = false
@@ -642,18 +662,17 @@ object GamepadBridge {
                 val r = x > dirDead
                 val u = y < -dirDead
                 val d = y > dirDead
-                val keys = if (mode == STICK_WASD) {
-                    intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
-                } else {
-                    intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
-                }
+                val keys = if (mode == STICK_WASD) KEYS_WASD else KEYS_ARROWS
                 val dirs = stickDirStates[sourceId]
                 stickDirModes[sourceId] = mode
-                val next = booleanArrayOf(l, r, u, d)
+                stickNextScratch[0] = l
+                stickNextScratch[1] = r
+                stickNextScratch[2] = u
+                stickNextScratch[3] = d
                 for (i in 0 until 4) {
-                    if (dirs[i] != next[i]) {
-                        dirs[i] = next[i]
-                        setKeyHeldBySource("stick:$sourceId:$i", keys[i], next[i])
+                    if (dirs[i] != stickNextScratch[i]) {
+                        dirs[i] = stickNextScratch[i]
+                        setKeyHeldBySource("stick:$sourceId:$i", keys[i], stickNextScratch[i])
                     }
                 }
                 maybeStopStickTicker()
@@ -761,11 +780,7 @@ object GamepadBridge {
     }
 
     private fun dpadKeysForMode(stickMode: Int): IntArray =
-        if (stickMode == STICK_WASD) {
-            intArrayOf('A'.code, 'D'.code, 'W'.code, 'S'.code)
-        } else {
-            intArrayOf(VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN)
-        }
+        if (stickMode == STICK_WASD) KEYS_WASD else KEYS_ARROWS
 
     private fun computePovHundredthsDeg(left: Boolean, right: Boolean, up: Boolean, down: Boolean): Int {
         val x = (if (right) 1 else 0) - (if (left) 1 else 0)
@@ -828,7 +843,10 @@ object GamepadBridge {
             }
             state.fill(false)
         }
-        val next = booleanArrayOf(left, right, up, down)
+        dpadNextScratch[0] = left
+        dpadNextScratch[1] = right
+        dpadNextScratch[2] = up
+        dpadNextScratch[3] = down
         when (nextMode) {
             STICK_NONE -> {
                 state.fill(false)
@@ -836,14 +854,14 @@ object GamepadBridge {
             STICK_ARROWS, STICK_WASD -> {
                 val keys = dpadKeysForMode(nextMode)
                 for (i in 0 until 4) {
-                    if (state[i] != next[i]) {
-                        state[i] = next[i]
-                        setKeyHeldBySource("$sourcePrefix:$i", keys[i], next[i])
+                    if (state[i] != dpadNextScratch[i]) {
+                        state[i] = dpadNextScratch[i]
+                        setKeyHeldBySource("$sourcePrefix:$i", keys[i], dpadNextScratch[i])
                     }
                 }
             }
             STICK_MOUSE -> {
-                for (i in 0 until 4) state[i] = next[i]
+                for (i in 0 until 4) state[i] = dpadNextScratch[i]
                 var vx = (if (right) 1f else 0f) - (if (left) 1f else 0f)
                 var vy = (if (down) 1f else 0f) - (if (up) 1f else 0f)
                 if (vx != 0f && vy != 0f) {
@@ -853,14 +871,14 @@ object GamepadBridge {
                 applyStickVector(stickSourceId, STICK_MOUSE, vx, vy)
             }
             STICK_WHEEL -> {
-                for (i in 0 until 4) state[i] = next[i]
+                for (i in 0 until 4) state[i] = dpadNextScratch[i]
                 val vy = (if (down) 1f else 0f) - (if (up) 1f else 0f)
                 applyStickVector(stickSourceId, STICK_WHEEL, 0f, vy)
             }
             STICK_JOYPAD -> {
                 for (i in 0 until 4) {
-                    state[i] = next[i]
-                    povDirs[i] = next[i]
+                    state[i] = dpadNextScratch[i]
+                    povDirs[i] = dpadNextScratch[i]
                 }
                 syncJoypadPov()
             }
@@ -1133,7 +1151,7 @@ object GamepadBridge {
         physEffectiveMask = 0
         physLtEffective = false
         physRtEffective = false
-        physAxes = FloatArray(8)
+        physAxes.fill(0f)
         physDevices.clear()
         ctrlLatched = false
         cursorVisible = false
@@ -1194,22 +1212,18 @@ object GamepadBridge {
     }
 
     private fun syncPhysicalDpad(phys: PhysicalPadConfig) {
-        val rawDirs = booleanArrayOf(
-            physDpadDigital[0] || physDpadHat[0],
-            physDpadDigital[1] || physDpadHat[1],
-            physDpadDigital[2] || physDpadHat[2],
-            physDpadDigital[3] || physDpadHat[3]
-        )
-        val modeDirs = BooleanArray(4)
+        for (i in 0 until 4) {
+            physDpadRawScratch[i] = physDpadDigital[i] || physDpadHat[i]
+        }
         for (i in 0 until 4) {
             val slot = physDpadSlots[i]
             val customSpec = phys.bindings[slot]?.takeIf { it.type != ACTION_NONE }
-            val wantCustom = phys.enabled && customSpec != null && rawDirs[i]
+            val wantCustom = phys.enabled && customSpec != null && physDpadRawScratch[i]
             if (wantCustom != physDpadCustomHeld[i]) {
                 physDpadCustomHeld[i] = wantCustom
                 dispatchPhysicalSlotChange(slot, wantCustom, customSpec)
             }
-            modeDirs[i] = phys.enabled && customSpec == null && rawDirs[i]
+            physDpadModeScratch[i] = phys.enabled && customSpec == null && physDpadRawScratch[i]
         }
         physDpadMode = applyDpadState(
             sourcePrefix = "pdpad",
@@ -1218,10 +1232,10 @@ object GamepadBridge {
             state = physDpadState,
             prevMode = physDpadMode,
             nextMode = phys.dpadMode,
-            left = modeDirs[0],
-            right = modeDirs[1],
-            up = modeDirs[2],
-            down = modeDirs[3]
+            left = physDpadModeScratch[0],
+            right = physDpadModeScratch[1],
+            up = physDpadModeScratch[2],
+            down = physDpadModeScratch[3]
         )
     }
 
@@ -1230,8 +1244,8 @@ object GamepadBridge {
         var aggMask = 0
         var aggLt = false
         var aggRt = false
-        val aggDpadDig = BooleanArray(4)
-        val aggDpadHat = BooleanArray(4)
+        aggDpadDigScratch.fill(false)
+        aggDpadHatScratch.fill(false)
         var sumLx = 0f
         var sumLy = 0f
         var sumRx = 0f
@@ -1249,8 +1263,8 @@ object GamepadBridge {
                 maxRt = 1f
             }
             for (i in 0 until 4) {
-                if (dev.dpadDigital[i]) aggDpadDig[i] = true
-                if (dev.dpadHat[i]) aggDpadHat[i] = true
+                if (dev.dpadDigital[i]) aggDpadDigScratch[i] = true
+                if (dev.dpadHat[i]) aggDpadHatScratch[i] = true
             }
             sumLx += dev.lx
             sumLy += dev.ly
@@ -1265,9 +1279,16 @@ object GamepadBridge {
         val cly = sumLy.coerceIn(-1f, 1f)
         val crx = sumRx.coerceIn(-1f, 1f)
         val cry = sumRy.coerceIn(-1f, 1f)
-        val aggHatX = (if (aggDpadHat[1]) 1f else 0f) - (if (aggDpadHat[0]) 1f else 0f)
-        val aggHatY = (if (aggDpadHat[3]) 1f else 0f) - (if (aggDpadHat[2]) 1f else 0f)
-        physAxes = floatArrayOf(clx, cly, crx, cry, maxLt, maxRt, aggHatX, aggHatY)
+        val aggHatX = (if (aggDpadHatScratch[1]) 1f else 0f) - (if (aggDpadHatScratch[0]) 1f else 0f)
+        val aggHatY = (if (aggDpadHatScratch[3]) 1f else 0f) - (if (aggDpadHatScratch[2]) 1f else 0f)
+        physAxes[0] = clx
+        physAxes[1] = cly
+        physAxes[2] = crx
+        physAxes[3] = cry
+        physAxes[4] = maxLt
+        physAxes[5] = maxRt
+        physAxes[6] = aggHatX
+        physAxes[7] = aggHatY
 
         // Always update sticks (clearing to 0 if physical disabled or last controller removed)
         val lMode = if (phys.enabled) phys.leftStickMode else stickActiveModes[2]
@@ -1289,8 +1310,8 @@ object GamepadBridge {
 
         // D-pad (digital + hat + custom per-direction bindings)
         for (i in 0 until 4) {
-            physDpadDigital[i] = phys.enabled && aggDpadDig[i]
-            physDpadHat[i] = phys.enabled && aggDpadHat[i]
+            physDpadDigital[i] = phys.enabled && aggDpadDigScratch[i]
+            physDpadHat[i] = phys.enabled && aggDpadHatScratch[i]
         }
         syncPhysicalDpad(phys)
 
@@ -1387,6 +1408,7 @@ object GamepadBridge {
     }
 
     fun onAndroidControllerRemoved(deviceId: Int) {
+        invalidateDeviceCaps(deviceId)
         if (physDevices.remove(deviceId) != null) {
             if (physDevices.isEmpty()) {
                 releasePhysicalToggleBindings()
@@ -1458,12 +1480,13 @@ object GamepadBridge {
     }
 
     private val legacySuffixRegex = Regex("^(.*)_u[0-9a-f]{8}$")
+    private val SAFE_PROFILE_KEY_REGEX = Regex("[^A-Za-z0-9._-]")
 
     fun normalizeGameProfileKey(gameRootOrId: String?): String? {
         if (gameRootOrId.isNullOrBlank()) return null
         val trimmed = gameRootOrId.trim().trimEnd('/')
         val base = File(trimmed).name.ifBlank { trimmed }
-        val sanitized = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val sanitized = base.replace(SAFE_PROFILE_KEY_REGEX, "_")
         if (sanitized.isBlank()) return null
         if (sanitized == base) return sanitized
         val crc = java.util.zip.CRC32()
@@ -1487,21 +1510,72 @@ object GamepadBridge {
     private fun gameProfileFile(context: Context, profileKey: String): File =
         File(profileDir(context), "game_$profileKey.json")
 
-    private val profileIoLock = Any()
+    private class CachedProfileEntry(
+        val profile: GamepadProfile?,
+        val lastModified: Long,
+        val pendingWrites: Int
+    )
 
-    private fun readProfileFile(file: File): GamepadProfile? {
-        synchronized(profileIoLock) {
-            if (!file.isFile) return null
-            return try {
-                val raw = file.readText(Charsets.UTF_8)
-                if (raw.isBlank()) null else GamepadProfile.fromJson(JSONObject(raw))
-            } catch (_: Throwable) {
-                null
-            }
+    private val profileIoLock = Any()
+    private val profileCacheLock = Any()
+    private val profileCache = HashMap<String, CachedProfileEntry>()
+    private val profileWriteExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "GamepadProfileIO").apply { isDaemon = true }
+    }
+
+    fun flushPendingProfileWrites(timeoutMs: Long = 500L) {
+        val hasPending = synchronized(profileCacheLock) {
+            profileCache.values.any { it.pendingWrites > 0 }
+        }
+        if (!hasPending) return
+        runCatching {
+            profileWriteExecutor.submit {}.get(timeoutMs, TimeUnit.MILLISECONDS)
         }
     }
 
-    private fun writeProfileFile(file: File, profile: GamepadProfile) {
+    private fun readProfileFile(file: File): GamepadProfile? {
+        val path = file.absolutePath
+        synchronized(profileCacheLock) {
+            val cached = profileCache[path]
+            if (cached != null && cached.pendingWrites > 0) {
+                return cached.profile
+            }
+        }
+        val exists = file.isFile
+        val mtime = if (exists) file.lastModified() else 0L
+        synchronized(profileCacheLock) {
+            val latest = profileCache[path]
+            if (latest != null && latest.pendingWrites > 0) {
+                return latest.profile
+            }
+            if (latest != null && latest.lastModified == mtime) {
+                return latest.profile
+            }
+        }
+        val parsed = if (exists) {
+            synchronized(profileIoLock) {
+                if (!file.isFile) null else try {
+                    val raw = file.readText(Charsets.UTF_8)
+                    if (raw.isBlank()) null else GamepadProfile.fromJson(JSONObject(raw))
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+        val postMtime = if (file.isFile) file.lastModified() else 0L
+        synchronized(profileCacheLock) {
+            val current = profileCache[path]
+            if (current != null && current.pendingWrites > 0) {
+                return current.profile
+            }
+            profileCache[path] = CachedProfileEntry(parsed, postMtime, pendingWrites = 0)
+        }
+        return parsed
+    }
+
+    private fun writeProfileFileSync(file: File, profile: GamepadProfile) {
         synchronized(profileIoLock) {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.${android.os.Process.myPid()}.${System.nanoTime()}.tmp")
@@ -1511,6 +1585,29 @@ object GamepadBridge {
                 if (!tmp.renameTo(file)) file.writeText(payload, Charsets.UTF_8)
             } finally {
                 if (tmp.exists()) tmp.delete()
+            }
+        }
+    }
+
+    private fun writeProfileFileAsync(file: File, profile: GamepadProfile) {
+        val path = file.absolutePath
+        synchronized(profileCacheLock) {
+            val prevPending = profileCache[path]?.pendingWrites ?: 0
+            profileCache[path] = CachedProfileEntry(profile, lastModified = -1L, pendingWrites = prevPending + 1)
+        }
+        profileWriteExecutor.execute {
+            runCatching { writeProfileFileSync(file, profile) }
+            val newMtime = if (file.isFile) file.lastModified() else 0L
+            synchronized(profileCacheLock) {
+                val cur = profileCache[path]
+                if (cur != null) {
+                    val nextPending = (cur.pendingWrites - 1).coerceAtLeast(0)
+                    profileCache[path] = CachedProfileEntry(
+                        profile = cur.profile,
+                        lastModified = if (nextPending == 0) newMtime else cur.lastModified,
+                        pendingWrites = nextPending
+                    )
+                }
             }
         }
     }
@@ -1541,8 +1638,28 @@ object GamepadBridge {
         readProfileFile(defaultProfileFile(context)) ?: GamepadProfile()
 
     private fun disablePerGameOverrideFile(context: Context, key: String) {
-        synchronized(profileIoLock) {
-            gameProfileFile(context, key).delete()
+        val file = gameProfileFile(context, key)
+        val path = file.absolutePath
+        synchronized(profileCacheLock) {
+            val prevPending = profileCache[path]?.pendingWrites ?: 0
+            profileCache[path] = CachedProfileEntry(null, lastModified = 0L, pendingWrites = prevPending + 1)
+        }
+        profileWriteExecutor.execute {
+            synchronized(profileIoLock) {
+                runCatching { file.delete() }
+            }
+            val newMtime = if (file.isFile) file.lastModified() else 0L
+            synchronized(profileCacheLock) {
+                val cur = profileCache[path]
+                if (cur != null) {
+                    val nextPending = (cur.pendingWrites - 1).coerceAtLeast(0)
+                    profileCache[path] = CachedProfileEntry(
+                        profile = cur.profile,
+                        lastModified = if (nextPending == 0) newMtime else cur.lastModified,
+                        pendingWrites = nextPending
+                    )
+                }
+            }
         }
     }
 
@@ -1559,10 +1676,10 @@ object GamepadBridge {
         )
         val key = normalizeGameProfileKey(profileKey)
         if (saveAsPerGame && key != null) {
-            writeProfileFile(gameProfileFile(context, key), stamped)
+            writeProfileFileAsync(gameProfileFile(context, key), stamped)
         } else {
             if (key != null) disablePerGameOverrideFile(context, key)
-            writeProfileFile(defaultProfileFile(context), stamped.copy(perGameOverride = false))
+            writeProfileFileAsync(defaultProfileFile(context), stamped.copy(perGameOverride = false))
         }
         return stamped
     }
@@ -1573,8 +1690,7 @@ object GamepadBridge {
     }
 
     fun syncProfileToNative(profile: GamepadProfile) {
-        activeProfile = profile
-        nativeSetGamepadConfigJson(profile.toJson().toString())
+        applyActiveProfile(profile)
     }
 
     fun loadAndSyncToNative(context: Context, profileKey: String? = null): GamepadProfile {
@@ -1853,9 +1969,20 @@ object GamepadBridge {
         else -> "#$slot"
     }
 
-    fun isPhysicalGamepadDevice(deviceId: Int): Boolean {
-        if (deviceId < 0) return false
-        val dev = InputDevice.getDevice(deviceId) ?: return false
+    private data class DeviceCaps(
+        val isGamepad: Boolean,
+        val useZ: Boolean,
+        val useRz: Boolean
+    )
+
+    private val NON_GAMEPAD_CAPS = DeviceCaps(isGamepad = false, useZ = true, useRz = true)
+    private val deviceCapsCache = ConcurrentHashMap<Int, DeviceCaps>()
+
+    fun invalidateDeviceCaps(deviceId: Int) {
+        deviceCapsCache.remove(deviceId)
+    }
+
+    private fun computeIsPhysicalGamepad(dev: InputDevice): Boolean {
         if (dev.isVirtual) return false
         val src = dev.sources
         val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
@@ -1867,6 +1994,32 @@ object GamepadBridge {
         }
         return true
     }
+
+    private fun getOrComputeDeviceCaps(deviceId: Int, eventDevice: InputDevice? = null): DeviceCaps {
+        if (deviceId < 0) return NON_GAMEPAD_CAPS
+        deviceCapsCache[deviceId]?.let { return it }
+        val dev = eventDevice ?: InputDevice.getDevice(deviceId) ?: return NON_GAMEPAD_CAPS
+        val isPad = computeIsPhysicalGamepad(dev)
+        val caps = if (isPad) {
+            val hasZ = dev.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRx = dev.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRz = dev.getMotionRange(MotionEvent.AXIS_RZ, InputDevice.SOURCE_JOYSTICK) != null
+            val hasRy = dev.getMotionRange(MotionEvent.AXIS_RY, InputDevice.SOURCE_JOYSTICK) != null
+            DeviceCaps(
+                isGamepad = true,
+                useZ = hasZ || !hasRx,
+                useRz = hasRz || !hasRy
+            )
+        } else {
+            NON_GAMEPAD_CAPS
+        }
+        if (deviceCapsCache.size >= 64) deviceCapsCache.clear()
+        deviceCapsCache[deviceId] = caps
+        return caps
+    }
+
+    fun isPhysicalGamepadDevice(deviceId: Int): Boolean =
+        getOrComputeDeviceCaps(deviceId).isGamepad
 
     fun isGamepadKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
@@ -1917,20 +2070,16 @@ object GamepadBridge {
     fun extractMotionAxes(ev: MotionEvent): FloatArray? {
         if ((ev.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return null
         if (ev.action != MotionEvent.ACTION_MOVE) return null
-        if (!isPhysicalGamepadDevice(ev.deviceId)) return null
-        val dev = ev.device ?: InputDevice.getDevice(ev.deviceId)
-        val lx = ev.getAxisValue(MotionEvent.AXIS_X)
-        val ly = ev.getAxisValue(MotionEvent.AXIS_Y)
-        val hasZ = dev?.getMotionRange(MotionEvent.AXIS_Z, InputDevice.SOURCE_JOYSTICK) != null
-        val hasRx = dev?.getMotionRange(MotionEvent.AXIS_RX, InputDevice.SOURCE_JOYSTICK) != null
-        val rx = if (hasZ || !hasRx) ev.getAxisValue(MotionEvent.AXIS_Z) else ev.getAxisValue(MotionEvent.AXIS_RX)
-        val hasRz = dev?.getMotionRange(MotionEvent.AXIS_RZ, InputDevice.SOURCE_JOYSTICK) != null
-        val hasRy = dev?.getMotionRange(MotionEvent.AXIS_RY, InputDevice.SOURCE_JOYSTICK) != null
-        val ry = if (hasRz || !hasRy) ev.getAxisValue(MotionEvent.AXIS_RZ) else ev.getAxisValue(MotionEvent.AXIS_RY)
-        val lt = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
-        val rt = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
-        val hatX = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hatY = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        return floatArrayOf(lx, ly, rx, ry, lt, rt, hatX, hatY)
+        val caps = getOrComputeDeviceCaps(ev.deviceId, ev.device)
+        if (!caps.isGamepad) return null
+        motionAxesScratch[0] = ev.getAxisValue(MotionEvent.AXIS_X)
+        motionAxesScratch[1] = ev.getAxisValue(MotionEvent.AXIS_Y)
+        motionAxesScratch[2] = if (caps.useZ) ev.getAxisValue(MotionEvent.AXIS_Z) else ev.getAxisValue(MotionEvent.AXIS_RX)
+        motionAxesScratch[3] = if (caps.useRz) ev.getAxisValue(MotionEvent.AXIS_RZ) else ev.getAxisValue(MotionEvent.AXIS_RY)
+        motionAxesScratch[4] = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
+        motionAxesScratch[5] = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
+        motionAxesScratch[6] = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
+        motionAxesScratch[7] = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        return motionAxesScratch
     }
 }

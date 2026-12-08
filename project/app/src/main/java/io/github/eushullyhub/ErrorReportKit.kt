@@ -97,6 +97,7 @@ internal object ErrorReportKit {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingCrashRetryRunnable: Runnable? = null
     private val crashCheckGeneration = AtomicInteger(0)
+    private val exportStageGen = AtomicInteger(0)
     private val scanExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ErrorReportScan").apply { isDaemon = true }
     }
@@ -106,6 +107,7 @@ internal object ErrorReportKit {
 
     private val epochLineRegex = Regex("""^(Timestamp\s*:\s*)epoch:(\d+)\s*$""", RegexOption.MULTILINE)
     private val whitespaceRegex = Regex("""\s+""")
+    private val safeShareFileRegex = Regex("""[^A-Za-z0-9._\-]""")
 
     fun isLogFile(file: File): Boolean = file.name.endsWith(".log", ignoreCase = true)
 
@@ -144,6 +146,17 @@ internal object ErrorReportKit {
      * Never runs while a game process is active so genuine live crashes are not masked.
      */
     fun markExistingCrashesSeen(context: Context) {
+        val appCtx = context.applicationContext
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scanExecutor.execute {
+                runCatching { markExistingCrashesSeenSync(appCtx) }
+            }
+        } else {
+            markExistingCrashesSeenSync(appCtx)
+        }
+    }
+
+    private fun markExistingCrashesSeenSync(context: Context) {
         if (GameCatalog.isGameProcessRunning(context)) return
         val now = System.currentTimeMillis()
         val seen = readSeenCrashMtime(context)
@@ -188,12 +201,13 @@ internal object ErrorReportKit {
         var newestFile: File? = null
         var newestEffectiveTime = 0L
         for (f in candidates) {
-            if (f.isFile && f.length() > 0L) {
-                val effective = effectiveCrashTimeMs(f)
-                if (effective > seenMtime && effective > newestEffectiveTime) {
-                    newestEffectiveTime = effective
-                    newestFile = f
-                }
+            if (!f.isFile || f.length() <= 0L) continue
+            val mtime = f.lastModified()
+            if (mtime <= seenMtime || mtime <= newestEffectiveTime) continue
+            val effective = effectiveCrashTimeMs(f)
+            if (effective > seenMtime && effective > newestEffectiveTime) {
+                newestEffectiveTime = effective
+                newestFile = f
             }
         }
         val targetFile = newestFile ?: return null
@@ -276,37 +290,90 @@ internal object ErrorReportKit {
     }
 
     fun showFromFile(activity: Activity, file: File) {
-        if (!file.isFile) return
-        val report = buildFromLogFile(activity, file)
-        showReportDialog(activity, report)
+        if (activity.isFinishing || activity.isDestroyed) return
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            if (!file.isFile) return@execute
+            val report = runCatching { buildFromLogFile(appCtx, file) }.getOrNull() ?: return@execute
+            mainHandler.post {
+                val target = actRef.get() ?: return@post
+                if (target.isFinishing || target.isDestroyed) return@post
+                showReportDialog(target, report)
+            }
+        }
     }
 
     fun shareFromFile(activity: Activity, file: File) {
-        if (!file.isFile) return
-        val report = buildFromLogFile(activity, file)
-        shareReport(activity, report)
+        if (activity.isFinishing || activity.isDestroyed) return
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            if (!file.isFile) return@execute
+            val outFile = runCatching {
+                val report = buildFromLogFile(appCtx, file)
+                prepareShareFileOnIo(appCtx, report)
+            }.getOrNull()
+            mainHandler.post {
+                val target = actRef.get() ?: return@post
+                if (target.isFinishing || target.isDestroyed) return@post
+                launchShareChooser(target, outFile)
+            }
+        }
+    }
+
+    fun exportFromFile(activity: Activity, file: File, suggestedName: String = file.name) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            if (!file.isFile) return@execute
+            val report = runCatching { buildFromLogFile(appCtx, file) }.getOrNull() ?: return@execute
+            mainHandler.post {
+                val target = actRef.get() ?: return@post
+                if (target.isFinishing || target.isDestroyed) return@post
+                startExport(target, report.exportText, suggestedName)
+            }
+        }
     }
 
     fun showLatestOrEmpty(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val newestCrash = collectCrashLogCandidates(activity)
-            .filter { it.isFile && it.length() > 0L }
-            .maxWithOrNull(compareBy<File> { effectiveCrashTimeMs(it) }.thenBy { it.lastModified() })
-        val newestHistory = collectCrashHistoryCandidates(activity)
-            .filter { it.isFile && it.length() > 0L }
-            .maxByOrNull { it.lastModified() }
-        val target = when {
-            newestCrash != null && newestHistory != null ->
-                if (newestHistory.lastModified() > newestCrash.lastModified() + 5_000L) newestHistory else newestCrash
-            newestCrash != null -> newestCrash
-            newestHistory != null -> newestHistory
-            else -> null
-        }
-        if (target != null) {
-            showFromFile(activity, target)
-        } else {
-            val lctx = AppSettings.wrapThemeContext(activity)
-            Toast.makeText(lctx, R.string.error_report_empty_toast, Toast.LENGTH_SHORT).show()
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            val report = runCatching {
+                val newestCrash = collectCrashLogCandidates(appCtx)
+                    .asSequence()
+                    .filter { it.isFile && it.length() > 0L }
+                    .map { Triple(it, effectiveCrashTimeMs(it), it.lastModified()) }
+                    .maxWithOrNull(compareBy<Triple<File, Long, Long>> { it.second }.thenBy { it.third })
+                    ?.first
+                val newestHistory = collectCrashHistoryCandidates(appCtx)
+                    .asSequence()
+                    .filter { it.isFile && it.length() > 0L }
+                    .map { it to it.lastModified() }
+                    .maxByOrNull { it.second }
+                    ?.first
+                val target = when {
+                    newestCrash != null && newestHistory != null ->
+                        if (newestHistory.lastModified() > newestCrash.lastModified() + 5_000L) newestHistory else newestCrash
+                    newestCrash != null -> newestCrash
+                    newestHistory != null -> newestHistory
+                    else -> null
+                }
+                target?.let { buildFromLogFile(appCtx, it) }
+            }.getOrNull()
+            mainHandler.post {
+                val target = actRef.get() ?: return@post
+                if (target.isFinishing || target.isDestroyed) return@post
+                if (report != null) {
+                    showReportDialog(target, report)
+                } else {
+                    val lctx = AppSettings.wrapThemeContext(target)
+                    Toast.makeText(lctx, R.string.error_report_empty_toast, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -534,13 +601,11 @@ internal object ErrorReportKit {
 
     fun startExport(activity: Activity, text: String, suggestedName: String) {
         val lctx = AppSettings.wrapThemeContext(activity)
-        val stagedFile = File(activity.applicationContext.filesDir, PENDING_EXPORT_FILE)
+        val appCtx = activity.applicationContext
+        val stagedFile = File(appCtx.filesDir, PENDING_EXPORT_FILE)
+        val gen = exportStageGen.incrementAndGet()
         try {
             pendingExportPayload = text
-            try {
-                stagedFile.writeText(text, Charsets.UTF_8)
-            } catch (_: Throwable) {
-            }
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "text/plain"
@@ -548,10 +613,17 @@ internal object ErrorReportKit {
             }
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQ_EXPORT_ERROR_REPORT)
+            // Persist fallback staging file off the UI thread in case Android kills the process while SAF is open.
+            scanExecutor.execute {
+                if (exportStageGen.get() == gen) {
+                    runCatching { stagedFile.writeText(text, Charsets.UTF_8) }
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to launch SAF create document for error report", t)
+            exportStageGen.incrementAndGet()
             pendingExportPayload = null
-            runCatching { stagedFile.delete() }
+            scanExecutor.execute { runCatching { stagedFile.delete() } }
             Toast.makeText(
                 lctx,
                 R.string.error_report_export_failed_toast,
@@ -567,19 +639,20 @@ internal object ErrorReportKit {
         data: Intent?
     ): Boolean {
         if (requestCode != REQ_EXPORT_ERROR_REPORT) return false
+        exportStageGen.incrementAndGet()
         val appCtx = activity.applicationContext
         val stagedFile = File(appCtx.filesDir, PENDING_EXPORT_FILE)
         val inMemoryPayload = pendingExportPayload
         pendingExportPayload = null
         if (resultCode != Activity.RESULT_OK || data?.data == null) {
-            runCatching { stagedFile.delete() }
+            scanExecutor.execute { runCatching { stagedFile.delete() } }
             return true
         }
         val destUri = data.data ?: run {
-            runCatching { stagedFile.delete() }
+            scanExecutor.execute { runCatching { stagedFile.delete() } }
             return true
         }
-        Thread {
+        scanExecutor.execute {
             val payload = inMemoryPayload ?: try {
                 if (stagedFile.isFile) stagedFile.readText(Charsets.UTF_8) else null
             } catch (_: Throwable) {
@@ -599,7 +672,7 @@ internal object ErrorReportKit {
             } else {
                 false
             }
-            Handler(Looper.getMainLooper()).post {
+            mainHandler.post {
                 val lctx = AppSettings.wrapThemeContext(appCtx)
                 Toast.makeText(
                     lctx,
@@ -607,31 +680,42 @@ internal object ErrorReportKit {
                     Toast.LENGTH_SHORT
                 ).show()
             }
-        }.start()
+        }
         return true
     }
 
-    fun shareReport(activity: Activity, report: ReportData) {
-        val lctx = AppSettings.wrapThemeContext(activity)
-        try {
-            val sharedDir = File(activity.cacheDir, ErrorReportProvider.SHARE_DIR_NAME)
-            sharedDir.mkdirs()
-            val cutoff = System.currentTimeMillis() - STALE_SHARE_MS
-            sharedDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.lastModified() < cutoff) {
-                    f.delete()
-                }
+    private fun prepareShareFileOnIo(appCtx: Context, report: ReportData): File {
+        val sharedDir = File(appCtx.cacheDir, ErrorReportProvider.SHARE_DIR_NAME)
+        sharedDir.mkdirs()
+        val cutoff = System.currentTimeMillis() - STALE_SHARE_MS
+        sharedDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < cutoff) {
+                f.delete()
             }
-            val safeBase = report.suggestedFileName
-                .replace(Regex("""[^A-Za-z0-9._\-]"""), "_")
-                .removeSuffix(".txt")
-                .removeSuffix(".TXT")
-                .ifBlank { "eushullyhub_error" }
-            val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
-            val safeName = "${safeBase}_${nonce}.txt"
-            val outFile = File(sharedDir, safeName)
-            outFile.writeText(report.exportText, Charsets.UTF_8)
+        }
+        val safeBase = report.suggestedFileName
+            .replace(safeShareFileRegex, "_")
+            .removeSuffix(".txt")
+            .removeSuffix(".TXT")
+            .ifBlank { "eushullyhub_error" }
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(8)
+        val safeName = "${safeBase}_${nonce}.txt"
+        val outFile = File(sharedDir, safeName)
+        outFile.writeText(report.exportText, Charsets.UTF_8)
+        return outFile
+    }
 
+    private fun launchShareChooser(activity: Activity, outFile: File?) {
+        val lctx = AppSettings.wrapThemeContext(activity)
+        if (outFile == null) {
+            Toast.makeText(
+                lctx,
+                R.string.error_report_share_failed_toast,
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        try {
             val uri = Uri.Builder()
                 .scheme("content")
                 .authority(ErrorReportProvider.authority(activity))
@@ -661,6 +745,20 @@ internal object ErrorReportKit {
                 R.string.error_report_share_failed_toast,
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    fun shareReport(activity: Activity, report: ReportData) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val appCtx = activity.applicationContext
+        val actRef = WeakReference(activity)
+        scanExecutor.execute {
+            val outFile = runCatching { prepareShareFileOnIo(appCtx, report) }.getOrNull()
+            mainHandler.post {
+                val target = actRef.get() ?: return@post
+                if (target.isFinishing || target.isDestroyed) return@post
+                launchShareChooser(target, outFile)
+            }
         }
     }
 

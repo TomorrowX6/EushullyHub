@@ -60,6 +60,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long SoftwarePreparedPixelBudgetBytes = 32L << 20;
     private const long ColorKeyedImageBudgetBytes       = 8L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
+    private const long Live2DModelCacheBudgetBytes      = 32L << 20;
     private const long ScriptCacheBudgetBytes           = 16L << 20;
     private const int  MaxCachedScripts                 = 24;
     private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
@@ -71,6 +72,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long SoftwarePreparedPixelBudgetBytes = 20L << 20;
     private const long ColorKeyedImageBudgetBytes       = 6L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 3L << 20;
+    private const long Live2DModelCacheBudgetBytes      = 16L << 20;
     private const long ScriptCacheBudgetBytes           = 12L << 20;
     private const int  MaxCachedScripts                 = 16;
     private const long SoundEffectCacheBudgetBytes      = 6L << 20;
@@ -83,6 +85,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long SoftwarePreparedPixelBudgetBytes = ReferenceRenderer.PreparedPixelBudgetBytes;
     private const long ColorKeyedImageBudgetBytes       = Graphics.ColorKeyedImageBudgetBytes;
     private const long DecodedAlphaMaskBudgetBytes      = Graphics.DecodedAlphaMaskBudgetBytes;
+    private const long Live2DModelCacheBudgetBytes      = Graphics.Live2DModelCacheBudgetBytes;
     private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
     private const int  MaxCachedScripts                 = Sys4ScriptProvider.DefaultMaxCachedScripts;
     private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
@@ -307,6 +310,7 @@ internal sealed unsafe class EngineSession : IDisposable
                 DeferDecodeOnLoad = true,
             };
             _graphics.SetAuxiliaryCacheBudgets(ColorKeyedImageBudgetBytes, DecodedAlphaMaskBudgetBytes);
+            _graphics.SetLive2DModelCacheBudget(Live2DModelCacheBudgetBytes);
             if (_gpuSubmitter != null)
                 _graphics.AttachGpuStaticTextureIndex(_gpuSubmitter);
             _movies = Movies.Headless(_graphics);
@@ -580,6 +584,7 @@ internal sealed unsafe class EngineSession : IDisposable
             DeferDecodeOnLoad = true,
         };
         _graphics.SetAuxiliaryCacheBudgets(ColorKeyedImageBudgetBytes, DecodedAlphaMaskBudgetBytes);
+        _graphics.SetLive2DModelCacheBudget(Live2DModelCacheBudgetBytes);
         if (_gpuSubmitter != null)
             _graphics.AttachGpuStaticTextureIndex(_gpuSubmitter);
         _audioAssets.SetMemoryPressureHandler(_graphics.RecoverMemoryPressure);

@@ -914,21 +914,22 @@ public sealed partial class Graphics
     }
 
     /// <summary>Copy-on-write write target acquisition for retained text surfaces: reuses the existing private
-    /// buffer in place when dimensions match, clones once if shared, or allocates a fresh zeroed buffer if missing
-    /// or resized.</summary>
-    public RgbaImage AcquireOrCreateWriteTarget(int slot, int width, int height, out bool inPlace)
+    /// buffer in place when dimensions match (clearing it when <paramref name="copyPixels"/> is false), clones or
+    /// reuses a retired CoW back-buffer when shared, or allocates a fresh zeroed buffer if missing or resized.</summary>
+    public RgbaImage AcquireOrCreateWriteTarget(int slot, int width, int height, out bool inPlace, bool copyPixels = true)
     {
         if (_surfaceImages.TryGetValue(slot, out var mutable) && mutable.Width == width && mutable.Height == height)
         {
             if (_surfaceCoW.PrivateSlots.Contains(slot))
             {
+                if (!copyPixels) System.Array.Clear(mutable.Pixels);
                 inPlace = true;
                 return mutable;
             }
             inPlace = false;
-            return new RgbaImage(width, height, AcquireCoWBuffer(slot, mutable, copyPixels: true));
+            return new RgbaImage(width, height, AcquireCoWBuffer(slot, mutable, copyPixels: copyPixels));
         }
-        if (GetResourceSurfacePixels(slot) is { } resImg && resImg.Width == width && resImg.Height == height)
+        if (copyPixels && GetResourceSurfacePixels(slot) is { } resImg && resImg.Width == width && resImg.Height == height)
         {
             inPlace = false;
             return new RgbaImage(width, height, ClonePixelBytes(resImg.Pixels));
