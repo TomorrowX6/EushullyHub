@@ -985,21 +985,29 @@ object GameCatalog {
         }
     }
 
-    /** Shows the standard local-game import chooser for an archive/image or a folder (AliceHub style). */
+    /** Shows the standard local-game import chooser for an archive/image, folder copy, or direct external path link. */
     fun showLocalGameImportDialog(
         activity: Activity,
         titleRes: Int,
         archiveReqCode: Int,
         dirReqCode: Int,
-        accentColor: Int
+        accentColor: Int,
+        onLinkDirectPath: (() -> Unit)? = null
     ): AlertDialog {
-        val options = arrayOf(
-            activity.getString(R.string.import_option_archive),
-            activity.getString(R.string.import_option_folder)
-        )
+        val options = buildList {
+            add(activity.getString(R.string.import_option_archive))
+            add(activity.getString(R.string.import_option_folder))
+            if (onLinkDirectPath != null) {
+                add(activity.getString(R.string.game_opt_link_path))
+            }
+        }.toTypedArray()
         val dlg = AlertDialog.Builder(activity)
             .setTitle(titleRes)
             .setItems(options) { _, which ->
+                if (which == 2 && onLinkDirectPath != null) {
+                    onLinkDirectPath()
+                    return@setItems
+                }
                 when (which) {
                     0 -> {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {

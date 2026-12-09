@@ -270,4 +270,45 @@
     <string name="favorite_removed_toast">Removed from Favorites</string>
     <string name="launcher_section_favorites">My Favorites</string>
     <string name="launcher_section_all_games">All Games</string>
+
+    <!-- External Linked Game Paths -->
+    <string name="game_opt_link_path">Load from Folder</string>
+    <string name="linked_path_tag">External Path</string>
+    <string name="action_unlink_game">Remove Linked Path</string>
+    <string name="unlink_game_message">Remove %1$s from EushullyHub?\n\nPath: %2$s\n\nOriginal files on storage or SD card will NOT be deleted, and saves will be kept.</string>
+    <string name="unlink_game_done_toast">Linked path removed (original files kept)</string>
+    <string name="linked_path_read_only_error">This external path is read-only, so patches or MODs cannot be written to it. Copy the game to internal storage or move it to a writable folder first.</string>
+    <string name="link_path_permission_title">File Access Required</string>
+    <string name="link_path_permission_message">Loading games directly from internal storage or external TF/SD cards without copying requires All Files Access permission.</string>
+    <string name="link_path_grant_permission">Grant Permission</string>
+    <string name="link_path_choose_method_title">Load from Folder</string>
+    <string name="link_path_opt_pick_folder">Choose Folder</string>
+    <string name="link_path_opt_manual_input">Enter Path Manually</string>
+    <string name="link_path_manual_title">Enter Game or Library Path</string>
+    <string name="link_path_manual_hint">Enter a game directory or a parent folder containing multiple games. Files will be loaded directly without copying.</string>
+    <string name="link_path_manual_placeholder">/storage/XXXX-XXXX/Games/ikusa_megami_zero</string>
+    <string name="link_path_manual_invalid">Please enter an absolute path starting with /</string>
+    <string name="link_path_uri_unresolvable">Could not resolve a local file path from the selected picker. Try entering the path manually instead.</string>
+    <string name="link_error_not_found">Path does not exist or is not a directory.</string>
+    <string name="link_error_not_readable">Cannot read this directory. Make sure All Files Access is granted and the SD card is mounted.</string>
+    <string name="link_error_already_managed">This folder is already inside EushullyHub\'s managed game storage.</string>
+    <string name="link_error_no_game_found">No supported Eushully game was found in this folder.</string>
+    <string name="link_game_added_single">Linked %1$s (direct launch, no copy)</string>
+    <string name="link_library_added_toast">Linked %1$d games from path (direct launch)</string>
+    <string name="link_game_already_linked">This path is already linked</string>
+    <string name="linked_storage_internal">Internal Storage</string>
+    <string name="linked_storage_sd_card">TF / SD Card (%1$s)</string>
+    <string name="settings_linked_paths">External Game Paths</string>
+    <string name="settings_linked_paths_none">None</string>
+    <string name="settings_linked_paths_count">%1$d linked</string>
+    <string name="linked_paths_manager_empty">No external game paths added yet.\n\nYou can link a single game folder or a parent folder on your TF/SD card to launch games directly without copying.</string>
+    <string name="linked_paths_add_btn">Add Path</string>
+    <string name="linked_path_type_game">Game</string>
+    <string name="linked_path_type_library">Library</string>
+    <string name="linked_path_unmounted">Unmounted</string>
+    <string name="linked_path_remove_confirm_title">Remove Linked Path</string>
+    <string name="linked_path_remove_confirm_msg">Remove this linked path from EushullyHub?\n\n%1$s\n\nOriginal files on storage or TF/SD card will NOT be deleted.</string>
+    <string name="linked_path_detail_title">External Game Path</string>
+    <string name="linked_path_copy_btn">Copy Path</string>
+    <string name="linked_path_copied_toast">Path copied</string>
 </resources>

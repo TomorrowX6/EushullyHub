@@ -86,6 +86,46 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Only shown when the game is loaded directly from an external path / TF card. -->
+            <LinearLayout
+                android:id="@+id/hub_linked_path_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_row_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_folder_open"
+                    android:tint="@color/ui_text_secondary" />
+
+                <TextView
+                    android:id="@+id/hub_linked_path_value"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:ellipsize="middle"
+                    android:fontFamily="monospace"
+                    android:singleLine="true"
+                    android:textColor="@color/ui_text_secondary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/hub_linked_path_chip"
+                    style="@style/Widget.Launcher.Chip"
+                    android:text="@string/linked_path_tag"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
             <!-- Only shown when the game is installed in more than one directory. -->
             <LinearLayout
                 android:id="@+id/hub_instance_row"

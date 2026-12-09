@@ -358,26 +358,11 @@ object InstallManager {
     private val SKIP_FILE_NAMES = setOf(
         ".ds_store", "thumbs.db", "desktop.ini"
     )
-    private val CATALOG_ONLY_BINS = setOf(
-        "sys5ini.bin", "sys5rk.bin", "sys5ab.bin",
-        "sys4ini.bin", "sys3ini.bin", "sys4rk.bin", "sys3rk.bin"
-    )
+    private fun isRunnablePayloadFileName(fileName: String): Boolean =
+        GameList.isRunnablePayloadFileName(fileName)
 
-    private fun isRunnablePayloadFileName(fileName: String): Boolean {
-        val low = fileName.lowercase(Locale.ROOT)
-        if (low.endsWith(".alf")) return true
-        if (low.endsWith(".bin") && low !in CATALOG_ONLY_BINS) return true
-        return false
-    }
-
-    private fun hasRunnableGameAssets(rootDir: File): Boolean {
-        val topFiles = rootDir.listFiles() ?: return false
-        if (topFiles.any { it.isFile && isRunnablePayloadFileName(it.name) }) return true
-        val maiDir = topFiles.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
-        val maiSc = maiDir?.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("sc", ignoreCase = true) }
-        if (maiSc?.listFiles()?.any { it.isFile && isRunnablePayloadFileName(it.name) } == true) return true
-        return false
-    }
+    private fun hasRunnableGameAssets(rootDir: File): Boolean =
+        GameList.hasRunnableGameAssets(rootDir)
 
     private data class SafDocument(
         val docId: String,

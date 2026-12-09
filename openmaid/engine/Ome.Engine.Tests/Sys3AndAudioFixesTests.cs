@@ -302,11 +302,16 @@ public class Sys3AndAudioFixesTests
                 (0x020, [I(3), I(0), I(0), I(4), I(2), I(0x0000ff)]),
                 (0x016, [I(56), I(0xff0000)]),
                 (0x011, [I(56), I(3), I(0), I(0), I(4), I(2), I(0), I(0), I(0)]),
-                // 6) Verify 0x012 clears colorkey completely (onto blue slot 4):
+                // 6) Verify 0x012 (DirectDraw VRAM promotion hint) preserves active colorkey (onto blue slot 4),
+                //    while 0x017(slot, 0) explicitly clears colorkey (onto blue slot 5):
                 (0x00d, [I(4), I(4), I(2), I(0)]),
                 (0x020, [I(4), I(0), I(0), I(4), I(2), I(0x0000ff)]),
                 (0x012, [I(56)]),
                 (0x011, [I(56), I(4), I(0), I(0), I(4), I(2), I(0), I(0), I(0)]),
+                (0x00d, [I(5), I(4), I(2), I(0)]),
+                (0x020, [I(5), I(0), I(0), I(4), I(2), I(0x0000ff)]),
+                (0x017, [I(56), I(0)]),
+                (0x011, [I(56), I(5), I(0), I(0), I(4), I(2), I(0), I(0), I(0)]),
                 (0x002, []),
             ],
             []);
@@ -338,8 +343,13 @@ public class Sys3AndAudioFixesTests
         Assert.Equal((0, 255, 0), (overridden.Pixels[0], overridden.Pixels[1], overridden.Pixels[2]));
         Assert.Equal((0, 0, 255), (overridden.Pixels[4], overridden.Pixels[5], overridden.Pixels[6]));
 
-        // After 0x012(56): colorkey cleared, both green and red draw.
-        RgbaImage cleared = graphics.SurfacePixels(4)!;
+        // After 0x012(56): colorkey (#FF0000) is preserved — green draws, red stays keyed out (blue).
+        RgbaImage promoted = graphics.SurfacePixels(4)!;
+        Assert.Equal((0, 255, 0), (promoted.Pixels[0], promoted.Pixels[1], promoted.Pixels[2]));
+        Assert.Equal((0, 0, 255), (promoted.Pixels[4], promoted.Pixels[5], promoted.Pixels[6]));
+
+        // After 0x017(56, 0): colorkey cleared, both green and red draw.
+        RgbaImage cleared = graphics.SurfacePixels(5)!;
         Assert.Equal((0, 255, 0), (cleared.Pixels[0], cleared.Pixels[1], cleared.Pixels[2]));
         Assert.Equal((255, 0, 0), (cleared.Pixels[4], cleared.Pixels[5], cleared.Pixels[6]));
     }
@@ -486,6 +496,469 @@ public class Sys3AndAudioFixesTests
             topDownAlpha.CopyTo(file, p + 0x24);
         }
         return file;
+    }
+
+    private static byte[] BuildSyntheticAci(int width, int height, byte[] topDownAlpha)
+    {
+        var file = new byte[0x24 + topDownAlpha.Length];
+        "ACIF"u8.CopyTo(file);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x10), width);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x14), height);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x1c), topDownAlpha.Length);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(0x20), topDownAlpha.Length);
+        topDownAlpha.CopyTo(file, 0x24);
+        return file;
+    }
+
+    private static (byte R, byte G, byte B, byte A) PixelAt(RgbaImage image, int x, int y)
+    {
+        int o = (y * image.Width + x) * 4;
+        return (image.Pixels[o], image.Pixels[o + 1], image.Pixels[o + 2], image.Pixels[o + 3]);
+    }
+
+    [Fact]
+    public void Sys3Bg2PortraitsAndMessageFramePreserveAcifAlphaAndMaskedBlend()
+    {
+        // Issue #21 regression guard on 戦女神2 (3.37C):
+        // 1) type=2 ACIF portrait (CS003A.AGF) blitted with 0x011 arg8=1 and 0x00b arg10=1 blends embedded alpha
+        //    smoothly over backdrop without black boxes while keeping opaque #00FF00 artwork intact.
+        // 2) Standalone ACIF mask (SO023.ACI) + message frame (SO023.AGF) via 0x02d blends masked alpha cleanly.
+        EngineBuild build = EngineBuilds.Find("3.37C")!;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+
+        // 4x1 ACIF portrait: x=0 transparent black, x=1 semi-transparent white (a=128), x=2 opaque red, x=3 opaque #00FF00.
+        byte[] portraitBytes = BuildSyntheticAgf(
+            type: 2, width: 4, height: 1,
+            bottomUpBgr24: [0, 0, 0,  255, 255, 255,  0, 0, 255,  0, 255, 0],
+            topDownAlpha: [0, 128, 255, 255]);
+        // 4x1 message box texture (opaque orange #FF8000) + standalone ACIF mask [0, 128, 255, 0].
+        byte[] frameBytes = BuildSyntheticAgf(
+            type: 1, width: 4, height: 1,
+            bottomUpBgr24: [0, 128, 255,  0, 128, 255,  0, 128, 255,  0, 128, 255]);
+        byte[] maskBytes = BuildSyntheticAci(width: 4, height: 1, [0, 128, 255, 0]);
+
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["SYSTEM3.BIN", "CS003A.AGF", "SO023.AGF", "SO023.ACI"]));
+        var resources = new ResourceMap(catalog, new MemoryAssetStore(new Dictionary<string, byte[]>
+        {
+            ["SYSTEM3.BIN"] = [],
+            ["CS003A.AGF"] = portraitBytes,
+            ["SO023.AGF"] = frameBytes,
+            ["SO023.ACI"] = maskBytes,
+        }));
+
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "BG2_ISSUE21.BIN",
+            [
+                (0x00a, [I(1), I(10)]), // CS003A.AGF -> slot 10
+                (0x00a, [I(2), I(11)]), // SO023.AGF  -> slot 11
+                // Backdrop slots filled with blue (#0000FF):
+                (0x00d, [I(20), I(4), I(1), I(0)]), (0x020, [I(20), I(0), I(0), I(4), I(1), I(0x0000ff)]),
+                (0x00d, [I(21), I(8), I(2), I(0)]), (0x020, [I(21), I(0), I(0), I(8), I(2), I(0x0000ff)]),
+                (0x00d, [I(22), I(4), I(1), I(0)]), (0x020, [I(22), I(0), I(0), I(4), I(1), I(0x0000ff)]),
+                // 0x011 arg8=1 ACIF portrait blit 10 -> 20
+                (0x011, [I(10), I(20), I(0), I(0), I(4), I(1), I(0), I(0), I(1)]),
+                // 0x00b arg10=1 scaled ACIF portrait blit 10 -> 21 (2x scale)
+                (0x00b, [I(10), I(21), I(0), I(0), I(4), I(1), I(0), I(0), I(8), I(2), I(1)]),
+                // 0x02d ACIF masked blend: resId=3 (SO023.ACI), src=11, bg=22, dst=22
+                (0x02d, [I(3), I(11), I(22), I(22), I(0), I(0), I(4), I(1), I(0), I(0), I(4), I(1)]),
+                (0x002, []),
+            ],
+            []);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(8, 2);
+        var graphics = new Graphics(resources, clock, canvas) { DrawMode = 0 };
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+                                    graphics: graphics, build: build);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+
+        // Portrait via 0x011 arg8=1: x=0 blue (no black box), x=1 ~50% blended white over blue, x=2 red, x=3 opaque green.
+        RgbaImage dst11 = graphics.SurfacePixels(20)!;
+        Assert.Equal((0, 0, 255, 255), PixelAt(dst11, 0, 0));
+        var p1 = PixelAt(dst11, 1, 0);
+        Assert.InRange(p1.R, 126, 130);
+        Assert.InRange(p1.G, 126, 130);
+        Assert.Equal(255, p1.B);
+        Assert.Equal((255, 0, 0, 255), PixelAt(dst11, 2, 0));
+        Assert.Equal((0, 255, 0, 255), PixelAt(dst11, 3, 0));
+
+        // Scaled portrait via 0x00b arg10=1: matches 0x011 ACIF semantics across scaled pixels.
+        RgbaImage dst0b = graphics.SurfacePixels(21)!;
+        Assert.Equal((0, 0, 255, 255), PixelAt(dst0b, 0, 0));
+        Assert.Equal((255, 0, 0, 255), PixelAt(dst0b, 4, 0));
+        Assert.Equal((0, 255, 0, 255), PixelAt(dst0b, 6, 0));
+
+        // Message frame via 0x02d: x=0 & x=3 stay blue (no black box), x=1 semi-blended orange/blue, x=2 full orange.
+        RgbaImage dst2d = graphics.SurfacePixels(22)!;
+        Assert.Equal((0, 0, 255, 255), PixelAt(dst2d, 0, 0));
+        var m1 = PixelAt(dst2d, 1, 0);
+        Assert.InRange(m1.R, 126, 130);
+        Assert.InRange(m1.G, 62, 66);
+        Assert.InRange(m1.B, 125, 129);
+        Assert.Equal((255, 128, 0, 255), PixelAt(dst2d, 2, 0));
+        Assert.Equal((0, 0, 255, 255), PixelAt(dst2d, 3, 0));
+    }
+
+    [Fact]
+    public void Sys3Bg2SettingsPinkSelectionBoxAndWireframeCubePreserveTextAndTransparency()
+    {
+        // Issue #28 screenshots 2 & 4 regression test on 戦女神2 (3.37C):
+        // - CONFIG.BIN draws text onto slot 0x4c, overlays pink selection frame SO059 (#00FF00 interior) via arg8=0,
+        //   then copies 0x4c -> slot 0 via arg8=1. Interior text MUST NOT be overwritten by #00FF00 or alpha=0!
+        // - FORM.BIN blits blue wireframe cube SO047 (#00FF00 bg) via arg8=0 over floor: zero green/black box!
+        EngineBuild build = EngineBuilds.Find("3.37C")!;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+
+        // 4x3 type=1 AGF pink border (#FF64C8) with #00FF00 interior (like SO059.AGF right side):
+        byte[] so059Bgr = new byte[4 * 3 * 3];
+        // 4x3 type=1 AGF blue wireframe cube (#4080FF border) with #00FF00 interior/corners (like SO047.AGF):
+        byte[] so047Bgr = new byte[4 * 3 * 3];
+        for (int y = 0; y < 3; y++)
+        {
+            for (int x = 0; x < 4; x++)
+            {
+                bool border = x == 0 || x == 3 || y == 0 || y == 2;
+                // Bottom-up row in AGF BMP payload:
+                int o = ((2 - y) * 4 + x) * 3;
+                if (border)
+                {
+                    so059Bgr[o] = 200; so059Bgr[o + 1] = 100; so059Bgr[o + 2] = 255; // #FF64C8 pink
+                    so047Bgr[o] = 255; so047Bgr[o + 1] = 128; so047Bgr[o + 2] = 64;  // #4080FF wireframe blue
+                }
+                else
+                {
+                    so059Bgr[o] = 0; so059Bgr[o + 1] = 255; so059Bgr[o + 2] = 0;     // #00FF00 colorkey
+                    so047Bgr[o] = 0; so047Bgr[o + 1] = 255; so047Bgr[o + 2] = 0;     // #00FF00 colorkey
+                }
+            }
+        }
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["SYSTEM3.BIN", "SO059.AGF", "SO047.AGF"]));
+        var resources = new ResourceMap(catalog, new MemoryAssetStore(new Dictionary<string, byte[]>
+        {
+            ["SYSTEM3.BIN"] = [],
+            ["SO059.AGF"] = BuildSyntheticAgf(1, 4, 3, so059Bgr),
+            ["SO047.AGF"] = BuildSyntheticAgf(1, 4, 3, so047Bgr),
+        }));
+
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "BG2_UI.BIN",
+            [
+                (0x00a, [I(1), I(0x41)]), // SO059 -> slot 0x41
+                (0x00a, [I(2), I(0x42)]), // SO047 -> slot 0x42
+                // Primary slot 0 starts with bright yellow map backdrop (to detect alpha=0 punch-through bugs):
+                (0x020, [I(0), I(0), I(0), I(10), I(4), I(0xffff00)]),
+                // CONFIG.BIN button canvas 0x4c: dark slate (#202030) with white button text pixel at (1,1):
+                (0x00d, [I(0x4c), I(4), I(3), I(0)]),
+                (0x020, [I(0x4c), I(0), I(0), I(4), I(3), I(0x202030)]),
+                (0x020, [I(0x4c), I(1), I(1), I(1), I(1), I(0xffffff)]),
+                // Overlay pink selection box SO059 onto 0x4c with arg8=0 (colorkeyed):
+                (0x011, [I(0x41), I(0x4c), I(0), I(0), I(4), I(3), I(0), I(0), I(0)]),
+                // Copy finished button 0x4c -> primary slot 0 at (0,0) with arg8=1 (opaque):
+                (0x011, [I(0x4c), I(0), I(0), I(0), I(4), I(3), I(0), I(0), I(1)]),
+                // FORM.BIN cobblestone floor (#604020) at (5,0,4,3) on slot 0, overlay SO047 cube with arg8=0:
+                (0x020, [I(0), I(5), I(0), I(4), I(3), I(0x604020)]),
+                (0x011, [I(0x42), I(0), I(0), I(0), I(4), I(3), I(5), I(0), I(0)]),
+                (0x002, []),
+            ],
+            []);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(10, 4);
+        var graphics = new Graphics(resources, clock, canvas) { DrawMode = 0 };
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+                                    graphics: graphics, build: build);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+
+        RgbaImage screen = graphics.SurfacePixels(0)!;
+        // CONFIG pink box: pink border at (0,0), white text PRESERVED at (1,1), dark fill PRESERVED at (2,1).
+        Assert.Equal((255, 100, 200, 255), PixelAt(screen, 0, 0));
+        Assert.Equal((255, 255, 255, 255), PixelAt(screen, 1, 1));
+        Assert.Equal((0x20, 0x20, 0x30, 255), PixelAt(screen, 2, 1));
+
+        // FORM wireframe cube: blue wireframe at (5,0), cobblestone floor visible through interior at (6,1).
+        Assert.Equal((64, 128, 255, 255), PixelAt(screen, 5, 0));
+        Assert.Equal((0x60, 0x40, 0x20, 255), PixelAt(screen, 6, 1));
+    }
+
+    [Fact]
+    public void Sys3Bg2Op012PreservesColorKeyForDungeonTilesMinimapAndRedMaskPipeline()
+    {
+        // Issue #28 screenshot 3 regression test on 戦女神2 (3.37C):
+        // FIELD.BIN calls 0x012(slot) immediately after 0x00a on dungeon tiles (MP110A), minimap (MP110D),
+        // minimap cursor (SO036), and diamond mask (SO037, followed by 0x016(0x33, 0xff0000)).
+        // 0x012 MUST NOT clear the #00FF00 default colorkey!
+        EngineBuild build = EngineBuilds.Find("3.37C")!;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+
+        // 2x2 MP110A dungeon tile: (0,0) #00FF00 corner, (1,0) brown stone #806040, (0,1)/(1,1) stone.
+        // AGF 24-bit BMP payload is bottom-up with 4-byte row alignment (2*3 = 6 bytes + 2 pad bytes per row):
+        byte[] tileAgf = BuildSyntheticAgf(1, 2, 2, [
+            0x40, 0x60, 0x80,  0x40, 0x60, 0x80,  0, 0, // y=1 (bottom)
+            0x00, 0xff, 0x00,  0x40, 0x60, 0x80,  0, 0, // y=0 (top): (0,0) green corner
+        ]);
+        // 2x2 SO037 diamond mask: (0,0) #00FF00 outer corner, (1,0)/(0,1)/(1,1) #FF0000 interior cutout.
+        byte[] maskAgf = BuildSyntheticAgf(1, 2, 2, [
+            0x00, 0x00, 0xff,  0x00, 0x00, 0xff,  0, 0, // y=1: #FF0000
+            0x00, 0xff, 0x00,  0x00, 0x00, 0xff,  0, 0, // y=0: (0,0) #00FF00, (1,0) #FF0000
+        ]);
+        // 2x2 MP110D minimap tile: solid gold #FFD000.
+        byte[] miniAgf = BuildSyntheticAgf(1, 2, 2, [
+            0x00, 0xd0, 0xff,  0x00, 0xd0, 0xff,  0, 0,
+            0x00, 0xd0, 0xff,  0x00, 0xd0, 0xff,  0, 0,
+        ]);
+
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["SYSTEM3.BIN", "MP110A.AGF", "SO037.AGF", "MP110D.AGF"]));
+        var resources = new ResourceMap(catalog, new MemoryAssetStore(new Dictionary<string, byte[]>
+        {
+            ["SYSTEM3.BIN"] = [],
+            ["MP110A.AGF"] = tileAgf,
+            ["SO037.AGF"] = maskAgf,
+            ["MP110D.AGF"] = miniAgf,
+        }));
+
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "FIELD.BIN",
+            [
+                // Exact FIELD.BIN load + 0x012 promotion + 0x016 red-mask sequence:
+                (0x00a, [I(1), I(0x2c)]), (0x012, [I(0x2c)]),
+                (0x00a, [I(2), I(0x33)]), (0x012, [I(0x33)]), (0x016, [I(0x33), I(0xff0000)]),
+                (0x00a, [I(3), I(0x34)]), (0x012, [I(0x34)]),
+                // Dungeon backbuffer slot 3 filled with dark navy (#102040); blit MP110A with arg8=0:
+                (0x00d, [I(3), I(4), I(2), I(0)]),
+                (0x020, [I(3), I(0), I(0), I(4), I(2), I(0x102040)]),
+                (0x011, [I(0x2c), I(3), I(0), I(0), I(2), I(2), I(0), I(0), I(0)]),
+                // Exact DRAWMAP minimap diamond mask pipeline:
+                // 1) Copy minimap tile 0x34 -> scratch 0x32 (opaque arg8=1)
+                // 2) Overlay red-keyed mask 0x33 -> scratch 0x32 (arg8=0: #FF0000 skipped, #00FF00 stamps outer corner)
+                // 3) Blit scratch 0x32 -> destination slot 3 at (2,0) (arg8=0: #00FF00 corner keyed out!)
+                (0x00d, [I(0x32), I(2), I(2), I(0)]),
+                (0x011, [I(0x34), I(0x32), I(0), I(0), I(2), I(2), I(0), I(0), I(1)]),
+                (0x011, [I(0x33), I(0x32), I(0), I(0), I(2), I(2), I(0), I(0), I(0)]),
+                (0x011, [I(0x32), I(3), I(0), I(0), I(2), I(2), I(2), I(0), I(0)]),
+                (0x002, []),
+            ],
+            []);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(4, 2);
+        var graphics = new Graphics(resources, clock, canvas) { DrawMode = 0 };
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+                                    graphics: graphics, build: build);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+
+        RgbaImage dst = graphics.SurfacePixels(3)!;
+        // Left 2x2 (dungeon tile): (0,0) stayed navy (#00FF00 keyed out despite 0x012!); (1,0) drew stone!
+        Assert.Equal((0x10, 0x20, 0x40, 255), PixelAt(dst, 0, 0));
+        Assert.Equal((0x80, 0x60, 0x40, 255), PixelAt(dst, 1, 0));
+
+        // Right 2x2 (minimap diamond cutout): (2,0) stayed navy (outer corner masked cleanly); (3,0) drew gold tile!
+        Assert.Equal((0x10, 0x20, 0x40, 255), PixelAt(dst, 2, 0));
+        Assert.Equal((0xff, 0xd0, 0x00, 255), PixelAt(dst, 3, 0));
+    }
+
+    [Fact]
+    public void Sys3Op015ClipsDestinationWritesWithoutPresentingToSlot0AndResetsOnSceneReload()
+    {
+        // Issue #28 screenshot 3 viewport clip + OP.BIN / genrin2 / meishoku paired 0x015(slot, x, y, w, h) semantics:
+        // 0x015 sets a destination clip rectangle on the slot without copying to primary slot 0, clips all DirectDraw
+        // operations (0x011, 0x00b, 0x020, 0x01e, 0x01f, 0x034, 0x02d), restores on full-surface 0x015, and clears on ResetScene.
+        EngineBuild build = EngineBuilds.Find("3.37C")!;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+
+        // 4x2 source image with distinct colors per column: col0=Red, col1=Yellow, col2=Cyan, col3=Magenta.
+        byte[] srcBgr = new byte[4 * 2 * 3];
+        (byte R, byte G, byte B)[] cols = [(255, 0, 0), (255, 255, 0), (0, 255, 255), (255, 0, 255)];
+        for (int y = 0; y < 2; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                int o = ((1 - y) * 4 + x) * 3;
+                srcBgr[o] = cols[x].B; srcBgr[o + 1] = cols[x].G; srcBgr[o + 2] = cols[x].R;
+            }
+        byte[] aciMask = BuildSyntheticAci(4, 2, [255, 255, 255, 255,  255, 255, 255, 255]);
+
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build(["SYSTEM3.BIN", "COLS.AGF", "FULL.ACI"]));
+        var resources = new ResourceMap(catalog, new MemoryAssetStore(new Dictionary<string, byte[]>
+        {
+            ["SYSTEM3.BIN"] = [],
+            ["COLS.AGF"] = BuildSyntheticAgf(1, 4, 2, srcBgr),
+            ["FULL.ACI"] = aciMask,
+        }));
+
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "CLIP_TEST.BIN",
+            [
+                (0x00a, [I(1), I(10)]), // 4x2 COLS.AGF -> slot 10
+                // Primary slot 0 filled with dark green (#004000) to prove 0x015 NEVER overwrites slot 0:
+                (0x020, [I(0), I(0), I(0), I(8), I(4), I(0x004000)]),
+                // Target slot 3 (8x4) filled with blue (#0000FF), then clipped to [x=2..6, y=1..3]:
+                (0x00d, [I(3), I(8), I(4), I(0)]),
+                (0x020, [I(3), I(0), I(0), I(8), I(4), I(0x0000ff)]),
+                (0x015, [I(3), I(2), I(1), I(4), I(2)]),
+                // 0x011 blit at dx=1, dy=1 (left column x=1 is clipped off; x=2 MUST get col1=Yellow, NOT col0=Red!):
+                (0x011, [I(10), I(3), I(0), I(0), I(4), I(2), I(1), I(1), I(1)]),
+                // 0x020 fill across entire 8x4 at y=0..3 with #FFFFFF: must only touch clipped [2..6, 1..3] (here y=2):
+                (0x020, [I(3), I(0), I(2), I(8), I(2), I(0xffffff)]),
+                // 0x01e tint across entire 8x4 toward black by 8/16: only clipped [2..6, 1..3] dims; (0,1) stays pure blue!
+                (0x01e, [I(3), I(3), I(0), I(0), I(8), I(4), I(8), I(0x000000)]),
+                // Target slot 4 (8x4) filled with blue, clipped to [x=2..6, y=1..3], scaled blit 0x00b 4x2 -> 8x4 at (0,0):
+                // Each source column maps to 2 dest pixels: x=2..3 MUST sample col1=Yellow (zero scale drift!), x=1 stays blue!
+                (0x00d, [I(4), I(8), I(4), I(0)]),
+                (0x020, [I(4), I(0), I(0), I(8), I(4), I(0x0000ff)]),
+                (0x015, [I(4), I(2), I(1), I(4), I(2)]),
+                (0x00b, [I(10), I(4), I(0), I(0), I(4), I(2), I(0), I(0), I(8), I(4), I(1)]),
+                // Target slot 5 (8x4) filled with blue, clipped to [x=2..4, y=1..2], test 0x02d masked blend:
+                (0x00d, [I(5), I(8), I(4), I(0)]),
+                (0x020, [I(5), I(0), I(0), I(8), I(4), I(0x0000ff)]),
+                (0x015, [I(5), I(2), I(1), I(2), I(1)]),
+                (0x02d, [I(2), I(10), I(5), I(5), I(0), I(0), I(4), I(2), I(1), I(1), I(4), I(2)]),
+                // Restore full-surface clip on slot 3 and draw a white pixel at (0,0) to verify restoration:
+                (0x015, [I(3), I(0), I(0), I(8), I(4)]),
+                (0x020, [I(3), I(0), I(0), I(1), I(1), I(0xffffff)]),
+                (0x002, []),
+            ],
+            []);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(8, 4);
+        var graphics = new Graphics(resources, clock, canvas) { DrawMode = 0 };
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+                                    graphics: graphics, build: build);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+
+        // Primary slot 0 stayed untouched dark green (#004000) — 0x015 NEVER copied slot 3/4/5 onto slot 0!
+        RgbaImage primary = graphics.SurfacePixels(0)!;
+        Assert.Equal((0, 0x40, 0, 255), PixelAt(primary, 2, 1));
+
+        // Slot 3: outside clip stayed pure blue (untinted, unblitted, unfilled); inside clip got col1 Yellow dimmed 50%.
+        RgbaImage s3 = graphics.SurfacePixels(3)!;
+        Assert.Equal((255, 255, 255, 255), PixelAt(s3, 0, 0)); // written after restoring clip rect
+        Assert.Equal((0, 0, 255, 255), PixelAt(s3, 1, 1));     // clipped left of rect (neither 0x011 nor 0x01e touched it)
+        Assert.Equal((0, 0, 255, 255), PixelAt(s3, 0, 2));     // clipped left of 0x020 fill
+        Assert.Equal((0, 0, 255, 255), PixelAt(s3, 2, 3));     // clipped below rect
+        var s3In = PixelAt(s3, 2, 1);                          // col1=Yellow (255,255,0) dimmed 8/16 toward black
+        Assert.InRange(s3In.R, 126, 129);
+        Assert.InRange(s3In.G, 126, 129);
+        Assert.Equal(0, s3In.B);
+        var s3Fill = PixelAt(s3, 2, 2);                        // white fill (255,255,255) dimmed 8/16 toward black
+        Assert.InRange(s3Fill.R, 126, 129);
+        Assert.InRange(s3Fill.G, 126, 129);
+        Assert.InRange(s3Fill.B, 126, 129);
+
+        // Slot 4 (0x00b scaled blit under clip): (1,1) stays blue; (2,1) samples col1=Yellow; (4,1) samples col2=Cyan.
+        RgbaImage s4 = graphics.SurfacePixels(4)!;
+        Assert.Equal((0, 0, 255, 255), PixelAt(s4, 1, 1));
+        Assert.Equal((255, 255, 0, 255), PixelAt(s4, 2, 1));
+        Assert.Equal((0, 255, 255, 255), PixelAt(s4, 4, 1));
+        Assert.Equal((0, 0, 255, 255), PixelAt(s4, 6, 1));
+
+        // Slot 5 (0x02d masked blend under clip [2..4, 1..2]): (1,1) blue, (2,1) col1=Yellow, (4,1) blue, (2,2) blue.
+        RgbaImage s5 = graphics.SurfacePixels(5)!;
+        Assert.Equal((0, 0, 255, 255), PixelAt(s5, 1, 1));
+        Assert.Equal((255, 255, 0, 255), PixelAt(s5, 2, 1));
+        Assert.Equal((0, 0, 255, 255), PixelAt(s5, 4, 1));
+        Assert.Equal((0, 0, 255, 255), PixelAt(s5, 2, 2));
+
+        // ResetScene (op 0x009) clears active clip rects so a reloaded scene can draw outside slot 4's old clip.
+        graphics.ResetScene();
+        graphics.FillSurfaceRect(new SurfaceRectFill(4, 0, 0, 1, 1, 255, 0xff0000));
+        Assert.Equal((255, 0, 0, 255), PixelAt(graphics.SurfacePixels(4)!, 0, 0));
+    }
+
+    [Fact]
+    public void Sys3Op034AdditiveBlendAndOp01fTransparencyPolarityMatchBg2AndGenrin2()
+    {
+        // Issue #28 screenshots 1, 2, 4 + SELMOVE/BTL/AFSC blend polarity verification:
+        // - 0x034 is additive blend: dst = clamp(bg + src * intensity/16, 0, 255).
+        //   Black #000000 pixels in SO034 (glowing tiles) and SO048 (battle flare) leave bg 100% unchanged!
+        //   Bright white text under cyan hover bar (SO059) stays crisp white (255,255,255) instead of darkening!
+        // - 0x01f takes SYS3 transparency (0 = 100% src, 8 = 50/50 blend, 16 = 100% bg).
+        EngineBuild build = EngineBuilds.Find("3.37C")!;
+        OpcodeTable table = OpcodeTableJson.LoadEmbedded(build.AbiId);
+
+        Script script = ScriptAssembler.Assemble(
+            table,
+            "BG2_BLEND.BIN",
+            [
+                // Background slot 10 (4x1):
+                // x=0: cobblestone (100, 80, 60), x=1: cobblestone (100, 80, 60), x=2: white text (255,255,255), x=3: navy (20,40,80)
+                (0x00d, [I(10), I(4), I(1), I(0)]),
+                (0x020, [I(10), I(0), I(0), I(2), I(1), I(0x64503c)]),
+                (0x020, [I(10), I(2), I(0), I(1), I(1), I(0xffffff)]),
+                (0x020, [I(10), I(3), I(0), I(1), I(1), I(0x142850)]),
+                // Glow/hover source slot 11 (4x1):
+                // x=0: #000000 black outer corner (like SO034), x=1: orange glow (200,120,20), x=2: cyan hover (20,90,115), x=3: bright white (255,255,255)
+                (0x00d, [I(11), I(4), I(1), I(0)]),
+                (0x020, [I(11), I(0), I(0), I(1), I(1), I(0x000000)]),
+                (0x020, [I(11), I(1), I(0), I(1), I(1), I(0xc87814)]),
+                (0x020, [I(11), I(2), I(0), I(1), I(1), I(0x145a73)]),
+                (0x020, [I(11), I(3), I(0), I(1), I(1), I(0xffffff)]),
+                // 0x034 additive at intensity=8 (half) into slot 20, intensity=16 (full) into slot 21, intensity=0 into slot 22:
+                (0x00d, [I(20), I(4), I(1), I(0)]),
+                (0x00d, [I(21), I(4), I(1), I(0)]),
+                (0x00d, [I(22), I(4), I(1), I(0)]),
+                (0x034, [I(11), I(10), I(20), I(0), I(0), I(4), I(1), I(0), I(0), I(4), I(1), I(8)]),
+                (0x034, [I(11), I(10), I(21), I(0), I(0), I(4), I(1), I(0), I(0), I(4), I(1), I(16)]),
+                (0x034, [I(11), I(10), I(22), I(0), I(0), I(4), I(1), I(0), I(0), I(4), I(1), I(0)]),
+                // 0x01f alpha blend (src=Red #FF0000 on slot 12, bg=Blue #0000FF on slot 13):
+                (0x00d, [I(12), I(2), I(1), I(0)]), (0x020, [I(12), I(0), I(0), I(2), I(1), I(0xff0000)]),
+                (0x00d, [I(13), I(2), I(1), I(0)]), (0x020, [I(13), I(0), I(0), I(2), I(1), I(0x0000ff)]),
+                (0x00d, [I(23), I(2), I(1), I(0)]), // transparency=0  -> 100% src (Red)
+                (0x00d, [I(24), I(2), I(1), I(0)]), // transparency=8  -> 50% src / 50% bg
+                (0x00d, [I(25), I(2), I(1), I(0)]), // transparency=16 -> 100% bg (Blue)
+                (0x01f, [I(12), I(13), I(23), I(0), I(0), I(2), I(1), I(0), I(0), I(2), I(1), I(0)]),
+                (0x01f, [I(12), I(13), I(24), I(0), I(0), I(2), I(1), I(0), I(0), I(2), I(1), I(8)]),
+                (0x01f, [I(12), I(13), I(25), I(0), I(0), I(2), I(1), I(0), I(0), I(2), I(1), I(16)]),
+                (0x002, []),
+            ],
+            []);
+
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(4, 1);
+        var graphics = new Graphics(null, clock, canvas) { DrawMode = 0 };
+        var vm = new VirtualMachine(script, table, new HeadlessWaits(), new VmOptions(),
+                                    graphics: graphics, build: build);
+        vm.Run();
+
+        Assert.Equal("exit", vm.HaltReason);
+
+        // 0x034 half intensity (8/16):
+        RgbaImage addHalf = graphics.SurfacePixels(20)!;
+        Assert.Equal((100, 80, 60, 255), PixelAt(addHalf, 0, 0));    // #000000 black left cobblestone 100% untouched!
+        var glowHalf = PixelAt(addHalf, 1, 0);                        // (100+100, 80+60, 60+10) = ~(200, 140, 70)
+        Assert.InRange(glowHalf.R, 198, 201);
+        Assert.InRange(glowHalf.G, 138, 141);
+        Assert.InRange(glowHalf.B, 69, 71);
+        Assert.Equal((255, 255, 255, 255), PixelAt(addHalf, 2, 0));   // white text under cyan hover stayed pure white!
+
+        // 0x034 full intensity (16/16):
+        RgbaImage addFull = graphics.SurfacePixels(21)!;
+        Assert.Equal((100, 80, 60, 255), PixelAt(addFull, 0, 0));     // #000000 black still untouched!
+        Assert.Equal((255, 200, 80, 255), PixelAt(addFull, 1, 0));    // R clamped 300->255, G=200, B=80
+        Assert.Equal((255, 255, 255, 255), PixelAt(addFull, 3, 0));   // SO048 white flare saturates cleanly to white!
+
+        // 0x034 zero intensity (0/16): copies bg unchanged.
+        RgbaImage addZero = graphics.SurfacePixels(22)!;
+        Assert.Equal((100, 80, 60, 255), PixelAt(addZero, 1, 0));
+
+        // 0x01f transparency polarity: 0=Red(src), 8=50/50 purple, 16=Blue(bg).
+        Assert.Equal((255, 0, 0, 255), PixelAt(graphics.SurfacePixels(23)!, 0, 0));
+        var mid = PixelAt(graphics.SurfacePixels(24)!, 0, 0);
+        Assert.InRange(mid.R, 126, 129);
+        Assert.Equal(0, mid.G);
+        Assert.InRange(mid.B, 126, 129);
+        Assert.Equal((0, 0, 255, 255), PixelAt(graphics.SurfacePixels(25)!, 0, 0));
     }
 
     [Fact]

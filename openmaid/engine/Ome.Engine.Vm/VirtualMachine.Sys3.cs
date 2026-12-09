@@ -101,12 +101,13 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x012 (u004183F0): (slot) — clear DirectDraw surface colorkey
+    // 0x012 (u004183F0): (slot) — DirectDraw VRAM surface promotion / hardware cache hint
+    // Called right after 0x00a in 戦女神2 FIELD.BIN (dungeon tiles, minimap, minimap cursor, SO037 before 0x016)
+    // and OP.BIN (rapid animation frames). Must NOT clear the surface's #00FF00 colorkey.
     private StepResult OpSys3ClearColorKey(Instruction ins, int pc)
     {
         long slot = Read(ins.ArgArray[0]);
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
-        _graphics.ForgetSurfaceColorKey((int)slot);
         return StepResult.Next;
     }
 
@@ -138,13 +139,15 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x015 (u00418490): (slot)(x)(y)(w)(h) — DirectDraw dirty-rect present to primary surface
+    // 0x015 (u00418490): (slot)(x)(y)(w)(h) — DirectDraw surface destination clip rect (IDirectDrawClipper)
+    // Paired across 戦女神2 (FIELD/DRAWMAP diamond viewport 0x30,0x2a,0x2c0,0x160; OP letterbox 0,0x64,0x320,0x190),
+    // 幻燐の姫将軍2 (BTL/DRAWMAP), and 冥色の隷姫 (AFSC/ALLMAP) before restoring (0,0,800,600).
     private StepResult OpSys3PresentRect(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
         int slot = unchecked((int)Read(a[0]));
         if (SurfaceSlotRefused(ins, slot) is { } refused) return refused;
-        _graphics.DirectPresentSurfaceRect(
+        _graphics.SetSurfaceClipRect(
             slot,
             unchecked((int)Read(a[1])), unchecked((int)Read(a[2])),
             unchecked((int)Read(a[3])), unchecked((int)Read(a[4])));
@@ -188,7 +191,8 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x01f (u00418690): (src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bw)(bh)(alpha16) — DirectDraw alpha-blended blit
+    // 0x01f (u00418690): (src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bw)(bh)(transparency16) — DirectDraw alpha-blended blit
+    // Verified across bg2 (OP/BTL), genrin2 (BTL), and meishoku (AFSC MesWinAlpha): a[11] is transparency (0 = opaque src, 16 = bg only).
     private StepResult OpSys3AlphaBlendOver(Instruction ins, int pc)
     {
         var a = ins.ArgArray;
@@ -200,12 +204,16 @@ public sealed partial class VirtualMachine
         if (SurfaceSlotRefused(ins, dst) is { } r3) return r3;
         _ = Read(a[9]);
         _ = Read(a[10]);
+        int transparency = unchecked((int)Read(a[11]));
+        int opacity = transparency <= 16
+            ? 16 - Math.Clamp(transparency, 0, 16)
+            : 255 - Math.Clamp(transparency, 0, 255);
         _graphics.DirectAlphaBlendSurfaceRect(
             src, bg, dst,
             unchecked((int)Read(a[3])), unchecked((int)Read(a[4])),
             unchecked((int)Read(a[5])), unchecked((int)Read(a[6])),
             unchecked((int)Read(a[7])), unchecked((int)Read(a[8])),
-            unchecked((int)Read(a[11])));
+            opacity);
         return StepResult.Next;
     }
 
@@ -274,9 +282,28 @@ public sealed partial class VirtualMachine
         return StepResult.Next;
     }
 
-    // 0x034 (u004199C0): (src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bw)(bh)(alpha16) — DirectDraw blend sibling of 0x01f
+    // 0x034 (u004199C0): (src)(bg)(dst)(sx)(sy)(sw)(sh)(dx)(dy)(bw)(bh)(intensity16) — DirectDraw additive-blended blit
+    // Verified across bg2 (FORM SO034 glowing tiles, BTL SO048 white flare at alpha=16, CONFIG/CHMODE hover bars)
+    // and genrin2 (BTL/CHANGEIT): adds src * intensity/16 onto bg, so black #000000 backgrounds leave bg untouched.
     private StepResult OpSys3AlphaBlend34(Instruction ins, int pc)
-        => OpSys3AlphaBlendOver(ins, pc);
+    {
+        var a = ins.ArgArray;
+        int src = unchecked((int)Read(a[0]));
+        int bg = unchecked((int)Read(a[1]));
+        int dst = unchecked((int)Read(a[2]));
+        if (SurfaceSlotRefused(ins, src) is { } r1) return r1;
+        if (SurfaceSlotRefused(ins, bg) is { } r2) return r2;
+        if (SurfaceSlotRefused(ins, dst) is { } r3) return r3;
+        _ = Read(a[9]);
+        _ = Read(a[10]);
+        _graphics.DirectAdditiveBlendSurfaceRect(
+            src, bg, dst,
+            unchecked((int)Read(a[3])), unchecked((int)Read(a[4])),
+            unchecked((int)Read(a[5])), unchecked((int)Read(a[6])),
+            unchecked((int)Read(a[7])), unchecked((int)Read(a[8])),
+            unchecked((int)Read(a[11])));
+        return StepResult.Next;
+    }
 
     // 0x038 (u00419DA0): (src)(dst)(sx)(sy)(sw)(sh)(...) — DirectDraw rotated/debug blit
     private StepResult OpSys3DebugBlit38(Instruction ins, int pc)

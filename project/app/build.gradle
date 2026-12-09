@@ -26,7 +26,7 @@ android {
         ndk { abiFilters 'arm64-v8a' }
         def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
-        def resolvedVersionName = configuredVersionName ? configuredVersionName : "0.5.12-" + readGitCommit(true)
+        def resolvedVersionName = configuredVersionName ? configuredVersionName : "0.5.13-" + readGitCommit(true)
         def explicitVersionCode = (project.findProperty('APP_VERSION_CODE')
                 ?: System.getenv('APP_VERSION_CODE'))?.toString()?.trim()
         def semverMatch = (resolvedVersionName =~ /^(\d+)\.(\d+)\.(\d+)/)
@@ -34,9 +34,9 @@ android {
                 ? (semverMatch.group(1).toInteger() * 10000
                         + semverMatch.group(2).toInteger() * 100
                         + semverMatch.group(3).toInteger())
-                : 512
+                : 513
         versionCode (explicitVersionCode ? explicitVersionCode.toInteger() : semverVersionCode)
-        versionName (configuredVersionName ? configuredVersionName : "0.5.12-" + readGitCommit(true))
+        versionName (configuredVersionName ? configuredVersionName : "0.5.13-" + readGitCommit(true))
         buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
     }
 
@@ -115,6 +115,12 @@ android {
     kotlinOptions {
         jvmTarget = '17'
     }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty 'robolectric.conscryptMode', 'OFF'
+        }
+    }
     lint {
         abortOnError false
     }
@@ -126,5 +132,7 @@ android {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16'
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
 }

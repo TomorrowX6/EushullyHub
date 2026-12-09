@@ -40,6 +40,7 @@ public sealed partial class Graphics
         public bool BackbufferPublicationPreservesExistingPixels;
         public bool BackbufferClearPending;
         public int DirectDrawLastWrittenSlot;
+        public readonly Dictionary<int, (int X, int Y, int W, int H)> SurfaceClipRects = new();
     }
 
     private Scene _scene = new();

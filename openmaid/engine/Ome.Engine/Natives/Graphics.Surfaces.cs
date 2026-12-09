@@ -412,16 +412,23 @@ public sealed partial class Graphics
         return (renderTargets, others);
     }
 
-    /// <summary>Op 0x20b: a clipped alpha/RGB fill of a surface.</summary>
+    /// <summary>Op 0x20b / SYS3 op 0x020: a clipped alpha/RGB fill of a surface.</summary>
     public void FillSurfaceRect(SurfaceRectFill fill)
     {
         State.MarkSurfaceContentWritten(fill.SurfaceSlot);
-        if (fill.Width > 0 && fill.Height > 0
-            && TryAcquireWriteTarget(fill.SurfaceSlot, fill.X, fill.Y, fill.Width, fill.Height,
+        int fx = fill.X, fy = fill.Y, fw = fill.Width, fh = fill.Height;
+        if (DrawMode == 0 && _scene.SurfaceClipRects.TryGetValue(fill.SurfaceSlot, out var clip)
+            && !ClipRectInPlace(ref fx, ref fy, ref fw, ref fh, clip))
+        {
+            fw = 0;
+            fh = 0;
+        }
+        if (fw > 0 && fh > 0
+            && TryAcquireWriteTarget(fill.SurfaceSlot, fx, fy, fw, fh,
                                      out RgbaImage? updated, out bool inPlace)
             && updated != null)
         {
-            if (RgbaSurfaceOps.FillRect(updated, fill.X, fill.Y, fill.Width, fill.Height,
+            if (RgbaSurfaceOps.FillRect(updated, fx, fy, fw, fh,
                                         unchecked((byte)fill.Alpha), fill.Rgb))
             {
                 CommitWriteTarget(fill.SurfaceSlot, updated, inPlace);
@@ -703,6 +710,7 @@ public sealed partial class Graphics
         _surfaceCoW.FrameOnlyShared.Remove(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
+        _scene.SurfaceClipRects.Remove(slot);
         _slotDims[slot] = (safeWidth, safeHeight);
         if (TraceOps) _print($"[op] create-texture slot={slot} {width}x{height}");
     }
@@ -721,6 +729,7 @@ public sealed partial class Graphics
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
         _surfaceColorKeys[slot] = colorKey;
+        _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources[slot] = resourceId;
         _slotDims[slot] = width > 0 && height > 0 ? (width, height) : (0, 0);
         if (TraceOps) _print($"[op] set-texture slot={slot} resId=0x{resourceId:x} -> {(asset?.Name ?? "<none>")}");
@@ -743,6 +752,7 @@ public sealed partial class Graphics
         _alphaRenderTargets.Remove(slot);
         _opaqueRenderTargets.Remove(slot);
         _surfaceColorKeys[slot] = colorKey;
+        _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources[slot] = resourceId;
         if (asset != null && !fromCache)
         {
@@ -787,6 +797,7 @@ public sealed partial class Graphics
         _surfaceImages.Remove(slot);
         _surfaceCopySources.Remove(slot);
         _surfaceColorKeys.Remove(slot);
+        _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources.Remove(slot);
         _slotDims.Remove(slot);
         _alphaRenderTargets.Remove(slot);
@@ -819,6 +830,7 @@ public sealed partial class Graphics
             _surfaceCoW.CowBackBuffers.Remove(slot);
             _surfaceCopySources.Remove(slot);
             _surfaceColorKeys.Remove(slot);
+            _scene.SurfaceClipRects.Remove(slot);
             _slotDims.Remove(slot);
             _alphaRenderTargets.Remove(slot);
             _opaqueRenderTargets.Remove(slot);
@@ -855,6 +867,7 @@ public sealed partial class Graphics
         _surfaceCoW.CowBackBuffers.Remove(slot);
         _surfaceCoW.Version++;
         _surfaceColorKeys.Remove(slot);
+        _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources.Remove(slot);
         _surfaceCopySources.Remove(slot);
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReplaced(slot);
@@ -1056,11 +1069,50 @@ public sealed partial class Graphics
         _surfaceColorKeys.Remove(slot);
     }
 
-    /// <summary>SYS3 DirectDraw: assign a colorkey (0x013 RGB / 0x016 packed RGB) to an existing surface slot.</summary>
+    /// <summary>SYS3 DirectDraw: assign a colorkey (0x016 packed RGB) to an existing surface slot.</summary>
     public void SetSurfaceColorKey(int slot, long colorKey)
     {
         if (colorKey < 0) _surfaceColorKeys.Remove(slot);
         else _surfaceColorKeys[slot] = colorKey & 0x00ff_ffff;
+    }
+
+    /// <summary>SYS3 DirectDraw: set a destination clipping rectangle on <paramref name="slot"/> (op 0x015).</summary>
+    public void SetSurfaceClipRect(int slot, int x, int y, int w, int h)
+    {
+        _scene.SurfaceClipRects[slot] = (x, y, System.Math.Max(0, w), System.Math.Max(0, h));
+    }
+
+    private static bool ClipRectInPlace(ref int x, ref int y, ref int w, ref int h, (int X, int Y, int W, int H) clip)
+    {
+        long left = System.Math.Max((long)x, clip.X);
+        long top = System.Math.Max((long)y, clip.Y);
+        long right = System.Math.Min((long)x + w, (long)clip.X + clip.W);
+        long bottom = System.Math.Min((long)y + h, (long)clip.Y + clip.H);
+        if (right <= left || bottom <= top) return false;
+        x = checked((int)left);
+        y = checked((int)top);
+        w = checked((int)(right - left));
+        h = checked((int)(bottom - top));
+        return true;
+    }
+
+    private static bool ClipBlit1To1(ref int sx, ref int sy, ref int sw, ref int sh,
+                                     ref int dx, ref int dy, (int X, int Y, int W, int H) clip)
+    {
+        long cl = clip.X, ct = clip.Y, cr = (long)clip.X + clip.W, cb = (long)clip.Y + clip.H;
+        long sX = sx, sY = sy, dX = dx, dY = dy, w = sw, h = sh;
+        if (dX < cl) { long n = cl - dX; dX = cl; sX += n; w -= n; }
+        if (dY < ct) { long n = ct - dY; dY = ct; sY += n; h -= n; }
+        w = System.Math.Min(w, cr - dX);
+        h = System.Math.Min(h, cb - dY);
+        if (w <= 0 || h <= 0) return false;
+        sx = checked((int)sX);
+        sy = checked((int)sY);
+        sw = checked((int)w);
+        sh = checked((int)h);
+        dx = checked((int)dX);
+        dy = checked((int)dY);
+        return true;
     }
 
     /// <summary>SYS3 DirectDraw: blit rect from <paramref name="sourceSlot"/> into <paramref name="destinationSlot"/>
@@ -1071,6 +1123,9 @@ public sealed partial class Graphics
                                       int dx, int dy, bool useKey)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip)
+            && !ClipBlit1To1(ref sx, ref sy, ref sw, ref sh, ref dx, ref dy, clip))
+            return;
         RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out bool hasEmbeddedAlpha);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || sw <= 0 || sh <= 0) return;
@@ -1110,20 +1165,32 @@ public sealed partial class Graphics
         RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out bool hasEmbeddedAlpha);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+        int clipLeft = 0, clipTop = 0, clipRight = destination.Width, clipBottom = destination.Height;
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip))
+        {
+            clipLeft = clip.X;
+            clipTop = clip.Y;
+            clipRight = checked((int)System.Math.Min((long)destination.Width, (long)clip.X + clip.W));
+            clipBottom = checked((int)System.Math.Min((long)destination.Height, (long)clip.Y + clip.H));
+            if (clipRight <= clipLeft || clipBottom <= clipTop) return;
+        }
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         bool wrote;
         if (useKey)
         {
             long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
-            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key);
+            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, key,
+                clipLeft, clipTop, clipRight, clipBottom);
         }
         else if (hasEmbeddedAlpha)
         {
-            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, colorKey: -1);
+            wrote = RgbaSurfaceOps.ScaleBlitRectAlphaOrKey(source, updated, sx, sy, sw, sh, dx, dy, dw, dh, colorKey: -1,
+                clipLeft, clipTop, clipRight, clipBottom);
         }
         else
         {
-            wrote = RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh);
+            wrote = RgbaSurfaceOps.ScaleCopyRect(source, updated, sx, sy, sw, sh, dx, dy, dw, dh,
+                opaqueSource: false, clipLeft, clipTop, clipRight, clipBottom);
         }
         if (wrote)
         {
@@ -1141,6 +1208,9 @@ public sealed partial class Graphics
                                       int x, int y, int w, int h, int alpha, long rgb)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip)
+            && !ClipRectInPlace(ref x, ref y, ref w, ref h, clip))
+            return;
         RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
         if (source == null || destination == null || w <= 0 || h <= 0) return;
@@ -1157,12 +1227,15 @@ public sealed partial class Graphics
     }
 
     /// <summary>SYS3 DirectDraw: alpha-blend <paramref name="sourceSlot"/> over <paramref name="bgSlot"/>
-    /// into <paramref name="destinationSlot"/> (ops 0x01f and 0x034).</summary>
+    /// into <paramref name="destinationSlot"/> (op 0x01f).</summary>
     public void DirectAlphaBlendSurfaceRect(int sourceSlot, int bgSlot, int destinationSlot,
                                             int sx, int sy, int sw, int sh,
                                             int dx, int dy, int alpha)
     {
         State.MarkSurfaceContentWritten(destinationSlot);
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip)
+            && !ClipBlit1To1(ref sx, ref sy, ref sw, ref sh, ref dx, ref dy, clip))
+            return;
         RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
         RgbaImage? bg = GetRawDirectDrawSurfacePixels(bgSlot, out _) ?? EnsureDirectDrawDestination(bgSlot);
         RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
@@ -1170,6 +1243,33 @@ public sealed partial class Graphics
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
         if (RgbaSurfaceOps.AlphaBlendOver(source, bg, updated, sx, sy, sw, sh, dx, dy, alpha, key))
+        {
+            CommitWriteTarget(destinationSlot, updated, inPlace);
+            if (destinationSlot == 0)
+            {
+                _scene.DirectDrawLastWrittenSlot = 0;
+                RequestPresentation();
+            }
+        }
+    }
+
+    /// <summary>SYS3 DirectDraw: additive-blend <paramref name="sourceSlot"/> over <paramref name="bgSlot"/>
+    /// into <paramref name="destinationSlot"/> (op 0x034).</summary>
+    public void DirectAdditiveBlendSurfaceRect(int sourceSlot, int bgSlot, int destinationSlot,
+                                               int sx, int sy, int sw, int sh,
+                                               int dx, int dy, int alpha)
+    {
+        State.MarkSurfaceContentWritten(destinationSlot);
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip)
+            && !ClipBlit1To1(ref sx, ref sy, ref sw, ref sh, ref dx, ref dy, clip))
+            return;
+        RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
+        RgbaImage? bg = GetRawDirectDrawSurfacePixels(bgSlot, out _) ?? EnsureDirectDrawDestination(bgSlot);
+        RgbaImage? destination = EnsureDirectDrawDestination(destinationSlot);
+        if (source == null || bg == null || destination == null || sw <= 0 || sh <= 0) return;
+        RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
+        long key = _surfaceColorKeys.GetValueOrDefault(sourceSlot, -1);
+        if (RgbaSurfaceOps.AdditiveBlendOver(source, bg, updated, sx, sy, sw, sh, dx, dy, alpha, key))
         {
             CommitWriteTarget(destinationSlot, updated, inPlace);
             if (destinationSlot == 0)
@@ -1191,6 +1291,9 @@ public sealed partial class Graphics
             DirectBlitSurfaceRect(sourceSlot, destinationSlot, sx, sy, sw, sh, dx, dy, useKey: true);
             return;
         }
+        if (_scene.SurfaceClipRects.TryGetValue(destinationSlot, out var clip)
+            && !ClipBlit1To1(ref sx, ref sy, ref sw, ref sh, ref dx, ref dy, clip))
+            return;
         AciMask? mask = DecodeAlphaMask(aciEntry);
         if (mask == null) return;
         RgbaImage? source = GetRawDirectDrawSurfacePixels(sourceSlot, out _);
@@ -1249,6 +1352,7 @@ public sealed partial class Graphics
 
         RgbaImage updated = AcquireWritableDirectDrawTarget(destinationSlot, destination, out bool inPlace);
         long key = _surfaceColorKeys.GetValueOrDefault(style.SurfaceSlot, -1);
+        bool hasClip = _scene.SurfaceClipRects.TryGetValue(destinationSlot, out var dstClip);
         bool wroteAny = false;
 
         for (int slot = digitCapacity - 1; slot >= 0; slot--)
@@ -1276,8 +1380,9 @@ public sealed partial class Graphics
             if (draw)
             {
                 int srcX = unchecked(style.AtlasX + digit * sourceCellAdvance);
-                if (RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, srcX, style.AtlasY,
-                        style.DigitWidth, style.DigitHeight, drawX, y, key))
+                int srcY = style.AtlasY, gw = style.DigitWidth, gh = style.DigitHeight, dstX = drawX, dstY = y;
+                if ((!hasClip || ClipBlit1To1(ref srcX, ref srcY, ref gw, ref gh, ref dstX, ref dstY, dstClip))
+                    && RgbaSurfaceOps.BlitRectAlphaOrKey(source, updated, srcX, srcY, gw, gh, dstX, dstY, key))
                     wroteAny = true;
             }
             remaining /= 10;

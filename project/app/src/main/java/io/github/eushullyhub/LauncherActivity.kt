@@ -25,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,10 +36,12 @@ class LauncherActivity : ThemedActivity() {
         private const val REQ_IMPORT_ARCHIVE = 1001
         private const val REQ_ONBOARDING = 1002
         private const val REQ_IMPORT_FOLDER = 1003
+        private const val REQ_LINK_FOLDER = 1004
         private const val STATE_SEARCH_VISIBLE = "STATE_SEARCH_VISIBLE"
         private const val STATE_SEARCH_QUERY = "STATE_SEARCH_QUERY"
         private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
         private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
+        private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
     }
 
     private lateinit var listView: ListView
@@ -57,6 +60,9 @@ class LauncherActivity : ThemedActivity() {
     private var onboardingLaunched = false
     private var availableRelease: String? = null
     private var storagePermissionPrompted = false
+    private var pendingLinkAfterStoragePermission = false
+    private var pendingPostResumeAction: (() -> Unit)? = null
+    private val trackedDialogs = mutableListOf<Dialog>()
     @Volatile private var migratingStorage = false
     private val migrationCheckInProgress = AtomicBoolean(false)
     @Volatile private var lastCheckedStorageModeKey: String? = null
@@ -74,6 +80,26 @@ class LauncherActivity : ThemedActivity() {
         renderInstallState(st)
     }
 
+    private fun <T : Dialog> trackDialog(dlg: T): T {
+        if (CustomPalette.activeTokens(this) != null) {
+            CustomPalette.applyToDialog(dlg)
+        } else if (dlg is AlertDialog) {
+            UiKit.tintAlertDialog(dlg, UiKit.primaryColor(this))
+        }
+        trackedDialogs.removeAll { !it.isShowing }
+        trackedDialogs.add(dlg)
+        return dlg
+    }
+
+    private fun dismissTrackedDialogs() {
+        for (dlg in trackedDialogs.toList()) {
+            if (dlg.isShowing) {
+                try { dlg.dismiss() } catch (_: Throwable) {}
+            }
+        }
+        trackedDialogs.clear()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppSettings.applyPlatformNightMode(this)
@@ -81,6 +107,7 @@ class LauncherActivity : ThemedActivity() {
         title = getString(R.string.select_game_title)
 
         onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
+        pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
 
         listView = findViewById(R.id.list)
@@ -186,6 +213,7 @@ class LauncherActivity : ThemedActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ONBOARDING_LAUNCHED, onboardingLaunched)
+        outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
         outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
         outState.putBoolean(STATE_SEARCH_VISIBLE, ::searchBar.isInitialized && searchBar.visibility == View.VISIBLE)
         outState.putString(STATE_SEARCH_QUERY, if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty() else "")
@@ -203,6 +231,22 @@ class LauncherActivity : ThemedActivity() {
         renderUpdateBanner()
         checkPublicStorageState()
         ErrorReportKit.checkAndShowPendingCrash(this)
+        pendingPostResumeAction?.let { action ->
+            pendingPostResumeAction = null
+            action()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == InstallForegroundService.REQ_POST_NOTIFICATIONS) {
+            InstallForegroundService.flushLatestNotification(this)
+        } else if (requestCode == STORAGE_PERMISSION_REQUEST && pendingLinkAfterStoragePermission) {
+            pendingLinkAfterStoragePermission = false
+            if (AppStorage.hasPermission(this)) {
+                pendingPostResumeAction = { startDirectPathLinkFlow() }
+            }
+        }
     }
 
     private fun checkPublicStorageState() {
@@ -326,6 +370,7 @@ class LauncherActivity : ThemedActivity() {
         scanExecutor.shutdownNow()
         unregisterSearchBackCallback()
         dismissProgressDialog()
+        dismissTrackedDialogs()
         super.onDestroy()
     }
 
@@ -561,13 +606,43 @@ class LauncherActivity : ThemedActivity() {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
-        GameCatalog.showLocalGameImportDialog(
-            activity = this,
-            titleRes = R.string.import_dialog_title,
-            archiveReqCode = REQ_IMPORT_ARCHIVE,
-            dirReqCode = REQ_IMPORT_FOLDER,
-            accentColor = UiKit.primaryColor(this)
+        trackDialog(
+            GameCatalog.showLocalGameImportDialog(
+                activity = this,
+                titleRes = R.string.import_dialog_title,
+                archiveReqCode = REQ_IMPORT_ARCHIVE,
+                dirReqCode = REQ_IMPORT_FOLDER,
+                accentColor = UiKit.primaryColor(this),
+                onLinkDirectPath = { startDirectPathLinkFlow() }
+            )
         )
+    }
+
+    private fun startDirectPathLinkFlow() {
+        LinkedPathUi.showLinkPathChooser(
+            activity = this,
+            treePickerReqCode = REQ_LINK_FOLDER,
+            accentColor = UiKit.primaryColor(this),
+            onPermissionRequested = { pendingLinkAfterStoragePermission = true },
+            onManualPathSelected = { dir -> linkExternalDirectory(dir) },
+            onTrackDialog = { trackDialog(it) }
+        )
+    }
+
+    private fun linkExternalDirectory(dir: File) {
+        GameList.linkDirectoryAsync(this, dir, targetGameId = null) { result ->
+            if (isFinishing || isDestroyed) return@linkDirectoryAsync
+            if (result.error == null) {
+                reloadGames()
+            }
+            LinkedPathUi.showLinkResultFeedback(
+                activity = this,
+                result = result,
+                accentColor = UiKit.primaryColor(this),
+                onPermissionRequested = { pendingLinkAfterStoragePermission = true },
+                onTrackDialog = { trackDialog(it) }
+            )
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -576,6 +651,15 @@ class LauncherActivity : ThemedActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_ONBOARDING) {
             reloadGames()
+            return
+        }
+        if (requestCode == STORAGE_PERMISSION_REQUEST) {
+            if (pendingLinkAfterStoragePermission) {
+                pendingLinkAfterStoragePermission = false
+                if (AppStorage.hasPermission(this)) {
+                    pendingPostResumeAction = { startDirectPathLinkFlow() }
+                }
+            }
             return
         }
         if (resultCode == RESULT_OK) {
@@ -588,6 +672,17 @@ class LauncherActivity : ThemedActivity() {
                 REQ_IMPORT_FOLDER -> {
                     InstallForegroundService.requestNotificationPermissionIfNeeded(this)
                     InstallManager.startLocalFolderImport(this, uri, targetGameId = null)
+                }
+                REQ_LINK_FOLDER -> {
+                    pendingPostResumeAction = {
+                        LinkedPathUi.handlePickedTreeUri(
+                            activity = this,
+                            uri = uri,
+                            accentColor = UiKit.primaryColor(this),
+                            onResolvedDir = { dir -> linkExternalDirectory(dir) },
+                            onTrackDialog = { trackDialog(it) }
+                        )
+                    }
                 }
             }
         }

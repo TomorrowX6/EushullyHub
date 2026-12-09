@@ -270,4 +270,45 @@
     <string name="favorite_removed_toast">お気に入りから削除しました</string>
     <string name="launcher_section_favorites">お気に入り</string>
     <string name="launcher_section_all_games">すべてのゲーム</string>
+
+    <!-- External Linked Game Paths -->
+    <string name="game_opt_link_path">フォルダから読込</string>
+    <string name="linked_path_tag">外部パス</string>
+    <string name="action_unlink_game">パス連携を解除</string>
+    <string name="unlink_game_message">%1$s を EushullyHub から解除しますか？\n\nパス: %2$s\n\n本体ストレージや SD カード上の元ファイルは削除されず、セーブも保持されます。</string>
+    <string name="unlink_game_done_toast">パス連携を解除しました（元ファイルは保持）</string>
+    <string name="linked_path_read_only_error">この外部パスは読み取り専用のため、パッチや MOD を書き込めません。内部ストレージへコピーするか、書き込み可能なフォルダに移動してください。</string>
+    <string name="link_path_permission_title">ファイルアクセス権限が必要</string>
+    <string name="link_path_permission_message">内部ストレージや外部 SD カードからコピーせずにゲームを直接読み込むには「すべてのファイルへのアクセス」権限が必要です。</string>
+    <string name="link_path_grant_permission">権限を許可</string>
+    <string name="link_path_choose_method_title">フォルダから読込</string>
+    <string name="link_path_opt_pick_folder">フォルダを選択</string>
+    <string name="link_path_opt_manual_input">パスを手動入力</string>
+    <string name="link_path_manual_title">ゲームまたはライブラリのパスを入力</string>
+    <string name="link_path_manual_hint">単一ゲームフォルダ、または複数ゲームを含む親フォルダを入力できます（SDカード対応）。ファイルはコピーされません。</string>
+    <string name="link_path_manual_placeholder">/storage/XXXX-XXXX/Games/ikusa_megami_zero</string>
+    <string name="link_path_manual_invalid">/ から始まる絶対パスを入力してください</string>
+    <string name="link_path_uri_unresolvable">選択したピッカーからローカルパスを解決できませんでした。「パスを手動入力」をお試しください。</string>
+    <string name="link_error_not_found">指定したパスが存在しないか、フォルダではありません。</string>
+    <string name="link_error_not_readable">このフォルダを読み取れません。ファイルアクセス権限と SD カードのマウント状態を確認してください。</string>
+    <string name="link_error_already_managed">このフォルダはすでに EushullyHub の管理ストレージ内にあります。</string>
+    <string name="link_error_no_game_found">対応するエウシュリーゲームファイルが見つかりませんでした。</string>
+    <string name="link_game_added_single">%1$s をパス連携しました（コピーなし）</string>
+    <string name="link_library_added_toast">パスから %1$d 本のゲームを連携しました</string>
+    <string name="link_game_already_linked">このパスはすでに連携済みです</string>
+    <string name="linked_storage_internal">内部ストレージ</string>
+    <string name="linked_storage_sd_card">SDカード (%1$s)</string>
+    <string name="settings_linked_paths">外部ゲームパス</string>
+    <string name="settings_linked_paths_none">未設定</string>
+    <string name="settings_linked_paths_count">%1$d 件</string>
+    <string name="linked_paths_manager_empty">外部ゲームパスはまだ追加されていません。\n\n単一ゲームフォルダや SD カード上の複数ゲーム親フォルダを追加すると、コピーなしで直接起動できます。</string>
+    <string name="linked_paths_add_btn">パスを追加</string>
+    <string name="linked_path_type_game">ゲーム</string>
+    <string name="linked_path_type_library">ライブラリ</string>
+    <string name="linked_path_unmounted">未マウント</string>
+    <string name="linked_path_remove_confirm_title">パス連携を解除</string>
+    <string name="linked_path_remove_confirm_msg">このパス連携を EushullyHub から解除しますか？\n\n%1$s\n\nストレージや SD カード上の元ファイルは削除されません。</string>
+    <string name="linked_path_detail_title">外部ゲームパス</string>
+    <string name="linked_path_copy_btn">パスをコピー</string>
+    <string name="linked_path_copied_toast">パスをコピーしました</string>
 </resources>

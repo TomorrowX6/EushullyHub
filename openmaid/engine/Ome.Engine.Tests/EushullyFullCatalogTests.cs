@@ -76,7 +76,7 @@ public class EushullyFullCatalogTests
         static Operand I(long v) => new(0, v);
 
         // Create 64x64 surface 3 (blue) and 32x32 surface 5 (red), blit 5 -> 3 at (8,8),
-        // tint (8,8,16,16) by 8/16 toward black, dirty-present (0,0,64,64) from 3 -> 0, flip & exit.
+        // tint (8,8,16,16) by 8/16 toward black, blit 3 -> 0 (arg8=1 opaque), present (0x014) & exit.
         Script script = ScriptAssembler.Assemble(
             table,
             "SYSTEM3.BIN",
@@ -87,7 +87,7 @@ public class EushullyFullCatalogTests
                 (0x020, [I(5), I(0), I(0), I(32), I(32), I(0xff0000)]),
                 (0x011, [I(5), I(3), I(0), I(0), I(32), I(32), I(8), I(8), I(1)]),
                 (0x01e, [I(3), I(3), I(8), I(8), I(16), I(16), I(8), I(0x000000)]),
-                (0x015, [I(3), I(0), I(0), I(64), I(64)]),
+                (0x011, [I(3), I(0), I(0), I(0), I(64), I(64), I(0), I(0), I(1)]),
                 (0x014, []),
                 (0x002, []),
             ],

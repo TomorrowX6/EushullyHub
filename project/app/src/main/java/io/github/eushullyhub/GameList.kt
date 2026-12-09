@@ -1,6 +1,8 @@
 package io.github.eushullyhub
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -8,6 +10,7 @@ import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 data class Sys4HeaderInfo(
     val revision: String,
@@ -21,7 +24,9 @@ data class InstalledGame(
     val gameRoot: File?,
     val header: Sys4HeaderInfo?,
     val hasChinesePatchHint: Boolean,
-    val hasMaiPatch: Boolean = false
+    val hasMaiPatch: Boolean = false,
+    val isLinked: Boolean = false,
+    val linkedEntryPath: String? = null
 ) {
     val isInstalled: Boolean get() = gameRoot != null && header != null
 
@@ -45,7 +50,39 @@ object GameList {
         "mai", "savedata", "directx", "redist", "__macosx",
         "movie", "bgm", "se", "voice", ".eushullyhub_backup", ".git"
     )
+    private val CATALOG_ONLY_BINS = setOf(
+        "sys5ini.bin", "sys5rk.bin", "sys5ab.bin",
+        "sys4ini.bin", "sys3ini.bin", "sys4rk.bin", "sys3rk.bin"
+    )
     private val CUSTOM_ID_SANITIZE_REGEX = Regex("[^a-z0-9_]")
+
+    internal fun isNonRootSubdir(name: String): Boolean =
+        name.lowercase(Locale.ROOT) in NON_ROOT_SUBDIRS
+
+    internal fun isRunnablePayloadFileName(fileName: String): Boolean {
+        val low = fileName.lowercase(Locale.ROOT)
+        if (low.endsWith(".alf")) return true
+        if (low.endsWith(".bin") && low !in CATALOG_ONLY_BINS) return true
+        return false
+    }
+
+    internal fun hasRunnableGameAssets(rootDir: File): Boolean {
+        val topFiles = rootDir.listFiles() ?: return false
+        if (topFiles.any { it.isFile && isRunnablePayloadFileName(it.name) }) return true
+        val maiDir = topFiles.firstOrNull { it.isDirectory && it.name.equals("mai", ignoreCase = true) }
+        val maiSc = maiDir?.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("sc", ignoreCase = true) }
+        if (maiSc?.listFiles()?.any { it.isFile && isRunnablePayloadFileName(it.name) } == true) return true
+        return false
+    }
+
+    internal fun buildLinkedCustomGameId(folderName: String, canonicalPath: String): String {
+        val slug = folderName.lowercase(Locale.ROOT)
+            .replace(CUSTOM_ID_SANITIZE_REGEX, "_")
+            .trim('_')
+            .take(24)
+        val hash8 = LinkedGameStorage.shortPathHash(canonicalPath)
+        return if (slug.isNotEmpty()) "custom_${slug}_$hash8" else "custom_$hash8"
+    }
     private val catalogIndexMap: Map<String, Int> by lazy {
         GameCatalog.GAMES.withIndex().associate { (index, desc) -> desc.id to index }
     }
@@ -490,6 +527,27 @@ object GameList {
         return null
     }
 
+    internal fun findRunnableSys4GameRoot(dir: File, maxDepth: Int = 3): Pair<File, Sys4HeaderInfo>? {
+        if (!dir.isDirectory) return null
+        val directHeader = readSys4IniHeader(dir)
+        if (directHeader != null && hasRunnableGameAssets(dir)) {
+            return dir to directHeader
+        }
+        if (maxDepth <= 0) return null
+        val children = dir.listFiles()
+            ?.filter { child ->
+                child.isDirectory &&
+                    !child.name.startsWith(".") &&
+                    child.name.lowercase(Locale.ROOT) !in NON_ROOT_SUBDIRS
+            }
+            ?.sortedBy { it.name }
+            ?: return null
+        for (child in children) {
+            findRunnableSys4GameRoot(child, maxDepth - 1)?.let { return it }
+        }
+        return null
+    }
+
     private const val SCAN_CACHE_PREFS = "eushullyhub_scan_cache"
     private const val KEY_SCAN_SNAPSHOT = "snapshot_v1"
 
@@ -600,7 +658,9 @@ object GameList {
                     gameRoot = File(rootPath),
                     header = hdr,
                     hasChinesePatchHint = obj.optBoolean("c", false),
-                    hasMaiPatch = obj.optBoolean("m", false)
+                    hasMaiPatch = obj.optBoolean("m", false),
+                    isLinked = obj.optBoolean("l", false),
+                    linkedEntryPath = obj.optString("lp", "").takeIf { it.isNotEmpty() }
                 )
             } else {
                 InstalledGame(desc, null, null, false, false)
@@ -617,7 +677,8 @@ object GameList {
                 val iniPath = obj.optString("i", "")
                 val rev = obj.optString("v", "")
                 if (id.isEmpty() || rootPath.isEmpty() || iniPath.isEmpty() || rev.isEmpty()) continue
-                val title = obj.optString("t", id)
+                val title = obj.optString("t", "")
+                val displayName = obj.optString("dn", "").ifBlank { title }.ifBlank { id }
                 val hdr = Sys4HeaderInfo(
                     revision = rev,
                     title = title,
@@ -626,9 +687,9 @@ object GameList {
                 )
                 val customDesc = GameDescriptor(
                     id = id,
-                    titleZh = title.ifBlank { id },
-                    titleJa = title.ifBlank { id },
-                    titleEn = title.ifBlank { id },
+                    titleZh = displayName,
+                    titleJa = displayName,
+                    titleEn = displayName,
                     engineBuild = rev,
                     catalogRevision = rev,
                     catalogTitle = title,
@@ -641,7 +702,9 @@ object GameList {
                     gameRoot = File(rootPath),
                     header = hdr,
                     hasChinesePatchHint = obj.optBoolean("c", false),
-                    hasMaiPatch = obj.optBoolean("m", false)
+                    hasMaiPatch = obj.optBoolean("m", false),
+                    isLinked = obj.optBoolean("l", false),
+                    linkedEntryPath = obj.optString("lp", "").takeIf { it.isNotEmpty() }
                 )
             }
         }
@@ -668,10 +731,15 @@ object GameList {
                     if (hdr.titleLooksChinese) put("tc", true)
                     if (g.hasChinesePatchHint) put("c", true)
                     if (g.hasMaiPatch) put("m", true)
+                    if (g.isLinked) put("l", true)
+                    if (!g.linkedEntryPath.isNullOrEmpty()) put("lp", g.linkedEntryPath)
                 }
                 if (GameCatalog.findById(g.descriptor.id) != null) {
                     builtInArr.put(obj)
                 } else {
+                    if (hdr.title.isEmpty() && g.descriptor.titleEn.isNotEmpty()) {
+                        obj.put("dn", g.descriptor.titleEn)
+                    }
                     customArr.put(obj)
                 }
             }
@@ -699,6 +767,85 @@ object GameList {
         }
     }
 
+    fun invalidateScanCache(context: Context) {
+        memoryCachedGames = null
+        lastSavedSnapshotJson = null
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(SCAN_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SCAN_SNAPSHOT)
+                .apply()
+        }
+    }
+
+    private fun removeGameFromScanCache(context: Context, gameId: String) {
+        val current = memoryCachedGames
+        if (current != null) {
+            val updated = current.mapNotNull { item ->
+                if (item.descriptor.id != gameId) {
+                    item
+                } else if (GameCatalog.findById(item.descriptor.id) != null) {
+                    InstalledGame(item.descriptor, null, null, false, false)
+                } else {
+                    null
+                }
+            }
+            saveCachedSnapshot(context, updated)
+        } else {
+            invalidateScanCache(context)
+        }
+    }
+
+    private val linkMainHandler = Handler(Looper.getMainLooper())
+    private val linkExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "EushullyHubLinkDir").apply { isDaemon = true }
+    }
+
+    fun linkDirectoryAsync(
+        context: Context,
+        dir: File,
+        targetGameId: String? = null,
+        onComplete: (LinkApplyResult) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        linkExecutor.execute {
+            val result = try {
+                LinkedGameStorage.linkDirectory(appCtx, dir, targetGameId)
+            } catch (_: Throwable) {
+                LinkApplyResult(emptyList(), libraryAdded = false, alreadyLinked = false, error = LinkError.NOT_READABLE)
+            }
+            if (result.error == null) {
+                invalidateScanCache(appCtx)
+            }
+            linkMainHandler.post { onComplete(result) }
+        }
+    }
+
+    fun removeLinkedEntryAsync(
+        context: Context,
+        path: String,
+        type: LinkedEntryType? = null,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        linkExecutor.execute {
+            val removed = runCatching { LinkedGameStorage.removeEntry(appCtx, path, type) }.getOrDefault(false)
+            if (removed) {
+                invalidateScanCache(appCtx)
+            }
+            linkMainHandler.post { onComplete(removed) }
+        }
+    }
+
+    private fun matchLinkedCatalogEntry(lg: LinkedGameStorage.ResolvedLinkedGame): GameDescriptor? {
+        lg.explicitTargetGameId?.let { id ->
+            GameCatalog.findById(id)?.let { return it }
+        }
+        return GameCatalog.findByCatalog(lg.header.revision, lg.header.title)
+            ?: GameCatalog.findById(lg.entryDir.name)
+    }
+
     fun scanAll(context: Context, sortMode: GameSortMode = AppSettings.getGameSortMode(context)): List<InstalledGame> {
         // Hydrate persisted GBK signature cache once if scanAll() is called before loadCachedSnapshot().
         if (gbkSampleCache.isEmpty() && lastSavedSnapshotJson == null) {
@@ -713,6 +860,7 @@ object GameList {
         }
 
         val detectedById = mutableMapOf<String, Pair<File, Sys4HeaderInfo>>()
+        val linkedById = mutableMapOf<String, LinkedGameStorage.ResolvedLinkedGame>()
         val customEntries = mutableListOf<InstalledGame>()
         val seenCustomIds = HashSet<String>()
 
@@ -752,11 +900,50 @@ object GameList {
             }
         }
 
+        val resolvedLinked = LinkedGameStorage.resolveLinkedGames(context)
+        for (lg in resolvedLinked) {
+            val catalogMatch = matchLinkedCatalogEntry(lg)
+            if (catalogMatch != null) {
+                if (catalogMatch.id !in detectedById) {
+                    linkedById.putIfAbsent(catalogMatch.id, lg)
+                }
+            } else {
+                val normEntry = LinkedGameStorage.normalizePath(lg.entryDir)
+                val linkedId = buildLinkedCustomGameId(lg.entryDir.name, normEntry)
+                if (seenCustomIds.add(linkedId)) {
+                    val displayName = lg.header.title.ifBlank { lg.entryDir.name }
+                    val customDesc = GameDescriptor(
+                        id = linkedId,
+                        titleZh = displayName,
+                        titleJa = displayName,
+                        titleEn = displayName,
+                        engineBuild = lg.header.revision,
+                        catalogRevision = lg.header.revision,
+                        catalogTitle = lg.header.title,
+                        accentColor = 0xFF64748B.toInt(),
+                        iconFrameColor = 0xFF283244.toInt(),
+                        monogram = "AGE"
+                    )
+                    val rootFiles = lg.gameRoot.listFiles()
+                    val hasMai = detectMaiPatchInternal(lg.gameRoot, rootFiles)
+                    val hasCn = detectChinesePatchHintInternal(lg.gameRoot, hasMai, lg.header, rootFiles)
+                    customEntries += InstalledGame(
+                        descriptor = customDesc,
+                        gameRoot = lg.gameRoot,
+                        header = lg.header,
+                        hasChinesePatchHint = hasCn,
+                        hasMaiPatch = hasMai,
+                        isLinked = true,
+                        linkedEntryPath = lg.entryDir.path
+                    )
+                }
+            }
+        }
+
         val builtIn = GameCatalog.GAMES.map { desc ->
             val found = detectedById[desc.id]
-            val root = found?.first
-            val header = found?.second
-            if (root != null && header != null) {
+            if (found != null) {
+                val (root, header) = found
                 val rootFiles = root.listFiles()
                 val hasMai = detectMaiPatchInternal(root, rootFiles)
                 val hasCn = detectChinesePatchHintInternal(root, hasMai, header, rootFiles)
@@ -768,13 +955,29 @@ object GameList {
                     hasMaiPatch = hasMai
                 )
             } else {
-                InstalledGame(
-                    descriptor = desc,
-                    gameRoot = null,
-                    header = null,
-                    hasChinesePatchHint = false,
-                    hasMaiPatch = false
-                )
+                val lg = linkedById[desc.id]
+                if (lg != null) {
+                    val rootFiles = lg.gameRoot.listFiles()
+                    val hasMai = detectMaiPatchInternal(lg.gameRoot, rootFiles)
+                    val hasCn = detectChinesePatchHintInternal(lg.gameRoot, hasMai, lg.header, rootFiles)
+                    InstalledGame(
+                        descriptor = desc,
+                        gameRoot = lg.gameRoot,
+                        header = lg.header,
+                        hasChinesePatchHint = hasCn,
+                        hasMaiPatch = hasMai,
+                        isLinked = true,
+                        linkedEntryPath = lg.entryDir.path
+                    )
+                } else {
+                    InstalledGame(
+                        descriptor = desc,
+                        gameRoot = null,
+                        header = null,
+                        hasChinesePatchHint = false,
+                        hasMaiPatch = false
+                    )
+                }
             }
         }
 
@@ -825,6 +1028,23 @@ object GameList {
                     }
                 }
             }
+            for (lg in LinkedGameStorage.resolveLinkedGames(context)) {
+                val matched = matchLinkedCatalogEntry(lg)
+                if (matched?.id == id) {
+                    val rootFiles = lg.gameRoot.listFiles()
+                    val hasMai = detectMaiPatchInternal(lg.gameRoot, rootFiles)
+                    val hasCn = detectChinesePatchHintInternal(lg.gameRoot, hasMai, lg.header, rootFiles)
+                    return InstalledGame(
+                        descriptor = builtInDesc,
+                        gameRoot = lg.gameRoot,
+                        header = lg.header,
+                        hasChinesePatchHint = hasCn,
+                        hasMaiPatch = hasMai,
+                        isLinked = true,
+                        linkedEntryPath = lg.entryDir.path
+                    )
+                }
+            }
             return InstalledGame(builtInDesc, null, null, false, false)
         }
         return scanAll(context, GameSortMode.CATALOG).firstOrNull { it.descriptor.id == id }
@@ -832,10 +1052,21 @@ object GameList {
 
     fun deleteGame(context: Context, game: InstalledGame): Boolean {
         val root = game.gameRoot ?: return false
+        // Safety invariant: NEVER delete user-owned externally linked directories on disk.
+        if (game.isLinked || LinkedGameStorage.isLinkedPath(context, root)) {
+            val target = game.linkedEntryPath?.let { File(it) } ?: root
+            val unlinked = LinkedGameStorage.unlinkGamePath(context, target) ||
+                (target != root && LinkedGameStorage.unlinkGamePath(context, root))
+            if (unlinked) {
+                gbkSampleCache.remove(root.absolutePath)
+                removeGameFromScanCache(context, game.descriptor.id)
+            }
+            return unlinked
+        }
         var deleted = false
         for (gamesDir in AppStorage.gameRoots(context)) {
-            val canonGames = gamesDir.canonicalFile
-            var target = root.canonicalFile
+            val canonGames = runCatching { gamesDir.canonicalFile }.getOrNull() ?: continue
+            var target = runCatching { root.canonicalFile }.getOrNull() ?: continue
             while (target.parentFile != null && target.parentFile != canonGames) {
                 target = target.parentFile!!
             }
@@ -844,23 +1075,12 @@ object GameList {
                 break
             }
         }
-        if (!deleted && root.exists()) {
+        if (!deleted && root.exists() && LinkedGameStorage.isInsideManagedRoots(context, root)) {
             deleted = root.deleteRecursively()
         }
         if (deleted) {
             gbkSampleCache.remove(root.absolutePath)
-            memoryCachedGames?.let { current ->
-                val updated = current.mapNotNull { item ->
-                    if (item.descriptor.id != game.descriptor.id) {
-                        item
-                    } else if (GameCatalog.findById(item.descriptor.id) != null) {
-                        InstalledGame(item.descriptor, null, null, false, false)
-                    } else {
-                        null
-                    }
-                }
-                saveCachedSnapshot(context, updated)
-            }
+            removeGameFromScanCache(context, game.descriptor.id)
         }
         return deleted
     }

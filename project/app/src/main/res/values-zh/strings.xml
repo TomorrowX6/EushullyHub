@@ -270,4 +270,45 @@
     <string name="favorite_removed_toast">已取消收藏</string>
     <string name="launcher_section_favorites">我的收藏</string>
     <string name="launcher_section_all_games">全部游戏</string>
+
+    <!-- External Linked Game Paths -->
+    <string name="game_opt_link_path">从文件夹加载</string>
+    <string name="linked_path_tag">外置路径</string>
+    <string name="action_unlink_game">移除路径链接</string>
+    <string name="unlink_game_message">确定从 EushullyHub 移除 %1$s 吗？\n\n路径：%2$s\n\n仅移除链接，不会删除原存储或外置 TF 卡中的任何游戏文件，存档也会保留。</string>
+    <string name="unlink_game_done_toast">已移除路径链接（原文件已保留）</string>
+    <string name="linked_path_read_only_error">当前外置路径为只读，无法写入补丁或 MOD。请先将游戏复制到本地存储或移至可写目录。</string>
+    <string name="link_path_permission_title">需要文件访问权限</string>
+    <string name="link_path_permission_message">直接从内置存储或外置 TF/SD 卡路径加载启动游戏（不复制文件）需要“所有文件访问权限”。</string>
+    <string name="link_path_grant_permission">前往授权</string>
+    <string name="link_path_choose_method_title">从文件夹加载</string>
+    <string name="link_path_opt_pick_folder">选择文件夹</string>
+    <string name="link_path_opt_manual_input">手动输入路径</string>
+    <string name="link_path_manual_title">输入游戏或游戏库路径</string>
+    <string name="link_path_manual_hint">可输入单个游戏目录，或包含多个游戏的父目录（支持外置 TF 卡）。游戏将直接从原路径加载，不会复制文件。</string>
+    <string name="link_path_manual_placeholder">/storage/XXXX-XXXX/Games/ikusa_megami_zero</string>
+    <string name="link_path_manual_invalid">请输入以 / 开头的绝对路径</string>
+    <string name="link_path_uri_unresolvable">当前文件选择器返回的路径无法解析为本地目录，可改用“手动输入路径”添加。</string>
+    <string name="link_error_not_found">路径不存在或不是文件夹。</string>
+    <string name="link_error_not_readable">无法读取该目录，请确认已授予“所有文件访问权限”且外置 TF 卡已挂载。</string>
+    <string name="link_error_already_managed">该目录已位于 EushullyHub 游戏目录中，无需重复链接。</string>
+    <string name="link_error_no_game_found">该目录下未检测到支持的 Eushully 游戏文件。</string>
+    <string name="link_game_added_single">已链接 %1$s（直接启动，未复制文件）</string>
+    <string name="link_library_added_toast">已从路径链接 %1$d 款游戏（直接启动）</string>
+    <string name="link_game_already_linked">该路径已在列表中</string>
+    <string name="linked_storage_internal">内置存储</string>
+    <string name="linked_storage_sd_card">外置 TF/SD 卡 (%1$s)</string>
+    <string name="settings_linked_paths">外部游戏路径</string>
+    <string name="settings_linked_paths_none">未添加</string>
+    <string name="settings_linked_paths_count">%1$d 个路径</string>
+    <string name="linked_paths_manager_empty">暂未添加外部游戏路径。\n\n可添加单个游戏文件夹，或外置 TF 卡上存放多个游戏的父目录，直接加载启动而无需复制。</string>
+    <string name="linked_paths_add_btn">添加路径</string>
+    <string name="linked_path_type_game">单游戏</string>
+    <string name="linked_path_type_library">游戏库</string>
+    <string name="linked_path_unmounted">未挂载</string>
+    <string name="linked_path_remove_confirm_title">移除路径链接</string>
+    <string name="linked_path_remove_confirm_msg">确定从 EushullyHub 移除此路径链接吗？\n\n%1$s\n\n不会删除原存储或外置 TF 卡中的任何游戏文件。</string>
+    <string name="linked_path_detail_title">外部游戏路径</string>
+    <string name="linked_path_copy_btn">复制路径</string>
+    <string name="linked_path_copied_toast">已复制路径</string>
 </resources>
