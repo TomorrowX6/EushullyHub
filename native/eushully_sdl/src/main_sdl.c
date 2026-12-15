@@ -47,6 +47,10 @@ extern void eushully_font_set_prefer_sc(int prefer_sc);
 extern int eushully_android_text_entry_dialog(const char* title, const char* prompt,
                                               const char* initial_utf8, int max_chars,
                                               char* out_utf8, int out_cap);
+extern void eushully_ai_text_captured(int kind, const char* utf8, int len);
+extern int  eushully_ai_translate_sync(const char* utf8, int len, int cache_only, char* out_buf, int out_cap);
+extern void eushully_ai_prefetch_batch(const char* payload_utf8, int len, int blocking);
+extern void eushully_ai_apply_desired_state(void);
 #endif
 
 #define EUSHULLY_USEREVENT_CANCEL_TOUCH 0x45544348 /* 'ETCH' */
@@ -91,6 +95,8 @@ static _Atomic int g_touch_cancel_requested = 0;
 static _Atomic int g_sdl_events_ready = 0;
 static _Atomic int g_pending_window_mode = -1;
 static _Atomic int g_pending_trim_level = 0;
+static _Atomic int g_session_active = 0;
+static _Atomic int g_initial_prefer_sc = 0;
 #define ATOMIC_LOAD_ACQ(v)       atomic_load_explicit(&(v), memory_order_acquire)
 #define ATOMIC_STORE_REL(v, val) atomic_store_explicit(&(v), (val), memory_order_release)
 #define ATOMIC_XCHG_ACQREL(v, val) atomic_exchange_explicit(&(v), (val), memory_order_acq_rel)
@@ -103,6 +109,8 @@ static volatile int g_touch_cancel_requested = 0;
 static volatile int g_sdl_events_ready = 0;
 static volatile int g_pending_window_mode = -1;
 static volatile int g_pending_trim_level = 0;
+static volatile int g_session_active = 0;
+static volatile int g_initial_prefer_sc = 0;
 #define ATOMIC_LOAD_ACQ(v)       (v)
 #define ATOMIC_STORE_REL(v, val) ((v) = (val))
 static inline int win32_xchg_int(volatile int* p, int val) { int old = *p; *p = val; return old; }
@@ -1517,6 +1525,22 @@ void eushully_sdl_request_quit(void) {
     ATOMIC_STORE_REL(g_running, 0);
 }
 
+int eushully_sdl_is_stopping(void) {
+    return is_quit_requested() || !ATOMIC_LOAD_ACQ(g_running);
+}
+
+int eushully_sdl_is_session_active(void) {
+#if !defined(_WIN32)
+    return atomic_load_explicit(&g_session_active, memory_order_seq_cst) != 0;
+#else
+    return g_session_active != 0;
+#endif
+}
+
+int eushully_sdl_get_initial_prefer_sc(void) {
+    return ATOMIC_LOAD_ACQ(g_initial_prefer_sc);
+}
+
 #ifdef EUSHULLY_IOS
 void eushully_ios_canvas_size(int *width, int *height) {
     *width = g_canvas_w;
@@ -1794,6 +1818,12 @@ int main(int argc, char** argv) {
 #endif
     ATOMIC_STORE_REL(g_pending_window_mode, -1);
     ATOMIC_STORE_REL(g_pending_trim_level, 0);
+#if !defined(_WIN32)
+    atomic_store_explicit(&g_session_active, 0, memory_order_seq_cst);
+#else
+    g_session_active = 0;
+#endif
+    ATOMIC_STORE_REL(g_initial_prefer_sc, 0);
     OmeCreateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.code_page = 0;
@@ -1913,7 +1943,9 @@ int main(int argc, char** argv) {
     }
 
     eushully_font_init(cfg.font_dirs);
-    eushully_font_set_prefer_sc((cfg.code_page == 936 || cfg.code_page == 65001) ? 1 : 0);
+    int initial_prefer_sc = (cfg.code_page == 936 || cfg.code_page == 65001) ? 1 : 0;
+    ATOMIC_STORE_REL(g_initial_prefer_sc, initial_prefer_sc);
+    eushully_font_set_prefer_sc(initial_prefer_sc);
     if (!g_headless) {
         eushully_audio_init();
     }
@@ -1943,6 +1975,11 @@ int main(int argc, char** argv) {
         cbs.gpu_tex_delete = gpu_gl_tex_delete;
         cbs.gpu_submit_frame = gpu_gl_submit_frame;
     }
+#ifdef __ANDROID__
+    cbs.ai_text_captured = eushully_ai_text_captured;
+    cbs.ai_translate_sync = eushully_ai_translate_sync;
+    cbs.ai_prefetch_batch = eushully_ai_prefetch_batch;
+#endif
 
 #ifdef __SWITCH__
     switch_text_entry_init();
@@ -2003,6 +2040,15 @@ int main(int argc, char** argv) {
 #endif
         return 2;
     }
+
+#if !defined(_WIN32)
+    atomic_store_explicit(&g_session_active, 1, memory_order_seq_cst);
+#else
+    g_session_active = 1;
+#endif
+#ifdef __ANDROID__
+    eushully_ai_apply_desired_state();
+#endif
 
     ome_get_canvas_size(&g_canvas_w, &g_canvas_h);
     char title_buf[256] = "EushullyHub";
@@ -2403,6 +2449,11 @@ int main(int argc, char** argv) {
 #endif
 #ifdef EUSHULLY_IOS
     last_software_frame = NULL;
+#endif
+#if !defined(_WIN32)
+    atomic_store_explicit(&g_session_active, 0, memory_order_seq_cst);
+#else
+    g_session_active = 0;
 #endif
     ome_destroy();
 #ifdef __SWITCH__

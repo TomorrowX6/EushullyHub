@@ -262,55 +262,108 @@ object InstallManager {
             val gamesDir = AppStorage.gamesDir(appCtx)
             val staging = File(gamesDir, ".import_${System.currentTimeMillis()}")
             try {
-                val res = ArchiveExtractor.extractUriToDirectory(
-                    context = appCtx,
-                    uri = uri,
-                    destDir = staging,
-                    onProgress = { bytes, files ->
-                        val mb = (bytes / (1024L * 1024L)).toInt()
-                        val msg = lctx.getString(R.string.import_extract_progress, mb, files)
-                        InstallForegroundService.updateProgress(
-                            context = appCtx,
-                            text = msg,
-                            newPermille = null,
-                            isCancellable = true,
-                            isResumable = false
-                        )
-                        val bg = (state as? InstallState.Installing)?.backgrounded == true
-                        publish(
-                            InstallState.Installing(
-                                targetGameId = targetGameId,
-                                title = title,
-                                text = msg,
-                                permille = null,
-                                cancellable = true,
-                                resumable = false,
-                                backgrounded = bg
-                            )
-                        )
-                    },
-                    isCancelled = { cancelled.get() }
-                )
-                if (cancelled.get()) throw InstallCancelledException()
-                if (res.passwordProtected) {
-                    staging.deleteRecursively()
-                    InstallForegroundService.finishSessionFailed(appCtx, "Encrypted archive", postResultNotification = false)
+                val emitExtractProgress: (Long, Int) -> Unit = { bytes, files ->
+                    val mb = (bytes / (1024L * 1024L)).toInt()
+                    val msg = lctx.getString(R.string.import_extract_progress, mb, files)
+                    InstallForegroundService.updateProgress(
+                        context = appCtx,
+                        text = msg,
+                        newPermille = null,
+                        isCancellable = true,
+                        isResumable = false
+                    )
+                    val bg = (state as? InstallState.Installing)?.backgrounded == true
                     publish(
-                        InstallState.Failed(
+                        InstallState.Installing(
                             targetGameId = targetGameId,
-                            errorMessage = lctx.getString(R.string.import_encrypted_hint),
-                            passwordProtected = true
+                            title = title,
+                            text = msg,
+                            permille = null,
+                            cancellable = true,
+                            resumable = false,
+                            backgrounded = bg
                         )
                     )
-                    return@execute
                 }
 
-                val found = GameList.findSys4GameRoot(staging, 3)
+                val displayName = ArchiveExtractor.querySafDisplayName(appCtx, uri)
+                val treatAsDisc = Iso9660Extractor.isDiscImageName(displayName) ||
+                    Iso9660Extractor.isIsoOrMdfUri(appCtx, uri)
+
+                var usedDiscExtractor = false
+                if (treatAsDisc) {
+                    try {
+                        Iso9660Extractor.extractUriToDirectory(
+                            context = appCtx,
+                            uri = uri,
+                            outDir = staging,
+                            checkCancelled = { if (cancelled.get()) throw InstallCancelledException() },
+                            onProgress = emitExtractProgress
+                        )
+                        usedDiscExtractor = true
+                    } catch (e: IOException) {
+                        val isBinFallback = displayName?.lowercase(Locale.ROOT)?.endsWith(".bin") == true &&
+                            e.message?.contains("Unsupported or invalid ISO9660", ignoreCase = true) == true
+                        if (!isBinFallback) throw e
+                        runCatching { staging.deleteRecursively() }
+                        staging.mkdirs()
+                    }
+                }
+
+                if (!usedDiscExtractor) {
+                    val res = ArchiveExtractor.extractUriToDirectory(
+                        context = appCtx,
+                        uri = uri,
+                        destDir = staging,
+                        onProgress = emitExtractProgress,
+                        isCancelled = { cancelled.get() }
+                    )
+                    if (cancelled.get()) throw InstallCancelledException()
+                    if (res.passwordProtected) {
+                        staging.deleteRecursively()
+                        InstallForegroundService.finishSessionFailed(appCtx, "Encrypted archive", postResultNotification = false)
+                        publish(
+                            InstallState.Failed(
+                                targetGameId = targetGameId,
+                                errorMessage = lctx.getString(R.string.import_encrypted_hint),
+                                passwordProtected = true
+                            )
+                        )
+                        return@execute
+                    }
+                }
+                if (cancelled.get()) throw InstallCancelledException()
+
+                // If archive contained nested ISO/MDF/BIN disc image(s) without direct game files, extract sequentially.
+                var found = GameList.findSys4GameRoot(staging, 3)
+                if (found == null) {
+                    val nestedDiscs = staging.walkTopDown().maxDepth(3)
+                        .filter { f ->
+                            f.isFile && Iso9660Extractor.isDiscImageName(f.name) && Iso9660Extractor.isIsoOrMdfFile(f)
+                        }
+                        .sortedBy { it.name.lowercase(Locale.ROOT) }
+                        .toList()
+                    if (nestedDiscs.isNotEmpty()) {
+                        val discOut = File(staging, "_disc_extracted").apply { mkdirs() }
+                        for (nestedDisc in nestedDiscs) {
+                            if (cancelled.get()) throw InstallCancelledException()
+                            Iso9660Extractor.extractFileToDirectory(
+                                isoFile = nestedDisc,
+                                outDir = discOut,
+                                checkCancelled = { if (cancelled.get()) throw InstallCancelledException() },
+                                onProgress = emitExtractProgress
+                            )
+                            nestedDisc.delete()
+                        }
+                        found = GameList.findSys4GameRoot(discOut, 3)
+                    }
+                }
+                val resolvedFound = found
                     ?: throw IOException(lctx.getString(R.string.directory_no_game))
-                if (!hasRunnableGameAssets(found.first)) {
+                if (!hasRunnableGameAssets(resolvedFound.first)) {
                     throw IOException(lctx.getString(R.string.directory_no_game))
                 }
-                val (destId, _) = resolveImportTarget(lctx, found.second.revision, found.second.title, targetGameId)
+                val (destId, _) = resolveImportTarget(lctx, resolvedFound.second.revision, resolvedFound.second.title, targetGameId)
                 if (cancelled.get()) throw InstallCancelledException()
                 if (GameCatalog.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
                     throw IOException(
@@ -322,8 +375,9 @@ object InstallManager {
                         )
                     )
                 }
+                val sourceToMove = if (resolvedFound.first.canonicalFile != staging.canonicalFile) resolvedFound.first else staging
                 val finalDir = File(gamesDir, destId)
-                replaceDirectoryAtomically(staging, finalDir)
+                replaceDirectoryAtomically(sourceToMove, finalDir)
 
                 val wasBackgrounded = (state as? InstallState.Installing)?.backgrounded == true
                 InstallForegroundService.finishSessionSucceeded(appCtx, postResultNotification = wasBackgrounded || listeners.isEmpty())
@@ -331,6 +385,11 @@ object InstallManager {
             } catch (_: InstallCancelledException) {
                 InstallForegroundService.finishSessionCancelled(appCtx)
                 publish(InstallState.Cancelled(targetGameId, paused = false))
+            } catch (_: Iso9660Extractor.InsufficientSpaceException) {
+                val errMsg = lctx.getString(R.string.import_no_space)
+                val wasBackgrounded = (state as? InstallState.Installing)?.backgrounded == true
+                InstallForegroundService.finishSessionFailed(appCtx, errMsg, postResultNotification = wasBackgrounded || listeners.isEmpty())
+                publish(InstallState.Failed(targetGameId, errMsg))
             } catch (e: Exception) {
                 val errMsg = e.message ?: "unknown"
                 val wasBackgrounded = (state as? InstallState.Installing)?.backgrounded == true

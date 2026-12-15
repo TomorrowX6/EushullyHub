@@ -387,32 +387,106 @@ class FloatingModifierOverlay(
         if (activity.isFinishing || activity.isDestroyed) return
         val desc = cachedDescriptor
         val curSpeed = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(activity, gameId))
-        val items = arrayOf(
-            "${activity.getString(R.string.ingame_speed)} · $curSpeed",
-            "${activity.getString(R.string.ingame_ctrl_skip)} · ${if (ctrlLatched) "ON" else "OFF"}",
-            activity.getString(R.string.ingame_modifier),
-            activity.getString(R.string.ingame_gamepad),
-            activity.getString(R.string.ingame_right_click),
-            activity.getString(R.string.ingame_return_title),
-            activity.getString(R.string.ingame_exit)
+        val euAct = activity as? EushullyActivity
+        val aiCfg = euAct?.currentAiTranslateEffectiveConfig()
+            ?: AiTranslateConfig.load(activity).effectiveForGame(gameId)
+        val aiModeShort = if (aiCfg.isInjectMode) {
+            tr("注入", "注入", "Inject")
+        } else {
+            tr("浮窗", "字幕", "Overlay")
+        }
+        val aiItemLabel = if (aiCfg.enabled) {
+            tr("AI 翻译 · 开（$aiModeShort）", "AI 翻訳 · ON（$aiModeShort）", "AI Translate · ON ($aiModeShort)")
+        } else {
+            tr("AI 翻译 · 关", "AI 翻訳 · OFF", "AI Translate · OFF")
+        }
+        val aiItemAction: () -> Unit = {
+            val updated = euAct?.toggleAiTranslateEnabled()
+            val enabledNow = updated?.enabled == true
+            val msg = when {
+                enabledNow && !updated!!.isReadyToTranslate() ->
+                    activity.getString(R.string.ai_translate_overlay_need_setup)
+                enabledNow ->
+                    tr("AI 翻译已开启（$aiModeShort）", "AI 翻訳 ON（$aiModeShort）", "AI Translate ON ($aiModeShort)")
+                else ->
+                    tr("AI 翻译已关闭", "AI 翻訳 OFF", "AI Translate OFF")
+            }
+            val duration = if (enabledNow && updated?.isReadyToTranslate() == false) {
+                Toast.LENGTH_LONG
+            } else {
+                Toast.LENGTH_SHORT
+            }
+            Toast.makeText(activity, msg, duration).show()
+        }
+
+        val showOverlayControls = euAct?.isAiOverlayActive() ?: (aiCfg.enabled && !aiCfg.isInjectMode)
+        val transparentLabel = if (euAct?.isAiOverlayTransparent() ?: aiCfg.overlayTransparent) {
+            tr("译文透明模式（仅译文）· 开", "透明字幕モード（訳文のみ）· ON", "Transparent Subtitle · ON")
+        } else {
+            tr("译文透明模式（仅译文）· 关", "透明字幕モード（訳文のみ）· OFF", "Transparent Subtitle · OFF")
+        }
+        val transparentAction: () -> Unit = {
+            val updated = euAct?.toggleAiOverlayTransparent()
+            val onNow = updated?.overlayTransparent == true
+            Toast.makeText(
+                activity,
+                if (onNow) tr("已开启透明模式（仅显示译文）", "透明モードON（訳文のみ表示）", "Transparent mode ON")
+                else tr("已关闭透明模式（恢复控制栏）", "透明モードOFF（ツールバー表示）", "Transparent mode OFF"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        val lockLabel = if (euAct?.isAiOverlayLocked() ?: aiCfg.overlayLocked) {
+            tr("译文位置锁定 · 开", "字幕位置ロック · ON", "Subtitle Position Lock · ON")
+        } else {
+            tr("译文位置锁定 · 关", "字幕位置ロック · OFF", "Subtitle Position Lock · OFF")
+        }
+        val lockAction: () -> Unit = {
+            val updated = euAct?.toggleAiOverlayLocked()
+            val lockedNow = updated?.overlayLocked == true
+            Toast.makeText(
+                activity,
+                if (lockedNow) activity.getString(R.string.ai_translate_locked_toast)
+                else activity.getString(R.string.ai_translate_unlocked_toast),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        val entries = mutableListOf<Pair<String, () -> Unit>>(
+            ("${activity.getString(R.string.ingame_speed)} · $curSpeed") to { showSpeedSliderDialog() },
+            ("${activity.getString(R.string.ingame_ctrl_skip)} · ${if (ctrlLatched) "ON" else "OFF"}") to {
+                val next = !ctrlLatched
+                setCtrlLatched(next)
+                onToggleCtrlSkip(next)
+            },
+            aiItemLabel to aiItemAction
         )
+        if (showOverlayControls || aiCfg.overlayTransparent) {
+            entries.add(transparentLabel to transparentAction)
+        }
+        if (showOverlayControls || aiCfg.overlayLocked) {
+            entries.add(lockLabel to lockAction)
+        }
+        entries.addAll(
+            listOf(
+                activity.getString(R.string.ingame_modifier) to { showLiveModifierDialog() },
+                activity.getString(R.string.ingame_gamepad) to { onOpenGamepadConfig() },
+                activity.getString(R.string.ingame_right_click) to { onRightClick() },
+                activity.getString(R.string.settings_touch_guide) to {
+                    TouchControlsGuide.showDialog(
+                        activity = activity,
+                        accentColor = desc.accentColor
+                    )
+                },
+                activity.getString(R.string.ingame_return_title) to { onReturnToTitle() },
+                activity.getString(R.string.ingame_exit) to { onExitGame() }
+            )
+        )
+        val items = entries.map { it.first }.toTypedArray()
         showDialogSafely(
             dialogBuilder()
                 .setTitle("${desc.localizedTitle(activity)} · ${activity.getString(R.string.ingame_menu_title)}")
                 .setItems(items) { _, which ->
-                    when (which) {
-                        0 -> showSpeedSliderDialog()
-                        1 -> {
-                            val next = !ctrlLatched
-                            setCtrlLatched(next)
-                            onToggleCtrlSkip(next)
-                        }
-                        2 -> showLiveModifierDialog()
-                        3 -> onOpenGamepadConfig()
-                        4 -> onRightClick()
-                        5 -> onReturnToTitle()
-                        6 -> onExitGame()
-                    }
+                    entries.getOrNull(which)?.second?.invoke()
                 }
                 .setNegativeButton(R.string.cancel, null)
         )

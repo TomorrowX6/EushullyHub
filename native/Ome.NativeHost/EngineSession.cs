@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Runtime;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,7 @@ using System.Text.Unicode;
 using Ome.Engine.Devices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Hosting;
+using Ome.Engine.Localization;
 using Ome.Engine.Model;
 using Ome.Engine.Natives;
 using Ome.Engine.Persistence;
@@ -125,11 +127,21 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly Graphics _graphics;
     private readonly Movies _movies;
     private readonly TextManager _text;
+    private readonly SkipAndAuto _skip;
+    private readonly OpcodeTable _opcodeTable;
     private readonly InputAndWaits _waits;
     private readonly VirtualMachine _vm;
     private readonly PageLocatorState _locator;
     private readonly Sys4AssetStore? _assetStore;
     private readonly Sys4ScriptProvider? _scripts;
+    private readonly AiCaptureTextListener _aiCaptureListener;
+    private readonly NativeMessageIndex _aiMessageIndex;
+    private volatile AiTranslateTextFilter? _aiTranslateFilter;
+    private int _aiInjectDesiredEnabled;
+    private int _aiInjectDesiredPreferSc;
+    private int _aiInjectAppliedEnabled;
+    private int _aiInjectAppliedPreferSc;
+    private volatile bool _aiInjectStateDirty;
 
     private readonly Thread _engineThread;
     private readonly bool _selftest;
@@ -300,6 +312,8 @@ internal sealed unsafe class EngineSession : IDisposable
                 CancelMessageSkipOnClick: 0, CoexistMessageSkip: false,
                 FastForwardOpMicroseconds: SkipAndAutoSettings.NativeFastForwardOpMicroseconds,
                 FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
+            _skip = skipAndAuto;
+            _opcodeTable = table;
             _audio = new Audio(_audioDevice, NoAudioAssets.Instance, _clock, skipAndAuto, mixerSettings,
                                settings: null, timeline: null, rules: engineBuild.Rules.Audio);
             var tick = new EngineTick(_audio, timeline: null);
@@ -369,6 +383,10 @@ internal sealed unsafe class EngineSession : IDisposable
             _vm = new VirtualMachine(script, table, _waits, vmOpts, provider,
                 saves: _saves, shell: _shell, build: engineBuild, skipAndAuto: skipAndAuto,
                 audio: _audio, tick: tick, graphics: _graphics, movies: _movies, text: _text);
+
+            _aiCaptureListener = new AiCaptureTextListener(_cbs);
+            _aiMessageIndex = new NativeMessageIndex(_opcodeTable);
+            _text.Listen(_aiCaptureListener);
 
             _graphics.SetMemoryPressureHandler(() => ShedHostCachesUnderMemoryPressure(scripts: null));
 
@@ -563,6 +581,8 @@ internal sealed unsafe class EngineSession : IDisposable
             FastForwardOpMicroseconds: SkipAndAutoSettings.NativeFastForwardOpMicroseconds,
             FastForwardPageMicroseconds: SkipAndAutoSettings.NativeFastForwardPageMicroseconds));
         if (settingsStore != null) skipAndAutoNative.ReadSettings(settingsStore);
+        _skip = skipAndAutoNative;
+        _opcodeTable = opcodeTable;
 
         _audioAssets = new ResourceAudioAssets(
             resources, m => Log(0, m),
@@ -663,6 +683,10 @@ internal sealed unsafe class EngineSession : IDisposable
             saves: _saves, shell: _shell, build: build,
             skipAndAuto: skipAndAutoNative, audio: _audio, tick: engineTick,
             graphics: _graphics, movies: _movies, text: _text);
+
+        _aiCaptureListener = new AiCaptureTextListener(_cbs);
+        _aiMessageIndex = new NativeMessageIndex(_opcodeTable);
+        _text.Listen(_aiCaptureListener);
 
         _graphics.SetMemoryPressureHandler(() => ShedHostCachesUnderMemoryPressure(scripts));
 
@@ -800,6 +824,15 @@ internal sealed unsafe class EngineSession : IDisposable
                 return true;
             }, 10, out _);
         }
+        if (_aiInjectStateDirty)
+        {
+            _waits.TryInvoke(() =>
+            {
+                ApplyPendingAiInjectStateOnEngineThread();
+                return true;
+            }, 10, out _);
+        }
+        _aiTranslateFilter?.FlushPendingHudPrefetchIfDue();
 
         _movies.ServiceFrame(0);
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
@@ -940,6 +973,70 @@ internal sealed unsafe class EngineSession : IDisposable
     public float GetSpeed() => (float)_clock.Speed;
 
     public void SetCtrlSkip(bool held) => _waits.Key(0x11, held);
+
+    public void SetAiCaptureEnabled(bool enabled)
+    {
+        if (_disposed) return;
+        _aiCaptureListener.SetEnabled(enabled);
+    }
+
+    public void SetAiInjectEnabled(bool enabled, bool preferSc)
+    {
+        if (_disposed) return;
+        Volatile.Write(ref _aiInjectDesiredEnabled, enabled ? 1 : 0);
+        Volatile.Write(ref _aiInjectDesiredPreferSc, preferSc ? 1 : 0);
+        _aiInjectStateDirty = true;
+        _waits.TryInvoke(() =>
+        {
+            ApplyPendingAiInjectStateOnEngineThread();
+            return true;
+        }, 100, out _);
+    }
+
+    private void ApplyPendingAiInjectStateOnEngineThread()
+    {
+        if (!_aiInjectStateDirty) return;
+        bool enabled = Volatile.Read(ref _aiInjectDesiredEnabled) != 0;
+        bool preferSc = Volatile.Read(ref _aiInjectDesiredPreferSc) != 0;
+        _aiInjectStateDirty = false;
+
+        bool alreadyEnabled = _aiInjectAppliedEnabled != 0;
+        bool alreadyPreferSc = _aiInjectAppliedPreferSc != 0;
+        if (enabled == alreadyEnabled && preferSc == alreadyPreferSc)
+            return;
+
+        _aiInjectAppliedEnabled = enabled ? 1 : 0;
+        _aiInjectAppliedPreferSc = preferSc ? 1 : 0;
+
+        _glyphRasterizer.SetPreferScOverride(enabled && preferSc);
+        if (enabled && _cbs.AiTranslateSync != null)
+        {
+            var filter = new AiTranslateTextFilter(_cbs, _vm, _skip, _opcodeTable, _aiMessageIndex);
+            _aiTranslateFilter = filter;
+            var language = new TextLanguage("x-ai", [])
+            {
+                LineBreak = LineBreakMode.Words,
+                Overflow = TextOverflow.Shrink,
+                MinFitScale = 0.75,
+            };
+            _text.PresentsText = true;
+            _text.Presenter = new TextPresenter(
+                language,
+                filters: [filter],
+                misses: null,
+                cacheCapacity: TextPresenter.DefaultCacheCapacity,
+                messages: _aiMessageIndex,
+                cacheMisses: false);
+        }
+        else
+        {
+            _aiTranslateFilter = null;
+            _text.Presenter = null;
+            _text.PresentsText = false;
+        }
+        _text.ClearGlyphCaches();
+        _graphics.RequestPresentation();
+    }
 
     public void RequestReturnToTitle() => _waits.InterruptForRootReload();
 
@@ -1761,5 +1858,418 @@ internal sealed unsafe class EngineSession : IDisposable
         public Script? GetById(long packedId) => packedId == 0 ? script : null;
         public Script? GetByName(string name)
             => name.Equals(script.Name, StringComparison.OrdinalIgnoreCase) ? script : null;
+    }
+
+    private sealed unsafe class AiCaptureTextListener(OmeHostCallbacks cbs) : ITextListener
+    {
+        private readonly OmeHostCallbacks _cbs = cbs;
+        private volatile bool _enabled;
+        private int _hasUnflushedText;
+
+        public void SetEnabled(bool enabled)
+        {
+            _enabled = enabled;
+            if (!enabled)
+                Interlocked.Exchange(ref _hasUnflushedText, 0);
+        }
+
+        public void RunShown(AdvLiveTextRun run, int glyphDelayMilliseconds)
+        {
+            if (!_enabled || _cbs.AiTextCaptured == null) return;
+            string text = run.Text;
+            if (string.IsNullOrWhiteSpace(text)) return;
+            byte[] utf8 = Encoding.UTF8.GetBytes(text);
+            if (utf8.Length == 0) return;
+            fixed (byte* ptr = utf8)
+            {
+                _cbs.AiTextCaptured('L', ptr, utf8.Length);
+            }
+            Volatile.Write(ref _hasUnflushedText, 1);
+        }
+
+        public void WaitIndicatorEnabled(bool enabled)
+        {
+            if (!enabled || !_enabled || _cbs.AiTextCaptured == null) return;
+            if (Interlocked.Exchange(ref _hasUnflushedText, 0) != 0)
+                _cbs.AiTextCaptured('F', null, 0);
+        }
+
+        public void LayoutCleared(int layoutSlot)
+        {
+            if (!_enabled || _cbs.AiTextCaptured == null) return;
+            if (Interlocked.Exchange(ref _hasUnflushedText, 0) != 0)
+                _cbs.AiTextCaptured('F', null, 0);
+        }
+    }
+
+    private sealed class NativeMessageIndex : ITextMessageIndex
+    {
+        private readonly ConditionalWeakTable<Script, ScriptMessages> _tables = new();
+        private readonly TextOpcodes? _opcodes;
+
+        public NativeMessageIndex(OpcodeTable table)
+        {
+            try
+            {
+                _opcodes = TextOpcodes.FromTable(table);
+            }
+            catch (InvalidDataException)
+            {
+                int? showText = table.ByLabel("show-text");
+                int? endTextLine = table.ByLabel("end-text-line");
+                if (showText is { } show && endTextLine is { } end)
+                {
+                    var markers = new HashSet<int>();
+                    if (table.ByLabel("comment") is { } comment) markers.Add(comment);
+                    _opcodes = new TextOpcodes(show, table.ByLabel("display-furigana") ?? -1, end, markers);
+                }
+                else
+                {
+                    _opcodes = null;
+                }
+            }
+        }
+
+        public ScriptMessages? MessagesOf(Script script)
+            => _opcodes is { } opcodes
+                ? _tables.GetValue(script, loaded => MessageSegmenter.Segment(loaded, opcodes, ComputeBranchTargets(loaded)))
+                : null;
+
+        private static IReadOnlySet<int> ComputeBranchTargets(Script script)
+        {
+            var targets = new HashSet<int>();
+            Instruction[] code = script.InstructionArray;
+            for (int i = 0; i < code.Length; i++)
+            {
+                Instruction ins = code[i];
+                Operand[] args = ins.ArgArray;
+                switch (ins.Opcode)
+                {
+                    case 0x8c: // jmp(target)
+                    case 0x8f: // call(target)
+                    case 0xd5: // timed-callback-abort(target)
+                        AddImmediateTarget(targets, args, 0);
+                        break;
+                    case 0x7b: // coroutine-save-yield-handlers(handlerA, handlerB)
+                        AddImmediateTarget(targets, args, 0);
+                        AddImmediateTarget(targets, args, 1);
+                        break;
+                    case 0xa0: // jcc(cond, trueTarget, falseTarget)
+                    case 0xce: // timed-catchup-callback(interval, onTimeTarget, lateTarget)
+                        AddImmediateTarget(targets, args, 1);
+                        AddImmediateTarget(targets, args, 2);
+                        break;
+                    case 0x92:
+                    case 0x95:
+                    case 0xa2: // add-value-switch-case(value, target)
+                    case 0xa3: // value-switch-jump(value, defaultTarget)
+                    case 0xcc: // mouse_callback(mode, target)
+                    case 0xfb: // joy_callback(mode, target)
+                        AddImmediateTarget(targets, args, 1);
+                        break;
+                    case 0x102:
+                        AddImmediateTarget(targets, args, 2);
+                        break;
+                    case 0xd4: // timed-callback(a, b, target1, target2)
+                        AddImmediateTarget(targets, args, 2);
+                        AddImmediateTarget(targets, args, 3);
+                        break;
+                    case 0x90: // hotspot(..., target5, target6, target7)
+                        AddImmediateTarget(targets, args, 4);
+                        AddImmediateTarget(targets, args, 5);
+                        AddImmediateTarget(targets, args, 6);
+                        break;
+                }
+            }
+            targets.UnionWith(script.ScriptCallOffsets);
+            targets.UnionWith(script.LocalCallOffsets);
+            return targets;
+        }
+
+        private static void AddImmediateTarget(HashSet<int> targets, Operand[] args, int index)
+        {
+            if ((uint)index >= (uint)args.Length) return;
+            Operand op = args[index];
+            if (op.Type == 0 && op.Value is >= 0 and <= int.MaxValue)
+                targets.Add((int)op.Value);
+        }
+    }
+
+    private sealed unsafe class AiTranslateTextFilter : ITextFilter
+    {
+        private const int MaxLookaheadItems = 32;
+        private const int MaxLookaheadScanMessages = 64;
+        private const int MaxLookaheadScanInstructions = 512;
+        private const int MaxPrefetchItemUtf8Bytes = 1500;
+        private const int MaxHudSeenEntries = 2048;
+        private const int HudBatchImmediateFlushCount = 12;
+        private const long HudFlushIntervalMs = 80;
+        private const long PrefetchDedupWindowMs = 3000;
+
+        private readonly OmeHostCallbacks _cbs;
+        private readonly VirtualMachine _vm;
+        private readonly SkipAndAuto _skip;
+        private readonly NativeMessageIndex _messages;
+        private readonly int _showTextOp;
+        private readonly int _displayFuriganaOp;
+        private readonly int _drawStringOp;
+        private readonly int _drawAdvStringOp;
+        private readonly int _drawVerticalStringOp;
+
+        // Engine-thread-only translation scratch & lookahead dedup state
+        private readonly byte[] _translateOutBuf = new byte[16384];
+        private Script? _lastPrefetchScript;
+        private int _lastPrefetchKey = -1;
+        private long _lastPrefetchMs;
+        private Script? _lastFailedMsgScript;
+        private int _lastFailedMsgIndex = -1;
+
+        // Shared HUD prefetch queue (enqueued on engine thread, flushed on engine or SDL thread)
+        private readonly object _hudLock = new();
+        private readonly HashSet<string> _hudSeen = new(StringComparer.Ordinal);
+        private readonly List<string> _hudPending = new(16);
+        private volatile int _hudPendingCount;
+        private long _lastHudFlushMs;
+
+        public AiTranslateTextFilter(
+            OmeHostCallbacks cbs, VirtualMachine vm, SkipAndAuto skip,
+            OpcodeTable table, NativeMessageIndex messages)
+        {
+            _cbs = cbs;
+            _vm = vm;
+            _skip = skip;
+            _messages = messages;
+            _showTextOp = table.ByLabel("show-text") ?? 0x6e;
+            _displayFuriganaOp = table.ByLabel("display-furigana") ?? 0x196;
+            _drawStringOp = table.ByLabel("draw-string") ?? 0x204;
+            _drawAdvStringOp = table.ByLabel("draw-adv-string") ?? 0x89;
+            _drawVerticalStringOp = table.ByLabel("draw-vertical-string") ?? 0x221;
+        }
+
+        public bool CoalescesMessages => true;
+
+        public string? Present(in TextFilterInput input)
+        {
+            string source = input.Source;
+            if (!IsMeaningfulText(source)) return null;
+
+            if (!input.Site.IsBaseScript)
+            {
+                // Backlog / save-restored history lookup: never stall on network.
+                return TranslateSync(source, cacheOnly: true);
+            }
+
+            Script? script = _vm.CurrentScript;
+            int pc = _vm.CurrentInstructionIndex;
+            int curOp = (script != null && (uint)pc < (uint)script.InstructionArray.Length)
+                ? script.InstructionArray[pc].Opcode
+                : -1;
+
+            if (curOp == _showTextOp || curOp == _displayFuriganaOp)
+            {
+                ScriptMessages? msgs = _messages.MessagesOf(script!);
+                TextMessage? msg = null;
+                int runIdx = -1;
+                bool hasMsg = msgs != null && msgs.TryGetRun(pc, out msg, out runIdx);
+                if (hasMsg && msg != null)
+                {
+                    if (!ReferenceEquals(script, _lastFailedMsgScript) || msg.Index != _lastFailedMsgIndex)
+                    {
+                        _lastFailedMsgScript = null;
+                        _lastFailedMsgIndex = -1;
+                    }
+                    else if (msg.Runs.Count > 1)
+                    {
+                        // Coalesced lookup for this multi-run message just failed: do not stall on partial fragments.
+                        return TranslateSync(source, cacheOnly: true);
+                    }
+                }
+
+                PrefetchUpcoming(script!, pc, msgs, hasMsg ? msg : null);
+                bool cacheOnly = _skip.FastForwardActive;
+                string? translated = TranslateSync(source, cacheOnly);
+                if (translated == null && !cacheOnly && hasMsg && msg != null && msg.Runs.Count > 1 && runIdx == 0)
+                {
+                    _lastFailedMsgScript = script;
+                    _lastFailedMsgIndex = msg.Index;
+                }
+                else if (translated != null)
+                {
+                    _lastFailedMsgScript = null;
+                    _lastFailedMsgIndex = -1;
+                }
+                return translated;
+            }
+
+            if (curOp == _drawStringOp || curOp == _drawAdvStringOp || curOp == _drawVerticalStringOp)
+            {
+                string? cached = TranslateSync(source, cacheOnly: true);
+                if (cached != null) return cached;
+                if (!_skip.FastForwardActive)
+                    EnqueueHudPrefetch(source);
+                return null;
+            }
+
+            // History redraw (op 0x1d1 / 0x82) or other non-dialogue lookups: cache-only.
+            return TranslateSync(source, cacheOnly: true);
+        }
+
+        public void FlushPendingHudPrefetchIfDue()
+        {
+            if (_hudPendingCount == 0 || _cbs.AiPrefetchBatch == null) return;
+            long nowMs = Environment.TickCount64;
+            List<string>? batch = null;
+            lock (_hudLock)
+            {
+                if (_hudPending.Count == 0)
+                {
+                    _hudPendingCount = 0;
+                    return;
+                }
+                if (nowMs - _lastHudFlushMs < HudFlushIntervalMs)
+                    return;
+                batch = new List<string>(_hudPending);
+                _hudPending.Clear();
+                _hudPendingCount = 0;
+                _lastHudFlushMs = nowMs;
+            }
+            if (batch.Count > 0)
+                SendPrefetchBatch(batch, blocking: false);
+        }
+
+        private void EnqueueHudPrefetch(string source)
+        {
+            if (_cbs.AiPrefetchBatch == null || source.Length > 600) return;
+            List<string>? immediateBatch = null;
+            lock (_hudLock)
+            {
+                if (_hudSeen.Count >= MaxHudSeenEntries)
+                    _hudSeen.Clear();
+                if (!_hudSeen.Add(source))
+                    return;
+                _hudPending.Add(source);
+                _hudPendingCount = _hudPending.Count;
+                if (_hudPending.Count >= HudBatchImmediateFlushCount)
+                {
+                    immediateBatch = new List<string>(_hudPending);
+                    _hudPending.Clear();
+                    _hudPendingCount = 0;
+                    _lastHudFlushMs = Environment.TickCount64;
+                }
+            }
+            if (immediateBatch != null)
+                SendPrefetchBatch(immediateBatch, blocking: false);
+        }
+
+        private void PrefetchUpcoming(Script script, int pc, ScriptMessages? messages, TextMessage? currentMsg)
+        {
+            if (_cbs.AiPrefetchBatch == null || _skip.FastForwardActive) return;
+
+            int dedupKey = currentMsg != null ? currentMsg.Index : pc;
+            long nowMs = Environment.TickCount64;
+            if (ReferenceEquals(script, _lastPrefetchScript)
+                && dedupKey == _lastPrefetchKey
+                && (nowMs - _lastPrefetchMs) < PrefetchDedupWindowMs)
+            {
+                return;
+            }
+            _lastPrefetchScript = script;
+            _lastPrefetchKey = dedupKey;
+            _lastPrefetchMs = nowMs;
+
+            var items = new List<string>(MaxLookaheadItems);
+            if (messages != null && currentMsg != null)
+            {
+                IReadOnlyList<TextMessage> all = messages.Messages;
+                int maxScan = Math.Min(all.Count, currentMsg.Index + 1 + MaxLookaheadScanMessages);
+                for (int i = currentMsg.Index + 1; i < maxScan && items.Count < MaxLookaheadItems; i++)
+                {
+                    if (MessageSegmenter.TryGetLiteralKey(script, all[i], out string literal)
+                        && IsPrefetchable(literal))
+                    {
+                        items.Add(literal);
+                    }
+                }
+            }
+            else
+            {
+                Instruction[] code = script.InstructionArray;
+                int maxScan = Math.Min(code.Length, pc + 1 + MaxLookaheadScanInstructions);
+                for (int i = pc + 1; i < maxScan && items.Count < MaxLookaheadItems; i++)
+                {
+                    Instruction ins = code[i];
+                    if (ins.Opcode != _showTextOp && ins.Opcode != _displayFuriganaOp) continue;
+                    Operand[] args = ins.ArgArray;
+                    if (args.Length >= 2
+                        && MessageSegmenter.TryGetLiteral(script, args[1], out string literal)
+                        && IsPrefetchable(literal))
+                    {
+                        items.Add(literal);
+                    }
+                }
+            }
+
+            if (items.Count > 0)
+                SendPrefetchBatch(items, blocking: false);
+        }
+
+        private string? TranslateSync(string source, bool cacheOnly)
+        {
+            if (_cbs.AiTranslateSync == null || string.IsNullOrWhiteSpace(source)) return null;
+            byte[] srcBytes = Encoding.UTF8.GetBytes(source);
+            if (srcBytes.Length == 0) return null;
+
+            int written;
+            fixed (byte* pIn = srcBytes)
+            fixed (byte* pOut = _translateOutBuf)
+            {
+                written = _cbs.AiTranslateSync(pIn, srcBytes.Length, cacheOnly ? 1 : 0, pOut, _translateOutBuf.Length);
+            }
+            if (written <= 0) return null;
+            if (written > _translateOutBuf.Length) written = _translateOutBuf.Length;
+            string result = Encoding.UTF8.GetString(_translateOutBuf, 0, written);
+            return string.IsNullOrWhiteSpace(result) ? null : result;
+        }
+
+        private void SendPrefetchBatch(List<string> items, bool blocking)
+        {
+            if (_cbs.AiPrefetchBatch == null || items.Count == 0) return;
+            var sb = new StringBuilder();
+            for (int i = 0; i < items.Count; i++)
+            {
+                string cleaned = items[i].Replace('\u001E', ' ').Trim();
+                if (cleaned.Length == 0) continue;
+                if (sb.Length > 0) sb.Append('\u001E');
+                sb.Append(cleaned);
+            }
+            if (sb.Length == 0) return;
+            byte[] payload = Encoding.UTF8.GetBytes(sb.ToString());
+            if (payload.Length == 0) return;
+            fixed (byte* ptr = payload)
+            {
+                _cbs.AiPrefetchBatch(ptr, payload.Length, blocking ? 1 : 0);
+            }
+        }
+
+        private static bool IsPrefetchable(string text)
+            => IsMeaningfulText(text)
+               && text.Length <= MaxPrefetchItemUtf8Bytes
+               && Encoding.UTF8.GetByteCount(text) <= MaxPrefetchItemUtf8Bytes;
+
+        private static bool IsMeaningfulText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            foreach (char ch in text)
+            {
+                if (char.IsLetter(ch)
+                    || ch is (>= '\u3040' and <= '\u30FF')
+                    or (>= '\u4E00' and <= '\u9FFF')
+                    or (>= '\uAC00' and <= '\uD7AF'))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 }

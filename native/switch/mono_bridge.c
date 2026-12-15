@@ -44,6 +44,8 @@
     R(int, -1, query_items_json, QueryItemsJson, 11, (int name_base, int name_stride, int name_offset, int stock_base, int cat_base, int aux_base, int aux2_base, int min_id, int max_id, char *out_json, int out_cap), ARGS(&name_base, &name_stride, &name_offset, &stock_base, &cat_base, &aux_base, &aux2_base, &min_id, &max_id, out_json, &out_cap)) \
     R(int, 0, get_saved_int_limit, GetSavedIntLimit, 0, (void), ARGS()) \
     R(int, -1, scan_global_ints, ScanGlobalInts, 6, (int mode, int64_t target_value, int max_addr, int *out_addrs, int64_t *out_vals, int max_results), ARGS(&mode, &target_value, &max_addr, out_addrs, out_vals, &max_results)) \
+    V(set_ai_capture_enabled, SetAiCaptureEnabled, 1, (int enabled), ARGS(&enabled)) \
+    V(set_ai_inject_enabled, SetAiInjectEnabled, 2, (int enabled, int prefer_sc), ARGS(&enabled, &prefer_sc)) \
     V(destroy, Destroy, 0, (void), ARGS())
 
 #define DECLARE(name, method, ...) static MonoMethod *managed_##name;

@@ -132,6 +132,12 @@ public sealed partial class VirtualMachine
     /// <summary>The layouts and the backlog: the text native's.</summary>
     public AdvTextHistory TextHistory => _text.History;
 
+    /// <summary>The script currently executing on the engine thread, or null outside VM execution.</summary>
+    public Script? CurrentScript => _cur?.Script;
+
+    /// <summary>The instruction index currently executing on the engine thread, or -1 outside VM execution.</summary>
+    public int CurrentInstructionIndex => _cur != null ? _cur.Pc : -1;
+
     /// <summary>The currently executing recursive script frame and stack, or null outside VM execution.</summary>
     public DebugFrameSnapshot? DebugFrame
     {

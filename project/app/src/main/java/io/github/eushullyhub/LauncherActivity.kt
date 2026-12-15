@@ -58,6 +58,7 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var adapter: GameCardAdapter
     private var progressDialog: Dialog? = null
     private var onboardingLaunched = false
+    private var backgroundUpdateCheckStarted = false
     private var availableRelease: String? = null
     private var storagePermissionPrompted = false
     private var pendingLinkAfterStoragePermission = false
@@ -131,17 +132,7 @@ class LauncherActivity : ThemedActivity() {
         }
 
         activeInstallBanner.setOnClickListener { onActiveInstallBannerClick() }
-        updateBanner.setOnClickListener {
-            val tag = availableRelease ?: return@setOnClickListener
-            val url = UpdateCheck.releaseUrl(tag)
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                availableRelease = null
-                renderUpdateBanner()
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, url, Toast.LENGTH_LONG).show()
-            }
-        }
+        updateBanner.setOnClickListener { onUpdateBannerClick() }
 
         findViewById<ImageButton>(R.id.btn_search_clear).setOnClickListener {
             if (searchInput.text.isNotEmpty()) {
@@ -183,26 +174,43 @@ class LauncherActivity : ThemedActivity() {
             onboardingLaunched = true
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(this, OnboardingActivity::class.java), REQ_ONBOARDING)
+        } else if (savedInstanceState == null) {
+            maybeStartBackgroundUpdateCheck()
         }
+        renderUpdateBanner()
+    }
 
-        if (savedInstanceState == null && AppSettings.isUpdateCheckEnabled(this)) {
-            Thread({
-                val tag = UpdateCheck.fetchNewRelease(BuildConfig.GIT_COMMIT, BuildConfig.VERSION_NAME)
-                if (tag != null) {
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed && AppSettings.isUpdateCheckEnabled(this)) {
-                            availableRelease = tag
-                            renderUpdateBanner()
-                        }
-                    }
-                }
-            }, "EushullyHub update check").apply { isDaemon = true }.start()
+    private fun maybeStartBackgroundUpdateCheck() {
+        if (backgroundUpdateCheckStarted) return
+        if (!AppSettings.isOnboardingComplete(this)) return
+        if (!AppSettings.isUpdateCheckEnabled(this)) return
+        backgroundUpdateCheckStarted = true
+        AppUpdater.checkInBackground(this) { release ->
+            availableRelease = release.tag
+            renderUpdateBanner()
+        }
+    }
+
+    private fun onUpdateBannerClick() {
+        val tag = availableRelease ?: return
+        val cached = AppUpdater.getAvailableRelease()?.takeIf { it.tag.equals(tag, ignoreCase = true) }
+        if (cached != null) {
+            AppUpdater.showUpdateDialog(this, cached)
+        } else {
+            AppUpdater.checkManually(this, onUpdateFound = { release ->
+                availableRelease = release.tag
+                renderUpdateBanner()
+            })
         }
     }
 
     private fun renderUpdateBanner() {
         if (!::updateBanner.isInitialized) return
-        if (!AppSettings.isUpdateCheckEnabled(this)) availableRelease = null
+        if (!AppSettings.isUpdateCheckEnabled(this)) {
+            availableRelease = null
+        } else if (availableRelease == null) {
+            availableRelease = AppUpdater.getAvailableRelease()?.tag
+        }
         val tag = availableRelease
         updateBanner.visibility = if (tag == null) View.GONE else View.VISIBLE
         if (tag != null) {
@@ -228,9 +236,12 @@ class LauncherActivity : ThemedActivity() {
         }
         reloadGames()
         renderInstallState(InstallManager.state)
+        maybeStartBackgroundUpdateCheck()
         renderUpdateBanner()
         checkPublicStorageState()
         ErrorReportKit.checkAndShowPendingCrash(this)
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
+        AppUpdater.resumePendingInstall(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null
             action()

@@ -103,6 +103,9 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
         findViewById<View>(R.id.btn_hub_game_modifier).setOnClickListener { openGameModifier() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
+        findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
+        findViewById<View>(R.id.btn_hub_ai_translate).setOnClickListener { openAiTranslateSettings() }
+        findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener { openTouchGuide() }
 
         handleRestoreDialogIntent(intent)
         refreshState()
@@ -162,6 +165,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         renderInstallState(InstallManager.state)
         refreshOnlineSizeIfNeeded()
         ErrorReportKit.checkAndShowPendingCrash(this)
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null
             action()
@@ -312,6 +316,9 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             val saveBtn = findViewById<Button>(R.id.btn_hub_save_manager)
             val modifierBtn = findViewById<Button>(R.id.btn_hub_game_modifier)
             val gamepadBtn = findViewById<Button>(R.id.btn_hub_gamepad_settings)
+            val fontBtn = findViewById<Button>(R.id.btn_hub_font_settings)
+            val aiTranslateBtn = findViewById<Button>(R.id.btn_hub_ai_translate)
+            val touchGuideBtn = findViewById<Button>(R.id.btn_hub_touch_guide)
 
             UiKit.styleActionRow(onlineBtn, R.drawable.ic_cloud_download, rowAccent)
             UiKit.styleActionRow(localBtn, R.drawable.ic_folder_open, rowAccent)
@@ -319,6 +326,9 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             UiKit.styleActionRow(saveBtn, R.drawable.ic_save, rowAccent)
             UiKit.styleActionRow(modifierBtn, R.drawable.ic_tune, rowAccent)
             UiKit.styleActionRow(gamepadBtn, R.drawable.ic_gamepad, rowAccent)
+            UiKit.styleActionRow(fontBtn, R.drawable.ic_font, rowAccent)
+            UiKit.styleActionRow(aiTranslateBtn, R.drawable.ic_language, rowAccent)
+            UiKit.styleActionRow(touchGuideBtn, R.drawable.ic_touch_guide, rowAccent)
         }
     }
 
@@ -536,13 +546,31 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
     private fun startGameActivityNow(g: InstalledGame, root: File) {
         val saveDir = AppStorage.gameSaveDir(this, g.descriptor.id)
+        val resumingSameGame = GameCatalog.isGameProcessRunning(this) &&
+            AppSettings.getRunningGameId(this) == g.descriptor.id
+        if (resumingSameGame) {
+            launchGameActivityDirect(g, root, saveDir)
+            return
+        }
+        WebDavSettingsDialog.syncBeforeLaunch(
+            activity = this,
+            saveDir = saveDir
+        ) {
+            WebDavSaveSync.markGameSessionStarted(this, saveDir)
+            launchGameActivityDirect(g, root, saveDir)
+        }
+    }
+
+    private fun launchGameActivityDirect(g: InstalledGame, root: File, saveDir: File) {
         val cp = g.effectiveCodePage(this)
+        val fontPath = GameFontSettings.resolveEffectiveFontPath(this, g.descriptor.id, root).orEmpty()
         AppSettings.setRunningGameIdSync(this, g.descriptor.id)
         startActivity(Intent(this, EushullyActivity::class.java).apply {
             putExtra(EushullyActivity.EXTRA_GAME_ID, g.descriptor.id)
             putExtra(EushullyActivity.EXTRA_GAME_ROOT, root.absolutePath)
             putExtra(EushullyActivity.EXTRA_SAVE_DIR, saveDir.absolutePath)
             putExtra(EushullyActivity.EXTRA_CODE_PAGE, cp)
+            putExtra(EushullyActivity.EXTRA_GAME_FONT, fontPath)
         })
     }
 
@@ -743,6 +771,31 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             putExtra(GamepadSettingsActivity.EXTRA_PROFILE_KEY, gameId)
             putExtra(GamepadSettingsActivity.EXTRA_GAME_TITLE, descriptor.localizedTitle(this@GameHubActivity))
         })
+    }
+
+    private fun openFontSettings() {
+        startActivity(Intent(this, FontSettingsActivity::class.java).apply {
+            putExtra(FontSettingsActivity.EXTRA_GAME_ID, gameId)
+            putExtra(FontSettingsActivity.EXTRA_GAME_KEY, gameId)
+            putExtra(FontSettingsActivity.EXTRA_GAME_TITLE, descriptor.localizedTitle(this@GameHubActivity))
+        })
+    }
+
+    private fun openAiTranslateSettings() {
+        startActivity(Intent(this, AiTranslateSettingsActivity::class.java).apply {
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, gameId)
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, gameId)
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_TITLE, descriptor.localizedTitle(this@GameHubActivity))
+        })
+    }
+
+    private fun openTouchGuide() {
+        val accent = if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
+        TouchControlsGuide.showDialog(
+            activity = this,
+            accentColor = accent,
+            onDialogCreated = { trackDialog(it) }
+        )
     }
 
     private fun showEncodingPicker() {

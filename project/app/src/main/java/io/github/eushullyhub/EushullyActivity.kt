@@ -60,7 +60,19 @@ class EushullyActivity : SDLActivity() {
         const val EXTRA_GAME_ROOT = "GAME_ROOT"
         const val EXTRA_SAVE_DIR = "SAVE_DIR"
         const val EXTRA_CODE_PAGE = "CODE_PAGE"
+        const val EXTRA_GAME_FONT = "GAME_FONT"
         const val EXTRA_SELFTEST = "SELFTEST"
+
+        @JvmStatic
+        fun appendDeveloperArgs(args: MutableList<String>, config: DeveloperConfig.Config) {
+            if (config.forceSoftwareRenderer) {
+                args.add("--software")
+            }
+            val extra = DeveloperConfig.parseExtraArgs(config.extraEngineArgs)
+            if (extra.isNotEmpty()) {
+                args.addAll(extra)
+            }
+        }
 
         @Volatile
         private var activeInstance: WeakReference<EushullyActivity>? = null
@@ -81,6 +93,9 @@ class EushullyActivity : SDLActivity() {
     private var gamepadView: VirtualGamepadView? = null
     private var cursorOverlay: VirtualCursorOverlayView? = null
     private var floatingOverlay: FloatingModifierOverlay? = null
+    private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
+    private var isActivityResumed = false
+    private var debugHud: DeveloperDebugHud? = null
     private var gamepadConfigDialog: AlertDialog? = null
     private val textEntryLock = Any()
     private var textEntryDialog: AlertDialog? = null
@@ -116,14 +131,16 @@ class EushullyActivity : SDLActivity() {
 
     override fun getArguments(): Array<String> {
         val selftest = intent?.getBooleanExtra(EXTRA_SELFTEST, false) ?: false
-        val fontDir = AppStorage.fontsDir(this).absolutePath
+        val baseFontDir = AppStorage.fontsDir(this).absolutePath
         val crashLogPath = File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         SDLActivity.nativeSetenv("EUSHULLY_CRASH_LOG_PATH", crashLogPath)
+        val devCfg = DeveloperConfig.load(this)
+        applyDeveloperEnvironment(devCfg)
         if (selftest) {
             return arrayOf(
                 "--selftest",
                 "--codepage", "936",
-                "--font-dir", fontDir,
+                "--font-dir", baseFontDir,
                 "--crash-log", crashLogPath
             )
         }
@@ -132,18 +149,44 @@ class EushullyActivity : SDLActivity() {
         val cp = intent?.getIntExtra(EXTRA_CODE_PAGE, 0) ?: 0
         val savedPct = AppSettings.getGameSpeedPercent(this, gameId)
         val speedArg = String.format(Locale.US, "%.2f", savedPct / 100f)
+        val customFont = if (intent?.hasExtra(EXTRA_GAME_FONT) == true) {
+            intent?.getStringExtra(EXTRA_GAME_FONT)
+        } else {
+            GameFontSettings.resolveEffectiveFontPath(this, gameId, root.takeIf { it.isNotBlank() }?.let { File(it) })
+        }
+        val effectiveFontDir = GameFontSettings.prepareEngineFontDirArg(this, customFont, baseFontDir)
         val args = mutableListOf(
             "--game-root", root,
             "--save-dir", saveDir,
             "--codepage", cp.toString(),
             "--speed", speedArg,
-            "--font-dir", fontDir,
+            "--font-dir", effectiveFontDir,
             "--crash-log", crashLogPath
         )
         if (gameId.isNotBlank() && !gameId.startsWith("custom_")) {
             args += listOf("--game", gameId)
         }
+        appendDeveloperArgs(args, devCfg)
+        DeveloperLogger.logIfEnabled(
+            this,
+            TAG,
+            "INFO",
+            "Launching gameId=$gameId root=$root saveDir=$saveDir cp=$cp speed=$speedArg font=${customFont ?: "default"} args=${args.joinToString(" ")}"
+        )
         return args.toTypedArray()
+    }
+
+    private fun applyDeveloperEnvironment(devCfg: DeveloperConfig.Config) {
+        if (devCfg.sdlVerboseLog) {
+            SDLActivity.nativeSetenv("SDL_EVENT_LOGGING", "1")
+        }
+        when (devCfg.vsyncOverride) {
+            DeveloperConfig.VSYNC_ON -> SDLActivity.nativeSetenv("SDL_RENDER_VSYNC", "1")
+            DeveloperConfig.VSYNC_OFF -> SDLActivity.nativeSetenv("SDL_RENDER_VSYNC", "0")
+        }
+        if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
+            SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -210,17 +253,79 @@ class EushullyActivity : SDLActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         AppSettings.invalidateGamePrefCache()
+        aiTranslatorOverlay?.onActivityResume()
         floatingOverlay?.syncVisibility()
         floatingOverlay?.refreshSpeedBadge()
         reloadGamepadProfile()
     }
 
     override fun onPause() {
+        isActivityResumed = false
+        aiTranslatorOverlay?.onActivityPause()
         pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
         pendingRightClickRelease = null
         releaseAllRuntimeInputs()
+        val saveDir = File(intent?.getStringExtra(EXTRA_SAVE_DIR) ?: AppStorage.gameSaveDir(this, gameId).absolutePath)
+        WebDavSaveSync.triggerBackgroundUploadAsync(this, saveDir)
         super.onPause()
+    }
+
+    fun currentAiTranslateGameKey(): String? =
+        AiTranslateConfig.normalizeGameKey(gameId)
+
+    fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
+        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+
+    fun isAiTranslateEnabled(): Boolean =
+        currentAiTranslateEffectiveConfig().enabled
+
+    fun isAiOverlayActive(): Boolean {
+        val cfg = currentAiTranslateEffectiveConfig()
+        return cfg.enabled && !cfg.isInjectMode
+    }
+
+    fun isAiOverlayTransparent(): Boolean =
+        currentAiTranslateEffectiveConfig().overlayTransparent
+
+    fun isAiOverlayLocked(): Boolean =
+        currentAiTranslateEffectiveConfig().overlayLocked
+
+    private fun ensureAiTranslatorAttached() {
+        if (isFinishing || isDestroyed) return
+        if (aiTranslatorOverlay == null) {
+            aiTranslatorOverlay = FloatingTranslatorOverlay(this).also { it.attach(isActivityResumed) }
+        } else {
+            aiTranslatorOverlay?.reloadConfigAndSync()
+        }
+    }
+
+    fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
     }
 
     @Suppress("DEPRECATION")
@@ -317,6 +422,10 @@ class EushullyActivity : SDLActivity() {
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         gamepadConfigDialog = null
         floatingOverlay?.detach()
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
+        debugHud?.detach()
+        debugHud = null
         // Synchronously clear runningGameId marker file and flush any queued gamepad profile write before killing :game.
         AppSettings.clearRunningGameIdSync(this)
         GamepadBridge.flushPendingProfileWrites()
@@ -713,6 +822,14 @@ class EushullyActivity : SDLActivity() {
         floatingOverlay = overlay
         overlay.attach(root)
 
+        ensureAiTranslatorAttached()
+
+        val devCfg = DeveloperConfig.load(this)
+        if (devCfg.showPerfHud || devCfg.showTouchDebug) {
+            val engineLabel = if (devCfg.forceSoftwareRenderer) "OME · SW" else "OME · GLES3"
+            debugHud = DeveloperDebugHud(this, engineLabel, devCfg).also { it.attach() }
+        }
+
         GamepadBridge.onCursorUpdated = { cx, cy, cw, ch, vis ->
             cursorOverlay?.updateCanvasPosition(cx, cy, cw, ch, vis)
         }
@@ -965,6 +1082,11 @@ class EushullyActivity : SDLActivity() {
             gamepadConfigDialog = dlg
         } catch (_: WindowManager.BadTokenException) {
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        debugHud?.observeTouch(ev)
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

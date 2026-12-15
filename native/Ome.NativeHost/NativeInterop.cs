@@ -132,6 +132,11 @@ public unsafe struct OmeHostCallbacks
     public delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, int> GpuTexUpload;
     public delegate* unmanaged[Cdecl]<ulong, void> GpuTexDelete;
     public delegate* unmanaged[Cdecl]<OmeGpuFrame*, void> GpuSubmitFrame;
+
+    // Optional AI live text capture & in-place translation callbacks (null = disabled)
+    public delegate* unmanaged[Cdecl]<int, byte*, int, void> AiTextCaptured;
+    public delegate* unmanaged[Cdecl]<byte*, int, int, byte*, int, int> AiTranslateSync;
+    public delegate* unmanaged[Cdecl]<byte*, int, int, void> AiPrefetchBatch;
 }
 
 [StructLayout(LayoutKind.Sequential)]

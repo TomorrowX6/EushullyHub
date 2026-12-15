@@ -3,10 +3,12 @@ package io.github.eushullyhub
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
@@ -34,7 +36,62 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     companion object {
         private const val REQ_EXPORT_ZIP = 3001
         private const val REQ_IMPORT_ZIP = 3002
+        private const val REQ_IMPORT_DIR = 3003
+        private const val SAVE_BACKUP_KEEP = 5
         private const val SAVE_SPACE_MARGIN_BYTES = 16L * 1024L * 1024L
+
+        private fun isBackupableSaveFile(file: File): Boolean =
+            file.isFile && !file.name.startsWith(".") && !SaveBackupRestore.isDiagnosticLogFile(file.name)
+
+        private fun hasExistingSavesInDir(dir: File): Boolean =
+            dir.isDirectory && dir.walkTopDown().any(::isBackupableSaveFile)
+
+        internal fun listSaveBackupsFor(context: Context, gameId: String): List<File> =
+            AppStorage.backupDir(context, gameId).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".zip") }
+                ?.sortedByDescending { it.name }
+                .orEmpty()
+
+        /**
+         * Zips every save in [saveDir] into the backup folder before an import, clear, or restore
+         * overwrites them, keeping the newest [SAVE_BACKUP_KEEP]. Returns null if there was
+         * nothing to back up.
+         */
+        internal fun backupSavesInDir(context: Context, saveDir: File, gameId: String): File? {
+            if (!saveDir.isDirectory) return null
+            val files = saveDir.walkTopDown().filter(::isBackupableSaveFile).toList()
+            if (files.isEmpty()) return null
+            val dir = AppStorage.backupDir(context, gameId)
+            dir.mkdirs()
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val out = File(dir, "SaveData_$stamp.zip")
+            val tmp = File(dir, ".${out.name}.tmp")
+            try {
+                ZipOutputStream(tmp.outputStream().buffered()).use { zos ->
+                    for (f in files) {
+                        val zipEntry = ZipEntry("SaveData/" + f.relativeTo(saveDir).invariantSeparatorsPath)
+                        val lastModified = f.lastModified()
+                        if (lastModified > 0L) {
+                            zipEntry.time = lastModified
+                        }
+                        zos.putNextEntry(zipEntry)
+                        f.inputStream().buffered().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+                if (!tmp.isFile || tmp.length() <= 0L) {
+                    throw IOException("Backup archive is empty")
+                }
+                if (!tmp.renameTo(out)) {
+                    throw IOException("Cannot write save backup")
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            }
+            listSaveBackupsFor(context, gameId).drop(SAVE_BACKUP_KEEP).forEach { it.delete() }
+            return out
+        }
     }
 
     private data class SaveFileItem(
@@ -101,17 +158,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         btnImport.setOnClickListener {
             if (opInProgress.get()) return@setOnClickListener
             if (blockIfGameRunning()) return@setOnClickListener
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQ_IMPORT_ZIP)
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
-            }
+            showImportDialog()
         }
         btnExport.setOnClickListener {
             if (opInProgress.get()) return@setOnClickListener
@@ -153,13 +200,14 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         btnClear.setOnClickListener {
             if (opInProgress.get()) return@setOnClickListener
             if (blockIfGameRunning()) return@setOnClickListener
-            if (files.isEmpty()) {
+            val clearableCount = files.count { !SaveBackupRestore.isDiagnosticLogFile(it.file.name) }
+            if (clearableCount == 0) {
                 Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             AlertDialog.Builder(this)
                 .setTitle(R.string.save_manager_clear)
-                .setMessage(getString(R.string.save_clear_confirm_msg, files.size))
+                .setMessage(getString(R.string.save_clear_confirm_msg, clearableCount))
                 .setPositiveButton(R.string.confirm) { _, _ ->
                     if (blockIfGameRunning() || !opInProgress.compareAndSet(false, true)) return@setPositiveButton
                     val dlg = InstallManager.showIndefiniteDialog(
@@ -169,9 +217,14 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                         descriptor.accentColor
                     )
                     activeProgressDialog = dlg
+                    val appCtx = applicationContext
                     ioExecutor.execute {
                         try {
-                            saveDir.listFiles()?.forEach { it.deleteRecursively() }
+                            if (isThisGameRunning()) {
+                                throw IOException("Game is running")
+                            }
+                            backupSavesInDir(appCtx, saveDir, gameId)
+                            SaveBackupRestore.clearSaveFiles(saveDir)
                             runOnUiThread {
                                 safeDismissProgress(dlg)
                                 if (!isFinishing && !isDestroyed) {
@@ -363,6 +416,223 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         when (requestCode) {
             REQ_EXPORT_ZIP -> exportZip(uri)
             REQ_IMPORT_ZIP -> importZip(uri)
+            REQ_IMPORT_DIR -> importDirectory(uri)
+        }
+    }
+
+    private fun showImportDialog() {
+        val accent = descriptor.accentColor
+        val latestBackup = listSaveBackupsFor(this, gameId).firstOrNull()
+        val options = mutableListOf(
+            getString(R.string.save_import_opt_files),
+            getString(R.string.save_import_opt_dir)
+        )
+        if (latestBackup != null) {
+            options.add(getString(R.string.save_import_opt_restore_backup, formatBackupTime(latestBackup)))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.save_import_title)
+            .setItems(options.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> confirmImportOverwrite { chooseImportFiles() }
+                    1 -> confirmImportOverwrite { chooseImportDirectory() }
+                    2 -> latestBackup?.let { confirmRestoreBackup(it) }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, accent) }
+    }
+
+    private fun confirmImportOverwrite(proceed: () -> Unit) {
+        if (!hasExistingSavesInDir(saveDir)) {
+            proceed()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.save_import_title)
+            .setMessage(R.string.save_import_overwrite_msg)
+            .setPositiveButton(R.string.ok) { _, _ -> proceed() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+    }
+
+    private fun chooseImportFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_IMPORT_ZIP)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun chooseImportDirectory() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_IMPORT_DIR)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun formatBackupTime(backup: File): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(backup.lastModified()))
+
+    private fun confirmRestoreBackup(backup: File) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.save_import_title)
+            .setMessage(getString(R.string.save_restore_backup_confirm_msg, formatBackupTime(backup)))
+            .setPositiveButton(R.string.ok) { _, _ -> restoreFromBackup(backup) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+    }
+
+    private fun restoreFromBackup(backup: File) {
+        if (blockIfGameRunning()) return
+        if (!opInProgress.compareAndSet(false, true)) return
+        val dlg = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.save_import_title),
+            GamepadBridge.tr(this, "正在恢复自动备份…", "バックアップを復元中…", "Restoring backup..."),
+            descriptor.accentColor
+        )
+        activeProgressDialog = dlg
+        val appCtx = applicationContext
+        ioExecutor.execute {
+            try {
+                if (isThisGameRunning()) {
+                    throw IOException("Game is running")
+                }
+                val count = SaveBackupRestore.restore(backup, saveDir, beforeSwap = {
+                    if (isThisGameRunning()) {
+                        throw IOException("Game is running")
+                    }
+                    backupSavesInDir(appCtx, saveDir, gameId)
+                })
+                runOnUiThread {
+                    safeDismissProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.save_import_done_title)
+                            .setMessage(getString(R.string.save_restore_backup_done_msg, count))
+                            .setPositiveButton(R.string.ok, null)
+                            .show()
+                            .also { UiKit.tintAlertDialog(it, descriptor.accentColor) }
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    safeDismissProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        Toast.makeText(this, R.string.save_import_failed_toast, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                opInProgress.set(false)
+            }
+        }
+    }
+
+    private fun importDirectory(treeUri: Uri) {
+        if (blockIfGameRunning()) return
+        if (!opInProgress.compareAndSet(false, true)) return
+        val dlg = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.save_manager_import),
+            GamepadBridge.tr(this, "正在导入存档文件夹…", "セーブフォルダをインポート中…", "Importing save folder..."),
+            descriptor.accentColor
+        )
+        activeProgressDialog = dlg
+        val appCtx = applicationContext
+        ioExecutor.execute {
+            saveDir.mkdirs()
+            val workParent = saveDir.parentFile?.takeIf { it.isDirectory || it.mkdirs() } ?: AppStorage.cacheDir(appCtx)
+            val stamp = System.currentTimeMillis()
+            val stageDir = File(workParent, ".${saveDir.name}_import_dir_stage_$stamp")
+            try {
+                stageDir.mkdirs()
+                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                fun copyTree(parentDocId: String, dest: File) {
+                    dest.mkdirs()
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                    val projection = arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    )
+                    appCtx.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                        val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        if (idIdx < 0 || nameIdx < 0) return
+                        while (c.moveToNext()) {
+                            if (c.isNull(idIdx) || c.isNull(nameIdx)) continue
+                            val docId = c.getString(idIdx)?.takeIf { it.isNotEmpty() } ?: continue
+                            val name = c.getString(nameIdx)?.takeIf { it.isNotEmpty() } ?: continue
+                            if (name.startsWith(".") || name == "__MACOSX" || SaveBackupRestore.isDiagnosticLogFile(name)) continue
+                            if ('/' in name || '\\' in name || name == "..") continue
+                            val isDir = mimeIdx >= 0 && !c.isNull(mimeIdx) &&
+                                c.getString(mimeIdx) == DocumentsContract.Document.MIME_TYPE_DIR
+                            val target = File(dest, name)
+                            if (isDir) {
+                                copyTree(docId, target)
+                            } else {
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                                appCtx.contentResolver.openInputStream(docUri)?.use { input ->
+                                    target.outputStream().buffered().use { out -> input.copyTo(out) }
+                                }
+                            }
+                        }
+                    }
+                }
+                copyTree(rootDocId, stageDir)
+                val stagedFiles = stageDir.walkTopDown()
+                    .filter { it.isFile && !it.name.startsWith(".") && !SaveBackupRestore.isDiagnosticLogFile(it.name) }
+                    .toList()
+                if (stagedFiles.isEmpty()) {
+                    throw IOException("Selected folder contains no valid save files")
+                }
+                if (isThisGameRunning()) throw IOException("Game is running")
+                backupSavesInDir(appCtx, saveDir, gameId)
+                val resolver = ArchiveExtractor.CaseInsensitivePathResolver(saveDir.canonicalFile)
+                var applied = 0
+                for (src in stagedFiles) {
+                    val rel = ArchiveExtractor.sanitizeRelPath(src.relativeTo(stageDir).path) ?: continue
+                    val dst = resolver.resolveFile(rel, createParentDirs = true) ?: continue
+                    src.copyTo(dst, overwrite = true, bufferSize = 256 * 1024)
+                    applied++
+                }
+                runOnUiThread {
+                    safeDismissProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        Toast.makeText(this, getString(R.string.save_import_done_toast, applied), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    safeDismissProgress(dlg)
+                    if (!isFinishing && !isDestroyed) {
+                        refresh()
+                        Toast.makeText(this, R.string.save_import_failed_toast, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+                opInProgress.set(false)
+            }
         }
     }
 
@@ -502,6 +772,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                         throw IOException(getString(R.string.import_no_space))
                     }
                 }
+
+                // Auto-backup existing live saves before applying imported saves.
+                backupSavesInDir(applicationContext, saveDir, gameId)
 
                 // Phase 2: Move all existing case-variant originals into same-FS rollbackDir, then move staged files in.
                 val movedToRollback = ArrayList<Pair<File, File>>() // rollbackFile -> originalLiveFile

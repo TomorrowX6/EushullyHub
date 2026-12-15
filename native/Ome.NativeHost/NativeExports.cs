@@ -660,6 +660,24 @@ public static unsafe class NativeExports
         }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "ome_set_ai_capture_enabled")]
+    public static void SetAiCaptureEnabled(int enabled)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.SetAiCaptureEnabled(enabled != 0); } catch { }
+        finally { ReleaseSession(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "ome_set_ai_inject_enabled")]
+    public static void SetAiInjectEnabled(int enabled, int preferSc)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.SetAiInjectEnabled(enabled != 0, preferSc != 0); } catch { }
+        finally { ReleaseSession(); }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ome_destroy")]
     public static void Destroy()
     {

@@ -21,6 +21,9 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private readonly Dictionary<string, byte[]> _faceUtf8Cache = new(StringComparer.Ordinal);
     private byte[] _scratchCov = new byte[256 * 256];
     private Func<string, IReadOnlyList<string>?>? _languageFonts;
+    private volatile bool _preferScOverride;
+
+    public void SetPreferScOverride(bool preferSc) => _preferScOverride = preferSc;
 
     public GlyphRasterizerBackendInfo BackendInfo { get; } = new(
         "portable-freetype2-sdl",
@@ -215,7 +218,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         }
 
         byte[] faceUtf8 = GetFaceUtf8(request.FontFace);
-        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
+        bool preferSc = _preferScOverride || Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
         // Bit 0: antialias, Bit 1: prefer SC fallback when embedded GameFont misses a glyph, Bit 2: explicit flag present
         int rasterFlags = (request.Antialias ? 1 : 0) | (preferSc ? 2 : 0) | 4;
         int w = 0, h = 0, ox = 0, oy = 0, advX = 0, asc = 0, desc = 0;
@@ -298,7 +301,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
             return entry.FontId;
         }
         face = null;
-        bool preferSc = Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
+        bool preferSc = _preferScOverride || Sys4TextEncoding.IsWordMaiActive || Sys4TextEncoding.ActiveCodePage is 936 or 65001;
         bool isSerif = faceName.Contains("明朝", StringComparison.OrdinalIgnoreCase)
             || faceName.Contains("Mincho", StringComparison.OrdinalIgnoreCase)
             || faceName.Contains("Serif", StringComparison.OrdinalIgnoreCase)

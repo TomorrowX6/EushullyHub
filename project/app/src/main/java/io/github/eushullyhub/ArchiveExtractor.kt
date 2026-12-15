@@ -76,7 +76,7 @@ object ArchiveExtractor {
         return totalPairs to extendedPairs
     }
 
-    fun decodePath(raw: ByteArray): String {
+    fun decodeBestCjkText(raw: ByteArray, preferGbkOnTie: Boolean = true): String {
         return try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -98,8 +98,16 @@ object ArchiveExtractor {
                 if (sjisHalfKana > 0 && extGbkPairs > 0) return sjis
                 if (totalGbkPairs > 0 && extGbkPairs == totalGbkPairs && sjisHalfKana == 0) return sjis
             }
-            gbk
+            if (preferGbkOnTie) gbk else sjis
         }
+    }
+
+    fun decodePath(raw: ByteArray): String = decodeBestCjkText(raw, preferGbkOnTie = true)
+
+    internal fun saturatingAddBytes(a: Long, b: Long): Long {
+        val ca = a.coerceAtLeast(0L)
+        val cb = b.coerceAtLeast(0L)
+        return if (ca > Long.MAX_VALUE - cb) Long.MAX_VALUE else ca + cb
     }
 
     fun sanitizeRelPath(path: String): String? {
@@ -285,6 +293,23 @@ object ArchiveExtractor {
             if (!canonMatch.path.startsWith(canonPrefix)) return null
             return match
         }
+    }
+
+    fun querySafDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    cursor.getString(idx)
+                } else null
+            }
+        }.getOrNull()
     }
 
     fun querySafSizeBytes(context: Context, uri: Uri): Long {

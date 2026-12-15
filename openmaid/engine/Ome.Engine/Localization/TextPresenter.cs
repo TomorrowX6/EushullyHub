@@ -32,6 +32,10 @@ public sealed record PresentedText(string Text, LineBreakMode LineBreak, TextEnt
 
     /// <summary>The language's handling of a run that needs more rows than its window has (§7.3).</summary>
     public TextOverflow Overflow { get; init; } = TextOverflow.Shrink;
+
+    /// <summary>Whether a multi-run ADV message coalesces into this single presented sentence (true for catalog entries
+    /// and coalescing filters such as live AI translation; false for per-run filters like pseudo-language).</summary>
+    public bool CoalescesMessage { get; init; } = Entry != null;
 }
 
 /// <summary>What a filter sees (spec §6.5): the source text, the catalog's result if any, the language, the drawing
@@ -47,6 +51,9 @@ public readonly record struct TextFilterInput(string Source, string? CatalogText
 public interface ITextFilter
 {
     string? Present(in TextFilterInput input);
+
+    /// <summary>Whether non-null text produced by this filter coalesces multi-run ADV messages into one sentence.</summary>
+    bool CoalescesMessages => false;
 }
 
 /// <summary>Whether a <c>num</c> capture and a string that is only a number keep their full-width digits
@@ -152,15 +159,18 @@ public sealed class TextPresenter
 
     private readonly IReadOnlyList<ITextFilter> _filters;
     private readonly TextMissLog? _misses;
+    private readonly bool _cacheMisses;
     private readonly BoundedLruCache<CacheKey, Result> _cache;
     private readonly BoundedLruCache<string, Result> _unscopedCache;
 
     public TextPresenter(TextLanguage language, IEnumerable<ITextFilter>? filters = null, TextMissLog? misses = null,
-                         int cacheCapacity = DefaultCacheCapacity, ITextMessageIndex? messages = null)
+                         int cacheCapacity = DefaultCacheCapacity, ITextMessageIndex? messages = null,
+                         bool cacheMisses = true)
     {
         Language = language;
         _filters = (filters ?? []).ToArray();
         _misses = misses;
+        _cacheMisses = cacheMisses;
         _cache = new BoundedLruCache<CacheKey, Result>(cacheCapacity);
         _unscopedCache = new BoundedLruCache<string, Result>(Math.Max(1, cacheCapacity / 8));
         Messages = messages;
@@ -205,6 +215,7 @@ public sealed class TextPresenter
     public int? Measure(string source, TextSite site, TextSite? origin, TextLengthKind kind)
     {
         if (source.Length == 0) return null;
+        if (Language.Chain.Count == 0 && Language.Digits == DigitsMode.Keep) return null;
         Result result = Lookup(source, site, origin ?? site);
         if (!result.Measurable || result.Presented is not { } presented) return null;
         if ((presented.Entry?.Measure ?? Language.Measure) == TextMeasure.Source) return null;
@@ -226,7 +237,8 @@ public sealed class TextPresenter
             result = Resolve(source, UnknownSite, UnknownSite,
                 (TextCatalog catalog, string text, out TextEntry entry) => catalog.TryGetUnscoped(text, out entry),
                 catalog => [catalog.UnscopedPatterns]);
-            _unscopedCache.Set(source, result);
+            if (_cacheMisses || result.Presented != null)
+                _unscopedCache.Set(source, result);
         }
         return result.Presented;
     }
@@ -240,7 +252,8 @@ public sealed class TextPresenter
             result = Resolve(source, site, origin,
                 (TextCatalog catalog, string text, out TextEntry entry) => TryExact(catalog, text, drawn, from, out entry),
                 catalog => PatternScopes(catalog, drawn, from));
-            _cache.Set(key, result);
+            if (_cacheMisses || result.Presented != null)
+                _cache.Set(key, result);
         }
         return result;
     }
@@ -270,13 +283,22 @@ public sealed class TextPresenter
         bool number = found == null && TextPatternMatcher.IsNumber(source);
         if (number && Language.Digits == DigitsMode.Ascii) text = TextPatternMatcher.AsciiDigits(source);
         bool measurable = text != null;
+        bool coalesces = found != null;
         foreach (ITextFilter filter in _filters)
-            text = filter.Present(new TextFilterInput(source, text, Language.Tag, site, originSite, captures)) ?? text;
+        {
+            string? filtered = filter.Present(new TextFilterInput(source, text, Language.Tag, site, originSite, captures));
+            if (filtered != null)
+            {
+                text = filtered;
+                if (filter.CoalescesMessages) coalesces = true;
+            }
+        }
         PresentedText? presented = text == null ? null
             : new PresentedText(text, Language.LineBreak, found)
             {
                 MinFitScale = Language.MinFitScale,
                 Overflow = Language.Overflow,
+                CoalescesMessage = coalesces,
             };
         return new Result(presented, Missed: found == null && !number, measurable);
     }

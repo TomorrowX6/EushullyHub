@@ -337,6 +337,65 @@ internal object ErrorReportKit {
         }
     }
 
+    fun findLatestErrorLogFile(context: Context): File? {
+        val candidates = LinkedHashSet<File>()
+        candidates.add(File(context.filesDir, "last_error.log"))
+        context.getExternalFilesDir(null)?.let { candidates.add(File(it, "last_error.log")) }
+        candidates.addAll(collectCrashLogCandidates(context))
+        candidates.addAll(collectCrashHistoryCandidates(context))
+        var newestFile: File? = null
+        var newestEffectiveTime = Long.MIN_VALUE
+        var newestMtime = Long.MIN_VALUE
+        var newestLen = -1L
+        for (f in candidates) {
+            if (!f.isFile || f.length() <= 0L) continue
+            val effective = effectiveCrashTimeMs(f)
+            val mtime = f.lastModified()
+            val len = f.length()
+            if (newestFile == null ||
+                effective > newestEffectiveTime ||
+                (effective == newestEffectiveTime &&
+                    (mtime > newestMtime || (mtime == newestMtime && len > newestLen)))
+            ) {
+                newestFile = f
+                newestEffectiveTime = effective
+                newestMtime = mtime
+                newestLen = len
+            }
+        }
+        return newestFile
+    }
+
+    fun buildDeveloperTestReport(context: Context): ReportData {
+        val appCtx = context.applicationContext ?: context
+        val lctx = AppSettings.wrapThemeContext(appCtx)
+        val now = System.currentTimeMillis()
+        val tsHuman = formatHumanTime(now)
+        val report = buildString {
+            append("============================================================\n")
+            append("EushullyHub Error Report (Developer Test)\n")
+            append("============================================================\n")
+            append("Timestamp   : ").append(tsHuman).append('\n')
+            append("App         : EushullyHub ").append(appVersionLabel(lctx)).append('\n')
+            append("Device      : ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" · Android ").append(Build.VERSION.RELEASE)
+                .append(" · SDK ").append(Build.VERSION.SDK_INT).append('\n')
+            append("Process     : ").append(currentProcessName(appCtx))
+                .append(" (pid=").append(Process.myPid()).append(")\n")
+            append("Crash Type  : DEVELOPER DIAGNOSTIC TEST\n")
+            append("Error       : Synthetic test error generated from Developer Settings\n")
+            append("============================================================\n")
+        }
+        DeveloperLogger.logIfEnabled(appCtx, "ErrorReportKit", "INFO", "Generated synthetic test error report")
+        return DeveloperLogger.buildReportData(
+            kind = ErrorKind.RUNTIME,
+            subtitle = "DEVELOPER DIAGNOSTIC TEST",
+            summary = "Synthetic test error generated from Developer Settings",
+            fullText = report,
+            filePrefix = "EushullyHub_TestError"
+        )
+    }
+
     fun showLatestOrEmpty(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
         val appCtx = activity.applicationContext
@@ -523,8 +582,8 @@ internal object ErrorReportKit {
         )
     }
 
-    fun showReportDialog(activity: Activity, report: ReportData) {
-        if (activity.isFinishing || activity.isDestroyed) return
+    fun showReportDialog(activity: Activity, report: ReportData): Dialog? {
+        if (activity.isFinishing || activity.isDestroyed) return null
         activeStandaloneDialog?.let { prev ->
             if (prev.isShowing) {
                 try {
@@ -558,6 +617,7 @@ internal object ErrorReportKit {
         )
         activeStandaloneDialog = dlg
         activeStandaloneDialogOwner = if (dlg != null) WeakReference(activity) else null
+        return dlg
     }
 
     fun showInGameErrorDialog(

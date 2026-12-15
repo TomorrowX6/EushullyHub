@@ -60,7 +60,7 @@ public sealed partial class VirtualMachine
         {
             // Nothing executes between a message's runs, so every operand reads now as it will when its run executes.
             string key = string.Concat(message.Runs.Select(part => ReadStr(part.Text)));
-            if (_text.Present(key, site) is { Entry: not null } sentence)
+            if (_text.Present(key, site) is { CoalescesMessage: true } sentence)
             {
                 _scene.PresentedMessage = new PresentedMessage(_cur, _cur.Script, message, 1);
                 lookup = new TextLookup(key, site, null);

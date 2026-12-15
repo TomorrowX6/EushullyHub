@@ -44,6 +44,10 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -73,6 +77,7 @@ class SettingsActivity : ThemedActivity() {
         val canvasBg: Int
     )
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SettingsIO").apply { isDaemon = true }
     }
@@ -131,8 +136,12 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download, accent))
+        findViewById<ImageView>(R.id.icon_settings_check_update_now)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_refresh, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
+        findViewById<ImageView>(R.id.icon_settings_touch_guide)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_touch_guide, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_gamepad, accent))
         findViewById<ImageView>(R.id.icon_settings_clear_cache)
@@ -141,21 +150,18 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
         findViewById<ImageView>(R.id.icon_settings_linked_paths)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_folder_open, accent))
+        findViewById<ImageView>(R.id.icon_settings_webdav)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_sync, accent))
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
 
-        val btnQqGroup = findViewById<Button>(R.id.btn_settings_qq_group)
-        val btnErrorLogs = findViewById<Button>(R.id.btn_settings_error_logs)
-        val btnLicenses = findViewById<Button>(R.id.btn_settings_licenses)
-        val btnGithub = findViewById<Button>(R.id.btn_settings_github)
-        UiKit.styleActionRow(btnQqGroup, R.drawable.ic_qq_group, accent)
-        UiKit.styleActionRow(btnErrorLogs, R.drawable.ic_error_report, accent)
-        UiKit.styleActionRow(btnLicenses, R.drawable.ic_licenses, accent)
-        UiKit.styleActionRow(btnGithub, R.drawable.ic_github, accent)
-
-        findViewById<TextView>(R.id.text_settings_version)?.text =
-            "EushullyHub · ${BuildConfig.VERSION_NAME}"
+        val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
+        val btnDeveloper = findViewById<Button>(R.id.btn_settings_developer)
+        val btnAbout = findViewById<Button>(R.id.btn_settings_about)
+        UiKit.styleActionRow(btnErrorLog, R.drawable.ic_error_report, accent)
+        UiKit.styleActionRow(btnDeveloper, R.drawable.ic_developer_mode, accent)
+        UiKit.styleActionRow(btnAbout, R.drawable.ic_info, accent)
 
         findViewById<View>(R.id.row_settings_theme).setOnClickListener { showThemeDialog() }
         findViewById<View>(R.id.row_settings_palette).setOnClickListener { clickedView ->
@@ -168,22 +174,46 @@ class SettingsActivity : ThemedActivity() {
             AppSettings.setUpdateCheckEnabled(this, !AppSettings.isUpdateCheckEnabled(this))
             refreshUpdateSwitch()
         }
+        findViewById<View>(R.id.row_settings_check_update_now).setOnClickListener {
+            val cached = AppUpdater.getAvailableRelease()
+            if (cached != null) {
+                AppUpdater.showUpdateDialog(this, cached)
+            } else {
+                AppUpdater.checkManually(this, onFinished = {
+                    refreshUpdateNowLabel()
+                })
+            }
+        }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener { showDownloadConcurrencyDialog() }
+        findViewById<View>(R.id.row_settings_touch_guide).setOnClickListener {
+            TouchControlsGuide.showDialog(
+                activity = this,
+                accentColor = UiKit.primaryColor(this),
+                onDialogCreated = { trackDialog(it) }
+            )
+        }
         findViewById<View>(R.id.row_settings_gamepad).setOnClickListener {
             startActivity(Intent(this, GamepadSettingsActivity::class.java))
         }
         findViewById<View>(R.id.row_settings_clear_cache).setOnClickListener { onClearCacheClicked() }
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
         findViewById<View>(R.id.row_settings_linked_paths).setOnClickListener { showLinkedPathsManagerDialog() }
-        btnQqGroup.setOnClickListener { showQqGroupDialog() }
-        btnErrorLogs.setOnClickListener {
+        findViewById<View>(R.id.row_settings_webdav).setOnClickListener {
+            WebDavSettingsDialog.show(
+                activity = this,
+                scope = scope,
+                onConfigChanged = { refreshWebDavLabel() },
+                onTrackDialog = { trackDialog(it) }
+            )
+        }
+        btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestOrEmpty(this)
         }
-        btnLicenses.setOnClickListener {
-            startActivity(Intent(this, LicensesMenuActivity::class.java))
+        btnDeveloper.setOnClickListener {
+            startActivity(Intent(this, DeveloperSettingsActivity::class.java))
         }
-        btnGithub.setOnClickListener {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GameCatalog.GITHUB_URL)))
+        btnAbout.setOnClickListener {
+            startActivity(Intent(this, AboutActivity::class.java))
         }
 
         refreshSettingsUi(rebuildPalette = true, refreshCache = true)
@@ -203,6 +233,7 @@ class SettingsActivity : ThemedActivity() {
             refreshSettingsUi(rebuildPalette = false, refreshCache = true)
         }
         maybeMigrateToPublicStorage()
+        AppUpdater.resumePendingInstall(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null
             action()
@@ -258,6 +289,7 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onDestroy() {
         dismissTrackedDialogs()
+        scope.cancel()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -697,6 +729,29 @@ class SettingsActivity : ThemedActivity() {
         trackDialog(dialog, applyCustomTheme = false)
     }
 
+    private fun refreshWebDavLabel() {
+        val cfg = WebDavSaveSync.loadConfig(this)
+        val label = when {
+            !cfg.isConfigured -> getString(R.string.webdav_status_off)
+            !cfg.enabled -> getString(R.string.webdav_status_disabled)
+            cfg.autoSync -> getString(R.string.webdav_status_auto)
+            else -> getString(R.string.webdav_status_manual)
+        }
+        findViewById<TextView>(R.id.value_settings_webdav)?.text = label
+    }
+
+    private fun refreshUpdateNowLabel() {
+        val tv = findViewById<TextView>(R.id.value_settings_check_update_now) ?: return
+        val cached = AppUpdater.getAvailableRelease()
+        if (cached != null) {
+            tv.text = "${BuildConfig.VERSION_NAME} → ${cached.tag}"
+            tv.setTextColor(UiKit.primaryColor(this))
+        } else {
+            tv.text = BuildConfig.VERSION_NAME
+            tv.setTextColor(getColor(R.color.ui_text_secondary))
+        }
+    }
+
     private fun refreshThemeLabel() {
         val mode = AppSettings.getThemeMode(this)
         findViewById<TextView>(R.id.value_settings_theme).text = when (mode) {
@@ -749,8 +804,10 @@ class SettingsActivity : ThemedActivity() {
 
         refreshOnlineInstallSwitch()
         refreshUpdateSwitch()
+        refreshUpdateNowLabel()
         refreshStorageLabel()
         refreshLinkedPathsLabel()
+        refreshWebDavLabel()
         refreshDownloadConcurrencyLabel()
 
         val gp = GamepadBridge.loadProfile(this, null)
@@ -787,7 +844,7 @@ class SettingsActivity : ThemedActivity() {
 
     private fun onClearCacheClicked() {
         if (clearingCache) return
-        if (InstallManager.isInstalling()) {
+        if (InstallManager.isInstalling() || AppUpdater.isDownloading()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
@@ -864,7 +921,7 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun performClearCache(includeResumable: Boolean, expectedBytes: Long, includeRoutine: Boolean = true) {
-        if (clearingCache || InstallManager.isInstalling()) return
+        if (clearingCache || InstallManager.isInstalling() || AppUpdater.isDownloading()) return
         clearingCache = true
         val appCtx = applicationContext
         ioExecutor.execute {
@@ -901,6 +958,11 @@ class SettingsActivity : ThemedActivity() {
     private fun collectCacheRootChildren(cacheRoot: File?, nowMs: Long, out: MutableSet<File>) {
         val children = cacheRoot?.listFiles() ?: return
         for (child in children) {
+            if (child.isDirectory && child.name == UpdateApkProvider.UPDATES_DIR_NAME &&
+                (AppUpdater.isDownloading() || AppUpdater.hasPendingInstall())
+            ) {
+                continue
+            }
             if (child.isDirectory && child.name == "shared_reports") {
                 val reports = child.listFiles().orEmpty()
                 for (rep in reports) {

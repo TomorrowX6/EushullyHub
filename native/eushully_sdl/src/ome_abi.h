@@ -140,6 +140,11 @@ typedef struct {
     int  (*gpu_tex_upload)(uint64_t tex_id, int w, int h, const uint8_t* rgba, int is_update);
     void (*gpu_tex_delete)(uint64_t tex_id);
     void (*gpu_submit_frame)(const OmeGpuFrame* frame);
+
+    // Optional AI live text capture & in-place translation callbacks (NULL = disabled)
+    void (*ai_text_captured)(int kind, const char* utf8, int len);
+    int  (*ai_translate_sync)(const char* utf8, int len, int cache_only, char* out_buf, int out_cap);
+    void (*ai_prefetch_batch)(const char* payload_utf8, int len, int blocking);
 } OmeHostCallbacks;
 
 typedef struct {
@@ -207,6 +212,9 @@ int   ome_query_items_json(int name_base, int name_stride, int name_offset,
 int   ome_get_saved_int_limit(void);
 int   ome_scan_global_ints(int mode, int64_t target_value, int max_addr,
                            int* out_addrs, int64_t* out_vals, int max_results);
+
+void  ome_set_ai_capture_enabled(int enabled);
+void  ome_set_ai_inject_enabled(int enabled, int prefer_sc);
 
 void  ome_destroy(void);
 

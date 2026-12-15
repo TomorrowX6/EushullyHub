@@ -39,7 +39,7 @@ public static class TextHistorySplit
                 joined.Insert(0, records[start]);
                 // A match from here cannot beat the best split so far: skip the lookup.
                 if (cost[start] > cost[end] || (cost[start] == cost[end] && spans[start] + 1 >= spans[end])) continue;
-                if (present(joined.ToString()) is not { Entry: not null } presented) continue;
+                if (present(joined.ToString()) is not { CoalescesMessage: true } presented) continue;
                 (cost[end], spans[end], from[end], matched[end]) = (cost[start], spans[start] + 1, start, presented);
             }
         }

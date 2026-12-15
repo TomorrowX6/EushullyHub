@@ -12,6 +12,7 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.ContextThemeWrapper
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -292,7 +293,7 @@ object AppSettings {
 
     fun effectiveLocale(context: Context): Locale = resolveLocale(context)
 
-    fun wrapThemeContext(base: Context): Context {
+    private fun buildThemeOverrideConfiguration(base: Context): Configuration? {
         val mode = getThemeMode(base)
         val desiredNightBits = when (mode) {
             THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
@@ -311,7 +312,7 @@ object AppSettings {
             (desiredLocale.country.isEmpty() || currentLocale.country == desiredLocale.country)
         val forceExplicitNightContext = mode != THEME_AUTO && desiredNightBits != Configuration.UI_MODE_NIGHT_UNDEFINED
 
-        if (nightMatches && localeMatches && !forceExplicitNightContext) return base
+        if (nightMatches && localeMatches && !forceExplicitNightContext) return null
 
         val overrideCfg = Configuration(currentCfg)
         if (!nightMatches || forceExplicitNightContext) {
@@ -321,7 +322,22 @@ object AppSettings {
             overrideCfg.setLocale(desiredLocale)
             overrideCfg.setLayoutDirection(desiredLocale)
         }
+        return overrideCfg
+    }
+
+    fun wrapThemeContext(base: Context): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base) ?: return base
         return base.createConfigurationContext(overrideCfg)
+    }
+
+    @JvmOverloads
+    fun wrapDialogContext(base: Context, themeRes: Int = resolveThemeRes(base)): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base)
+        return ContextThemeWrapper(base, themeRes).apply {
+            if (overrideCfg != null) {
+                applyOverrideConfiguration(overrideCfg)
+            }
+        }
     }
 
     // --- Sorting, Onboarding, Storage, Online Install ---
@@ -746,7 +762,7 @@ open class ThemedActivity : Activity() {
 }
 
 object AppStorage {
-    private val MIGRATE_SUBDIRS = listOf("games", "saves", "fonts")
+    private val MIGRATE_SUBDIRS = listOf("games", "saves", "save_backups", "fonts")
 
     fun hasPermission(context: Context): Boolean {
         return runCatching {
@@ -815,6 +831,10 @@ object AppStorage {
     fun gamesDir(context: Context): File = File(rootDir(context), "games").apply { mkdirs() }
     fun savesRootDir(context: Context): File = File(rootDir(context), "saves").apply { mkdirs() }
     fun gameSaveDir(context: Context, gameId: String): File = File(savesRootDir(context), gameId).apply { mkdirs() }
+    fun backupDir(context: Context, gameId: String): File {
+        val safeId = File(gameId).name.ifBlank { "default" }
+        return File(rootDir(context), "save_backups/$safeId")
+    }
     fun cacheDir(context: Context): File = File(context.cacheDir, "eushully_tmp").apply { mkdirs() }
     fun iconCacheDir(context: Context): File = File(context.cacheDir, "game_icons").apply { mkdirs() }
     fun fontsDir(context: Context): File = File(rootDir(context), "fonts").apply { mkdirs() }

@@ -1,20 +1,56 @@
 #ifdef __ANDROID__
+#if !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
 #include <jni.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "ome_abi.h"
 
 _Static_assert(sizeof(jint) == sizeof(int), "jint must match int");
 _Static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must match int64_t");
 
 extern void eushully_sdl_request_quit(void);
+extern int  eushully_sdl_is_stopping(void);
+extern int  eushully_sdl_is_session_active(void);
+extern int  eushully_sdl_get_initial_prefer_sc(void);
+extern void eushully_font_set_prefer_sc(int prefer_sc);
 __attribute__((weak)) extern void eushully_cancel_all_touches(void);
 
 static JavaVM* g_jvm = NULL;
 static jclass g_bridge_cls = NULL;
 static jmethodID g_show_text_entry_mid = NULL;
+
+#define AI_CAPTURE_RING_CAP   64
+#define AI_CAPTURE_ENTRY_MAX  4096
+
+typedef struct {
+    int64_t seq;
+    char kind;
+    uint16_t len;
+    char text[AI_CAPTURE_ENTRY_MAX];
+} AiCaptureEntry;
+
+static int g_ai_capture_enabled = 0;
+static int g_ai_inject_enabled = 0;
+static pthread_mutex_t g_ai_capture_lock = PTHREAD_MUTEX_INITIALIZER;
+static AiCaptureEntry g_ai_capture_ring[AI_CAPTURE_RING_CAP];
+static int g_ai_capture_head = 0;
+static int g_ai_capture_count = 0;
+static int64_t g_ai_capture_seq = 0;
+
+static pthread_mutex_t g_ai_jni_lock = PTHREAD_MUTEX_INITIALIZER;
+static jclass g_ai_bridge_cls = NULL;
+static jmethodID g_ai_translate_mid = NULL;
+static jmethodID g_ai_begin_mid = NULL;
+static jmethodID g_ai_poll_mid = NULL;
+static jmethodID g_ai_prefetch_mid = NULL;
 
 static int jni_clear_if_exception(JNIEnv* env) {
     if ((*env)->ExceptionCheck(env)) {
@@ -157,6 +193,51 @@ static int copy_jstring_to_utf8(JNIEnv* env, jstring jstr, char* out_utf8, int o
     return 1;
 }
 
+static void ai_cache_jni_ids_locked(JNIEnv* env, jclass cls_hint) {
+    if (!env) return;
+    if (!g_ai_bridge_cls) {
+        if (cls_hint) {
+            g_ai_bridge_cls = (jclass)(*env)->NewGlobalRef(env, cls_hint);
+            if (jni_clear_if_exception(env)) {
+                g_ai_bridge_cls = NULL;
+            }
+        } else {
+            jclass local = (*env)->FindClass(env, "io/github/eushullyhub/AiTranslateBridge");
+            if (jni_clear_if_exception(env) || !local) {
+                if (local) (*env)->DeleteLocalRef(env, local);
+            } else {
+                g_ai_bridge_cls = (jclass)(*env)->NewGlobalRef(env, local);
+                (*env)->DeleteLocalRef(env, local);
+                if (jni_clear_if_exception(env)) {
+                    g_ai_bridge_cls = NULL;
+                }
+            }
+        }
+    }
+    if (!g_ai_bridge_cls) return;
+
+    if (!g_ai_translate_mid) {
+        g_ai_translate_mid = (*env)->GetStaticMethodID(
+            env, g_ai_bridge_cls, "translateForInject", "([BZ)[B");
+        if (jni_clear_if_exception(env)) g_ai_translate_mid = NULL;
+    }
+    if (!g_ai_begin_mid) {
+        g_ai_begin_mid = (*env)->GetStaticMethodID(
+            env, g_ai_bridge_cls, "beginTranslateForInject", "([BZ)[B");
+        if (jni_clear_if_exception(env)) g_ai_begin_mid = NULL;
+    }
+    if (!g_ai_poll_mid) {
+        g_ai_poll_mid = (*env)->GetStaticMethodID(
+            env, g_ai_bridge_cls, "pollTranslateForInject", "([B)[B");
+        if (jni_clear_if_exception(env)) g_ai_poll_mid = NULL;
+    }
+    if (!g_ai_prefetch_mid) {
+        g_ai_prefetch_mid = (*env)->GetStaticMethodID(
+            env, g_ai_bridge_cls, "prefetchBatchForInject", "([BZ)V");
+        if (jni_clear_if_exception(env)) g_ai_prefetch_mid = NULL;
+    }
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     (void)reserved;
     g_jvm = vm;
@@ -181,6 +262,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
         } else if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
         }
+
+        pthread_mutex_lock(&g_ai_jni_lock);
+        ai_cache_jni_ids_locked(env, NULL);
+        pthread_mutex_unlock(&g_ai_jni_lock);
     }
     return JNI_VERSION_1_6;
 }
@@ -583,5 +668,380 @@ Java_io_github_eushullyhub_EushullyBridge_nativeScanGlobalInts(
     free(addrs);
     free(vals);
     return ok ? (jint)total : -1;
+}
+
+static uint64_t ai_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return 0ULL;
+}
+
+static void ai_sleep_ms(int ms) {
+    if (ms <= 0) return;
+    struct timespec req;
+    req.tv_sec = ms / 1000;
+    req.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&req, &req) == -1 && errno == EINTR) {
+    }
+}
+
+static int ai_copy_jbytearray_to_utf8(JNIEnv* env, jbyteArray arr, char* out_buf, int out_cap) {
+    if (!arr || !out_buf || out_cap <= 1) return 0;
+    jsize raw_len = (*env)->GetArrayLength(env, arr);
+    if (jni_clear_if_exception(env) || raw_len <= 0) return 0;
+
+    int max_copy = out_cap - 1;
+    int copy_len = (raw_len > max_copy) ? max_copy : (int)raw_len;
+    (*env)->GetByteArrayRegion(env, arr, 0, (jsize)copy_len, (jbyte*)out_buf);
+    if (jni_clear_if_exception(env)) {
+        out_buf[0] = '\0';
+        return 0;
+    }
+    if (raw_len > max_copy) {
+        while (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0xC0u) == 0x80u)) {
+            copy_len--;
+        }
+        if (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0x80u) != 0u)) {
+            copy_len--;
+        }
+    }
+    out_buf[copy_len] = '\0';
+    return copy_len;
+}
+
+void eushully_ai_apply_desired_state(void) {
+    pthread_mutex_lock(&g_ai_capture_lock);
+    g_ai_capture_head = 0;
+    g_ai_capture_count = 0;
+    pthread_mutex_unlock(&g_ai_capture_lock);
+
+    int cap = __atomic_load_n(&g_ai_capture_enabled, __ATOMIC_SEQ_CST) ? 1 : 0;
+    int inj = __atomic_load_n(&g_ai_inject_enabled, __ATOMIC_SEQ_CST) ? 1 : 0;
+    ome_set_ai_capture_enabled(cap);
+    eushully_font_set_prefer_sc(inj ? 1 : eushully_sdl_get_initial_prefer_sc());
+    ome_set_ai_inject_enabled(inj, inj ? 1 : 0);
+}
+
+void eushully_ai_text_captured(int kind, const char* utf8, int len) {
+    if (!__atomic_load_n(&g_ai_capture_enabled, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    char k = (kind == 'F') ? 'F' : 'L';
+    size_t utf_len = (utf8 && len > 0) ? (size_t)len : 0u;
+    while (utf_len > 0 && ((unsigned char)utf8[0] <= 0x20u)) {
+        utf8++;
+        utf_len--;
+    }
+    while (utf_len > 0 && ((unsigned char)utf8[utf_len - 1] <= 0x20u)) {
+        utf_len--;
+    }
+    if (k != 'F' && utf_len == 0) {
+        return;
+    }
+    if (utf_len > AI_CAPTURE_ENTRY_MAX) {
+        utf_len = AI_CAPTURE_ENTRY_MAX;
+        while (utf_len > 0 && (((unsigned char)utf8[utf_len] & 0xC0u) == 0x80u)) {
+            utf_len--;
+        }
+        if (k != 'F' && utf_len == 0) {
+            return;
+        }
+    }
+
+    pthread_mutex_lock(&g_ai_capture_lock);
+    int slot = (g_ai_capture_head + g_ai_capture_count) % AI_CAPTURE_RING_CAP;
+    if (g_ai_capture_count == AI_CAPTURE_RING_CAP) {
+        g_ai_capture_head = (g_ai_capture_head + 1) % AI_CAPTURE_RING_CAP;
+    } else {
+        g_ai_capture_count++;
+    }
+    g_ai_capture_seq++;
+    AiCaptureEntry* ent = &g_ai_capture_ring[slot];
+    ent->seq = g_ai_capture_seq;
+    ent->kind = k;
+    ent->len = (uint16_t)utf_len;
+    for (size_t i = 0; i < utf_len; i++) {
+        unsigned char ch = (unsigned char)utf8[i];
+        ent->text[i] = (ch == 0x1eu || ch == 0x00u) ? ' ' : (char)ch;
+    }
+    pthread_mutex_unlock(&g_ai_capture_lock);
+}
+
+int eushully_ai_translate_sync(const char* utf8, int len, int cache_only, char* out_buf, int out_cap) {
+    if (out_buf && out_cap > 0) {
+        out_buf[0] = '\0';
+    }
+    if (!utf8 || len <= 0 || !out_buf || out_cap <= 1) {
+        return 0;
+    }
+    if (!__atomic_load_n(&g_ai_inject_enabled, __ATOMIC_ACQUIRE) || eushully_sdl_is_stopping()) {
+        return 0;
+    }
+
+    JavaVM* jvm = g_jvm;
+    jclass cls = NULL;
+    jmethodID begin_mid = NULL;
+    jmethodID poll_mid = NULL;
+    jmethodID sync_mid = NULL;
+    pthread_mutex_lock(&g_ai_jni_lock);
+    cls = g_ai_bridge_cls;
+    begin_mid = g_ai_begin_mid;
+    poll_mid = g_ai_poll_mid;
+    sync_mid = g_ai_translate_mid;
+    pthread_mutex_unlock(&g_ai_jni_lock);
+    if (!jvm || !cls || (!begin_mid && !sync_mid)) {
+        return 0;
+    }
+
+    JNIEnv* env = NULL;
+    int did_attach = 0;
+    jint env_rc = (*jvm)->GetEnv(jvm, (void**)&env, JNI_VERSION_1_6);
+    if (env_rc == JNI_EDETACHED) {
+        if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env) {
+            return 0;
+        }
+        did_attach = 1;
+    } else if (env_rc != JNI_OK || !env) {
+        return 0;
+    }
+
+    int written = 0;
+    jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)len);
+    if (jni_clear_if_exception(env) || !in_arr) {
+        if (in_arr) (*env)->DeleteLocalRef(env, in_arr);
+        if (did_attach) (*jvm)->DetachCurrentThread(jvm);
+        return 0;
+    }
+    (*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)len, (const jbyte*)utf8);
+    if (!jni_clear_if_exception(env)) {
+        jboolean j_cache_only = cache_only ? JNI_TRUE : JNI_FALSE;
+        if (begin_mid && poll_mid) {
+            jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+                env, cls, begin_mid, in_arr, j_cache_only);
+            int pending = 0;
+            if (jni_clear_if_exception(env)) {
+                if (out_arr) {
+                    (*env)->DeleteLocalRef(env, out_arr);
+                    out_arr = NULL;
+                }
+            } else if (out_arr) {
+                jsize alen = (*env)->GetArrayLength(env, out_arr);
+                if (!jni_clear_if_exception(env)) {
+                    if (alen > 0) {
+                        written = ai_copy_jbytearray_to_utf8(env, out_arr, out_buf, out_cap);
+                    } else {
+                        pending = 1;
+                    }
+                }
+                (*env)->DeleteLocalRef(env, out_arr);
+            }
+
+            if (pending && !cache_only) {
+                uint64_t start_ms = ai_monotonic_ms();
+                while (__atomic_load_n(&g_ai_inject_enabled, __ATOMIC_ACQUIRE) &&
+                       !eushully_sdl_is_stopping() &&
+                       eushully_sdl_is_session_active()) {
+                    uint64_t elapsed = ai_monotonic_ms() - start_ms;
+                    if (elapsed >= 65000ULL) {
+                        break;
+                    }
+                    ai_sleep_ms(6);
+                    if (!__atomic_load_n(&g_ai_inject_enabled, __ATOMIC_ACQUIRE) ||
+                        eushully_sdl_is_stopping() ||
+                        !eushully_sdl_is_session_active()) {
+                        break;
+                    }
+                    jbyteArray poll_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+                        env, cls, poll_mid, in_arr);
+                    int still_running = 0;
+                    if (jni_clear_if_exception(env)) {
+                        if (poll_arr) {
+                            (*env)->DeleteLocalRef(env, poll_arr);
+                            poll_arr = NULL;
+                        }
+                    } else if (poll_arr) {
+                        jsize plen = (*env)->GetArrayLength(env, poll_arr);
+                        if (!jni_clear_if_exception(env)) {
+                            if (plen > 0) {
+                                written = ai_copy_jbytearray_to_utf8(env, poll_arr, out_buf, out_cap);
+                            } else {
+                                still_running = 1;
+                            }
+                        }
+                        (*env)->DeleteLocalRef(env, poll_arr);
+                    }
+                    if (written > 0 || !still_running) {
+                        break;
+                    }
+                }
+            }
+        } else if (sync_mid) {
+            jbyteArray out_arr = (jbyteArray)(*env)->CallStaticObjectMethod(
+                env, cls, sync_mid, in_arr, j_cache_only);
+            if (!jni_clear_if_exception(env) && out_arr) {
+                written = ai_copy_jbytearray_to_utf8(env, out_arr, out_buf, out_cap);
+            }
+            if (out_arr) {
+                (*env)->DeleteLocalRef(env, out_arr);
+            }
+        }
+    }
+
+    (*env)->DeleteLocalRef(env, in_arr);
+    if (did_attach) {
+        (*jvm)->DetachCurrentThread(jvm);
+    }
+    return written;
+}
+
+void eushully_ai_prefetch_batch(const char* payload_utf8, int len, int blocking) {
+    if (!payload_utf8 || len <= 0) return;
+    if (!__atomic_load_n(&g_ai_inject_enabled, __ATOMIC_ACQUIRE) || eushully_sdl_is_stopping()) {
+        return;
+    }
+
+    JavaVM* jvm = g_jvm;
+    jclass cls = NULL;
+    jmethodID prefetch_mid = NULL;
+    pthread_mutex_lock(&g_ai_jni_lock);
+    cls = g_ai_bridge_cls;
+    prefetch_mid = g_ai_prefetch_mid;
+    pthread_mutex_unlock(&g_ai_jni_lock);
+    if (!jvm || !cls || !prefetch_mid) {
+        return;
+    }
+
+    JNIEnv* env = NULL;
+    int did_attach = 0;
+    jint env_rc = (*jvm)->GetEnv(jvm, (void**)&env, JNI_VERSION_1_6);
+    if (env_rc == JNI_EDETACHED) {
+        if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK || !env) {
+            return;
+        }
+        did_attach = 1;
+    } else if (env_rc != JNI_OK || !env) {
+        return;
+    }
+
+    jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)len);
+    if (!jni_clear_if_exception(env) && in_arr) {
+        (*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)len, (const jbyte*)payload_utf8);
+        if (!jni_clear_if_exception(env)) {
+            (*env)->CallStaticVoidMethod(
+                env, cls, prefetch_mid, in_arr, blocking ? JNI_TRUE : JNI_FALSE);
+            (void)jni_clear_if_exception(env);
+        }
+    }
+    if (in_arr) {
+        (*env)->DeleteLocalRef(env, in_arr);
+    }
+    if (did_attach) {
+        (*jvm)->DetachCurrentThread(jvm);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eushullyhub_AiTranslateBridge_nativeSetTextCaptureEnabled(
+    JNIEnv* env, jclass cls, jboolean enabled) {
+    (void)env;
+    (void)cls;
+    int val = (enabled == JNI_TRUE) ? 1 : 0;
+    __atomic_store_n(&g_ai_capture_enabled, val, __ATOMIC_SEQ_CST);
+    if (eushully_sdl_is_session_active()) {
+        ome_set_ai_capture_enabled(val);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eushullyhub_AiTranslateBridge_nativeSetInjectEnabled(
+    JNIEnv* env, jclass cls, jboolean enabled) {
+    pthread_mutex_lock(&g_ai_jni_lock);
+    if (!g_jvm) {
+        (*env)->GetJavaVM(env, &g_jvm);
+    }
+    ai_cache_jni_ids_locked(env, cls);
+    pthread_mutex_unlock(&g_ai_jni_lock);
+
+    int val = (enabled == JNI_TRUE) ? 1 : 0;
+    __atomic_store_n(&g_ai_inject_enabled, val, __ATOMIC_SEQ_CST);
+    if (eushully_sdl_is_session_active()) {
+        eushully_font_set_prefer_sc(val ? 1 : eushully_sdl_get_initial_prefer_sc());
+        ome_set_ai_inject_enabled(val, val ? 1 : 0);
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_io_github_eushullyhub_AiTranslateBridge_nativePollCapturedText(
+    JNIEnv* env, jclass cls, jlong afterSeq) {
+    (void)cls;
+    pthread_mutex_lock(&g_ai_capture_lock);
+    if (g_ai_capture_count == 0 || g_ai_capture_seq <= (int64_t)afterSeq) {
+        pthread_mutex_unlock(&g_ai_capture_lock);
+        return NULL;
+    }
+
+    char header[32];
+    int hlen = snprintf(header, sizeof(header), "%lld\n", (long long)g_ai_capture_seq);
+    if (hlen <= 0) {
+        pthread_mutex_unlock(&g_ai_capture_lock);
+        return NULL;
+    }
+
+    size_t total = (size_t)hlen;
+    int matched = 0;
+    for (int i = 0; i < g_ai_capture_count; i++) {
+        int idx = (g_ai_capture_head + i) % AI_CAPTURE_RING_CAP;
+        const AiCaptureEntry* ent = &g_ai_capture_ring[idx];
+        if (ent->seq > (int64_t)afterSeq && (ent->kind == 'F' || ent->len > 0)) {
+            if (matched > 0) total += 1u;
+            total += 2u + (size_t)ent->len;
+            matched++;
+        }
+    }
+    if (matched == 0) {
+        pthread_mutex_unlock(&g_ai_capture_lock);
+        return NULL;
+    }
+
+    uint8_t* buf = (uint8_t*)malloc(total);
+    if (!buf) {
+        pthread_mutex_unlock(&g_ai_capture_lock);
+        return NULL;
+    }
+    size_t pos = 0;
+    memcpy(buf + pos, header, (size_t)hlen);
+    pos += (size_t)hlen;
+    int emitted = 0;
+    for (int i = 0; i < g_ai_capture_count; i++) {
+        int idx = (g_ai_capture_head + i) % AI_CAPTURE_RING_CAP;
+        const AiCaptureEntry* ent = &g_ai_capture_ring[idx];
+        if (ent->seq > (int64_t)afterSeq && (ent->kind == 'F' || ent->len > 0)) {
+            if (emitted > 0) buf[pos++] = 0x1eu;
+            buf[pos++] = (uint8_t)ent->kind;
+            buf[pos++] = (uint8_t)'\t';
+            if (ent->len > 0) {
+                memcpy(buf + pos, ent->text, (size_t)ent->len);
+                pos += (size_t)ent->len;
+            }
+            emitted++;
+        }
+    }
+    pthread_mutex_unlock(&g_ai_capture_lock);
+
+    jbyteArray arr = (*env)->NewByteArray(env, (jsize)pos);
+    if (jni_clear_if_exception(env) || !arr) {
+        if (arr) (*env)->DeleteLocalRef(env, arr);
+        free(buf);
+        return NULL;
+    }
+    (*env)->SetByteArrayRegion(env, arr, 0, (jsize)pos, (const jbyte*)buf);
+    free(buf);
+    if (jni_clear_if_exception(env)) {
+        (*env)->DeleteLocalRef(env, arr);
+        return NULL;
+    }
+    return arr;
 }
 #endif
