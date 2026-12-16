@@ -242,3 +242,138 @@ int main(int argc, char **argv)
 }
 EOF
 "$tmp/test" "$tmp/games" "$tmp/empty" "$tmp/missing"
+
+"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. mono_tls_fix.c -x c - \
+    -o "$tmp/test_tls" <<'EOF'
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef uint32_t Mutex;
+typedef int32_t s32;
+
+extern int32_t mono_tls_key_thread;
+extern int32_t mono_tls_key_jit_tls;
+extern int32_t mono_tls_key_domain;
+extern int32_t mono_tls_key_sgen_thread_info;
+extern int32_t mono_tls_key_lmf_addr;
+extern int32_t mono_tls_offsets[5];
+extern void mono_tls_init_gc_keys(void);
+extern void mono_tls_init_runtime_keys(void);
+extern void *mono_tls_get_thread_extern(void);
+extern void *mono_tls_get_jit_tls_extern(void);
+extern void *mono_tls_get_domain_extern(void);
+extern void *mono_tls_get_sgen_thread_info_extern(void);
+extern void *mono_tls_get_lmf_addr_extern(void);
+extern int mono_native_tls_alloc(int32_t *key, void *destructor);
+extern void mono_native_tls_free(int32_t key);
+extern int mono_native_tls_set_value(int32_t key, void *value);
+extern void *mono_native_tls_get_value(int32_t key);
+
+static void (*g_slot_dtor)(void *);
+static void *g_slot_val;
+static int g_alloc_count;
+
+void switch_tls_test_mutex_lock(Mutex *m) { assert(m); ++*m; }
+void switch_tls_test_mutex_unlock(Mutex *m) { assert(m && *m > 0); --*m; }
+s32 switch_tls_test_alloc(void (*destructor)(void *))
+{
+    g_slot_dtor = destructor;
+    ++g_alloc_count;
+    return 0;
+}
+void *switch_tls_test_get(s32 slot_id) { assert(slot_id == 0); return g_slot_val; }
+void switch_tls_test_set(s32 slot_id, void *value) { assert(slot_id == 0); g_slot_val = value; }
+
+static void simulate_thread_exit(void)
+{
+    void *old = g_slot_val;
+    g_slot_val = NULL;
+    if (old && g_slot_dtor)
+        g_slot_dtor(old);
+}
+
+static int32_t g_key_info;
+static int32_t g_key_sibling;
+static int g_null_dtor_calls;
+static int g_info_dtor_calls;
+static void *g_seen_sibling_in_dtor;
+
+static void info_dtor(void *arg)
+{
+    if (!arg) {
+        ++g_null_dtor_calls;
+        return;
+    }
+    ++g_info_dtor_calls;
+    // Mirrors Mono's thread_info_key_dtor: re-stores arg while unregistering, reads sibling TLS, then clears to NULL.
+    assert(mono_native_tls_set_value(g_key_info, arg));
+    assert(mono_native_tls_get_value(g_key_info) == arg);
+    g_seen_sibling_in_dtor = mono_native_tls_get_value(g_key_sibling);
+    assert(mono_native_tls_set_value(g_key_info, NULL));
+}
+
+int main(void)
+{
+    mono_tls_init_gc_keys();
+    mono_tls_init_runtime_keys();
+    for (int i = 0; i < 5; ++i)
+        assert(mono_tls_offsets[i] == -1);
+    assert(g_alloc_count == 1);
+
+    assert(mono_native_tls_alloc(&g_key_info, (void *)info_dtor));
+    assert(mono_native_tls_alloc(&g_key_sibling, NULL));
+
+    // Thread 1: never sets g_key_info, only sets another key. Exit must NEVER invoke info_dtor(NULL).
+    int marker = 42;
+    assert(mono_native_tls_set_value(mono_tls_key_domain, &marker));
+    assert(mono_tls_get_domain_extern() == &marker);
+    simulate_thread_exit();
+    assert(g_null_dtor_calls == 0 && g_info_dtor_calls == 0);
+    assert(g_slot_val == NULL);
+
+    // Thread 2: sets g_key_info and then clears it to NULL (like mono_thread_info_detach). Must NOT invoke info_dtor.
+    int thread_info = 7;
+    assert(mono_native_tls_set_value(g_key_info, &thread_info));
+    assert(mono_native_tls_set_value(g_key_info, NULL));
+    simulate_thread_exit();
+    assert(g_null_dtor_calls == 0 && g_info_dtor_calls == 0);
+
+    // Thread 3: exits while g_key_info is still set. Must invoke info_dtor(&thread_info) with sibling key visible.
+    int sibling = 99;
+    assert(mono_native_tls_set_value(g_key_sibling, &sibling));
+    assert(mono_native_tls_set_value(g_key_info, &thread_info));
+    simulate_thread_exit();
+    assert(g_null_dtor_calls == 0 && g_info_dtor_calls == 1);
+    assert(g_seen_sibling_in_dtor == &sibling);
+    assert(g_slot_val == NULL);
+
+    mono_native_tls_free(g_key_info);
+    mono_native_tls_free(g_key_sibling);
+    return 0;
+}
+EOF
+"$tmp/test_tls"
+
+python3 - <<'PY'
+from pathlib import Path
+
+config = Path("config.ini").read_text()
+assert "force_full_application = true" in config
+assert "exit_process_on_end = true" in config
+
+main_c = Path("main.c").read_text()
+assert "__nx_exception_stack[" in main_c
+assert "__nx_exception_stack_size" in main_c
+assert "__libnx_exception_stack" not in main_c
+assert "AppletHookType_OnResume" in main_c
+assert "AppletFocusState_Background" in main_c
+assert "mono_install_unhandled_exception_hook" in main_c
+
+bridge_c = Path("mono_bridge.c").read_text()
+assert "mono_threads_enter_gc_unsafe_region" in bridge_c
+assert "mono_threads_exit_gc_unsafe_region" in bridge_c
+assert "mono_object_to_string(exception, NULL)" not in bridge_c
+print("Switch stability guards verified.")
+PY

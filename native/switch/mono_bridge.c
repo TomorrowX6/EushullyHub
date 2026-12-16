@@ -4,6 +4,10 @@
 #include "core.h"
 
 #include <stdio.h>
+#include <string.h>
+
+extern void *mono_threads_enter_gc_unsafe_region(void **stackdata);
+extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
 
 // The managed methods have the same signatures as the NativeAOT exports. Mono
 // takes pointer arguments directly and takes scalar arguments by address.
@@ -60,47 +64,65 @@ static MonoMethod *managed_modifier_profile;
 static MonoMethod *managed_detect_codepage;
 static MonoMethod *managed_remember_save_folder;
 
-static MonoObject *call(MonoMethod *method, void **args)
+static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_size)
 {
+    if (!method)
+        return 0;
+    void *stackdata = NULL;
+    void *gc_cookie = mono_threads_enter_gc_unsafe_region(&stackdata);
     MonoObject *exception = NULL;
     MonoObject *result = mono_runtime_invoke(method, NULL, args, &exception);
-    if (!exception)
-        return result;
-
-    MonoString *text = mono_object_to_string(exception, NULL);
-    if (text) {
-        char *message = mono_string_to_utf8(text);
-        io_debugf("Engine call %s: %s", mono_method_get_name(method), message);
-        mono_free(message);
+    int ok = 0;
+    if (exception) {
+        MonoObject *to_str_exc = NULL;
+        MonoString *text = mono_object_to_string(exception, &to_str_exc);
+        if (text && !to_str_exc) {
+            char *message = mono_string_to_utf8(text);
+            if (message) {
+                io_debugf("Engine call %s: %s", mono_method_get_name(method), message);
+                mono_free(message);
+            }
+        }
+    } else if (out && out_size > 0) {
+        if (result) {
+            memcpy(out, mono_object_unbox(result), out_size);
+            ok = 1;
+        }
+    } else {
+        ok = 1;
     }
-    return NULL;
+    mono_threads_exit_gc_unsafe_region(gc_cookie, &stackdata);
+    return ok;
+}
+
+static int call_int(MonoMethod *method, void **args, int failure)
+{
+    int value = failure;
+    return call_unbox(method, args, &value, sizeof(value)) ? value : failure;
 }
 
 #define WRAP_RET(type, failure, name, method, count, parameters, args) \
     type ome_##name parameters { \
-        MonoObject *result = call(managed_##name, args); \
-        return result ? *(const type *)mono_object_unbox(result) : (failure); \
+        type ome_ret_ = (failure); \
+        return call_unbox(managed_##name, args, &ome_ret_, sizeof(ome_ret_)) ? ome_ret_ : (failure); \
     }
 #define WRAP_VOID(name, method, count, parameters, args) \
-    void ome_##name parameters { (void)call(managed_##name, args); }
+    void ome_##name parameters { (void)call_unbox(managed_##name, args, NULL, 0); }
 METHODS(WRAP_RET, WRAP_VOID)
 
 int switch_save_action(int action, const char *game, const char *name, char *out, int cap)
 {
-    MonoObject *result = call(managed_save_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(name), out, &cap));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_save_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(name), out, &cap), -1);
 }
 
 int switch_import_action(const char *source, char *out, int cap, SwitchProgress progress)
 {
-    MonoObject *result = call(managed_import_action, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(source), out, &cap, PTR(progress)));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_import_action, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(source), out, &cap, PTR(progress)), -1);
 }
 
 int switch_patch_action(int action, const char *game, char *out, int cap)
 {
-    MonoObject *result = call(managed_patch_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), out, &cap));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_patch_action, ARGS(&action, PTR(EUSHULLY_SD_ROOT), PTR(game), out, &cap), -1);
 }
 
 static int online_consent(void)
@@ -118,9 +140,8 @@ int switch_online_action(int action, const char *id, char *out, int cap, SwitchP
         return -1;
     }
     int concurrency = switch_download_concurrency(EUSHULLY_SD_ROOT);
-    MonoObject *result = call(managed_online_action, ARGS(&action, &consent, &concurrency, PTR(EUSHULLY_SD_ROOT), PTR(id),
-        out, &cap, PTR(switch_http_fetch), PTR(switch_file_sha256), PTR(progress)));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_online_action, ARGS(&action, &consent, &concurrency, PTR(EUSHULLY_SD_ROOT), PTR(id),
+        out, &cap, PTR(switch_http_fetch), PTR(switch_file_sha256), PTR(progress)), -1);
 }
 
 int switch_update_check(char *out, int cap, SwitchProgress progress)
@@ -128,9 +149,8 @@ int switch_update_check(char *out, int cap, SwitchProgress progress)
     int consent = online_consent();
     if (!consent)
         return -1;
-    MonoObject *result = call(managed_update_check, ARGS(&consent, PTR(EUSHULLY_BUILD_COMMIT), out, &cap,
-        PTR(switch_fetch_release), PTR(progress)));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_update_check, ARGS(&consent, PTR(EUSHULLY_BUILD_COMMIT), out, &cap,
+        PTR(switch_fetch_release), PTR(progress)), -1);
 }
 int eushully_switch_bind_engine(const char *assembly_path)
 {
@@ -161,18 +181,15 @@ int eushully_switch_bind_engine(const char *assembly_path)
 
 int switch_detect_codepage(const char *path)
 {
-    MonoObject *result = call(managed_detect_codepage, ARGS(PTR(path)));
-    return result ? *(const int *)mono_object_unbox(result) : 0;
+    return call_int(managed_detect_codepage, ARGS(PTR(path)), 0);
 }
 
 int switch_modifier_profile(const char *path, char *out, int cap)
 {
-    MonoObject *result = call(managed_modifier_profile, ARGS(PTR(path), out, &cap));
-    return result ? *(const int *)mono_object_unbox(result) : 0;
+    return call_int(managed_modifier_profile, ARGS(PTR(path), out, &cap), 0);
 }
 
 int switch_remember_save_folder(const char *game, const char *id, char *out, int cap)
 {
-    MonoObject *result = call(managed_remember_save_folder, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(id), out, &cap));
-    return result ? *(const int *)mono_object_unbox(result) : -1;
+    return call_int(managed_remember_save_folder, ARGS(PTR(EUSHULLY_SD_ROOT), PTR(game), PTR(id), out, &cap), -1);
 }

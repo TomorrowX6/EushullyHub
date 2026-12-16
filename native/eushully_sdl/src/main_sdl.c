@@ -1064,6 +1064,8 @@ static void request_pending_trim(int level) {
 }
 
 #ifdef __SWITCH__
+static _Atomic int g_switch_redraw_requested = 0;
+
 void eushully_switch_set_paused(int paused) {
     if (paused) {
         ATOMIC_STORE_REL(g_app_paused, 1);
@@ -1074,9 +1076,9 @@ void eushully_switch_set_paused(int paused) {
         ATOMIC_STORE_REL(g_app_paused, 0);
         eushully_audio_set_global_paused(0);
         ATOMIC_STORE_REL(g_needs_present, 1);
-        if (ATOMIC_LOAD_ACQ(g_sdl_events_ready)) {
-            ome_request_redraw();
-        }
+        // Defer ome_request_redraw() to the engine main loop so appletMainLoop()
+        // callbacks (including picker progress hooks inside Mono) never re-enter Mono.
+        ATOMIC_STORE_REL(g_switch_redraw_requested, 1);
     }
 }
 #endif
@@ -1800,7 +1802,8 @@ int eushully_switch_engine_main(int argc, char** argv) {
     atomic_store_explicit(&g_log_ring_next, 0, memory_order_relaxed);
     atomic_store_explicit(&g_quit_requested, 0, memory_order_release);
     ATOMIC_STORE_REL(g_running, 1);
-    ATOMIC_STORE_REL(g_app_paused, 0);
+    ATOMIC_STORE_REL(g_app_paused, appletGetFocusState() == AppletFocusState_Background ? 1 : 0);
+    ATOMIC_STORE_REL(g_switch_redraw_requested, 0);
     ATOMIC_STORE_REL(g_metrics_dirty, 0);
     SDL_SetMainReady();
 #elif defined(EUSHULLY_IOS)
@@ -2120,15 +2123,25 @@ int main(int argc, char** argv) {
         drain_pending_touch_cancel(&touch);
 
         if (!g_headless && ATOMIC_LOAD_ACQ(g_app_paused)) {
+#ifdef __SWITCH__
+            if (appletGetFocusState() != AppletFocusState_Background) {
+                eushully_switch_set_paused(0);
+            } else {
+                int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
+                if (pending_trim > 0) {
+                    ome_trim_memory(pending_trim);
+                }
+                switch_flush_deferred_releases();
+                drain_pending_touch_cancel(&touch);
+                SDL_Delay(16);
+                last_present_ticks = SDL_GetPerformanceCounter();
+                continue;
+            }
+#else
             int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
             if (pending_trim > 0) {
                 ome_trim_memory(pending_trim);
             }
-#ifdef __SWITCH__
-            switch_flush_deferred_releases();
-            drain_pending_touch_cancel(&touch);
-            SDL_Delay(16);
-#else
             SDL_Event ev;
             if (SDL_WaitEventTimeout(&ev, 100)) {
                 if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
@@ -2137,10 +2150,16 @@ int main(int argc, char** argv) {
                 }
             }
             drain_pending_touch_cancel(&touch);
-#endif
             last_present_ticks = SDL_GetPerformanceCounter();
             continue;
+#endif
         }
+
+#ifdef __SWITCH__
+        if (ATOMIC_XCHG_ACQREL(g_switch_redraw_requested, 0) != 0) {
+            ome_request_redraw();
+        }
+#endif
 
         {
             int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
@@ -2375,12 +2394,16 @@ int main(int argc, char** argv) {
                     if (now >= target_ticks) break;
                     Uint32 rem_ms = (Uint32)(((target_ticks - now) * 1000) / perf_freq);
                     if (rem_ms == 0) break;
+#ifdef __SWITCH__
+                    SDL_Delay(rem_ms);
+#else
                     if (SDL_WaitEventTimeout(&ev, (int)rem_ms)) {
                         if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                         while (SDL_PollEvent(&ev)) {
                             if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                         }
                     }
+#endif
                     drain_pending_touch_cancel(&touch);
                 }
                 now = SDL_GetPerformanceCounter();
@@ -2408,12 +2431,16 @@ int main(int argc, char** argv) {
             if (consecutive_idle < 1000) consecutive_idle++;
 
             if (!g_headless) {
+#ifdef __SWITCH__
+                SDL_Delay((Uint32)idle_wait_ms);
+#else
                 if (SDL_WaitEventTimeout(&ev, idle_wait_ms)) {
                     if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                     while (SDL_PollEvent(&ev)) {
                         if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                     }
                 }
+#endif
                 drain_pending_touch_cancel(&touch);
             } else {
                 SDL_Delay((Uint32)idle_wait_ms);
