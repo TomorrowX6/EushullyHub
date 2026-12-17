@@ -371,6 +371,7 @@ static const char *const translations[][3] = {
     {"Showing first %d of %d matches", "先頭 %d 件を表示中（全 %d 件）", "显示前 %d 项（共 %d 项匹配）"},
     {"X  Input value   ← / →  Mode   A  Scan   Y  Refresh   B  Back", "X  値入力   ← / →  条件   A  検索   Y  更新   B  戻る", "X  输入数值   ← / →  模式   A  搜索   Y  刷新   B  返回"},
     {"X  Input value   A  Edit value   Y  Refresh   B  Back", "X  値入力   A  値編集   Y  更新   B  戻る", "X  输入数值   A  编辑数值   Y  刷新   B  返回"},
+    {"Unhandled engine exception.", "エンジンで未処理の例外が発生しました。", "引擎发生未处理的异常。"},
 };
 
 int switch_language(const char *root)

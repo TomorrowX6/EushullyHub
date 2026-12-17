@@ -332,9 +332,17 @@ public sealed class ReferenceRenderer
         }
     }
 
+    /// <summary>Optional native color-key baker hook (used on Switch Mono interpreter).</summary>
+    public static Action<byte[], int, long>? NativeBakeColorKey;
+
     // Make colour-key-matching texels transparent (native bakes the colour key at surface load).
     private static void BakeColorKey(byte[] px, int length, long colorKey)
     {
+        if (NativeBakeColorKey is { } nativeBake)
+        {
+            nativeBake(px, length, colorKey);
+            return;
+        }
         if (System.BitConverter.IsLittleEndian)
         {
             uint keyRgb = (uint)(((colorKey >> 16) & 0xff)

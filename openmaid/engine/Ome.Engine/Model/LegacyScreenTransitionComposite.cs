@@ -11,6 +11,9 @@ public static class LegacyScreenTransitionComposite
     /// <summary>The 8-bit alpha of a progress in [0, 1], on native's 0..0x100 accumulator scale.</summary>
     public static int Alpha(double progress) => (int)System.Math.Round(System.Math.Clamp(progress, 0.0, 1.0) * 256);
 
+    /// <summary>Optional native transition blend hook (used on Switch Mono interpreter).</summary>
+    public static System.Action<byte[], byte[], int>? NativeBlendTargetOverSource;
+
     /// <summary>Blend <paramref name="target"/> (the flattened target surface, RGBA8) over
     /// <paramref name="source"/> (the flattened source surface) in place: target = source + (target - source) ×
     /// alpha / 256. The result is opaque.</summary>
@@ -18,6 +21,11 @@ public static class LegacyScreenTransitionComposite
     {
         if (target.Length != source.Length)
             throw new System.ArgumentException("Source and target surfaces differ in size.", nameof(source));
+        if (NativeBlendTargetOverSource is { } nativeBlend)
+        {
+            nativeBlend(target, source, alpha);
+            return;
+        }
         alpha = System.Math.Clamp(alpha, 0, 256);
         int keep = 256 - alpha;
         for (int i = 0; i + 3 < target.Length; i += 4)

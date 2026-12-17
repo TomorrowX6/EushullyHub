@@ -58,7 +58,7 @@ ExternalProject_Add(ffmpeg_wma
     INSTALL_BYPRODUCTS "${ffmpeg}/lib/libavcodec.a" "${ffmpeg}/lib/libavutil.a")
 
 add_executable(EushullyHub
-    main.c mono_bridge.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c diagnostics.c locale.c artwork.c
+    main.c mono_bridge.c mono_tls_fix.c switch_raster.c picker.c library.c preferences.c controller_profile.c runtime_menu.c rename_replace.c online.c modifiers.c diagnostics.c locale.c artwork.c
     "${sdl_src}/main_sdl.c" "${sdl_src}/audio_mixer.c" "${sdl_src}/font_ft.c"
     "${sdl_src}/gpu_gl.c" "${sdl_src}/keymap_vk.c"
     "${mono_shared}/core.c" "${mono_shared}/heap.c" "${mono_shared}/io_shims.c"
@@ -83,8 +83,9 @@ target_include_directories(EushullyHub PRIVATE
     "${runtime}/bin/mono/libnx.arm64.Debug/include/mono-2.0" "${icu}/include"
     "${ffmpeg}/include" "${VORBIS_INCLUDE_DIR}")
 target_compile_definitions(EushullyHub PRIVATE SDL_MAIN_HANDLED EUSHULLY_HAVE_FFMPEG=1 U_DISABLE_RENAMING=1)
+target_compile_options(EushullyHub PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -ffunction-sections -fdata-sections)
 set_source_files_properties(mono_bridge.c PROPERTIES COMPILE_DEFINITIONS "EUSHULLY_BUILD_COMMIT=\"${EUSHULLY_BUILD_COMMIT}\"")
-target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename")
+target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename" "-Wl,--gc-sections")
 add_dependencies(EushullyHub ffmpeg_wma)
 target_link_libraries(EushullyHub PRIVATE
     "-Wl,--start-group"

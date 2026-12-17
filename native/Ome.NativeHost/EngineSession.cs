@@ -41,7 +41,14 @@ internal sealed record ProbeResultDto(
 /// </summary>
 internal sealed unsafe class EngineSession : IDisposable
 {
+#if EUSHULLY_SWITCH
+    // Mono on Switch runs in interpreter mode (managed frames live on Mono's heap-backed
+    // interpreter stack). Keeping the native pthread stack at 2 MiB avoids carving 8 MiB
+    // unmapped stack holes out of libnx's heap per session while leaving ample C stack.
+    private const int EngineThreadStackBytes = 2 << 20;
+#else
     private const int EngineThreadStackBytes = 8 << 20;
+#endif
     internal const int MaxErrorChars = 3072;
     private const int MaxBatchCount = 16384;
     private const int MaxQueryItemSpan = 30000;

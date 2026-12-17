@@ -4,20 +4,25 @@
 #include "core.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #ifdef __SWITCH__
-size_t __nx_main_thread_stack_size = 4 * 1024 * 1024;
+// Override libnx's weak 1 KiB exception stack so faults never double-fault into a hard freeze.
+__attribute__((aligned(16))) u8 __nx_exception_stack[0x10000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
-__attribute__((aligned(16))) char __libnx_exception_stack[0x1000];
-u64 __libnx_exception_stack_size = sizeof(__libnx_exception_stack);
+static atomic_int exception_in_progress;
+static char crash_buf[512];
 
 static char *crash_append_str(char *p, char *end, const char *s)
 {
+    if (!s)
+        return p;
     while (*s && p < end)
         *p++ = *s++;
     return p;
@@ -32,11 +37,30 @@ static char *crash_append_hex(char *p, char *end, u64 v)
     return p;
 }
 
+static void write_crash_log_direct(const char *data, size_t len)
+{
+    if (!data || !len)
+        return;
+    svcOutputDebugString(data, len);
+    FsFileSystem *sdmc = fsdevGetDeviceFileSystem("sdmc");
+    if (!sdmc)
+        return;
+    static const char log_path[] = EUSHULLY_SD_ROOT "/crash.log";
+    (void)fsFsCreateFile(sdmc, log_path, 0, 0);
+    FsFile file;
+    if (R_SUCCEEDED(fsFsOpenFile(sdmc, log_path, FsOpenMode_Write | FsOpenMode_Append, &file))) {
+        if (R_SUCCEEDED(fsFileSetSize(&file, 0)))
+            (void)fsFileWrite(&file, 0, data, len, FsWriteOption_Flush);
+        fsFileClose(&file);
+    }
+}
+
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
-    char buf[512];
-    char *p = buf;
-    char *end = buf + sizeof(buf) - 1;
+    if (atomic_exchange_explicit(&exception_in_progress, 1, memory_order_acq_rel) != 0)
+        return;
+    char *p = crash_buf;
+    char *end = crash_buf + sizeof(crash_buf) - 1;
     p = crash_append_str(p, end, "EushullyHub Switch Crash\nerror_desc=");
     p = crash_append_hex(p, end, ctx ? ctx->error_desc : 0);
     p = crash_append_str(p, end, "\npc=");
@@ -48,25 +72,27 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
     p = crash_append_str(p, end, "\nfar=");
     p = crash_append_hex(p, end, ctx ? ctx->far.x : 0);
     p = crash_append_str(p, end, "\n");
-    int fd = open("sdmc:/switch/eushullyhub/crash.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) {
-        ssize_t ignored = write(fd, buf, (size_t)(p - buf));
-        (void)ignored;
-        close(fd);
-    }
+    *p = '\0';
+    write_crash_log_direct(crash_buf, (size_t)(p - crash_buf));
 }
 #endif
 
 static int exit_requested;
+
+static int is_full_application(void)
+{
+    AppletType type = appletGetAppletType();
+    return type == AppletType_Application || type == AppletType_SystemApplication;
+}
 
 static void on_applet_event(AppletHookType event, void *userdata)
 {
     (void)userdata;
     if (event == AppletHookType_OnExitRequest) {
         exit_requested = 1;
-    } else if (event == AppletHookType_OnFocusState) {
-        int out_of_focus = appletGetFocusState() != AppletFocusState_InFocus;
-        eushully_switch_set_paused(out_of_focus ? 1 : 0);
+    } else if (event == AppletHookType_OnFocusState || event == AppletHookType_OnResume) {
+        int background = appletGetFocusState() == AppletFocusState_Background;
+        eushully_switch_set_paused(background ? 1 : 0);
     }
 }
 
@@ -86,32 +112,67 @@ static void show_error(const char *title, const char *detail)
 {
     int language = switch_language(EUSHULLY_SD_ROOT);
     const char *message = switch_tr(language, title);
-    ErrorApplicationConfig error = {0};
     eushully_switch_video_close();
-    if (R_SUCCEEDED(errorApplicationCreate(&error, message, detail ? detail : message)) &&
-        R_SUCCEEDED(errorApplicationShow(&error)))
-        return;
+    // ErrorType_Application crashes or hangs when invoked from Applet mode (Album).
+    if (is_full_application()) {
+        ErrorApplicationConfig error = {0};
+        if (R_SUCCEEDED(errorApplicationCreate(&error, message, detail ? detail : message)) &&
+            R_SUCCEEDED(errorApplicationShow(&error)))
+            return;
+    }
 
     PrintConsole *console = consoleInit(NULL);
     if (!console->consoleInitialised)
         return;
 
-    puts(message);
+    // libnx's built-in bitmap console only renders ASCII/CP437; keep fallback legible.
+    puts(title);
     if (detail)
         puts(detail);
-    puts(switch_tr(language, "Press B to exit."));
+    puts("\nPress B or + to exit.");
 
     PadState pad;
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    padInitializeAny(&pad);
     padUpdate(&pad);
     while (eushully_switch_main_loop()) {
         padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_B)
+        if (padGetButtonsDown(&pad) &
+            (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus | HidNpadButton_Minus))
             break;
         consoleUpdate(console);
     }
     consoleExit(console);
+}
+
+static atomic_int unhandled_exception_reported;
+
+extern void *mono_threads_enter_gc_unsafe_region(void **stackdata);
+extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
+
+static void on_unhandled_managed_exception(MonoObject *exc, void *userdata)
+{
+    (void)userdata;
+    if (atomic_exchange_explicit(&unhandled_exception_reported, 1, memory_order_acq_rel) != 0)
+        return;
+    char *utf8 = NULL;
+    if (exc) {
+        void *stackdata = NULL;
+        void *gc_cookie = mono_threads_enter_gc_unsafe_region(&stackdata);
+        MonoObject *to_str_exc = NULL;
+        MonoString *exc_str = mono_object_to_string(exc, &to_str_exc);
+        if (exc_str && !to_str_exc)
+            utf8 = mono_string_to_utf8(exc_str);
+        mono_threads_exit_gc_unsafe_region(gc_cookie, &stackdata);
+    }
+    const char *detail = (utf8 && *utf8) ? utf8 : "Unhandled managed exception (no details).";
+#ifdef __SWITCH__
+    write_crash_log_direct(detail, strlen(detail));
+#endif
+    show_error("Unhandled engine exception.", detail);
+    if (utf8)
+        mono_free(utf8);
+    application_force_exit();
 }
 
 static SwitchPickerNotice launch_game(const char *name, int codepage)
@@ -165,8 +226,7 @@ int main(int argc, char **argv)
         show_error("EushullyHub runtime is missing. Extract the entire Switch ZIP to the SD card root.", NULL);
         return 1;
     }
-    AppletType type = appletGetAppletType();
-    if (type != AppletType_Application && type != AppletType_SystemApplication) {
+    if (!is_full_application()) {
         show_error("Hold R while launching a game to open EushullyHub in full-memory mode.", NULL);
         return 1;
     }
@@ -175,9 +235,13 @@ int main(int argc, char **argv)
 
     mono_jit_set_aot_mode(MONO_AOT_MODE_INTERP_ONLY);
     application_configure_mono();
+    mono_install_unhandled_exception_hook(on_unhandled_managed_exception, NULL);
     MonoDomain *domain = mono_jit_init("EushullyHub");
     if (!domain || !eushully_switch_bind_engine(EUSHULLY_RUNTIME "/engine/libome_engine.dll")) {
         show_error("Could not load the AGE engine. Reinstall the complete Switch package.", NULL);
+        if (domain)
+            mono_jit_cleanup(domain);
+        application_terminate();
         return 1;
     }
 
