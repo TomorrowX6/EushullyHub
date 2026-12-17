@@ -904,6 +904,61 @@ public static unsafe class NativeExports
         }
     }
 
+    public static int SwitchRegisterNativeRaster(
+        delegate* unmanaged[Cdecl]<
+            byte*, int, int, byte*, int, int, int, int, int, int,
+            double, double, double, double, double, double,
+            long, float, float, int, int, void> blit,
+        delegate* unmanaged[Cdecl]<
+            byte*, int, int, int, int,
+            double, double, double, double, double, double,
+            long, float, void> fill,
+        delegate* unmanaged[Cdecl]<byte*, int, long, void> bakeColorKey,
+        delegate* unmanaged[Cdecl]<byte*, byte*, int, int, void> blendTransition)
+    {
+        Ome.Engine.Model.SoftwareAffineRasterizer.NativeBlit = blit != null
+            ? (dst, dstW, dstH, src, srcW, srcH, srcX, srcY, width, height, m, tint, tintStrength, opacity, multiplyTint, blend) =>
+            {
+                if (dst.Length < (long)dstW * dstH * 4 || src.Length < (long)srcW * srcH * 4)
+                    return;
+                fixed (byte* d = dst, s = src)
+                    blit(d, dstW, dstH, s, srcW, srcH, srcX, srcY, width, height,
+                         m.XX, m.XY, m.YX, m.YY, m.TX, m.TY,
+                         tint, tintStrength, opacity, multiplyTint ? 1 : 0, (int)blend);
+            }
+            : null;
+        Ome.Engine.Model.SoftwareAffineRasterizer.NativeFill = fill != null
+            ? (dst, dstW, dstH, width, height, m, color, opacity) =>
+            {
+                if (dst.Length < (long)dstW * dstH * 4)
+                    return;
+                fixed (byte* d = dst)
+                    fill(d, dstW, dstH, width, height,
+                         m.XX, m.XY, m.YX, m.YY, m.TX, m.TY,
+                         color, opacity);
+            }
+            : null;
+        Ome.Engine.Hosting.ReferenceRenderer.NativeBakeColorKey = bakeColorKey != null
+            ? (px, length, colorKey) =>
+            {
+                int safeLen = Math.Min(length, px.Length);
+                if (safeLen < 4) return;
+                fixed (byte* p = px)
+                    bakeColorKey(p, safeLen, colorKey);
+            }
+            : null;
+        Ome.Engine.Model.LegacyScreenTransitionComposite.NativeBlendTargetOverSource = blendTransition != null
+            ? (target, source, alpha) =>
+            {
+                int safeLen = Math.Min(target.Length, source.Length);
+                if (safeLen < 4) return;
+                fixed (byte* t = target, s = source)
+                    blendTransition(t, s, safeLen, alpha);
+            }
+            : null;
+        return 0;
+    }
+
     public static int SwitchSaveAction(int action, byte* root, byte* game, byte* name, byte* output, int cap)
     {
         lock (LifecycleGate)

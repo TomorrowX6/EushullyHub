@@ -132,8 +132,8 @@ static void show_error(const char *title, const char *detail)
     puts("\nPress B or + to exit.");
 
     PadState pad;
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    padInitializeAny(&pad);
     padUpdate(&pad);
     while (eushully_switch_main_loop()) {
         padUpdate(&pad);

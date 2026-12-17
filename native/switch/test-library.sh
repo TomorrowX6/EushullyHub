@@ -294,10 +294,13 @@ static void simulate_thread_exit(void)
         g_slot_dtor(old);
 }
 
+static int32_t g_key_early_sibling;
 static int32_t g_key_info;
 static int32_t g_key_sibling;
 static int g_null_dtor_calls;
 static int g_info_dtor_calls;
+static void *g_seen_early_sibling_in_dtor;
+static void *g_seen_domain_in_dtor;
 static void *g_seen_sibling_in_dtor;
 
 static void info_dtor(void *arg)
@@ -307,9 +310,12 @@ static void info_dtor(void *arg)
         return;
     }
     ++g_info_dtor_calls;
-    // Mirrors Mono's thread_info_key_dtor: re-stores arg while unregistering, reads sibling TLS, then clears to NULL.
+    // Mirrors Mono's thread_info_key_dtor: re-stores arg while unregistering, reads earlier & later
+    // destructor-less sibling TLS keys (including mono_tls_key_domain), then clears to NULL.
     assert(mono_native_tls_set_value(g_key_info, arg));
     assert(mono_native_tls_get_value(g_key_info) == arg);
+    g_seen_early_sibling_in_dtor = mono_native_tls_get_value(g_key_early_sibling);
+    g_seen_domain_in_dtor = mono_tls_get_domain_extern();
     g_seen_sibling_in_dtor = mono_native_tls_get_value(g_key_sibling);
     assert(mono_native_tls_set_value(g_key_info, NULL));
 }
@@ -322,8 +328,12 @@ int main(void)
         assert(mono_tls_offsets[i] == -1);
     assert(g_alloc_count == 1);
 
+    // Allocate an earlier destructor-less sibling BEFORE g_key_info (lower key index)
+    // to ensure the destructor pass preserves destructor-less keys until the block is freed.
+    assert(mono_native_tls_alloc(&g_key_early_sibling, NULL));
     assert(mono_native_tls_alloc(&g_key_info, (void *)info_dtor));
     assert(mono_native_tls_alloc(&g_key_sibling, NULL));
+    assert(g_key_early_sibling < g_key_info && g_key_info < g_key_sibling);
 
     // Thread 1: never sets g_key_info, only sets another key. Exit must NEVER invoke info_dtor(NULL).
     int marker = 42;
@@ -340,21 +350,154 @@ int main(void)
     simulate_thread_exit();
     assert(g_null_dtor_calls == 0 && g_info_dtor_calls == 0);
 
-    // Thread 3: exits while g_key_info is still set. Must invoke info_dtor(&thread_info) with sibling key visible.
+    // Thread 3: exits while g_key_info is still set. Must invoke info_dtor(&thread_info) with
+    // both earlier (mono_tls_key_domain, g_key_early_sibling) and later sibling keys visible.
+    int early_sibling = 55;
     int sibling = 99;
+    assert(mono_native_tls_set_value(mono_tls_key_domain, &marker));
+    assert(mono_native_tls_set_value(g_key_early_sibling, &early_sibling));
     assert(mono_native_tls_set_value(g_key_sibling, &sibling));
     assert(mono_native_tls_set_value(g_key_info, &thread_info));
     simulate_thread_exit();
     assert(g_null_dtor_calls == 0 && g_info_dtor_calls == 1);
+    assert(g_seen_domain_in_dtor == &marker);
+    assert(g_seen_early_sibling_in_dtor == &early_sibling);
     assert(g_seen_sibling_in_dtor == &sibling);
     assert(g_slot_val == NULL);
 
+    mono_native_tls_free(g_key_early_sibling);
     mono_native_tls_free(g_key_info);
     mono_native_tls_free(g_key_sibling);
     return 0;
 }
 EOF
 "$tmp/test_tls"
+
+"${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. switch_raster.c -x c - -lm \
+    -o "$tmp/test_raster" <<'EOF'
+#include "switch_raster.h"
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static uint8_t ref_unorm(float v) {
+    return v <= 0.0f ? 0u : (v >= 255.0f ? 255u : (uint8_t)(v + 0.5f));
+}
+static uint8_t ref_frag_unorm(float v) {
+    return ref_unorm(floorf(v * (4096.0f / 255.0f)) * (255.0f / 4096.0f));
+}
+
+int main(void)
+{
+    // 1. Verify color-key baking
+    uint8_t ck[16] = {
+        0x11, 0x22, 0x33, 0xff, // match 0x112233 -> alpha 0
+        0x11, 0x22, 0x34, 0xff, // non-match -> keep 255
+        0x11, 0x22, 0x33, 0x80, // match -> alpha 0
+        0x00, 0x00, 0x00, 0xff,
+    };
+    switch_raster_bake_colorkey(ck, 16, 0x112233);
+    assert(ck[3] == 0 && ck[7] == 255 && ck[11] == 0 && ck[15] == 255);
+
+    // 2. Verify unmodulated translated blit (opaque run + transparent skip + alpha blend)
+    uint8_t dst[16] = {
+        10, 20, 30, 255,
+        40, 50, 60, 255,
+        70, 80, 90, 255,
+        100, 110, 120, 255,
+    };
+    uint8_t src[16] = {
+        200, 150, 100, 255, // opaque
+        1, 2, 3, 0,         // transparent
+        200, 100, 50, 128,  // semi-transparent
+        5, 6, 7, 255,       // opaque
+    };
+    switch_raster_blit_rgba(dst, 4, 1, src, 4, 1, 0, 0, 4, 1,
+                            1, 0, 0, 1, 0, 0,
+                            0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+    assert(dst[0] == 200 && dst[1] == 150 && dst[2] == 100 && dst[3] == 255);
+    assert(dst[4] == 40 && dst[5] == 50 && dst[6] == 60 && dst[7] == 255);
+    float a = 128.0f / 255.0f;
+    assert(dst[8] == ref_unorm(200.0f * a + 70.0f * (1.0f - a)));
+    assert(dst[9] == ref_unorm(100.0f * a + 80.0f * (1.0f - a)));
+    assert(dst[10] == ref_unorm(50.0f * a + 90.0f * (1.0f - a)));
+    assert(dst[12] == 5 && dst[13] == 6 && dst[14] == 7 && dst[15] == 255);
+
+    // 3. Verify FragmentUnorm edge case documented in SoftwareAffineRasterizer (13 * 128 / 255 = 6.53 -> 6)
+    assert(ref_frag_unorm(13.0f * 128.0f / 255.0f) == 6);
+    uint8_t mdst[4] = {0, 0, 0, 255};
+    uint8_t msrc[4] = {13, 0, 0, 255};
+    switch_raster_blit_rgba(mdst, 1, 1, msrc, 1, 1, 0, 0, 1, 1,
+                            1, 0, 0, 1, 0, 0,
+                            0x800000, 0.0f, 1.0f, 1, SWITCH_BLEND_COPY);
+    assert(mdst[0] == 6 && mdst[3] == 255);
+
+    // 4. Verify axis-aligned scaling + fill + screen transition blend
+    uint8_t fdst[64];
+    memset(fdst, 0, sizeof(fdst));
+    switch_raster_fill_rgba(fdst, 4, 4, 2, 2, 1, 0, 0, 1, 1, 1, 0x336699, 1.0f);
+    assert(fdst[(1 * 4 + 1) * 4 + 0] == 0x33 && fdst[(1 * 4 + 1) * 4 + 1] == 0x66 && fdst[(1 * 4 + 1) * 4 + 2] == 0x99);
+    assert(fdst[0] == 0);
+    uint8_t tsrc[16] = {20, 40, 60, 255, 20, 40, 60, 255, 20, 40, 60, 255, 20, 40, 60, 255};
+    uint8_t tdst[16] = {220, 240, 160, 255, 220, 240, 160, 255, 220, 240, 160, 255, 220, 240, 160, 255};
+    switch_raster_blend_transition(tdst, tsrc, 16, 128);
+    assert(tdst[0] == 120 && tdst[1] == 140 && tdst[2] == 110 && tdst[3] == 255);
+
+    // 5. Verify direct framebuffer present (1:1 1280x720 + scaled 800x600 -> 960x720 pillarbox + crosshair)
+    const int W = 1280, H = 720;
+    uint8_t *fb = calloc((size_t)W * H * 4, 1);
+    uint8_t *bg = malloc((size_t)W * H * 4);
+    uint8_t *sprite = malloc((size_t)600 * 680 * 4);
+    uint8_t *ui = malloc((size_t)W * 200 * 4);
+    uint8_t *canvas = malloc((size_t)W * H * 4);
+    uint8_t *c800 = malloc((size_t)800 * 600 * 4);
+    assert(fb && bg && sprite && ui && canvas && c800);
+    for (int i = 0; i < W * H * 4; i += 4) { bg[i] = 30; bg[i+1] = 60; bg[i+2] = 90; bg[i+3] = 255; }
+    for (int i = 0; i < 600 * 680 * 4; i += 4) {
+        sprite[i] = 200; sprite[i+1] = 160; sprite[i+2] = 140;
+        sprite[i+3] = ((i >> 2) % 7 == 0) ? 0 : (((i >> 2) % 5 == 0) ? 180 : 255);
+    }
+    for (int i = 0; i < W * 200 * 4; i += 4) { ui[i] = 20; ui[i+1] = 25; ui[i+2] = 40; ui[i+3] = 192; }
+    for (int i = 0; i < 800 * 600 * 4; i += 4) { c800[i] = 10; c800[i+1] = 200; c800[i+2] = 50; c800[i+3] = 255; }
+
+    switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 1, 640, 360);
+    // Pillarbox left/right must be black, center inside viewport must be green, crosshair center white
+    assert(fb[0] == 0 && fb[1] == 0 && fb[2] == 0);
+    assert(fb[(360 * W + 160) * 4 + 1] == 200);
+    assert(fb[(360 * W + 640) * 4 + 0] == 255 && fb[(360 * W + 640) * 4 + 1] == 255);
+    assert(fb[(360 * W + 1200) * 4 + 1] == 0);
+
+    // 6. Real sustained FPS benchmark on a heavy 1280x720 multi-layer Eushully scene
+    const int FRAMES = 60;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int f = 0; f < FRAMES; f++) {
+        switch_raster_blit_rgba(canvas, W, H, bg, W, H, 0, 0, W, H, 1, 0, 0, 1, 0, 0, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+        switch_raster_blit_rgba(canvas, W, H, sprite, 600, 680, 0, 0, 600, 680, 1, 0, 0, 1, 80, 40, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+        switch_raster_blit_rgba(canvas, W, H, sprite, 600, 680, 0, 0, 600, 680, 1, 0, 0, 1, 600, 40, 0, 0.0f, 0.9f, 0, SWITCH_BLEND_ALPHA);
+        switch_raster_blit_rgba(canvas, W, H, ui, W, 200, 0, 0, W, 200, 1, 0, 0, 1, 0, 520, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+        switch_raster_present_rgba(fb, W, H, W * 4, canvas, W, H, 0, 0, W, H, 1, 640, 360);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double elapsed_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    double ms_per_frame = elapsed_ms / FRAMES;
+    double fps = 1000.0 / ms_per_frame;
+    printf("Switch native rasterizer 1280x720 4-layer + direct present: %.2f ms/frame (%.1f FPS)\n", ms_per_frame, fps);
+#ifdef __ARM_NEON
+    assert(fps >= 60.0);
+#else
+    assert(fps >= 25.0);
+#endif
+
+    free(fb); free(bg); free(sprite); free(ui); free(canvas); free(c800);
+    return 0;
+}
+EOF
+"$tmp/test_raster"
 
 python3 - <<'PY'
 from pathlib import Path
@@ -375,5 +518,15 @@ bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
 assert "mono_threads_exit_gc_unsafe_region" in bridge_c
 assert "mono_object_to_string(exception, NULL)" not in bridge_c
-print("Switch stability guards verified.")
+assert "SwitchRegisterNativeRaster" in bridge_c
+
+picker_c = Path("picker.c").read_text()
+assert "eushully_switch_video_present_rgba" in picker_c
+assert "padInitializeAny" in picker_c
+assert "hidGetTouchScreenStates" in picker_c
+
+main_sdl_c = Path("../eushully_sdl/src/main_sdl.c").read_text()
+assert "eushully_switch_video_present_rgba" in main_sdl_c
+assert "padInitializeAny" in main_sdl_c
+print("Switch stability, rasterizer & input guards verified.")
 PY

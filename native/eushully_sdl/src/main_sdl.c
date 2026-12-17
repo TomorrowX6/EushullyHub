@@ -16,6 +16,7 @@
 #include <time.h>
 
 #ifdef __SWITCH__
+#include <math.h>
 #include <switch.h>
 #include "runtime_menu.h"
 #include "locale.h"
@@ -1556,6 +1557,15 @@ typedef struct {
     Uint64 deadline[2];
     int x[2];
     int y[2];
+    int held[2];
+    int held_x[2];
+    int held_y[2];
+    float cursor_fx;
+    float cursor_fy;
+    Uint64 dpad_hold_start;
+    Uint64 rstick_next_wheel;
+    u64 menu_repeat_dir;
+    Uint64 menu_repeat_next;
 } SwitchDeferredMouseRelease;
 
 static SwitchDeferredMouseRelease g_switch_deferred_release = {0};
@@ -1564,9 +1574,14 @@ static void switch_flush_deferred_releases(void) {
     for (int btn = 0; btn < 2; btn++) {
         if (g_switch_deferred_release.pending[btn]) {
             g_switch_deferred_release.pending[btn] = 0;
+            g_switch_deferred_release.held[btn] = 0;
             ome_input_mouse_button(btn, 0, g_switch_deferred_release.x[btn], g_switch_deferred_release.y[btn]);
+        } else if (g_switch_deferred_release.held[btn]) {
+            g_switch_deferred_release.held[btn] = 0;
+            ome_input_mouse_button(btn, 0, g_switch_deferred_release.held_x[btn], g_switch_deferred_release.held_y[btn]);
         }
     }
+    g_switch_deferred_release.dpad_hold_start = 0;
 }
 
 static int switch_service_text_entry(PadState* pad, TouchState* touch) {
@@ -1668,6 +1683,7 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         ((down & HidNpadButton_Plus) || ((held & chord) == chord && (down & chord)));
     if (opening) {
         menu->pending_shoulder = 0;
+        g_switch_deferred_release.menu_repeat_dir = 0;
         switch_flush_deferred_releases();
         ome_set_ctrl_skip(menu->latched_skip);
         cancel_touch_state(touch);
@@ -1677,9 +1693,29 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         switch_flush_deferred_releases();
         hidGetTouchScreenStates(previous_touch, 1);
         *last_update = now;
-        if (switch_menu_input(menu, down, held))
+        u64 menu_repeat_mask = HidNpadButton_AnyUp | HidNpadButton_AnyDown |
+                               HidNpadButton_AnyLeft | HidNpadButton_AnyRight;
+        u64 menu_down = down;
+        if (menu->page != IN_GAME && !menu->wait_release) {
+            u64 held_dirs = held & menu_repeat_mask;
+            if (down & menu_repeat_mask) {
+                g_switch_deferred_release.menu_repeat_dir = down & menu_repeat_mask;
+                g_switch_deferred_release.menu_repeat_next = now + 300;
+            } else if (g_switch_deferred_release.menu_repeat_dir &&
+                       (held_dirs & g_switch_deferred_release.menu_repeat_dir)) {
+                if (now >= g_switch_deferred_release.menu_repeat_next) {
+                    menu_down |= (held_dirs & g_switch_deferred_release.menu_repeat_dir);
+                    g_switch_deferred_release.menu_repeat_next = now + 70;
+                }
+            } else {
+                g_switch_deferred_release.menu_repeat_dir = 0;
+            }
+        } else {
+            g_switch_deferred_release.menu_repeat_dir = 0;
+        }
+        if (switch_menu_input(menu, menu_down, held))
             ATOMIC_STORE_REL(g_running, 0);
-        if (opening || down)
+        if (opening || menu_down)
             ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
@@ -1688,6 +1724,7 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
     for (int btn = 0; btn < 2; btn++) {
         if (g_switch_deferred_release.pending[btn] && now >= g_switch_deferred_release.deadline[btn]) {
             g_switch_deferred_release.pending[btn] = 0;
+            g_switch_deferred_release.held[btn] = 0;
             ome_input_mouse_button(btn, 0, g_switch_deferred_release.x[btn], g_switch_deferred_release.y[btn]);
             deferred_fired = 1;
         }
@@ -1713,25 +1750,96 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         touch->pointer_updated = 0;
         *cursor_x = touch->last_touch_x;
         *cursor_y = touch->last_touch_y;
+        g_switch_deferred_release.cursor_fx = (float)*cursor_x;
+        g_switch_deferred_release.cursor_fy = (float)*cursor_y;
         if (*visible) {
             *visible = 0;
             ATOMIC_STORE_REL(g_needs_present, 1);
         }
     }
-    HidAnalogStickState stick = padGetStickPos(pad, 0);
+
     int elapsed = (int)SDL_min(now - *last_update, 40);
     *last_update = now;
-    int dx = abs(stick.x) > 5000 ? stick.x * elapsed / 64000 : 0;
-    int dy = abs(stick.y) > 5000 ? -stick.y * elapsed / 64000 : 0;
-    if (held & HidNpadButton_Left) dx = -elapsed / 2;
-    if (held & HidNpadButton_Right) dx = elapsed / 2;
-    if (held & HidNpadButton_Up) dy = -elapsed / 2;
-    if (held & HidNpadButton_Down) dy = elapsed / 2;
-    if (dx || dy) {
-        *cursor_x = SDL_clamp(*cursor_x + dx, 0, g_canvas_w - 1);
-        *cursor_y = SDL_clamp(*cursor_y + dy, 0, g_canvas_h - 1);
-        ome_input_pointer_move(*cursor_x, *cursor_y);
+    float dt = (float)elapsed * 0.001f;
+    float scale = (float)g_canvas_w / 800.0f;
+    if (scale < 0.75f) scale = 0.75f;
+    if (scale > 2.0f) scale = 2.0f;
+
+    // Sub-pixel smooth analog cursor with radial deadzone and quadratic response curve.
+    HidAnalogStickState stick = padGetStickPos(pad, 0);
+    float sx = (float)stick.x / 32767.0f;
+    float sy = -(float)stick.y / 32767.0f;
+    float mag = sqrtf(sx * sx + sy * sy);
+    float fdx = 0.0f, fdy = 0.0f;
+    const float deadzone = 0.16f;
+    if (mag > deadzone) {
+        float norm = (mag - deadzone) / (1.0f - deadzone);
+        if (norm > 1.0f) norm = 1.0f;
+        float speed = 640.0f * scale * powf(norm, 1.6f);
+        fdx = (sx / mag) * speed * dt;
+        fdy = (sy / mag) * speed * dt;
     }
+
+    // Precision D-Pad cursor: gentle initial step with smooth ramp after 250 ms hold.
+    u64 dpad_mask = HidNpadButton_Left | HidNpadButton_Right | HidNpadButton_Up | HidNpadButton_Down;
+    u64 dpad_held = held & dpad_mask;
+    if (dpad_held) {
+        if (!g_switch_deferred_release.dpad_hold_start)
+            g_switch_deferred_release.dpad_hold_start = now;
+        float hold_s = (float)(now - g_switch_deferred_release.dpad_hold_start) * 0.001f;
+        float ramp = hold_s < 0.25f ? (hold_s / 0.25f) : 1.0f;
+        float dspeed = (240.0f + 440.0f * ramp) * scale;
+        float ddx = 0.0f, ddy = 0.0f;
+        if (dpad_held & HidNpadButton_Left)  ddx -= 1.0f;
+        if (dpad_held & HidNpadButton_Right) ddx += 1.0f;
+        if (dpad_held & HidNpadButton_Up)    ddy -= 1.0f;
+        if (dpad_held & HidNpadButton_Down)  ddy += 1.0f;
+        if (ddx != 0.0f && ddy != 0.0f) {
+            ddx *= 0.70710678f;
+            ddy *= 0.70710678f;
+        }
+        fdx = ddx * dspeed * dt;
+        fdy = ddy * dspeed * dt;
+    } else {
+        g_switch_deferred_release.dpad_hold_start = 0;
+    }
+
+    int cursor_moved = 0;
+    if (fdx != 0.0f || fdy != 0.0f) {
+        float nx = g_switch_deferred_release.cursor_fx + fdx;
+        float ny = g_switch_deferred_release.cursor_fy + fdy;
+        if (nx < 0.0f) nx = 0.0f;
+        if (nx > (float)(g_canvas_w - 1)) nx = (float)(g_canvas_w - 1);
+        if (ny < 0.0f) ny = 0.0f;
+        if (ny > (float)(g_canvas_h - 1)) ny = (float)(g_canvas_h - 1);
+        g_switch_deferred_release.cursor_fx = nx;
+        g_switch_deferred_release.cursor_fy = ny;
+        int ix = (int)(nx + 0.5f);
+        int iy = (int)(ny + 0.5f);
+        if (ix != *cursor_x || iy != *cursor_y) {
+            *cursor_x = ix;
+            *cursor_y = iy;
+            ome_input_pointer_move(*cursor_x, *cursor_y);
+            cursor_moved = 1;
+        } else if (!*visible) {
+            cursor_moved = 1;
+        }
+    }
+
+    // Right Stick vertical axis scrolls backlog / wheel smoothly without conflicting with remapped buttons.
+    int rstick_scrolled = 0;
+    HidAnalogStickState rstick = padGetStickPos(pad, 1);
+    if (abs(rstick.y) > 12000) {
+        if (now >= g_switch_deferred_release.rstick_next_wheel) {
+            ome_input_mouse_wheel(rstick.y > 0 ? 120 : -120);
+            Uint64 interval = abs(rstick.y) > 26000 ? 90 : 160;
+            g_switch_deferred_release.rstick_next_wheel = now + interval;
+            rstick_scrolled = 1;
+        }
+    } else {
+        g_switch_deferred_release.rstick_next_wheel = 0;
+    }
+
     if (new_shoulder) {
         menu->shoulder_x = *cursor_x;
         menu->shoulder_y = *cursor_y;
@@ -1750,7 +1858,12 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
             g_switch_deferred_release.pending[0] = 0;
             ome_input_mouse_button(0, 0, g_switch_deferred_release.x[0], g_switch_deferred_release.y[0]);
         }
-        ome_input_mouse_button(0, 1, delayed_down & click ? delayed_x : *cursor_x, delayed_down & click ? delayed_y : *cursor_y);
+        int cx = (delayed_down & click) ? delayed_x : *cursor_x;
+        int cy = (delayed_down & click) ? delayed_y : *cursor_y;
+        g_switch_deferred_release.held[0] = 1;
+        g_switch_deferred_release.held_x[0] = cx;
+        g_switch_deferred_release.held_y[0] = cy;
+        ome_input_mouse_button(0, 1, cx, cy);
     }
     if (up & click) {
         if (down & click) {
@@ -1761,6 +1874,7 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
             g_switch_deferred_release.y[0] = *cursor_y;
         } else {
             g_switch_deferred_release.pending[0] = 0;
+            g_switch_deferred_release.held[0] = 0;
             ome_input_mouse_button(0, 0, *cursor_x, *cursor_y);
         }
     }
@@ -1769,7 +1883,12 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
             g_switch_deferred_release.pending[1] = 0;
             ome_input_mouse_button(1, 0, g_switch_deferred_release.x[1], g_switch_deferred_release.y[1]);
         }
-        ome_input_mouse_button(1, 1, delayed_down & right_click ? delayed_x : *cursor_x, delayed_down & right_click ? delayed_y : *cursor_y);
+        int cx = (delayed_down & right_click) ? delayed_x : *cursor_x;
+        int cy = (delayed_down & right_click) ? delayed_y : *cursor_y;
+        g_switch_deferred_release.held[1] = 1;
+        g_switch_deferred_release.held_x[1] = cx;
+        g_switch_deferred_release.held_y[1] = cy;
+        ome_input_mouse_button(1, 1, cx, cy);
     }
     if (up & right_click) {
         if (down & right_click) {
@@ -1779,18 +1898,20 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
             g_switch_deferred_release.y[1] = *cursor_y;
         } else {
             g_switch_deferred_release.pending[1] = 0;
+            g_switch_deferred_release.held[1] = 0;
             ome_input_mouse_button(1, 0, *cursor_x, *cursor_y);
         }
     }
     if ((delayed_down & (click | right_click)) && (delayed_x != *cursor_x || delayed_y != *cursor_y))
         ome_input_pointer_move(*cursor_x, *cursor_y);
-    if (dx || dy || ((down | up) & (click | right_click))) {
+    if (cursor_moved || ((down | up) & (click | right_click))) {
         *visible = 1;
         ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
-    return deferred_fired || g_switch_deferred_release.pending[0] || g_switch_deferred_release.pending[1]
-        || ((down | up) & (skip | wheel_up | wheel_down)) != 0;
+    return deferred_fired || rstick_scrolled ||
+           g_switch_deferred_release.pending[0] || g_switch_deferred_release.pending[1] ||
+           ((down | up) & (skip | wheel_up | wheel_down)) != 0;
 }
 
 int eushully_switch_engine_main(int argc, char** argv) {
@@ -2084,20 +2205,27 @@ int main(int argc, char** argv) {
     TouchState touch;
     memset(&touch, 0, sizeof(touch));
 
+#ifndef __SWITCH__
     const Uint64 perf_freq = SDL_GetPerformanceFrequency();
     // 15.5 ms pacing target: zero extra wait on 60 Hz VSync, locks 120 Hz phones to 60 FPS
     const Uint64 min_frame_ticks = (perf_freq * 155) / 10000;
     const Uint64 max_cap_wait_ticks = (perf_freq * 20) / 1000;
+#endif
     Uint64 last_present_ticks = SDL_GetPerformanceCounter();
+    (void)last_present_ticks;
 
 #ifdef __SWITCH__
     PadState pad;
     HidTouchScreenState previous_touch = {0};
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    padInitializeAny(&pad);
     padUpdate(&pad);
     if (!g_headless) hidInitializeTouchScreen();
     int cursor_x = g_canvas_w / 2, cursor_y = g_canvas_h / 2, cursor_visible = 0;
+    g_switch_deferred_release.cursor_fx = (float)cursor_x;
+    g_switch_deferred_release.cursor_fy = (float)cursor_y;
+    const uint8_t* switch_last_pixels = NULL;
+    int switch_last_w = 0, switch_last_h = 0, switch_tex_dirty = 0;
     Uint64 last_pad_update = SDL_GetTicks64();
     const char* profile_game = cfg.game_root ? strrchr(cfg.game_root, '/') : NULL;
     profile_game = profile_game ? profile_game + 1 : cfg.game_root;
@@ -2248,7 +2376,11 @@ int main(int argc, char** argv) {
 
         const uint8_t* pixels = NULL;
         int fw = 0, fh = 0;
+#ifdef __SWITCH__
+        int step_timeout = (consecutive_idle < 4) ? 12 : 4;
+#else
         int step_timeout = (consecutive_idle < 4) ? 8 : 4;
+#endif
         int rc = ome_step_frame(step_timeout, &pixels, &fw, &fh);
 
         if (rc == 1) {
@@ -2294,10 +2426,19 @@ int main(int argc, char** argv) {
                 free(readback);
             }
 
-            if (!g_headless && !g_use_gpu && g_renderer && g_texture && pixels) {
-                SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
+            if (!g_headless && !g_use_gpu && pixels) {
+#ifdef __SWITCH__
+                switch_last_pixels = pixels;
+                switch_last_w = fw;
+                switch_last_h = fh;
+                switch_tex_dirty = 1;
+#else
+                if (g_renderer && g_texture) {
+                    SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
+                }
 #ifdef EUSHULLY_IOS
                 last_software_frame = pixels;
+#endif
 #endif
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
@@ -2355,32 +2496,51 @@ int main(int argc, char** argv) {
                     skip_clear_present = 1;
                 }
             } else if (g_renderer && g_texture) {
+#ifdef __SWITCH__
+                if (switch_menu.page == IN_GAME && switch_last_pixels && switch_last_w > 0 && switch_last_h > 0) {
+                    // Direct single-pass copy/scale into Switch linear framebuffer (skips 3 intermediate full-screen copies).
+                    eushully_switch_video_present_rgba(
+                        switch_last_pixels, switch_last_w, switch_last_h,
+                        g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h,
+                        cursor_visible, pointer_x, pointer_y);
+                } else {
+                    if (switch_tex_dirty && switch_last_pixels && switch_last_w == g_canvas_w && switch_last_h == g_canvas_h) {
+                        SDL_UpdateTexture(g_texture, NULL, switch_last_pixels, switch_last_w * 4);
+                        switch_tex_dirty = 0;
+                    }
+                    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+                    SDL_RenderClear(g_renderer);
+                    SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
+                    if (switch_menu.page != IN_GAME) {
+                        switch_menu_draw(&switch_menu, g_renderer);
+                    } else if (cursor_visible) {
+                        SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
+                        SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};
+                        SDL_SetRenderDrawColor(g_renderer, 30, 35, 50, 255);
+                        SDL_RenderDrawRect(g_renderer, &horizontal);
+                        SDL_RenderDrawRect(g_renderer, &vertical);
+                        SDL_SetRenderDrawColor(g_renderer, 255, 255, 255, 255);
+                        SDL_RenderDrawLine(g_renderer, pointer_x - 6, pointer_y, pointer_x + 6, pointer_y);
+                        SDL_RenderDrawLine(g_renderer, pointer_x, pointer_y - 6, pointer_x, pointer_y + 6);
+                    }
+                    SDL_RenderPresent(g_renderer);
+                    eushully_switch_video_present(g_switch_surface);
+                }
+#else
                 SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
                 SDL_RenderClear(g_renderer);
                 SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
-#ifdef __SWITCH__
-                if (switch_menu.page != IN_GAME) {
-                    switch_menu_draw(&switch_menu, g_renderer);
-                } else if (cursor_visible) {
-                    SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
-                    SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};
-                    SDL_SetRenderDrawColor(g_renderer, 30, 35, 50, 255);
-                    SDL_RenderDrawRect(g_renderer, &horizontal);
-                    SDL_RenderDrawRect(g_renderer, &vertical);
-                    SDL_SetRenderDrawColor(g_renderer, 255, 255, 255, 255);
-                    SDL_RenderDrawLine(g_renderer, pointer_x - 6, pointer_y, pointer_x + 6, pointer_y);
-                    SDL_RenderDrawLine(g_renderer, pointer_x, pointer_y - 6, pointer_x, pointer_y + 6);
-                }
-#endif
                 SDL_RenderPresent(g_renderer);
-#ifdef __SWITCH__
-                eushully_switch_video_present(g_switch_surface);
 #endif
             }
             if (!skip_clear_present) {
                 ATOMIC_STORE_REL(g_needs_present, 0);
             }
 
+#ifdef __SWITCH__
+            // framebufferEnd() already hardware-paces at 60 Hz VSync on Switch; avoid double-wait stutter.
+            last_present_ticks = SDL_GetPerformanceCounter();
+#else
             // 60 FPS frame cap when active (prevents 120 Hz phones from spinning at 120 FPS).
             // Drain any SDL events woken during pacing and anchor target_ticks to prevent timer drift.
             Uint64 now = SDL_GetPerformanceCounter();
@@ -2394,16 +2554,12 @@ int main(int argc, char** argv) {
                     if (now >= target_ticks) break;
                     Uint32 rem_ms = (Uint32)(((target_ticks - now) * 1000) / perf_freq);
                     if (rem_ms == 0) break;
-#ifdef __SWITCH__
-                    SDL_Delay(rem_ms);
-#else
                     if (SDL_WaitEventTimeout(&ev, (int)rem_ms)) {
                         if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                         while (SDL_PollEvent(&ev)) {
                             if (handle_sdl_event(&ev, &touch)) consecutive_idle = 0;
                         }
                     }
-#endif
                     drain_pending_touch_cancel(&touch);
                 }
                 now = SDL_GetPerformanceCounter();
@@ -2415,12 +2571,17 @@ int main(int argc, char** argv) {
             } else {
                 last_present_ticks = now;
             }
+#endif
         } else if (rc == 0) {
-            // Adaptive active/idle sleep: keep wait tiny (2 ms) during brief engine stalls/loads
+            // Adaptive active/idle sleep: keep wait tiny during brief engine stalls/loads
             // so active animations never drop to 30/20 FPS, then ramp up to 16 ms when truly idle.
             int idle_wait_ms;
             if (consecutive_idle < 4) {
+#ifdef __SWITCH__
+                idle_wait_ms = 1;
+#else
                 idle_wait_ms = 2;
+#endif
             } else if (consecutive_idle < 6) {
                 idle_wait_ms = 4;
             } else if (consecutive_idle < 8) {

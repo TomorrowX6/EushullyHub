@@ -1,6 +1,7 @@
 #include "ome_abi.h"
 #include "preferences.h"
 #include "switch_host.h"
+#include "switch_raster.h"
 #include "core.h"
 
 #include <stdio.h>
@@ -63,6 +64,7 @@ static MonoMethod *managed_update_check;
 static MonoMethod *managed_modifier_profile;
 static MonoMethod *managed_detect_codepage;
 static MonoMethod *managed_remember_save_folder;
+static MonoMethod *managed_register_native_raster;
 
 static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_size)
 {
@@ -176,7 +178,15 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(modifier_profile, SwitchModifierProfile, 3)
     BIND(detect_codepage, SwitchDetectCodePage, 1)
     BIND(remember_save_folder, SwitchRememberSaveFolder, 5)
-    return ome_version() == 2;
+    BIND(register_native_raster, SwitchRegisterNativeRaster, 4)
+    if (ome_version() != 2)
+        return 0;
+    (void)call_int(managed_register_native_raster, ARGS(
+        PTR(switch_raster_blit_rgba),
+        PTR(switch_raster_fill_rgba),
+        PTR(switch_raster_bake_colorkey),
+        PTR(switch_raster_blend_transition)), -1);
+    return 1;
 }
 
 int switch_detect_codepage(const char *path)

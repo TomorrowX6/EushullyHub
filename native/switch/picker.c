@@ -8,6 +8,7 @@
 #include "online_catalog.h"
 #include "preferences.h"
 #include "switch_host.h"
+#include "switch_raster.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -298,7 +299,7 @@ static const char *list_entry(const char *name, size_t index)
 
 static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
 {
-    for (int y = 0; y < SWITCH_VIDEO_HEIGHT; ++y) {
+    for (int y = 106; y < 628; ++y) {
         unsigned fade = (unsigned)y * 9 / SWITCH_VIDEO_HEIGHT;
         panel(v, 0, y, SWITCH_VIDEO_WIDTH, 1, 0, v->colors.background - fade * 0x010102);
     }
@@ -602,6 +603,22 @@ void eushully_switch_video_present(const SDL_Surface *surface)
         memcpy(pixels + (size_t)y * stride,
                (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
                row_bytes);
+    framebufferEnd(&framebuffer);
+}
+
+void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, int src_h,
+                                        int vp_x, int vp_y, int vp_w, int vp_h,
+                                        int cursor_visible, int pointer_x, int pointer_y)
+{
+    if (!src_pixels || !framebuffer.has_init || src_w <= 0 || src_h <= 0)
+        return;
+    u32 stride = 0;
+    uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
+    if (!pixels)
+        return;
+    switch_raster_present_rgba(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
+                               src_pixels, src_w, src_h, vp_x, vp_y, vp_w, vp_h,
+                               cursor_visible, pointer_x, pointer_y);
     framebufferEnd(&framebuffer);
 }
 
@@ -1002,9 +1019,17 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     result = 0;
 
     PadState pad;
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    padInitializeAny(&pad);
     padUpdate(&pad); // Ignore the buttons held while returning from the game.
+    hidInitializeTouchScreen();
+    HidTouchScreenState prev_touch = {0};
+    hidGetTouchScreenStates(&prev_touch, 1);
+    u64 repeat_mask = HidNpadButton_AnyUp | HidNpadButton_AnyDown |
+                      HidNpadButton_AnyLeft | HidNpadButton_AnyRight |
+                      HidNpadButton_L | HidNpadButton_R;
+    u64 repeat_dir = 0;
+    Uint64 repeat_next_ms = 0;
     progress_ui.view = &view;
     progress_ui.surface = surface;
     progress_ui.hub = &hub;
@@ -1012,7 +1037,99 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     int redraw = 1;
     while (eushully_switch_main_loop()) {
         padUpdate(&pad);
+        Uint64 now_ms = SDL_GetTicks64();
         u64 pressed = padGetButtonsDown(&pad);
+        u64 held_dirs = padGetButtons(&pad) & repeat_mask;
+        if (pressed & repeat_mask) {
+            repeat_dir = pressed & repeat_mask;
+            repeat_next_ms = now_ms + 300;
+        } else if (repeat_dir && (held_dirs & repeat_dir)) {
+            if (now_ms >= repeat_next_ms) {
+                pressed |= (held_dirs & repeat_dir);
+                repeat_next_ms = now_ms + 75;
+            }
+        } else {
+            repeat_dir = 0;
+        }
+
+        // Handheld touchscreen tap navigation (single-finger tap on release).
+        HidTouchScreenState cur_touch = {0};
+        if (hidGetTouchScreenStates(&cur_touch, 1)) {
+            if (prev_touch.count == 1 && cur_touch.count == 0) {
+                int tx = (int)prev_touch.touches[0].x;
+                int ty = (int)prev_touch.touches[0].y;
+                if (notice.title) {
+                    if (ty >= 395 && ty <= 455 && tx >= 250 && tx <= 430)
+                        pressed |= HidNpadButton_A;
+                    else if ((hub.pending_action || hub.pending_online) &&
+                             ty >= 395 && ty <= 455 && tx >= 440 && tx <= 620)
+                        pressed |= HidNpadButton_B;
+                    else if (tx < 222 || tx > 1058 || ty < 242 || ty > 482)
+                        pressed |= HidNpadButton_B;
+                } else if (ty >= 634) {
+                    if (hub.screen == LIBRARY) {
+                        if (tx >= 54 && tx < 300) pressed |= HidNpadButton_Plus;
+                        else if (tx >= 415 && tx < 570) pressed |= HidNpadButton_Minus;
+                        else if (tx >= 570 && tx < 727) pressed |= HidNpadButton_Y;
+                        else if (tx >= 727 && tx < 890) pressed |= HidNpadButton_X;
+                        else if (tx >= 890 && tx < 1075 && (hub.online_focus || hub.count)) pressed |= HidNpadButton_A;
+                        else if (tx >= 1075) pressed |= HidNpadButton_B;
+                    } else {
+                        if (tx >= 54 && tx < 275) pressed |= HidNpadButton_L;
+                        else if (tx >= 285 && tx < 500) pressed |= HidNpadButton_R;
+                        else if (tx >= 890 && tx < 1075) pressed |= HidNpadButton_A;
+                        else if (tx >= 1075) pressed |= HidNpadButton_B;
+                    }
+                } else if (hub.screen == LIBRARY) {
+                    if (tx >= 64 && tx <= 1216 && ty >= 122 && ty <= 180) {
+                        hub.online_focus = true;
+                        pressed |= HidNpadButton_A;
+                    } else if (hub.count && ty >= 242 && ty <= 576) {
+                        for (size_t col = 0; col < COLUMNS; ++col) {
+                            int cx = 64 + (int)col * 292;
+                            if (tx >= cx && tx <= cx + 276) {
+                                size_t idx = (hub.selected / COLUMNS) * COLUMNS + col;
+                                if (idx < hub.count) {
+                                    if (!hub.online_focus && hub.selected == idx) {
+                                        pressed |= HidNpadButton_A;
+                                    } else {
+                                        hub.online_focus = false;
+                                        hub.selected = idx;
+                                        redraw = 1;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                } else if (tx >= 64 && tx <= 1216 && ty >= 239 && ty < 239 + ROWS * 70) {
+                    int rel = (ty - 239) / 70;
+                    int in_row = (ty - 239) % 70;
+                    if (rel >= 0 && rel < ROWS && in_row <= 60) {
+                        size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
+                            hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
+                            hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
+                            hub.screen == ONLINE_GAME ? 3 : hub.screen == MODIFIERS ? 4 :
+                            hub.screen == PRESETS ? hub.preset_count : hub.screen == USAGE ? 5 :
+                            (hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) ? 2 :
+                            (hub.screen == LOGS || hub.screen == LICENSES) ? hub.document_count :
+                            hub.screen == SETTINGS ? SETTINGS_ACTIONS : 0;
+                        size_t target = (hub.focus / ROWS) * ROWS + (size_t)rel;
+                        if (target < count) {
+                            if (hub.focus == target) {
+                                pressed |= HidNpadButton_A;
+                            } else {
+                                if (hub.screen == CONTROLS)
+                                    hub.binding_delta = 0;
+                                hub.focus = target;
+                                redraw = 1;
+                            }
+                        }
+                    }
+                }
+            }
+            prev_touch = cur_touch;
+        }
         if (pressed) {
             redraw = 1;
             if (notice.title) {
@@ -1419,8 +1536,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             draw_hub(&view, &hub, notice);
             eushully_switch_video_present(surface);
             redraw = 0;
+        } else {
+            SDL_Delay(16);
         }
-        SDL_Delay(16);
     }
 quit_ui:
     for (size_t i = 0; i < COLUMNS; i++)

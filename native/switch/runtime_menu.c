@@ -1352,26 +1352,34 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
             menu->wait_release = false;
         return false;
     }
-    if (down & HidNpadButton_B) {
-        if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT || menu->page == MODIFIER_MENU) {
-            if (menu->page == MODIFIER_MENU)
-                free_live_items(menu);
-            menu->binding_delta = 0;
-            menu->focus = menu->page == REMAP_MENU ? REMAP : menu->page == MODIFIER_MENU ? LIVE : EXIT;
-            menu->page = GAME_MENU;
-        } else
+    if (down & (HidNpadButton_B | HidNpadButton_Plus)) {
+        if ((down & HidNpadButton_Plus) && menu->page == GAME_MENU) {
             resume(menu);
-        return false;
+            return false;
+        }
+        if (down & HidNpadButton_B) {
+            if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT || menu->page == MODIFIER_MENU) {
+                if (menu->page == MODIFIER_MENU)
+                    free_live_items(menu);
+                menu->binding_delta = 0;
+                menu->focus = menu->page == REMAP_MENU ? REMAP : menu->page == MODIFIER_MENU ? LIVE : EXIT;
+                menu->page = GAME_MENU;
+            } else
+                resume(menu);
+            return false;
+        }
     }
     int delta = down & HidNpadButton_AnyRight ? 1 : down & HidNpadButton_AnyLeft ? -1 : 0;
     if (menu->page == EXIT_PROMPT)
         return (down & HidNpadButton_A) != 0;
     int count = menu->page == REMAP_MENU ? PAD_ACTIONS : menu->page == MODIFIER_MENU ? modifier_row_count(menu) : MENU_ROWS;
     int old_focus = menu->focus;
-    if ((down & HidNpadButton_AnyDown) && menu->focus + 1 < count)
-        ++menu->focus;
-    if ((down & HidNpadButton_AnyUp) && menu->focus > 0)
-        --menu->focus;
+    if (count > 0) {
+        if (down & HidNpadButton_AnyDown)
+            menu->focus = (menu->focus + 1) % count;
+        if (down & HidNpadButton_AnyUp)
+            menu->focus = (menu->focus + count - 1) % count;
+    }
     bool confirm = (down & HidNpadButton_A) != 0;
     if (menu->page == MODIFIER_MENU) {
         modifier_input(menu, down, delta, confirm, old_focus);
@@ -1395,7 +1403,11 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     switch (menu->focus) {
     case RESUME: if (confirm) resume(menu); break;
     case SPEED:
-        if (delta || confirm) {
+        if (down & HidNpadButton_X) {
+            menu->speed = 100;
+            ome_set_speed(1.0f);
+            menu->write_failed = !switch_pref_write(EUSHULLY_SD_ROOT, menu->game, "speed", menu->speed);
+        } else if (delta || confirm) {
             menu->speed = SDL_clamp(menu->speed + 25 * (delta ? delta : 1), 50, 800);
             ome_set_speed(menu->speed / 100.0f);
             menu->write_failed = !switch_pref_write(EUSHULLY_SD_ROOT, menu->game, "speed", menu->speed);

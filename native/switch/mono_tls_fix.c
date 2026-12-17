@@ -89,12 +89,16 @@ static void tls_thread_destructor(void *raw)
                 continue;
             if (!(tls->bitmap & TLS_EMU_KEY_BIT(i)))
                 continue;
+            // Preserve destructor-less keys (e.g. domain, thread, SGen thread-info)
+            // for the entire destructor loop so teardown callbacks can inspect them.
+            TlsDestructor dtor = g_destructors[i];
+            if (!dtor)
+                continue;
 
             void *value = tls->items[i];
             tls->items[i] = NULL;
             tls->bitmap &= ~TLS_EMU_KEY_BIT(i);
-            TlsDestructor dtor = g_destructors[i];
-            if (value && dtor) {
+            if (value) {
                 dtor(value);
                 ran = 1;
             }

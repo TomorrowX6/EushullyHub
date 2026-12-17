@@ -19,12 +19,31 @@ public static partial class SoftwareAffineRasterizer
     /// <summary>The bilinear weights' resolution: 8 bits of subtexel position, as D3D9 hardware filters.</summary>
     private const int WeightOne = 256;
 
+    /// <summary>Optional native rasterizer hooks (used on Switch Mono interpreter for 60 FPS compositing).</summary>
+    public delegate void BlitOverride(
+        byte[] dst, int dstW, int dstH, byte[] src, int srcW, int srcH,
+        int srcX, int srcY, int width, int height, Affine2D localToDest,
+        long tint, float tintStrength, float opacity, bool multiplyTint, BlendKind blend);
+
+    public delegate void FillOverride(
+        byte[] dst, int dstW, int dstH, int width, int height,
+        Affine2D localToDest, long color, float opacity);
+
+    public static BlitOverride? NativeBlit;
+    public static FillOverride? NativeFill;
+
     public static void BlitRgba(byte[] dst, int dstW, int dstH, byte[] src, int srcW, int srcH,
                                 int srcX, int srcY, int width, int height, Affine2D localToDest,
                                 long tint, float tintStrength, float opacity, bool multiplyTint = false,
                                 BlendKind blend = BlendKind.Alpha)
     {
         if (width <= 0 || height <= 0) return;
+        if (NativeBlit is { } nativeBlit)
+        {
+            nativeBlit(dst, dstW, dstH, src, srcW, srcH, srcX, srcY, width, height, localToDest,
+                       tint, tintStrength, opacity, multiplyTint, blend);
+            return;
+        }
         float strength = System.Math.Clamp(tintStrength, 0f, 1f);
         float alphaScale = System.Math.Clamp(opacity, 0f, 1f);
         // A copy that writes every texel (BlendKind.CopyAll) writes even at opacity 0.
@@ -64,6 +83,11 @@ public static partial class SoftwareAffineRasterizer
                                 Affine2D localToDest, long color, float opacity)
     {
         if (width <= 0 || height <= 0) return;
+        if (NativeFill is { } nativeFill)
+        {
+            nativeFill(dst, dstW, dstH, width, height, localToDest, color, opacity);
+            return;
+        }
         float a = FragmentUnorm(System.Math.Clamp(opacity, 0f, 1f) * 255); if (a == 0) return;
         int r=(int)(color>>16&255),g=(int)(color>>8&255),b=(int)(color&255);
         if (TryIntegerTranslation(localToDest, out int tx, out int ty))
