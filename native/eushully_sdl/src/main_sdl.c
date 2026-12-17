@@ -1715,7 +1715,7 @@ static int switch_input(PadState* pad, SwitchMenu* menu, TouchState* touch, HidT
         }
         if (switch_menu_input(menu, menu_down, held))
             ATOMIC_STORE_REL(g_running, 0);
-        if (opening || menu_down)
+        if (opening || menu_down || switch_menu_is_animating(menu))
             ATOMIC_STORE_REL(g_needs_present, 1);
         return 1;
     }
@@ -2546,7 +2546,7 @@ int main(int argc, char** argv) {
                     SDL_RenderClear(g_renderer);
                     SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
                     if (switch_menu.page != IN_GAME) {
-                        switch_menu_draw(&switch_menu, g_renderer);
+                        switch_menu_draw(&switch_menu, g_renderer, g_switch_surface);
                     } else if (cursor_visible) {
                         SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
                         SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};

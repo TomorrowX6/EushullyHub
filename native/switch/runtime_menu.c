@@ -2,6 +2,7 @@
 #include "locale.h"
 #include "preferences.h"
 #include "switch_host.h"
+#include "switch_ui.h"
 #include "ome_abi.h"
 
 #include <errno.h>
@@ -88,6 +89,16 @@ void switch_menu_open(SwitchMenu *menu)
     menu->focus = 0;
     menu->wait_release = true;
     menu->write_failed = false;
+    menu->anim_page = GAME_MENU;
+    menu->anim_enter = 0.0f;
+    menu->anim_focus_valid = false;
+    menu->anim_active = true;
+    menu->anim_last_ms = SDL_GetTicks64();
+}
+
+bool switch_menu_is_animating(const SwitchMenu *menu)
+{
+    return menu && menu->page != IN_GAME && menu->anim_active;
 }
 
 static void resume(SwitchMenu *menu)
@@ -1455,14 +1466,7 @@ static SDL_Color rgba(unsigned color)
     return (SDL_Color){color >> 16, color >> 8, color, 255};
 }
 
-static void rectangle(SDL_Renderer *renderer, SDL_Rect area, unsigned color, Uint8 alpha)
-{
-    SDL_Color c = rgba(color);
-    SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, alpha);
-    SDL_RenderFillRect(renderer, &area);
-}
-
-enum { MENU_TEXT_CACHE = 48 };
+enum { MENU_TEXT_CACHE = 64 };
 typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *font;
@@ -1489,11 +1493,12 @@ static void clear_menu_text_cache(void)
     }
 }
 
-static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, int max_w, SDL_Color color)
+static void label_font_clipped(SDL_Renderer *renderer, TTF_Font *font, int language,
+                               const char *value, int x, int y, int max_w, SDL_Color color)
 {
-    if (!menu->font || !value || !*value)
+    if (!font || !value || !*value)
         return;
-    const char *tr = switch_tr(menu->language, value);
+    const char *tr = switch_tr(language, value);
     size_t len = strlen(tr);
     uint32_t ckey = ((uint32_t)color.r << 16) | ((uint32_t)color.g << 8) | (uint32_t)color.b;
     if (len < sizeof(g_menu_text_cache[0].text)) {
@@ -1501,7 +1506,7 @@ static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const 
         uint64_t oldest = UINT64_MAX;
         for (int i = 0; i < MENU_TEXT_CACHE; i++) {
             MenuTextSlot *s = &g_menu_text_cache[i];
-            if (s->texture && s->renderer == renderer && s->font == menu->font &&
+            if (s->texture && s->renderer == renderer && s->font == font &&
                 s->rgba_key == ckey && strcmp(s->text, tr) == 0) {
                 s->stamp = ++g_menu_text_clock;
                 int w = (max_w > 0 && s->w > max_w) ? max_w : s->w;
@@ -1518,7 +1523,7 @@ static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const 
                 victim = i;
             }
         }
-        SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, tr, color);
+        SDL_Surface *text = TTF_RenderUTF8_Blended(font, tr, color);
         if (!text)
             return;
         SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, text);
@@ -1530,7 +1535,7 @@ static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const 
         if (dst->texture)
             SDL_DestroyTexture(dst->texture);
         dst->renderer = renderer;
-        dst->font = menu->font;
+        dst->font = font;
         dst->texture = texture;
         dst->rgba_key = ckey;
         dst->w = tw;
@@ -1543,7 +1548,7 @@ static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const 
         SDL_RenderCopy(renderer, texture, &src, &target);
         return;
     }
-    SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, tr, color);
+    SDL_Surface *text = TTF_RenderUTF8_Blended(font, tr, color);
     if (!text)
         return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, text);
@@ -1557,9 +1562,79 @@ static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const 
     SDL_FreeSurface(text);
 }
 
-static void label(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, SDL_Color color)
+static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, int max_w, SDL_Color color)
 {
-    label_clipped(renderer, menu, value, x, y, 0, color);
+    label_font_clipped(renderer, menu->font, menu->language, value, x, y, max_w, color);
+}
+
+static void label_small_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, int max_w, SDL_Color color)
+{
+    label_font_clipped(renderer, menu->small_font ? menu->small_font : menu->font, menu->language, value, x, y, max_w, color);
+}
+
+static void label_centered(SDL_Renderer *renderer, TTF_Font *font, int language,
+                           const char *value, int x, int y, int w, int h, SDL_Color color)
+{
+    if (!font || !value || !*value)
+        return;
+    const char *tr = switch_tr(language, value);
+    int tw = 0, th = 0;
+    TTF_SizeUTF8(font, tr, &tw, &th);
+    int tx = tw <= w - 6 ? x + (w - tw) / 2 : x + 4;
+    int ty = y + (h - th) / 2;
+    label_font_clipped(renderer, font, language, value, tx, ty, w - 6 > 0 ? w - 6 : w, color);
+}
+
+static void draw_menu_value_pill(const SwCanvas *c, SDL_Renderer *renderer, const SwitchMenu *menu,
+                                 const char *value, int right_edge, int y, int h,
+                                 bool focused, bool light, unsigned accent)
+{
+    if (!value || !*value)
+        return;
+    TTF_Font *pf = menu->small_font ? menu->small_font : menu->font;
+    const char *tr = switch_tr(menu->language, value);
+    int tw = 0, th = 0;
+    if (pf) TTF_SizeUTF8(pf, tr, &tw, &th);
+    int pw = tw + 26;
+    if (pw < 56) pw = 56;
+    if (pw > 240) pw = 240;
+    int px = right_edge - pw;
+    int r = h / 2;
+    unsigned bg = focused
+        ? (light ? sw_lerp_rgb24(0xFFFFFFu, accent, 32u) : 0x161F38u)
+        : (light ? 0xEAEFFAu : 0x1C253Bu);
+    unsigned bdr = focused ? accent : menu->colors.outline;
+    unsigned fg = focused
+        ? (light ? accent : 0xFFFFFFu)
+        : (light ? menu->colors.muted : 0xAFCDFDu);
+    sw_panel_alpha(c, px, y, pw, h, r, bg, 238u);
+    sw_stroke_aa(c, px, y, pw, h, r, 1, bdr, focused ? 225u : 155u);
+    label_centered(renderer, pf, menu->language, value, px, y, pw, h, rgba(fg));
+}
+
+static void draw_menu_glass_rows(const SwCanvas *c, int x, int y0, int w, int row_h, int step,
+                                 int count, float anim_focus_y, bool focus_valid, int focus_slot,
+                                 bool light, unsigned accent, unsigned outline, unsigned card_a)
+{
+    unsigned r_top = light ? 0xFFFFFFu : 0x1A2134u;
+    unsigned r_bot = light ? 0xF3F6FDu : 0x141928u;
+    for (int i = 0; i < count; ++i) {
+        int y = y0 + i * step;
+        sw_gradient_panel(c, x, y, w, row_h, 12, r_top, r_bot, (card_a * 238u) / 255u);
+        sw_stroke_aa(c, x, y, w, row_h, 12, 1, outline, (card_a * (light ? 165u : 150u)) / 255u);
+    }
+    if (count > 0 && focus_slot >= 0 && focus_slot < count) {
+        int fy = focus_valid ? (int)(anim_focus_y + 0.5f) : (y0 + focus_slot * step);
+        sw_shadow(c, x, fy, w, row_h, 12, 7, 3, (card_a * (light ? 34u : 110u)) / 255u);
+        unsigned f_top = light ? sw_lerp_rgb24(0xFFFFFFu, accent, 32u) : sw_lerp_rgb24(0x253258u, accent, 42u);
+        unsigned f_bot = light ? sw_lerp_rgb24(0xECF1FFu, accent, 20u) : sw_lerp_rgb24(0x1C2544u, accent, 20u);
+        sw_gradient_panel(c, x, fy, w, row_h, 12, f_top, f_bot, card_a);
+        sw_spec_line(c, x + 14, fy + 1, w - 28, 0xFFFFFFu, (card_a * (light ? 210u : 46u)) / 255u);
+        sw_panel_alpha(c, x + 5, fy + 7, 4, row_h - 14, 2,
+                       sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 0u : 45u), card_a);
+        sw_stroke_aa(c, x, fy, w, row_h, 12, 2,
+                     sw_lerp_rgb24(accent, SW_UI_PRIMARY, light ? 40u : 125u), (card_a * 240u) / 255u);
+    }
 }
 
 static const char *tab_title(SwitchModifierMode mode)
@@ -1573,30 +1648,58 @@ static const char *tab_title(SwitchModifierMode mode)
     }
 }
 
-static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Color ink, SDL_Color accent)
+static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, const SwCanvas *c,
+                               float ep, int rise_y, bool light, unsigned accent)
 {
-    rectangle(renderer, (SDL_Rect){160, 76, 960, 568}, menu->colors.outline, 255);
-    rectangle(renderer, (SDL_Rect){162, 78, 956, 564}, menu->colors.surface, 255);
+    unsigned card_a = (unsigned)(252.0f * ep);
+    int px = 144, py = 62 + rise_y, pw = 992, ph = 596;
+    SDL_Color ink = rgba(menu->colors.ink);
+    SDL_Color muted = rgba(menu->colors.muted);
+    SDL_Color acc_c = rgba(accent);
+    SDL_Color white_c = rgba(0xFFFFFFu);
+    TTF_Font *sf = menu->small_font ? menu->small_font : menu->font;
 
-    // Tab strip (L / R)
+    sw_shadow(c, px, py, pw, ph, 24, 16, 10, (unsigned)(170.0f * ep));
+    sw_gradient_panel(c, px, py, pw, ph, 24,
+                      light ? 0xFFFFFFu : 0x1A2135u,
+                      light ? 0xEEF2FCu : 0x121725u, card_a);
+    int bar_w = sw_lerp_i(220, pw - 48, ep);
+    sw_gradient_h_bar(c, px + 24, py + 1, bar_w, 2,
+                      accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, card_a);
+    sw_stroke_aa(c, px, py, pw, ph, 24, 1, menu->colors.outline, (unsigned)(225.0f * ep));
+
+    /* Capsule Tab Strip (L / R) */
     SwitchModifierMode tabs[4];
     int tab_count = available_tabs(menu, tabs);
-    int tx = 188;
-    label(renderer, menu, "L/R", tx, 92, accent);
-    tx += 58;
+    int tx = px + 28;
+    int ty = py + 18;
+    sw_gradient_panel(c, tx, ty + 2, 54, 32, 16,
+                      light ? 0xE6ECF8u : 0x262F48u, light ? 0xD9E2F5u : 0x1B2235u, card_a);
+    sw_stroke_aa(c, tx, ty + 2, 54, 32, 16, 1, menu->colors.outline, 180u);
+    label_centered(renderer, sf, menu->language, "L/R", tx, ty + 2, 54, 32, acc_c);
+    tx += 66;
     for (int i = 0; i < tab_count; ++i) {
         const char *title = switch_tr(menu->language, tab_title(tabs[i]));
         int tw = 0, th = 0;
-        if (menu->font)
-            TTF_SizeUTF8(menu->font, title, &tw, &th);
-        int pill_w = tw + 24;
-        if (tabs[i] == menu->mod_mode)
-            rectangle(renderer, (SDL_Rect){tx, 88, pill_w, 38}, menu->colors.selected, 255);
-        label(renderer, menu, tab_title(tabs[i]), tx + 12, 92, tabs[i] == menu->mod_mode ? accent : ink);
+        if (sf) TTF_SizeUTF8(sf, title, &tw, &th);
+        int pill_w = tw + 28;
+        bool active_tab = tabs[i] == menu->mod_mode;
+        if (active_tab) {
+            sw_gradient_panel(c, tx, ty, pill_w, 36, 18,
+                              sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 10u : 28u),
+                              sw_lerp_rgb24(accent, SW_UI_PRIMARY, 96u), card_a);
+            sw_stroke_aa(c, tx, ty, pill_w, 36, 18, 1, 0xDCE4FFu, 175u);
+            label_centered(renderer, sf, menu->language, tab_title(tabs[i]), tx, ty, pill_w, 36,
+                           light ? white_c : rgba(SW_UI_ON_PRIMARY));
+        } else {
+            sw_panel_alpha(c, tx, ty, pill_w, 36, 18, light ? 0xEDF2FCu : 0x1E263Cu, 225u);
+            sw_stroke_aa(c, tx, ty, pill_w, 36, 18, 1, menu->colors.outline, 150u);
+            label_centered(renderer, sf, menu->language, tab_title(tabs[i]), tx, ty, pill_w, 36, ink);
+        }
         tx += pill_w + 10;
     }
 
-    // Sub-header line
+    /* Recessed Sub-Header Info Bar */
     char sub[192] = {0};
     if (menu->mod_mode == MOD_MODE_PARTY && has_party_tab(menu)) {
         int cidx = menu->char_index >= 0 && menu->char_index < menu->char_spec->character_count ? menu->char_index : 0;
@@ -1634,17 +1737,42 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
     } else {
         snprintf(sub, sizeof(sub), "%s", switch_tr(menu->language, "Live modifiers"));
     }
-    label_clipped(renderer, menu, sub, 188, 134, 904, ink);
+    sw_panel_alpha(c, px + 28, py + 64, pw - 56, 36, 11, light ? 0xEAEFFBu : 0x101522u, 235u);
+    sw_stroke_aa(c, px + 28, py + 64, pw - 56, 36, 11, 1, menu->colors.outline, 130u);
+    label_small_clipped(renderer, menu, sub, px + 44, py + 71, pw - 88, acc_c);
 
-    // Rows (up to 6 visible rows per page)
+    /* Rows (up to 6 visible rows per page) with gliding focus highlight + scrollbar */
     int row_count = modifier_row_count(menu);
     int first = (menu->focus / SWITCH_MOD_ROWS_PER_PAGE) * SWITCH_MOD_ROWS_PER_PAGE;
+    int vis_count = row_count - first;
+    if (vis_count < 0) vis_count = 0;
+    if (vis_count > SWITCH_MOD_ROWS_PER_PAGE) vis_count = SWITCH_MOD_ROWS_PER_PAGE;
+    bool has_scroll = row_count > SWITCH_MOD_ROWS_PER_PAGE;
+    int row_x = px + 28;
+    int row_w = has_scroll ? (pw - 70) : (pw - 56);
+    int row_y0 = py + 112;
+    int row_step = 50;
+    int focus_slot = menu->focus - first;
+
+    draw_menu_glass_rows(c, row_x, row_y0, row_w, 44, row_step, vis_count,
+                         menu->anim_focus_y + (float)rise_y, menu->anim_focus_valid, focus_slot,
+                         light, accent, menu->colors.outline, card_a);
+
+    if (has_scroll) {
+        int total_pages = (row_count + SWITCH_MOD_ROWS_PER_PAGE - 1) / SWITCH_MOD_ROWS_PER_PAGE;
+        int cur_page = menu->focus / SWITCH_MOD_ROWS_PER_PAGE;
+        int track_h = SWITCH_MOD_ROWS_PER_PAGE * row_step - 6;
+        int thumb_h = track_h / total_pages;
+        if (thumb_h < 28) thumb_h = 28;
+        int thumb_y = row_y0 + (total_pages > 1 ? (cur_page * (track_h - thumb_h)) / (total_pages - 1) : 0);
+        sw_panel_alpha(c, px + pw - 30, row_y0, 5, track_h, 2, light ? 0xD2DCEDu : 0x1D2335u, 210u);
+        sw_panel_alpha(c, px + pw - 30, thumb_y, 5, thumb_h, 2, sw_lerp_rgb24(accent, SW_UI_PRIMARY, 110u), 245u);
+    }
 
     if (menu->mod_mode == MOD_MODE_PRESETS || menu->mod_mode == MOD_MODE_PARTY) {
-        for (int i = first; i < first + SWITCH_MOD_ROWS_PER_PAGE && i < row_count; ++i) {
-            int y = 176 + (i - first) * 50;
-            if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){184, y, 912, 44}, menu->colors.selected, 255);
+        for (int i = first; i < first + vis_count; ++i) {
+            int y = row_y0 + (i - first) * row_step;
+            bool foc = (i == menu->focus);
             const char *row_label;
             if (menu->mod_mode == MOD_MODE_PARTY && has_party_tab(menu)) {
                 const SwitchCharStat *st = &menu->char_spec->stats[i];
@@ -1654,10 +1782,10 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
                 row_label = !preset ? "Custom global integer" :
                     menu->language == UI_JA ? preset->ja : menu->language == UI_ZH ? preset->zh : preset->en;
             }
-            label_clipped(renderer, menu, row_label, 204, y + 6, 700, ink);
+            label_clipped(renderer, menu, row_label, row_x + 20, y + 6, row_w - 220, (foc && !light) ? white_c : ink);
             char address[24];
             snprintf(address, sizeof(address), "0x%X", (unsigned)modifier_address(menu, i));
-            label(renderer, menu, address, 930, y + 6, accent);
+            draw_menu_value_pill(c, renderer, menu, address, row_x + row_w - 14, y + 8, 28, foc, light, accent);
         }
 
         char value[160], number[40];
@@ -1677,15 +1805,17 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
                 snprintf(value + used, sizeof(value) - used, switch_tr(menu->language, "    /    Quick value: %s"), number);
             }
         }
-        label_clipped(renderer, menu, value, 188, 492, 904, accent);
+        sw_panel_alpha(c, px + 28, py + 422, pw - 56, 40, 12, light ? 0xEAEFFBu : 0x101522u, 235u);
+        label_small_clipped(renderer, menu, value, px + 44, py + 430, pw - 88, acc_c);
         if (menu->status)
-            label_clipped(renderer, menu, menu->status, 188, 534, 904, ink);
+            label_small_clipped(renderer, menu, menu->status, px + 44, py + 472, pw - 88, ink);
 
         const char *footer = (menu->mod_mode == MOD_MODE_PARTY)
             ? "ZL/ZR  Character   ← / →  Quick value   A  Apply   Y  Read   B  Back"
             : (menu->focus ? "← / →  Quick value   A  Apply   Y  Read   B  Back"
                            : "X  Address   A  Write value   Y  Read   B  Back");
-        label_clipped(renderer, menu, footer, 188, 588, 904, accent);
+        sw_spec_line(c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
+        label_small_clipped(renderer, menu, footer, px + 36, py + ph - 40, pw - 72, muted);
         return;
     }
 
@@ -1694,25 +1824,24 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
         int mat_row = -1, cons_row = -1;
         int bulk_rows = item_bulk_row_count(menu, &mat_row, &cons_row);
         if (row_count == 0) {
-            label(renderer, menu, "No items found", 204, 186, ink);
+            label_clipped(renderer, menu, "No items found", row_x + 20, row_y0 + 10, row_w - 40, muted);
         } else {
-            for (int i = first; i < first + SWITCH_MOD_ROWS_PER_PAGE && i < row_count; ++i) {
-                int y = 176 + (i - first) * 50;
-                if (i == menu->focus)
-                    rectangle(renderer, (SDL_Rect){184, y, 912, 44}, menu->colors.selected, 255);
+            for (int i = first; i < first + vis_count; ++i) {
+                int y = row_y0 + (i - first) * row_step;
+                bool foc = (i == menu->focus);
                 if (i == mat_row) {
-                    label_clipped(renderer, menu, "All Materials Max", 204, y + 6, 680, accent);
-                    label(renderer, menu, "[A]", 960, y + 6, accent);
+                    label_clipped(renderer, menu, "All Materials Max", row_x + 20, y + 6, row_w - 160, acc_c);
+                    draw_menu_value_pill(c, renderer, menu, "[A]", row_x + row_w - 14, y + 8, 28, foc, light, accent);
                 } else if (i == cons_row) {
-                    label_clipped(renderer, menu, "All Consumables Max", 204, y + 6, 680, accent);
-                    label(renderer, menu, "[A]", 960, y + 6, accent);
+                    label_clipped(renderer, menu, "All Consumables Max", row_x + 20, y + 6, row_w - 160, acc_c);
+                    draw_menu_value_pill(c, renderer, menu, "[A]", row_x + row_w - 14, y + 8, 28, foc, light, accent);
                 } else {
                     int fidx = i - bulk_rows;
                     if (fidx >= 0 && fidx < menu->filtered_count) {
                         const SwitchLiveItem *it = &menu->live_items[menu->filtered_indices[fidx]];
                         char left[112];
                         snprintf(left, sizeof(left), "#%d  %s", it->id, it->name);
-                        label_clipped(renderer, menu, left, 204, y + 6, 680, ink);
+                        label_clipped(renderer, menu, left, row_x + 20, y + 6, row_w - 230, (foc && !light) ? white_c : ink);
                         char right[40];
                         if (bank && bank->storage_mode == SWITCH_ITEM_CARD_DECK_UNLOCK) {
                             snprintf(right, sizeof(right), "%s",
@@ -1720,7 +1849,8 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
                         } else {
                             snprintf(right, sizeof(right), "x%" PRId64 " / %d", it->stock, it->cap);
                         }
-                        label_clipped(renderer, menu, right, 900, y + 6, 180, it->stock > 0 ? accent : ink);
+                        draw_menu_value_pill(c, renderer, menu, right, row_x + row_w - 14, y + 8, 28,
+                                             foc || it->stock > 0, light, accent);
                     }
                 }
             }
@@ -1729,115 +1859,255 @@ static void draw_modifier_menu(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Col
         int total_pages = row_count > 0 ? (row_count + SWITCH_MOD_ROWS_PER_PAGE - 1) / SWITCH_MOD_ROWS_PER_PAGE : 1;
         int cur_page = menu->focus / SWITCH_MOD_ROWS_PER_PAGE + 1;
         snprintf(page_info, sizeof(page_info), switch_tr(menu->language, "Page %d / %d"), cur_page, total_pages);
-        label(renderer, menu, page_info, 188, 492, accent);
+        sw_panel_alpha(c, px + 28, py + 422, pw - 56, 40, 12, light ? 0xEAEFFBu : 0x101522u, 235u);
+        label_small_clipped(renderer, menu, page_info, px + 44, py + 430, pw - 88, acc_c);
         if (menu->status)
-            label_clipped(renderer, menu, menu->status, 188, 534, 904, ink);
+            label_small_clipped(renderer, menu, menu->status, px + 44, py + 472, pw - 88, ink);
 
         const char *footer = (menu->item_spec && menu->item_spec->bank_count > 1)
             ? "ZL  Bank   ZR  Filter   ←/→/A  Add   Y  Max   X  Exact   B  Back"
             : "ZR  Filter   ←/→/A  Add   Y  Max   X  Exact   B  Back";
-        label_clipped(renderer, menu, footer, 188, 588, 904, accent);
+        sw_spec_line(c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
+        label_small_clipped(renderer, menu, footer, px + 36, py + ph - 40, pw - 72, muted);
         return;
     }
 
-    // MOD_MODE_SCANNER
-    for (int i = first; i < first + SWITCH_MOD_ROWS_PER_PAGE && i < row_count; ++i) {
-        int y = 176 + (i - first) * 50;
-        if (i == menu->focus)
-            rectangle(renderer, (SDL_Rect){184, y, 912, 44}, menu->colors.selected, 255);
+    /* MOD_MODE_SCANNER */
+    for (int i = first; i < first + vis_count; ++i) {
+        int y = row_y0 + (i - first) * row_step;
+        bool foc = (i == menu->focus);
         if (i == 0) {
             const char *act = menu->scan_active
                 ? switch_tr(menu->language, scan_action_names[menu->scan_action])
                 : switch_tr(menu->language, "First Exact");
             char bar[128];
             snprintf(bar, sizeof(bar), menu->scan_active ? "<  %s  >" : "%s", act);
-            label_clipped(renderer, menu, bar, 204, y + 6, 680, accent);
-            label(renderer, menu, "[A]", 960, y + 6, accent);
+            label_clipped(renderer, menu, bar, row_x + 20, y + 6, row_w - 160, (foc && !light) ? white_c : acc_c);
+            draw_menu_value_pill(c, renderer, menu, "[A]", row_x + row_w - 14, y + 8, 28, foc, light, accent);
         } else {
             int idx = i - 1;
             if (idx >= 0 && idx < menu->scan_shown && menu->scan_addrs && menu->scan_vals) {
                 char addr_str[32], val_str[40];
                 snprintf(addr_str, sizeof(addr_str), "0x%X", (unsigned)menu->scan_addrs[idx]);
                 snprintf(val_str, sizeof(val_str), "= %" PRId64, menu->scan_vals[idx]);
-                label(renderer, menu, addr_str, 204, y + 6, ink);
-                label(renderer, menu, val_str, 620, y + 6, accent);
+                label_clipped(renderer, menu, addr_str, row_x + 20, y + 6, 360, (foc && !light) ? white_c : ink);
+                draw_menu_value_pill(c, renderer, menu, val_str, row_x + row_w - 14, y + 8, 28, foc, light, accent);
             }
         }
     }
+    sw_panel_alpha(c, px + 28, py + 422, pw - 56, 40, 12, light ? 0xEAEFFBu : 0x101522u, 235u);
     if (!menu->scan_active) {
-        label_clipped(renderer, menu, "Press X to enter a target value and start scanning.", 188, 492, 904, ink);
+        label_small_clipped(renderer, menu, "Press X to enter a target value and start scanning.", px + 44, py + 430, pw - 88, ink);
     } else if (menu->scan_total > menu->scan_shown) {
         char info[96];
         snprintf(info, sizeof(info), switch_tr(menu->language, "Showing first %d of %d matches"), menu->scan_shown, menu->scan_total);
-        label_clipped(renderer, menu, info, 188, 492, 904, accent);
+        label_small_clipped(renderer, menu, info, px + 44, py + 430, pw - 88, acc_c);
     }
     if (menu->status)
-        label_clipped(renderer, menu, menu->status, 188, 534, 904, ink);
+        label_small_clipped(renderer, menu, menu->status, px + 44, py + 472, pw - 88, ink);
     const char *footer = menu->focus == 0
         ? "X  Input value   ← / →  Mode   A  Scan   Y  Refresh   B  Back"
         : "X  Input value   A  Edit value   Y  Refresh   B  Back";
-    label_clipped(renderer, menu, footer, 188, 588, 904, accent);
+    sw_spec_line(c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
+    label_small_clipped(renderer, menu, footer, px + 36, py + ph - 40, pw - 72, muted);
 }
 
-void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
+void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *surface)
 {
     if (!menu->font) {
         if (TTF_Init() != 0)
             return;
-        menu->font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 24);
+        menu->font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 23);
         if (!menu->font) {
             TTF_Quit();
             return;
         }
+        menu->small_font = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 17);
         menu->colors = switch_colors(switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES),
                                      switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES));
     }
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    rectangle(renderer, (SDL_Rect){0, 0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT}, 0x080c15, 167);
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-    const SDL_Color ink = rgba(menu->colors.ink), accent = rgba(menu->colors.accent);
+    if (!surface || !surface->pixels)
+        return;
+
+    /* Advance smooth entrance (140 ms) & gliding focus highlight (26 ms half-life) */
+    Uint64 now_ms = SDL_GetTicks64();
+    Uint64 dt_ms = (menu->anim_last_ms && now_ms >= menu->anim_last_ms) ? (now_ms - menu->anim_last_ms) : 16u;
+    if (dt_ms > 64u) dt_ms = 64u;
+    menu->anim_last_ms = now_ms;
+
+    int cur_mod_page = menu->focus / SWITCH_MOD_ROWS_PER_PAGE;
+    if (menu->page != menu->anim_page ||
+        (menu->page == MODIFIER_MENU && menu->mod_mode != menu->anim_mod_mode)) {
+        menu->anim_page = menu->page;
+        menu->anim_mod_mode = menu->mod_mode;
+        menu->anim_mod_page = cur_mod_page;
+        menu->anim_enter = 0.0f;
+        menu->anim_focus_valid = false;
+    } else if (menu->page == MODIFIER_MENU && cur_mod_page != menu->anim_mod_page) {
+        menu->anim_mod_page = cur_mod_page;
+        menu->anim_focus_valid = false;
+    }
+
+    bool animating = false;
+    if (menu->anim_enter < 1.0f) {
+        menu->anim_enter += (float)dt_ms / 140.0f;
+        if (menu->anim_enter >= 1.0f) menu->anim_enter = 1.0f;
+        else animating = true;
+    }
+
+    float target_fy = 0.0f;
+    bool has_rows = (menu->page != EXIT_PROMPT);
     if (menu->page == MODIFIER_MENU) {
-        draw_modifier_menu(menu, renderer, ink, accent);
+        int slot = menu->focus % SWITCH_MOD_ROWS_PER_PAGE;
+        target_fy = (float)(62 + 112 + slot * 50);
+    } else if (menu->page == GAME_MENU) {
+        target_fy = (float)(84 + 92 + menu->focus * 46);
+    } else if (menu->page == REMAP_MENU) {
+        target_fy = (float)(84 + 96 + menu->focus * 56);
+    }
+    if (has_rows) {
+        if (!menu->anim_focus_valid) {
+            menu->anim_focus_y = target_fy;
+            menu->anim_focus_valid = true;
+        } else if (sw_step_exp_f(&menu->anim_focus_y, target_fy, dt_ms, 26.0f, 0.35f)) {
+            animating = true;
+        }
+    }
+    menu->anim_active = animating;
+
+    float ep = sw_ease_out_cubic(menu->anim_enter);
+    int rise_y = sw_lerp_i(12, 0, ep);
+    bool light = sw_rgb_is_light(menu->colors.background);
+    unsigned accent = menu->colors.accent;
+    SDL_Color ink = rgba(menu->colors.ink);
+    SDL_Color muted = rgba(menu->colors.muted);
+    SDL_Color white_c = rgba(0xFFFFFFu);
+    TTF_Font *sf = menu->small_font ? menu->small_font : menu->font;
+
+    SDL_RenderFlush(renderer);
+    SwCanvas c = { (uint8_t *)surface->pixels, surface->w, surface->h, surface->pitch };
+
+    /* Smoothly dimmed scrim over live gameplay */
+    sw_dim_rect(&c, 0, 0, c.w, c.h, (unsigned)(178.0f * ep));
+
+    if (menu->page == MODIFIER_MENU) {
+        draw_modifier_menu(menu, renderer, &c, ep, rise_y, light, accent);
         return;
     }
 
-    rectangle(renderer, (SDL_Rect){290, 108, 700, 504}, menu->colors.outline, 255);
-    rectangle(renderer, (SDL_Rect){292, 110, 696, 500}, menu->colors.surface, 255);
-    const char *heading = menu->page == REMAP_MENU ? "Controller profile" :
-        menu->page == EXIT_PROMPT ? "Return to the library?" : "In-game menu";
-    label(renderer, menu, heading, 325, 130, accent);
-    if (menu->page != EXIT_PROMPT) {
-        const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
-        const int row_y0 = menu->page == GAME_MENU ? 172 : 180;
-        const int row_step = menu->page == GAME_MENU ? 46 : 57;
-        for (int i = 0; i < count; ++i) {
-            int y = row_y0 + i * row_step;
-            if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){315, y, 650, 42}, menu->colors.selected, 255);
-            label(renderer, menu, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 6, ink);
-            const char *value = NULL;
-            char speed[16];
-            if (menu->page == REMAP_MENU)
-                value = switch_pad_buttons[i == menu->focus ?
-                    switch_profile_candidate(menu->profile, i, menu->binding_delta) : menu->profile.button[i]];
-            else if (i == SPEED) {
-                snprintf(speed, sizeof(speed), "%d%%", menu->speed);
-                value = speed;
-            } else if (i == SKIP)
-                value = !menu->skip_enabled ? "Disabled" : menu->latched_skip ? "On" : "Off";
-            else if (i == FPS_HUD)
-                value = menu->fps_overlay ? "On" : "Off";
-            else if (i == LIVE && !menu->live_enabled)
-                value = "Disabled";
-            if (value)
-                label(renderer, menu, value, 696, y + 6, accent);
+    unsigned card_a = (unsigned)(252.0f * ep);
+
+    if (menu->page == EXIT_PROMPT) {
+        int px = 310, py = 212 + rise_y, pw = 660, ph = 296;
+        sw_shadow(&c, px, py, pw, ph, 24, 16, 10, (unsigned)(180.0f * ep));
+        sw_gradient_panel(&c, px, py, pw, ph, 24,
+                          light ? 0xFFFFFFu : 0x1E2538u,
+                          light ? 0xEEF2FCu : 0x141926u, card_a);
+        int bar_w = sw_lerp_i(180, pw - 48, ep);
+        sw_gradient_h_bar(&c, px + 24, py + 1, bar_w, 2,
+                          0xFF6B7Cu, 0xE05666u, SW_UI_WARN, card_a);
+        sw_stroke_aa(&c, px, py, pw, ph, 24, 1, 0xE06C75u, (unsigned)(210.0f * ep));
+
+        /* Warning icon badge */
+        sw_panel_alpha(&c, px + 36, py + 36, 46, 46, 14,
+                       light ? 0xFEE2E2u : 0x3D1E26u, card_a);
+        sw_stroke_aa(&c, px + 36, py + 36, 46, 46, 14, 1, 0xFF6B7Cu, 220u);
+        label_centered(renderer, menu->font, menu->language, "!", px + 36, py + 36, 46, 46, rgba(0xFF8A80u));
+
+        label_small_clipped(renderer, menu, "EUSHULLYHUB", px + 98, py + 34, 300, muted);
+        label_clipped(renderer, menu, "Return to the library?", px + 98, py + 58, 520,
+                      light ? ink : white_c);
+
+        /* Elevated Confirm / Cancel pill buttons */
+        int by = py + 196;
+        sw_shadow(&c, px + 36, by, 280, 48, 24, 6, 3, (unsigned)(105.0f * ep));
+        sw_gradient_panel(&c, px + 36, by, 280, 48, 24,
+                          0xE55B6Cu, 0xB83244u, card_a);
+        sw_stroke_aa(&c, px + 36, by, 280, 48, 24, 1, 0xFF9AA6u, 185u);
+        label_centered(renderer, menu->font, menu->language, "A   Confirm", px + 36, by, 280, 48, white_c);
+
+        sw_gradient_panel(&c, px + 344, by, 280, 48, 24,
+                          light ? 0xFFFFFFu : 0x262F46u, light ? 0xE7EDF9u : 0x1B2235u, card_a);
+        sw_stroke_aa(&c, px + 344, by, 280, 48, 24, 1, menu->colors.outline, 195u);
+        label_centered(renderer, menu->font, menu->language, "B   Cancel", px + 344, by, 280, 48, ink);
+        return;
+    }
+
+    /* GAME_MENU & REMAP_MENU: Obsidian Frosted Glass Card */
+    int px = 272, py = 84 + rise_y, pw = 736, ph = 552;
+    sw_shadow(&c, px, py, pw, ph, 24, 16, 10, (unsigned)(175.0f * ep));
+    sw_gradient_panel(&c, px, py, pw, ph, 24,
+                      light ? 0xFFFFFFu : 0x1A2135u,
+                      light ? 0xEEF2FCu : 0x121725u, card_a);
+    int bar_w = sw_lerp_i(180, pw - 48, ep);
+    sw_gradient_h_bar(&c, px + 24, py + 1, bar_w, 2,
+                      accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, card_a);
+    sw_stroke_aa(&c, px, py, pw, ph, 24, 1, menu->colors.outline, (unsigned)(225.0f * ep));
+
+    /* Header eyebrow + title + right badge */
+    sw_panel_alpha(&c, px + 32, py + 22, 4, 14, 2, accent, card_a);
+    label_small_clipped(renderer, menu, "EUSHULLYHUB", px + 44, py + 19, 260, muted);
+    const char *heading = menu->page == REMAP_MENU ? "Controller profile" : "In-game menu";
+    label_clipped(renderer, menu, heading, px + 32, py + 44, 460, light ? ink : white_c);
+    if (menu->game && *menu->game)
+        draw_menu_value_pill(&c, renderer, menu, menu->game, px + pw - 32, py + 32, 30, false, light, accent);
+
+    const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
+    const int row_y0 = py + (menu->page == GAME_MENU ? 92 : 96);
+    const int row_step = menu->page == GAME_MENU ? 46 : 56;
+    const int row_h = menu->page == GAME_MENU ? 40 : 46;
+    const int row_x = px + 28;
+    const int row_w = pw - 56;
+
+    draw_menu_glass_rows(&c, row_x, row_y0, row_w, row_h, row_step, count,
+                         menu->anim_focus_y + (float)rise_y, menu->anim_focus_valid, menu->focus,
+                         light, accent, menu->colors.outline, card_a);
+
+    for (int i = 0; i < count; ++i) {
+        int y = row_y0 + i * row_step;
+        bool foc = (i == menu->focus);
+        const char *row_title = menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i];
+        label_clipped(renderer, menu, row_title, row_x + 20, y + (row_h - 28) / 2, row_w - 240,
+                      (foc && !light) ? white_c : ink);
+        const char *value = NULL;
+        char speed[16];
+        bool is_submenu = false;
+        if (menu->page == REMAP_MENU) {
+            value = switch_pad_buttons[foc ?
+                switch_profile_candidate(menu->profile, i, menu->binding_delta) : menu->profile.button[i]];
+        } else if (i == SPEED) {
+            snprintf(speed, sizeof(speed), "%d%%", menu->speed);
+            value = speed;
+        } else if (i == SKIP) {
+            value = !menu->skip_enabled ? "Disabled" : menu->latched_skip ? "On" : "Off";
+        } else if (i == FPS_HUD) {
+            value = menu->fps_overlay ? "On" : "Off";
+        } else if (i == LIVE && !menu->live_enabled) {
+            value = "Disabled";
+        } else if (i == REMAP || i == LIVE) {
+            is_submenu = true;
+        }
+        if (value) {
+            bool active_pill = foc || (menu->page == GAME_MENU &&
+                ((i == SKIP && menu->skip_enabled && menu->latched_skip) ||
+                 (i == FPS_HUD && menu->fps_overlay)));
+            draw_menu_value_pill(&c, renderer, menu, value, row_x + row_w - 14, y + (row_h - 28) / 2, 28,
+                                 active_pill, light, accent);
+        } else if (is_submenu) {
+            label_clipped(renderer, menu, "›", row_x + row_w - 28, y + (row_h - 28) / 2, 24,
+                          foc ? rgba(accent) : muted);
         }
     }
-    const char *footer = menu->page == EXIT_PROMPT ? "A  Confirm     B  Cancel" :
-        menu->page == REMAP_MENU ? (menu->write_failed ? "Could not save profile. Check the SD card." :
-                                  "Left / Right  Change     A  Confirm     B  Back") :
-        menu->write_failed ? "Could not save default speed." : "A  Select     Left / Right  Adjust     B  Resume";
-    label(renderer, menu, footer, 325, 553, accent);
+
+    /* Frosted footer hint strip */
+    sw_spec_line(&c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
+    const char *footer = menu->page == REMAP_MENU
+        ? (menu->write_failed ? "Could not save profile. Check the SD card." :
+           "Left / Right  Change     A  Confirm     B  Back")
+        : (menu->write_failed ? "Could not save default speed." :
+           "A  Select     Left / Right  Adjust     B  Resume");
+    label_font_clipped(renderer, sf, menu->language, footer, px + 32, py + ph - 40, pw - 64,
+                       menu->write_failed ? rgba(SW_UI_WARN) : muted);
 }
 
 void switch_menu_close(SwitchMenu *menu)
@@ -1845,6 +2115,10 @@ void switch_menu_close(SwitchMenu *menu)
     clear_menu_text_cache();
     free_live_items(menu);
     free_scanner_buffers(menu);
+    if (menu->small_font) {
+        TTF_CloseFont(menu->small_font);
+        menu->small_font = NULL;
+    }
     if (menu->font) {
         TTF_CloseFont(menu->font);
         menu->font = NULL;

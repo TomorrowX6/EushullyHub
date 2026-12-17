@@ -24,6 +24,7 @@ typedef struct {
     SwitchMenuPage page;
     const char *game;
     TTF_Font *font;
+    TTF_Font *small_font;
     int focus, speed, binding_delta;
     u64 pending_shoulder, shoulder_deadline;
     int shoulder_x, shoulder_y;
@@ -61,12 +62,21 @@ typedef struct {
     int *scan_addrs;
     int64_t *scan_vals;
     char status_buf[128];
+    SwitchMenuPage anim_page;
+    SwitchModifierMode anim_mod_mode;
+    int anim_mod_page;
+    float anim_enter;
+    float anim_focus_y;
+    bool anim_focus_valid;
+    bool anim_active;
+    Uint64 anim_last_ms;
 } SwitchMenu;
 
 u64 switch_bound_button(const SwitchMenu *menu, PadAction action);
 void switch_menu_open(SwitchMenu *menu);
 bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held);
-void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer);
+bool switch_menu_is_animating(const SwitchMenu *menu);
+void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *surface);
 void switch_menu_close(SwitchMenu *menu);
 
 #endif

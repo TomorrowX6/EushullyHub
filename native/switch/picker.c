@@ -9,6 +9,7 @@
 #include "preferences.h"
 #include "switch_host.h"
 #include "switch_raster.h"
+#include "switch_ui.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -21,7 +22,7 @@
 #include <sys/statvfs.h>
 #include <switch.h>
 
-enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 16, TEXT_CACHE = 64 };
+enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 16, TEXT_CACHE = 96 };
 typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
     PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT } Screen;
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
@@ -41,13 +42,40 @@ typedef struct {
 } TextCacheSlot;
 typedef struct {
     SDL_Renderer *renderer;
-    TTF_Font *large, *normal, *small;
+    SDL_Surface *surface;
+    SDL_Surface *present_surface;
+    SwCanvas canvas;
+    TTF_Font *large, *normal, *small, *tiny;
     int language;
     SwitchColors colors;
+    bool light_theme;
+    unsigned current_accent;
+    unsigned target_accent;
+    uint8_t *bg_cache;
+    bool bg_cache_valid;
+    unsigned bg_cache_accent;
+    bool bg_cache_light;
+    uint8_t *prev_frame;
+    bool prev_frame_ready;
+    bool trans_active;
+    Uint64 trans_start_ms;
+    int trans_duration_ms;
+    int trans_dir;
+    Screen prev_screen;
+    size_t prev_grid_page;
+    size_t prev_list_page;
+    float card_lift[COLUMNS];
+    float online_glow;
+    float list_focus_y;
+    bool list_focus_valid;
+    bool notice_was_open;
+    Uint64 notice_anim_start_ms;
     uint64_t art_clock;
     uint64_t text_clock;
     struct {
-        SDL_Texture *texture;
+        SDL_Surface *surface;
+        unsigned accent;
+        bool has_accent;
         unsigned revision;
         bool loaded;
         uint64_t stamp;
@@ -175,19 +203,65 @@ static void text_view(View *v, TTF_Font *font, const char *label,
     SDL_FreeSurface(surface);
 }
 
-static void panel(View *v, int x, int y, int w, int h, int radius, unsigned color)
+static int measure_text_w(TTF_Font *font, const char *str)
 {
-    SDL_SetRenderDrawColor(v->renderer, color >> 16, color >> 8, color, 255);
-    SDL_Rect body = {x, y + radius, w, h - 2 * radius};
-    SDL_RenderFillRect(v->renderer, &body);
-    for (int yy = 0; yy < radius; ++yy) {
-        int dy = radius - yy - 1, dx = radius;
-        while (dx * dx + dy * dy > radius * radius)
-            --dx;
-        int inset = radius - dx;
-        SDL_RenderDrawLine(v->renderer, x + inset, y + yy, x + w - inset - 1, y + yy);
-        SDL_RenderDrawLine(v->renderer, x + inset, y + h - yy - 1, x + w - inset - 1, y + h - yy - 1);
+    int w = 0, h = 0;
+    if (!font || !str || !*str)
+        return 0;
+    TTF_SizeUTF8(font, str, &w, &h);
+    return w;
+}
+
+static void text_view_centered(View *v, TTF_Font *font, const char *str,
+                               int x, int y, int w, int h, unsigned color)
+{
+    if (!v || !font || !str || !*str)
+        return;
+    int tw = 0, th = 0;
+    TTF_SizeUTF8(font, str, &tw, &th);
+    int tx = tw <= w - 4 ? x + (w - tw) / 2 : x + 4;
+    int ty = y + (h - th) / 2;
+    text_view(v, font, str, tx, ty, w - 4 > 0 ? w - 4 : w, color);
+}
+
+static unsigned engine_accent_color(int system, bool light_theme)
+{
+    if (system == 5)
+        return light_theme ? 0x0284C7u : SW_UI_ACCENT_CYAN;
+    if (system == 3)
+        return light_theme ? 0xD97706u : SW_UI_ACCENT_AMBER;
+    return light_theme ? 0xBE185Du : SW_UI_ACCENT_ROSE;
+}
+
+static void engine_pill_palette(int system, bool light_theme, unsigned *bg, unsigned *border, unsigned *fg)
+{
+    if (system == 5) {
+        *bg = light_theme ? 0xDFF4FFu : 0x152B3Bu;
+        *border = light_theme ? 0x0284C7u : SW_UI_ACCENT_CYAN;
+        *fg = light_theme ? 0x0369A1u : 0x8AD8FFu;
+    } else if (system == 3) {
+        *bg = light_theme ? 0xFEF3C7u : 0x332714u;
+        *border = light_theme ? 0xD97706u : SW_UI_ACCENT_AMBER;
+        *fg = light_theme ? 0x92400Eu : 0xFFD479u;
+    } else {
+        *bg = light_theme ? 0xFCE7F3u : 0x34192Bu;
+        *border = light_theme ? 0xBE185Du : SW_UI_ACCENT_ROSE;
+        *fg = light_theme ? 0x9D174Du : 0xFF9AC2u;
     }
+}
+
+static int draw_pill(View *v, int x, int y, int h, TTF_Font *font,
+                     unsigned bg, unsigned border, unsigned fg, const char *str)
+{
+    int tw = measure_text_w(font, str);
+    int w = tw + 22;
+    if (w < h) w = h;
+    int r = h / 2;
+    sw_panel_alpha(&v->canvas, x, y, w, h, r, bg, 238u);
+    if (border)
+        sw_stroke_aa(&v->canvas, x, y, w, h, r, 1, border, 175u);
+    text_view_centered(v, font, str, x, y, w, h, fg);
+    return w;
 }
 
 static void label(View *v, TTF_Font *font, const char *value, int x, int y, int width, unsigned color)
@@ -225,17 +299,51 @@ static size_t fit_document_text(const char *text, void *font)
     return end - text;
 }
 
+/* Tactile 3D keycap + label hint in the footer bar (AliceHub picker_hint style). */
+static void hint_styled(View *v, const char *button, const char *action, int x, int width, bool primary)
+{
+    const char *tr_btn = switch_tr(v->language, button);
+    const char *tr_act = switch_tr(v->language, action);
+    int key_w = measure_text_w(v->tiny, tr_btn);
+    int cap_w = key_w > 18 ? key_w + 20 : 36;
+    int cap_h = 34;
+    int cy = 656;
+    int r = cap_h / 2;
+
+    /* 2px tactile bottom rim */
+    sw_panel_alpha(&v->canvas, x, cy + 2, cap_w, cap_h, r,
+                   v->light_theme ? 0x94A3B8u : 0x05060Au, v->light_theme ? 120u : 185u);
+    if (primary) {
+        unsigned top = sw_lerp_rgb24(v->current_accent, 0xFFFFFFu, 52u);
+        unsigned bot = sw_lerp_rgb24(v->current_accent, SW_UI_PRIMARY, 96u);
+        sw_gradient_panel(&v->canvas, x, cy, cap_w, cap_h, r, top, bot, 255u);
+        sw_stroke_aa(&v->canvas, x, cy, cap_w, cap_h, r, 1, 0xDCE4FFu, 170u);
+        text_view_centered(v, v->tiny, tr_btn, x, cy, cap_w, cap_h,
+                           v->light_theme ? 0xFFFFFFu : SW_UI_ON_PRIMARY);
+        text_view(v, v->small, tr_act, x + cap_w + 10, cy + 4, width, v->colors.ink);
+    } else {
+        unsigned top = v->light_theme ? 0xFFFFFFu : 0x2A3248u;
+        unsigned bot = v->light_theme ? 0xE5ECF8u : 0x1E2436u;
+        unsigned bdr = v->light_theme ? 0xB8C4DCu : 0x4A5676u;
+        sw_gradient_panel(&v->canvas, x, cy, cap_w, cap_h, r, top, bot, 255u);
+        sw_stroke_aa(&v->canvas, x, cy, cap_w, cap_h, r, 1, bdr, 160u);
+        text_view_centered(v, v->tiny, tr_btn, x, cy, cap_w, cap_h, v->colors.ink);
+        text_view(v, v->small, tr_act, x + cap_w + 10, cy + 4, width, v->colors.muted);
+    }
+}
+
 static void hint(View *v, const char *button, const char *action, int x, int width)
 {
-    panel(v, x, 651, 38, 38, 19, v->colors.selected);
-    label(v, v->small, button, x + 12, 655, 27, v->colors.accent);
-    label(v, v->small, action, x + 49, 655, width, v->colors.ink);
+    hint_styled(v, button, action, x, width, strcmp(button, "A") == 0);
 }
 
 static void heading(View *v, const char *title, const char *subtitle)
 {
-    label(v, v->small, subtitle, 64, 125, 1152, v->colors.accent);
-    label(v, v->large, title, 64, 153, 1152, v->colors.ink);
+    unsigned accent = v->current_accent;
+    sw_panel_alpha(&v->canvas, 64, 128, 4, 18, 2, accent, 255u);
+    unsigned sub_col = v->light_theme ? accent : sw_lerp_rgb24(accent, v->colors.ink, 90u);
+    label(v, v->small, subtitle, 78, 124, 1138, sub_col);
+    label(v, v->large, title, 64, 152, 1152, v->colors.ink);
 }
 
 static const char *system_name(const SwitchGame *game)
@@ -257,9 +365,9 @@ static bool change_encoding(const char *game, int *current)
     return true;
 }
 
-static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int x, int y)
+static int find_or_load_artwork(View *v, const SwitchGame *game, unsigned revision)
 {
-    enum { WIDTH = 252, HEIGHT = 216 };
+    enum { WIDTH = 252, HEIGHT = 200 };
     int slot = -1;
     int victim = 0;
     uint64_t oldest = UINT64_MAX;
@@ -278,15 +386,18 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int
     }
     if (slot < 0) {
         slot = victim;
-        if (v->art[slot].texture)
-            SDL_DestroyTexture(v->art[slot].texture);
+        if (v->art[slot].surface) {
+            SDL_FreeSurface(v->art[slot].surface);
+            v->art[slot].surface = NULL;
+        }
         v->art[slot].loaded = true;
+        v->art[slot].has_accent = false;
+        v->art[slot].accent = engine_accent_color(game->system, v->light_theme);
         v->art[slot].revision = revision;
         strcpy(v->art[slot].name, game->name);
         char path[PATH_MAX];
         snprintf(path, sizeof(path), EUSHULLY_GAMES "/%s", game->name);
         SDL_Surface *art = switch_load_artwork(path, EUSHULLY_SD_ROOT "/artwork", game->catalog_id);
-        v->art[slot].texture = NULL;
         if (art) {
             SwitchCrop crop = switch_artwork_crop(art->w, art->h, WIDTH, HEIGHT);
             SDL_Rect src = {crop.x, crop.y, crop.w, crop.h};
@@ -295,78 +406,383 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int
                 SDL_FillRect(scaled, NULL, SDL_MapRGBA(scaled->format, v->colors.surface >> 16,
                     v->colors.surface >> 8, v->colors.surface, 255));
                 SDL_Surface *source = art->format->palette ? SDL_ConvertSurfaceFormat(art, SDL_PIXELFORMAT_RGBA32, 0) : art;
-                if (source && SDL_BlitScaled(source, &src, scaled, NULL) == 0)
-                    v->art[slot].texture = SDL_CreateTextureFromSurface(v->renderer, scaled);
+                if (source && SDL_BlitScaled(source, &src, scaled, NULL) == 0) {
+                    v->art[slot].surface = scaled;
+                    v->art[slot].accent = sw_extract_cover_accent_rgba32(
+                        (const uint8_t *)scaled->pixels, scaled->w, scaled->h, scaled->pitch,
+                        engine_accent_color(game->system, v->light_theme), v->light_theme);
+                    v->art[slot].has_accent = true;
+                    scaled = NULL;
+                }
                 if (source && source != art)
                     SDL_FreeSurface(source);
-                SDL_FreeSurface(scaled);
+                if (scaled)
+                    SDL_FreeSurface(scaled);
             }
             SDL_FreeSurface(art);
         }
     }
     v->art[slot].stamp = ++v->art_clock;
-    if (!v->art[slot].texture)
+    return slot;
+}
+
+static unsigned lookup_game_accent(const View *v, const SwitchGame *game, unsigned revision)
+{
+    if (!game)
+        return v->colors.accent;
+    for (int i = 0; i < ART_CACHE; i++) {
+        if (v->art[i].loaded && v->art[i].revision == revision &&
+            v->art[i].has_accent && strcmp(v->art[i].name, game->name) == 0)
+            return v->art[i].accent;
+    }
+    return engine_accent_color(game->system, v->light_theme);
+}
+
+static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int x, int y, unsigned *out_accent)
+{
+    enum { WIDTH = 252, HEIGHT = 200 };
+    int slot = find_or_load_artwork(v, game, revision);
+    if (out_accent)
+        *out_accent = v->art[slot].accent;
+    SDL_Surface *surf = v->art[slot].surface;
+    if (!surf || !surf->pixels)
         return false;
-    SDL_Rect dest = {x, y, WIDTH, HEIGHT};
-    return SDL_RenderCopy(v->renderer, v->art[slot].texture, NULL, &dest) == 0;
+    sw_blit_rounded_rgba(&v->canvas, x, y, WIDTH, HEIGHT, 16, (const uint8_t *)surf->pixels, surf->pitch);
+    return true;
 }
 
 static void draw_library(View *v, const Hub *hub)
 {
+    bool light = v->light_theme;
+    unsigned accent = v->current_accent;
     char subtitle[sizeof(query) + 96];
     const char *sort = switch_tr(v->language, sort_names[hub->sort]);
     if (*query)
         snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "SEARCH: %s  /  SORT: %s"), query, sort);
     else
         snprintf(subtitle, sizeof(subtitle), switch_tr(v->language, "AGE SYS3 & SYS4  /  SORT: %s"), sort);
-    panel(v, 64, 122, 1152, 58, 14, hub->online_focus ? v->colors.accent : v->colors.outline);
-    panel(v, 66, 124, 1148, 54, 12, hub->online_focus ? v->colors.selected : v->colors.surface);
-    label(v, v->normal, "Online catalog", 88, 132, 760, v->colors.ink);
-    label(v, v->small, "Browse the catalog  ›", 952, 137, 244, v->colors.accent);
-    label(v, v->large, "Your games", 64, 188, 310, v->colors.ink);
-    label(v, v->small, subtitle, 382, 199, 658, v->colors.accent);
+
+    /* Elevated Online Catalog glass banner with smooth lift & luminous rail */
+    float og = v->online_glow;
+    int lift_b = sw_lerp_i(0, 3, og);
+    int by = 118 - lift_b;
+    if (og > 0.02f) {
+        sw_shadow(&v->canvas, 64, by, 1152, 58, 16, 8, 5, (unsigned)(120.0f * og));
+    } else {
+        sw_shadow(&v->canvas, 64, by, 1152, 58, 16, 4, 3, light ? 28u : 60u);
+    }
+    unsigned b_top = light
+        ? sw_lerp_rgb24(0xFFFFFFu, sw_lerp_rgb24(0xEEF3FFu, accent, 38u), (unsigned)(og * 255.0f))
+        : sw_lerp_rgb24(0x191F30u, sw_lerp_rgb24(0x212B4Au, accent, 42u), (unsigned)(og * 255.0f));
+    unsigned b_bot = light
+        ? sw_lerp_rgb24(0xF3F6FDu, sw_lerp_rgb24(0xE2EAFFu, accent, 24u), (unsigned)(og * 255.0f))
+        : sw_lerp_rgb24(0x141826u, sw_lerp_rgb24(0x18203Au, accent, 22u), (unsigned)(og * 255.0f));
+    sw_gradient_panel(&v->canvas, 64, by, 1152, 58, 16, b_top, b_bot, 248u);
+    sw_spec_line(&v->canvas, 80, by + 1, 1120, 0xFFFFFFu, light ? 180u : (unsigned)(24.0f + 22.0f * og));
+    if (og > 0.05f) {
+        sw_panel_alpha(&v->canvas, 69, by + 10, 4, 38, 2,
+                       sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 0u : 45u), (unsigned)(255.0f * og));
+        sw_stroke_aa(&v->canvas, 64, by, 1152, 58, 16, 2,
+                     sw_lerp_rgb24(SW_UI_PRIMARY, accent, 110u), (unsigned)(245.0f * og));
+    } else {
+        sw_stroke_aa(&v->canvas, 64, by, 1152, 58, 16, 1, v->colors.outline, light ? 180u : 175u);
+    }
+    label(v, v->normal, "Online catalog", 88, by + 12, 740,
+          (!light && hub->online_focus) ? 0xFFFFFFu : v->colors.ink);
+    const char *browse_txt = switch_tr(v->language, "Browse the catalog  ›");
+    int bw = measure_text_w(v->tiny, browse_txt) + 28;
+    int bx = 1216 - 16 - bw;
+    unsigned pill_bg = hub->online_focus
+        ? (light ? accent : sw_lerp_rgb24(0x1E2948u, accent, 70u))
+        : (light ? 0xE8EEFBu : 0x1D253Bu);
+    unsigned pill_bdr = hub->online_focus ? accent : v->colors.outline;
+    unsigned pill_fg = (hub->online_focus && light) ? 0xFFFFFFu : (light ? accent : (hub->online_focus ? 0xFFFFFFu : accent));
+    sw_panel_alpha(&v->canvas, bx, by + 12, bw, 34, 17, pill_bg, 245u);
+    sw_stroke_aa(&v->canvas, bx, by + 12, bw, 34, 17, 1, pill_bdr, 185u);
+    text_view_centered(v, v->tiny, browse_txt, bx, by + 12, bw, 34, pill_fg);
+
+    /* Section title + subtitle + right count pill */
+    label(v, v->large, "Your games", 64, 184, 310, v->colors.ink);
+    int title_w = measure_text_w(v->large, switch_tr(v->language, "Your games"));
+    int sub_x = 64 + title_w + 22;
+    if (sub_x < 240) sub_x = 240;
+    if (sub_x > 410) sub_x = 410;
+    text_view(v, v->small, subtitle, sub_x, 198, 1040 - sub_x, v->colors.muted);
+
     if (!hub->count) {
-        panel(v, 64, 242, 1152, 334, 22, v->colors.surface);
-        label(v, v->large, hub->read_error ? "Could not read the library." :
-              *query ? "No matching games" : "No games to show", 322, 320, 830, v->colors.ink);
+        unsigned e_top = light ? 0xFFFFFFu : 0x1D2335u;
+        unsigned e_bot = light ? 0xEEF2FBu : 0x151926u;
+        sw_shadow(&v->canvas, 64, 246, 1152, 330, 22, 8, 5, light ? 36u : 95u);
+        sw_gradient_panel(&v->canvas, 64, 246, 1152, 330, 22, e_top, e_bot, 250u);
+        sw_spec_line(&v->canvas, 86, 247, 1108, 0xFFFFFFu, light ? 200u : 28u);
+        sw_stroke_aa(&v->canvas, 64, 246, 1152, 330, 22, 1, v->colors.outline, 195u);
+        /* Icon badge */
+        sw_gradient_panel(&v->canvas, 598, 286, 84, 84, 24,
+                          light ? 0xEEF2FFu : 0x242D4Bu, light ? 0xDFE6FAu : 0x181F36u, 255u);
+        sw_stroke_aa(&v->canvas, 598, 286, 84, 84, 24, 2, accent, 200u);
+        text_view_centered(v, v->large, "E", 598, 286, 84, 84, accent);
+        const char *empty_title = switch_tr(v->language, hub->read_error ? "Could not read the library." :
+                                            *query ? "No matching games" : "No games to show");
+        text_view_centered(v, v->normal, empty_title, 140, 388, 1000, 38, v->colors.ink);
         char guidance[256];
         snprintf(guidance, sizeof(guidance), switch_tr(v->language, "Copy an extracted game folder to %s"), EUSHULLY_GAMES);
-        label(v, v->normal, *query ? "Press X to edit your search or B to clear it." : guidance, 322, 397, 830, v->colors.muted);
+        const char *guide_txt = *query ? switch_tr(v->language, "Press X to edit your search or B to clear it.") : guidance;
+        sw_panel_alpha(&v->canvas, 288, 444, 704, 48, 16, light ? 0xE6ECF8u : 0x101420u, 245u);
+        sw_stroke_aa(&v->canvas, 288, 444, 704, 48, 16, 1, v->colors.outline, 145u);
+        text_view_centered(v, v->small, guide_txt, 300, 444, 680, 48, v->colors.muted);
         return;
     }
+
     char position[64];
     snprintf(position, sizeof(position), switch_tr(v->language, "%zu of %zu"), hub->selected + 1, hub->count);
-    label(v, v->small, position, 1070, 196, 146, v->colors.muted);
+    int pw = measure_text_w(v->tiny, position) + 26;
+    if (pw < 74) pw = 74;
+    sw_panel_alpha(&v->canvas, 1216 - pw, 195, pw, 30, 15, light ? 0xFFFFFFu : 0x1A2033u, 235u);
+    sw_stroke_aa(&v->canvas, 1216 - pw, 195, pw, 30, 15, 1, v->colors.outline, 175u);
+    text_view_centered(v, v->tiny, position, 1216 - pw, 195, pw, 30, v->colors.muted);
+
     size_t first = hub->selected / COLUMNS * COLUMNS;
     for (size_t i = first; i < hub->count && i < first + COLUMNS; ++i) {
         const SwitchGame *game = &hub->games[i];
-        int x = 64 + (int)(i - first) * 292;
+        size_t slot = i - first;
+        int x = 64 + (int)slot * 292;
         bool active = i == hub->selected && !hub->online_focus;
-        panel(v, x, 242, 276, 334, 22, active ? v->colors.accent : v->colors.outline);
-        panel(v, x + 3, 245, 270, 328, 19, active ? v->colors.selected : v->colors.surface);
-        if (!draw_artwork(v, game, hub->revision, x + 12, 254)) {
-            panel(v, x + 12, 254, 252, 216, 16, v->colors.selected);
-            label(v, v->large, game->system == 5 ? "SYS5" : game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, v->colors.accent);
+        float lift_t = v->card_lift[slot];
+        int lift_px = sw_lerp_i(0, 10, lift_t);
+        int y = 248 - lift_px;
+
+        unsigned card_accent = lookup_game_accent(v, game, hub->revision);
+        /* Multi-layer elevation shadow */
+        if (lift_t > 0.02f) {
+            sw_shadow(&v->canvas, x, y, 276, 330, 22, 12, 8 + lift_px / 2,
+                      (unsigned)((light ? 32.0f : 55.0f) + (light ? 55.0f : 145.0f) * lift_t));
+            /* Outer luminous halo glow */
+            sw_stroke_aa(&v->canvas, x - 3, y - 3, 282, 336, 25, 3, card_accent,
+                         (unsigned)((light ? 54.0f : 76.0f) * lift_t));
+        } else {
+            sw_shadow(&v->canvas, x, y, 276, 330, 22, 5, 4, light ? 26u : 68u);
         }
+
+        unsigned c_top = light
+            ? sw_lerp_rgb24(0xFFFFFFu, sw_lerp_rgb24(0xFFFFFFu, card_accent, 22u), (unsigned)(lift_t * 255.0f))
+            : sw_lerp_rgb24(0x1B2030u, sw_lerp_rgb24(0x232C4Au, card_accent, 36u), (unsigned)(lift_t * 255.0f));
+        unsigned c_bot = light
+            ? sw_lerp_rgb24(0xF1F5FCu, sw_lerp_rgb24(0xE8EEFAu, card_accent, 18u), (unsigned)(lift_t * 255.0f))
+            : sw_lerp_rgb24(0x141824u, sw_lerp_rgb24(0x181F36u, card_accent, 20u), (unsigned)(lift_t * 255.0f));
+        sw_gradient_panel(&v->canvas, x, y, 276, 330, 22, c_top, c_bot, 252u);
+        sw_spec_line(&v->canvas, x + 22, y + 1, 232, 0xFFFFFFu,
+                     light ? 220u : (unsigned)(26.0f + 40.0f * lift_t));
+        if (lift_t > 0.05f) {
+            sw_stroke_aa(&v->canvas, x, y, 276, 330, 22, 2,
+                         sw_lerp_rgb24(card_accent, 0xFFFFFFu, light ? 0u : 42u),
+                         (unsigned)(170.0f + 85.0f * lift_t));
+        } else {
+            sw_stroke_aa(&v->canvas, x, y, 276, 330, 22, 1, v->colors.outline, light ? 185u : 170u);
+        }
+
+        unsigned loaded_accent = card_accent;
+        if (!draw_artwork(v, game, hub->revision, x + 12, y + 12, &loaded_accent)) {
+            sw_cover_placeholder(&v->canvas, x + 12, y + 12, 252, 200, 16, game->name);
+            text_view_centered(v, v->large, game->system == 5 ? "SYS5" : game->system == 4 ? "SYS4" : "SYS3",
+                               x + 12, y + 12, 252, 200, 0xFFFFFFu);
+        }
+        /* Crisp 1px cover rim */
+        sw_stroke_aa(&v->canvas, x + 12, y + 12, 252, 200, 16, 1,
+                     active ? 0xFFFFFFu : v->colors.outline, active ? (light ? 160u : 52u) : 110u);
+
         text_view(v, v->normal, game->display_title ? game->display_title : game->name,
-                  x + 17, 484, 242, v->colors.ink);
+                  x + 16, y + 222, 244, (active && !light) ? 0xFFFFFFu : v->colors.ink);
         if (game->duplicate_title)
-            text_view(v, v->small, game->name, x + 17, 511, 242, v->colors.muted);
-        char status[80];
-        snprintf(status, sizeof(status), "%s  /  %s", system_name(game), switch_tr(v->language, "Installed"));
-        text_view(v, v->small, status, x + 17, 537, 242, v->colors.muted);
+            text_view(v, v->tiny, game->name, x + 16, y + 256, 244, v->colors.muted);
+
+        /* Color-coded engine pill + Installed indicator */
+        unsigned p_bg, p_bdr, p_fg;
+        engine_pill_palette(game->system, light, &p_bg, &p_bdr, &p_fg);
+        int pill_y = game->duplicate_title ? y + 286 : y + 278;
+        int ew = draw_pill(v, x + 16, pill_y, 26, v->tiny, p_bg, p_bdr, p_fg, system_name(game));
+        /* Live green status dot + Installed text */
+        int sx = x + 16 + ew + 10;
+        if (sx + 16 < x + 260) {
+            sw_panel_alpha(&v->canvas, sx, pill_y + 9, 8, 8, 4, SW_UI_ACCENT_GREEN, 235u);
+            text_view(v, v->tiny, switch_tr(v->language, "Installed"),
+                      sx + 13, pill_y + 3, x + 260 - (sx + 13), v->colors.muted);
+        }
     }
+
+    /* Centered page indicator dots (AliceHub style) */
+    size_t page_count = (hub->count + COLUMNS - 1) / COLUMNS;
+    if (page_count > 1) {
+        size_t cur_page = hub->selected / COLUMNS;
+        size_t max_dots = page_count > 12 ? 12 : page_count;
+        size_t active_dot = page_count <= 12 ? cur_page : (cur_page * (max_dots - 1)) / (page_count - 1);
+        int total_w = (int)((max_dots - 1) * 8 + 26 + (max_dots - 1) * 10);
+        int dx = (SWITCH_VIDEO_WIDTH - total_w) / 2;
+        for (size_t d = 0; d < max_dots; ++d) {
+            bool is_cur = (d == active_dot);
+            int dw = is_cur ? 26 : 8;
+            sw_panel_alpha(&v->canvas, dx, 598, dw, 8, 4,
+                           is_cur ? accent : v->colors.outline, is_cur ? 255u : 170u);
+            dx += dw + 10;
+        }
+    }
+}
+
+typedef struct {
+    const char *title;
+    const char *value;
+    size_t index;
+} ListRowItem;
+
+typedef struct {
+    ListRowItem visible[ROWS];
+    int visible_count;
+    size_t total_count;
+    size_t focus;
+    bool active;
+} ListUi;
+
+static ListUi g_list_ui;
+
+static void list_begin(size_t focus)
+{
+    g_list_ui.visible_count = 0;
+    g_list_ui.total_count = 0;
+    g_list_ui.focus = focus;
+    g_list_ui.active = true;
 }
 
 static void row(View *v, size_t index, size_t focus, const char *title, const char *value)
 {
+    (void)v;
+    if (!g_list_ui.active)
+        list_begin(focus);
+    if (index + 1 > g_list_ui.total_count)
+        g_list_ui.total_count = index + 1;
     if (index / ROWS != focus / ROWS)
         return;
-    int y = 239 + (int)(index % ROWS) * 70;
-    panel(v, 64, y, 1152, 60, 14, index == focus ? v->colors.selected : v->colors.surface);
-    label(v, v->normal, title, 88, y + 11, 760, v->colors.ink);
-    if (value)
-        label(v, v->small, value, 870, y + 15, 316, v->colors.muted);
+    int slot = (int)(index % ROWS);
+    if (slot >= 0 && slot < ROWS) {
+        g_list_ui.visible[slot].title = title;
+        g_list_ui.visible[slot].value = value;
+        g_list_ui.visible[slot].index = index;
+        if (slot + 1 > g_list_ui.visible_count)
+            g_list_ui.visible_count = slot + 1;
+    }
+}
+
+static void list_flush(View *v)
+{
+    if (!g_list_ui.active)
+        return;
+    g_list_ui.active = false;
+    if (g_list_ui.visible_count <= 0)
+        return;
+
+    bool light = v->light_theme;
+    unsigned accent = v->current_accent;
+    bool has_scroll = g_list_ui.total_count > ROWS;
+    int row_w = has_scroll ? 1134 : 1152;
+    int active_slot = (int)(g_list_ui.focus % ROWS);
+    if (active_slot >= g_list_ui.visible_count)
+        active_slot = 0;
+
+    /* Pass 1: Resting glass rows */
+    unsigned r_top = light ? 0xFFFFFFu : 0x191F30u;
+    unsigned r_bot = light ? 0xF3F6FDu : 0x141826u;
+    for (int s = 0; s < g_list_ui.visible_count; ++s) {
+        int y = 236 + s * 70;
+        sw_gradient_panel(&v->canvas, 64, y, row_w, 60, 15, r_top, r_bot, 240u);
+        sw_stroke_aa(&v->canvas, 64, y, row_w, 60, 15, 1, v->colors.outline, light ? 165u : 145u);
+    }
+
+    /* Pass 2: Single smoothly gliding elevated focus card */
+    int target_fy = 236 + active_slot * 70;
+    int fy = v->list_focus_valid ? (int)(v->list_focus_y + 0.5f) : target_fy;
+    sw_shadow(&v->canvas, 64, fy, row_w, 60, 15, 8, 4, light ? 36u : 115u);
+    unsigned f_top = light ? sw_lerp_rgb24(0xFFFFFFu, accent, 30u) : sw_lerp_rgb24(0x232E52u, accent, 38u);
+    unsigned f_bot = light ? sw_lerp_rgb24(0xEDF2FFu, accent, 20u) : sw_lerp_rgb24(0x1B2340u, accent, 20u);
+    sw_gradient_panel(&v->canvas, 64, fy, row_w, 60, 15, f_top, f_bot, 252u);
+    sw_spec_line(&v->canvas, 80, fy + 1, row_w - 32, 0xFFFFFFu, light ? 210u : 46u);
+    sw_panel_alpha(&v->canvas, 69, fy + 11, 4, 38, 2,
+                   sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 0u : 45u), 255u);
+    sw_stroke_aa(&v->canvas, 64, fy, row_w, 60, 15, 2,
+                 sw_lerp_rgb24(accent, SW_UI_PRIMARY, light ? 40u : 120u), 235u);
+
+    /* Pass 3: Crisp titles, right-aligned capsule value badges & focus chevron */
+    for (int s = 0; s < g_list_ui.visible_count; ++s) {
+        int y = 236 + s * 70;
+        bool is_focus = (g_list_ui.visible[s].index == g_list_ui.focus);
+        const char *title = g_list_ui.visible[s].title;
+        const char *value = g_list_ui.visible[s].value;
+        int right_edge = 64 + row_w - (is_focus ? 38 : 20);
+        int title_max = row_w - 60;
+        if (value && *value) {
+            const char *tr_val = switch_tr(v->language, value);
+            int vw = measure_text_w(v->tiny, tr_val);
+            int pill_w = vw + 26;
+            if (pill_w < 56) pill_w = 56;
+            if (pill_w > 340) pill_w = 340;
+            int px = right_edge - pill_w;
+            unsigned vp_bg = is_focus
+                ? (light ? sw_lerp_rgb24(0xFFFFFFu, accent, 28u) : 0x161E36u)
+                : (light ? 0xEBF0FAu : 0x1C243Au);
+            unsigned vp_bdr = is_focus ? accent : v->colors.outline;
+            unsigned vp_fg = is_focus
+                ? (light ? accent : 0xFFFFFFu)
+                : (light ? v->colors.muted : 0xAFCDFDu);
+            sw_panel_alpha(&v->canvas, px, y + 14, pill_w, 32, 16, vp_bg, 238u);
+            sw_stroke_aa(&v->canvas, px, y + 14, pill_w, 32, 16, 1, vp_bdr, is_focus ? 220u : 150u);
+            text_view_centered(v, v->tiny, tr_val, px, y + 14, pill_w, 32, vp_fg);
+            title_max = px - 92 - 16;
+            if (title_max < 160) title_max = 160;
+        }
+        if (title)
+            label(v, v->normal, title, 90, y + 12, title_max,
+                  (is_focus && !light) ? 0xFFFFFFu : v->colors.ink);
+        if (is_focus)
+            text_view(v, v->normal, "›", 64 + row_w - 28, y + 11, 22, accent);
+    }
+
+    /* Pass 4: Sleek right-edge scrollbar when multi-page */
+    if (has_scroll) {
+        size_t total_pages = (g_list_ui.total_count + ROWS - 1) / ROWS;
+        size_t cur_page = g_list_ui.focus / ROWS;
+        int track_h = 340;
+        int thumb_h = (int)(track_h / total_pages);
+        if (thumb_h < 34) thumb_h = 34;
+        if (thumb_h > track_h) thumb_h = track_h;
+        int thumb_y = 236 + (total_pages > 1 ? (int)((cur_page * (size_t)(track_h - thumb_h)) / (total_pages - 1)) : 0);
+        sw_panel_alpha(&v->canvas, 1208, 236, 6, track_h, 3,
+                       light ? 0xD2DCEDu : 0x1D2335u, 220u);
+        sw_panel_alpha(&v->canvas, 1208, thumb_y, 6, thumb_h, 3,
+                       sw_lerp_rgb24(accent, SW_UI_PRIMARY, 110u), 245u);
+    }
+}
+
+static const char *screen_breadcrumb(const Hub *hub)
+{
+    switch (hub->screen) {
+    case DETAILS: return (hub->selected < hub->count)
+        ? (hub->games[hub->selected].display_title ? hub->games[hub->selected].display_title : hub->games[hub->selected].name)
+        : NULL;
+    case SETTINGS: return "Settings";
+    case CONTROLS: return "Controller profile";
+    case SAVES: return "Save manager";
+    case IMPORTS: return "Import local game";
+    case PATCHES: return "Patches and translations";
+    case TERMS: return "Disclaimer and terms of use";
+    case CATALOG: return "Online catalog";
+    case ONLINE_GAME: return "Online catalog";
+    case MODIFIERS: return "Modifiers";
+    case PRESETS: return "Modifier presets";
+    case USAGE: return "Storage and cache";
+    case DIAGNOSTICS: return "Logs and diagnostics";
+    case ABOUT_PAGE: return "About EushullyHub";
+    case LOGS: return "Logs and diagnostics";
+    case LICENSES: return "Open-source licenses";
+    case DOCUMENT: return hub->document_parent == LOGS ? "Logs and diagnostics" : "Open-source licenses";
+    default: return NULL;
+    }
 }
 
 static const char *list_entry(const char *name, size_t index)
@@ -376,24 +792,82 @@ static const char *list_entry(const char *name, size_t index)
     return name;
 }
 
-static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
+static void draw_hub_chrome(View *v, const Hub *hub)
 {
-    for (int y = 106; y < 628; ) {
-        unsigned fade = (unsigned)y * 9 / SWITCH_VIDEO_HEIGHT;
-        int next_y = (int)(((fade + 1) * SWITCH_VIDEO_HEIGHT + 8) / 9);
-        if (next_y <= y) next_y = y + 1;
-        if (next_y > 628) next_y = 628;
-        panel(v, 0, y, SWITCH_VIDEO_WIDTH, next_y - y, 0, v->colors.background - fade * 0x010102);
-        y = next_y;
+    bool light = v->light_theme;
+    unsigned accent = v->current_accent;
+    unsigned bg_top = light ? SW_UI_BG_TOP_LIGHT : SW_UI_BG_TOP_DARK;
+    unsigned bg_bot = light ? SW_UI_BG_BOT_LIGHT : SW_UI_BG_BOT_DARK;
+    unsigned orb_r = light ? 0x93C5FDu : SW_UI_ACCENT_CYAN;
+
+    /* Layer 0: Cached ambient aurora backdrop */
+    if (v->bg_cache) {
+        if (!v->bg_cache_valid || v->bg_cache_accent != accent || v->bg_cache_light != light) {
+            sw_ambient_bg(v->bg_cache, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
+                          SWITCH_VIDEO_WIDTH * 4, bg_top, bg_bot, accent, orb_r, light);
+            v->bg_cache_valid = true;
+            v->bg_cache_accent = accent;
+            v->bg_cache_light = light;
+        }
+        for (int y = 0; y < SWITCH_VIDEO_HEIGHT; ++y)
+            memcpy(v->canvas.pixels + (size_t)y * (size_t)v->canvas.stride,
+                   v->bg_cache + (size_t)y * SWITCH_VIDEO_WIDTH * 4u,
+                   SWITCH_VIDEO_WIDTH * 4u);
+    } else {
+        sw_ambient_bg(v->canvas.pixels, v->canvas.w, v->canvas.h, v->canvas.stride,
+                      bg_top, bg_bot, accent, orb_r, light);
     }
-    panel(v, 0, 0, SWITCH_VIDEO_WIDTH, 106, 0, v->colors.surface);
-    panel(v, 64, 24, 58, 58, 16, v->colors.selected);
-    label(v, v->normal, "E", 82, 33, 40, v->colors.accent);
-    label(v, v->large, "EushullyHub", 141, 20, 800, v->colors.ink);
-    panel(v, 1028, 32, 188, 42, 21, v->colors.selected);
-    label(v, v->small, "Nintendo Switch", 1048, 37, 150, v->colors.accent);
-    panel(v, 0, 628, SWITCH_VIDEO_WIDTH, 1, 0, v->colors.outline);
-    panel(v, 0, 629, SWITCH_VIDEO_WIDTH, 91, 0, v->colors.surface);
+
+    /* Layer 1: Frosted top header bar + 2px tri-tone luminous hairline */
+    sw_gradient_panel(&v->canvas, 0, 0, SWITCH_VIDEO_WIDTH, 95, 0,
+                      light ? 0xFFFFFFu : 0x161B2Bu, light ? 0xF3F6FDu : 0x101420u,
+                      light ? 240u : 235u);
+    sw_gradient_h_bar(&v->canvas, 0, 95, SWITCH_VIDEO_WIDTH, 2,
+                      accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, 255u);
+
+    /* Brand emblem (54x54, shadow + luminous gradient + white specular rim) */
+    sw_shadow(&v->canvas, 64, 21, 54, 54, 15, 4, 2, light ? 42u : 95u);
+    sw_gradient_panel(&v->canvas, 64, 21, 54, 54, 15,
+                      sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 18u : 32u),
+                      sw_lerp_rgb24(accent, SW_UI_PRIMARY, 110u), 255u);
+    sw_stroke_aa(&v->canvas, 64, 21, 54, 54, 15, 1, 0xFFFFFFu, light ? 160u : 68u);
+    text_view_centered(v, v->normal, "E", 64, 21, 54, 54, light ? 0xFFFFFFu : SW_UI_ON_PRIMARY);
+    label(v, v->large, "EushullyHub", 134, 20, 320, v->colors.ink);
+
+    /* Navigation breadcrumb when on sub-screens */
+    const char *crumb = screen_breadcrumb(hub);
+    if (crumb && *crumb) {
+        int brand_w = measure_text_w(v->large, "EushullyHub");
+        int cx = 134 + brand_w + 20;
+        sw_panel_alpha(&v->canvas, cx, 36, 2, 24, 1, v->colors.outline, 210u);
+        label(v, v->small, crumb, cx + 16, 36, 980 - (cx + 16), v->colors.muted);
+    }
+
+    /* Platform capsule badge right-aligned to x=1216 */
+    const char *plat = "Nintendo Switch";
+    int plat_w = measure_text_w(v->tiny, plat) + 34;
+    if (plat_w < 164) plat_w = 164;
+    int px = 1216 - plat_w;
+    sw_gradient_panel(&v->canvas, px, 29, plat_w, 38, 19,
+                      light ? 0xFFFFFFu : 0x242D4Bu, light ? 0xE9EFFCu : 0x1A223Bu, 245u);
+    sw_stroke_aa(&v->canvas, px, 29, plat_w, 38, 19, 1,
+                 sw_lerp_rgb24(accent, SW_UI_PRIMARY, 130u), 175u);
+    text_view_centered(v, v->tiny, plat, px, 29, plat_w, 38, light ? accent : SW_UI_PRIMARY);
+
+    /* Frosted bottom footer bar + 1px specular top divider */
+    sw_spec_line(&v->canvas, 0, 628, SWITCH_VIDEO_WIDTH,
+                 light ? v->colors.outline : 0xFFFFFFu, light ? 130u : 28u);
+    sw_gradient_panel(&v->canvas, 0, 629, SWITCH_VIDEO_WIDTH, 91, 0,
+                      light ? 0xF7F9FFu : 0x131724u, light ? 0xE9EEF9u : 0x0D1018u, 255u);
+}
+
+static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 now_ms)
+{
+    draw_hub_chrome(v, hub);
+    g_list_ui.active = false;
+    if (hub->screen != LIBRARY && hub->screen != TERMS && hub->screen != DOCUMENT)
+        list_begin(hub->focus);
+
     switch (hub->screen) {
     case LIBRARY:
         draw_library(v, hub);
@@ -491,8 +965,10 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         }
         if (hub->import_count == 0) {
             row(v, 0, 0, "No folders or ZIPs to import", NULL);
+            list_flush(v);
             label(v, v->small, "Copy a folder or ZIP to /switch/eushullyhub/imports/", 88, 321, 1100, v->colors.muted);
         } else {
+            list_flush(v);
             hint(v, "L", "Previous page", 64, 173);
             hint(v, "R", "Next page", 296, 150);
             hint(v, "A", "Import", 900, 142);
@@ -513,10 +989,15 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         size_t pages = terms_pages(v->language);
         snprintf(page, sizeof(page), "%zu / %zu", hub->focus + 1, pages);
         heading(v, "Disclaimer and terms of use", page);
+        sw_shadow(&v->canvas, 64, 218, 1152, 392, 18, 6, 4, v->light_theme ? 28u : 80u);
+        sw_gradient_panel(&v->canvas, 64, 218, 1152, 392, 18,
+                          v->light_theme ? 0xFFFFFFu : 0x191F30u,
+                          v->light_theme ? 0xF1F5FCu : 0x131724u, 245u);
+        sw_stroke_aa(&v->canvas, 64, 218, 1152, 392, 18, 1, v->colors.outline, 175u);
         const char *const *lines = terms_lines(v->language);
         size_t first = hub->focus * TERMS_PAGE;
         for (size_t i = first; i < first + TERMS_PAGE && lines[i]; ++i)
-            label(v, v->small, lines[i], 88, 233 + (i - first) * 31, 1100, v->colors.ink);
+            label(v, v->small, lines[i], 88, 232 + (i - first) * 31, 1100, v->colors.ink);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         if (hub->focus + 1 == pages) hint(v, "A", "Read & agree", 850, 205);
@@ -614,10 +1095,15 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         snprintf(page, sizeof(page), "%zu / %zu", hub->focus + 1,
             hub->line_count ? (hub->line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : 1);
         heading(v, document->label, page);
+        sw_shadow(&v->canvas, 64, 214, 1152, 400, 18, 6, 4, v->light_theme ? 28u : 80u);
+        sw_gradient_panel(&v->canvas, 64, 214, 1152, 400, 18,
+                          v->light_theme ? 0xFFFFFFu : 0x191F30u,
+                          v->light_theme ? 0xF1F5FCu : 0x131724u, 245u);
+        sw_stroke_aa(&v->canvas, 64, 214, 1152, 400, 18, 1, v->colors.outline, 175u);
         size_t start = hub->focus * DOCUMENT_PAGE;
         for (size_t i = start; i < start + DOCUMENT_PAGE && i < hub->line_count; i++)
             if (hub->lines[i][0])
-                text_view(v, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, v->colors.ink);
+                text_view(v, v->small, hub->lines[i], 82, 224 + (i - start) * 31, DOCUMENT_WIDTH - 24, v->colors.ink);
         if (!hub->line_count)
             label(v, v->small, "No readable text", 88, 240, 1100, v->colors.muted);
         hint(v, "L", "Previous page", 64, 173);
@@ -626,21 +1112,60 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         break;
     }
     }
+    list_flush(v);
     if (notice.title) {
-        SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(v->renderer, 0, 0, 0, 130);
-        SDL_Rect shade = {0, 106, SWITCH_VIDEO_WIDTH, 522};
-        SDL_RenderFillRect(v->renderer, &shade);
-        SDL_SetRenderDrawBlendMode(v->renderer, SDL_BLENDMODE_NONE);
-        panel(v, 222, 242, 836, 240, 22, v->colors.outline);
-        panel(v, 224, 244, 832, 236, 20, v->colors.selected);
-        dialog_label(v, v->normal, notice.title, (SDL_Rect){260, 270, 760, 54}, v->colors.ink);
+        SDL_RenderFlush(v->renderer);
+        float dt = 1.0f;
+        if (now_ms >= v->notice_anim_start_ms) {
+            Uint64 elapsed = now_ms - v->notice_anim_start_ms;
+            if (elapsed < 190u)
+                dt = sw_ease_out_cubic((float)elapsed / 190.0f);
+        }
+        unsigned scrim_a = (unsigned)(165.0f * dt);
+        unsigned card_a = (unsigned)(252.0f * dt);
+        int dy = 230 + sw_lerp_i(18, 0, dt);
+        bool light = v->light_theme;
+        unsigned accent = v->current_accent;
+        bool is_confirm = (hub->pending_action || hub->pending_online) != 0;
+
+        sw_dim_rect(&v->canvas, 0, 0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, scrim_a);
+        sw_shadow(&v->canvas, 216, dy, 848, 256, 24, 16, 10, (unsigned)(170.0f * dt));
+        sw_gradient_panel(&v->canvas, 216, dy, 848, 256, 24,
+                          light ? 0xFFFFFFu : 0x1E2538u,
+                          light ? 0xEEF2FCu : 0x151A28u, card_a);
+        sw_gradient_h_bar(&v->canvas, 240, dy + 1, 800, 2,
+                          is_confirm ? SW_UI_WARN : accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, card_a);
+        sw_stroke_aa(&v->canvas, 216, dy, 848, 256, 24, 1, v->colors.outline, (unsigned)(225.0f * dt));
+
+        /* Subtle alert/info icon badge */
+        unsigned badge_col = is_confirm ? SW_UI_WARN : accent;
+        sw_panel_alpha(&v->canvas, 256, dy + 28, 42, 42, 13,
+                       light ? sw_lerp_rgb24(0xFFFFFFu, badge_col, 42u) : sw_lerp_rgb24(0x161B2Cu, badge_col, 55u), card_a);
+        sw_stroke_aa(&v->canvas, 256, dy + 28, 42, 42, 13, 1, badge_col, (unsigned)(210.0f * dt));
+        text_view_centered(v, v->normal, is_confirm ? "!" : "i", 256, dy + 28, 42, 42, badge_col);
+
+        dialog_label(v, v->normal, notice.title, (SDL_Rect){312, dy + 32, 716, 48},
+                     is_confirm ? (light ? 0xB45309u : SW_UI_WARN) : v->colors.ink);
         if (notice.detail)
-            dialog_label(v, v->small, notice.detail, (SDL_Rect){260, 328, 760, 65}, v->colors.muted);
-        panel(v, 260, 401, 164, 45, 16, v->colors.accent);
-        label(v, v->small, (hub->pending_action || hub->pending_online) ? "A   Confirm" : "A   Dismiss", 278, 407, 145, v->colors.surface);
-        if (hub->pending_action || hub->pending_online)
-            label(v, v->small, "B   Cancel", 455, 407, 145, v->colors.ink);
+            dialog_label(v, v->small, notice.detail, (SDL_Rect){256, dy + 92, 768, 70}, v->colors.muted);
+
+        /* Primary CTA pill button */
+        int btn_y = dy + 178;
+        sw_shadow(&v->canvas, 256, btn_y, 184, 46, 23, 6, 3, (unsigned)(95.0f * dt));
+        sw_gradient_panel(&v->canvas, 256, btn_y, 184, 46, 23,
+                          sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 12u : 48u),
+                          sw_lerp_rgb24(accent, SW_UI_PRIMARY, 100u), card_a);
+        sw_stroke_aa(&v->canvas, 256, btn_y, 184, 46, 23, 1, 0xDCE4FFu, (unsigned)(170.0f * dt));
+        text_view_centered(v, v->small,
+                           switch_tr(v->language, is_confirm ? "A   Confirm" : "A   Dismiss"),
+                           256, btn_y, 184, 46, light ? 0xFFFFFFu : SW_UI_ON_PRIMARY);
+        if (is_confirm) {
+            sw_gradient_panel(&v->canvas, 456, btn_y, 168, 46, 23,
+                              light ? 0xFFFFFFu : 0x262F46u, light ? 0xE7EDF9u : 0x1B2235u, card_a);
+            sw_stroke_aa(&v->canvas, 456, btn_y, 168, 46, 23, 1, v->colors.outline, (unsigned)(195.0f * dt));
+            text_view_centered(v, v->small, switch_tr(v->language, "B   Cancel"),
+                               456, btn_y, 168, 46, v->colors.ink);
+        }
     }
     SDL_RenderPresent(v->renderer);
 }
@@ -1003,19 +1528,35 @@ static int show_progress(int phase, int percent, bool online, bool update)
     if (!update && !applying_translation)
         snprintf(detail, sizeof(detail), "%s  /  %d%%",
                  switch_tr(v->language, online ? online_labels[phase] : import_labels[phase]), percent);
-    draw_hub(v, progress_ui.hub, (SwitchPickerNotice){0});
-    panel(v, 224, 244, 832, 236, 20, v->colors.selected);
-    label(v, v->normal, update ? "Checking for updates…" : online ? "Online install" : "Importing local game", 260, 265, 760, v->colors.ink);
-    if (applying_translation)
-        label(v, v->small, online_labels[phase], 260, 325, 760, v->colors.muted);
-    else if (!update) {
-        label(v, v->small, detail, 260, 325, 760, v->colors.muted);
-        panel(v, 260, 370, 758, 8, 4, v->colors.surface);
-        if (percent)
-            panel(v, 260, 370, 758 * percent / 100, 8, 4, v->colors.accent);
+    draw_hub(v, progress_ui.hub, (SwitchPickerNotice){0}, SDL_GetTicks64());
+    SDL_RenderFlush(v->renderer);
+    bool light = v->light_theme;
+    unsigned accent = v->current_accent;
+    sw_dim_rect(&v->canvas, 0, 0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, 165u);
+    sw_shadow(&v->canvas, 216, 230, 848, 256, 24, 16, 10, 170u);
+    sw_gradient_panel(&v->canvas, 216, 230, 848, 256, 24,
+                      light ? 0xFFFFFFu : 0x1E2538u,
+                      light ? 0xEEF2FCu : 0x151A28u, 252u);
+    sw_gradient_h_bar(&v->canvas, 240, 231, 800, 2,
+                      accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, 255u);
+    sw_stroke_aa(&v->canvas, 216, 230, 848, 256, 24, 1, v->colors.outline, 225u);
+    label(v, v->normal, update ? "Checking for updates…" : online ? "Online install" : "Importing local game",
+          256, 260, 768, v->colors.ink);
+    if (applying_translation) {
+        label(v, v->small, online_labels[phase], 256, 318, 768, v->colors.muted);
+    } else if (!update) {
+        label(v, v->small, detail, 256, 318, 768, v->colors.muted);
+        sw_progress_bar(&v->canvas, 256, 366, 768, 14, percent,
+                        light ? 0xE2E8F5u : 0x0F1320u,
+                        accent, SW_UI_ACCENT_CYAN, v->colors.outline);
     }
-    if (!applying_translation)
-        label(v, v->small, online ? "B   Pause" : "B   Cancel", 260, 405, 160, v->colors.ink);
+    if (!applying_translation) {
+        sw_gradient_panel(&v->canvas, 256, 408, 168, 44, 22,
+                          light ? 0xFFFFFFu : 0x262F46u, light ? 0xE7EDF9u : 0x1B2235u, 250u);
+        sw_stroke_aa(&v->canvas, 256, 408, 168, 44, 22, 1, v->colors.outline, 195u);
+        text_view_centered(v, v->small, switch_tr(v->language, online ? "B   Pause" : "B   Cancel"),
+                           256, 408, 168, 44, v->colors.ink);
+    }
     SDL_RenderPresent(v->renderer);
     eushully_switch_video_present(progress_ui.surface);
     return 0;
@@ -1073,6 +1614,31 @@ static SwitchPickerNotice run_online(Hub *hub, int action, char *detail, int cap
     return (SwitchPickerNotice){action == 1 ? "Game installed" : "Translation installed", detail};
 }
 
+static int screen_depth(Screen s)
+{
+    switch (s) {
+    case LIBRARY: return 0;
+    case DETAILS:
+    case SETTINGS:
+    case IMPORTS:
+    case TERMS:
+    case CATALOG: return 1;
+    case CONTROLS:
+    case SAVES:
+    case PATCHES:
+    case MODIFIERS:
+    case ONLINE_GAME:
+    case USAGE:
+    case DIAGNOSTICS:
+    case ABOUT_PAGE: return 2;
+    case PRESETS:
+    case LOGS:
+    case LICENSES: return 3;
+    case DOCUMENT: return 4;
+    default: return 1;
+    }
+}
+
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice)
 {
     Hub hub = {0};
@@ -1096,16 +1662,33 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     if (TTF_Init() < 0)
         goto quit_sdl;
     SDL_Surface *surface = eushully_switch_video_surface();
+    SwitchColors init_colors = switch_colors(hub.theme, hub.palette);
     View view = {
         .renderer = surface ? SDL_CreateSoftwareRenderer(surface) : NULL,
-        .large = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 40),
-        .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 26),
+        .surface = surface,
+        .present_surface = surface ? SDL_CreateRGBSurfaceWithFormat(
+            0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, 32, SDL_PIXELFORMAT_RGBA32) : NULL,
+        .large = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 38),
+        .normal = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 25),
         .small = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 20),
+        .tiny = TTF_OpenFont(EUSHULLY_FONTS "/NotoSansCJK-Regular.ttc", 16),
         .language = hub.language,
-        .colors = switch_colors(hub.theme, hub.palette),
+        .colors = init_colors,
+        .light_theme = sw_rgb_is_light(init_colors.background),
+        .current_accent = init_colors.accent,
+        .target_accent = init_colors.accent,
+        .prev_screen = LIBRARY,
+        .prev_grid_page = hub.selected / COLUMNS,
+        .online_glow = hub.online_focus ? 1.0f : 0.0f,
     };
-    if (!view.renderer || !view.large || !view.normal || !view.small)
+    if (surface)
+        view.canvas = (SwCanvas){ (uint8_t *)surface->pixels, surface->w, surface->h, surface->pitch };
+    view.bg_cache = malloc((size_t)SWITCH_VIDEO_WIDTH * SWITCH_VIDEO_HEIGHT * 4u);
+    view.prev_frame = surface ? malloc((size_t)surface->pitch * (size_t)surface->h) : NULL;
+    if (!view.renderer || !view.large || !view.normal || !view.small || !view.tiny)
         goto quit_ui;
+    if (!hub.online_focus && hub.count)
+        view.card_lift[hub.selected % COLUMNS] = 1.0f;
     result = 0;
 
     PadState pad;
@@ -1120,6 +1703,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                       HidNpadButton_L | HidNpadButton_R;
     u64 repeat_dir = 0;
     Uint64 repeat_next_ms = 0;
+    Uint64 last_anim_ms = SDL_GetTicks64();
     progress_ui.view = &view;
     progress_ui.surface = surface;
     progress_ui.hub = &hub;
@@ -1149,12 +1733,12 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 int tx = (int)prev_touch.touches[0].x;
                 int ty = (int)prev_touch.touches[0].y;
                 if (notice.title) {
-                    if (ty >= 395 && ty <= 455 && tx >= 250 && tx <= 430)
+                    if (ty >= 400 && ty <= 460 && tx >= 250 && tx <= 445)
                         pressed |= HidNpadButton_A;
                     else if ((hub.pending_action || hub.pending_online) &&
-                             ty >= 395 && ty <= 455 && tx >= 440 && tx <= 620)
+                             ty >= 400 && ty <= 460 && tx >= 450 && tx <= 630)
                         pressed |= HidNpadButton_B;
-                    else if (tx < 222 || tx > 1058 || ty < 242 || ty > 482)
+                    else if (tx < 216 || tx > 1064 || ty < 230 || ty > 486)
                         pressed |= HidNpadButton_B;
                 } else if (ty >= 634) {
                     if (hub.screen == LIBRARY) {
@@ -1171,10 +1755,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         else if (tx >= 1075) pressed |= HidNpadButton_B;
                     }
                 } else if (hub.screen == LIBRARY) {
-                    if (tx >= 64 && tx <= 1216 && ty >= 122 && ty <= 180) {
+                    if (tx >= 64 && tx <= 1216 && ty >= 114 && ty <= 180) {
                         hub.online_focus = true;
                         pressed |= HidNpadButton_A;
-                    } else if (hub.count && ty >= 242 && ty <= 576) {
+                    } else if (hub.count && ty >= 236 && ty <= 582) {
                         for (size_t col = 0; col < COLUMNS; ++col) {
                             int cx = 64 + (int)col * 292;
                             if (tx >= cx && tx <= cx + 276) {
@@ -1192,9 +1776,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             }
                         }
                     }
-                } else if (tx >= 64 && tx <= 1216 && ty >= 239 && ty < 239 + ROWS * 70) {
-                    int rel = (ty - 239) / 70;
-                    int in_row = (ty - 239) % 70;
+                } else if (tx >= 64 && tx <= 1216 && ty >= 236 && ty < 236 + ROWS * 70) {
+                    int rel = (ty - 236) / 70;
+                    int in_row = (ty - 236) % 70;
                     if (rel >= 0 && rel < ROWS && in_row <= 60) {
                         size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
                             hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
@@ -1595,6 +2179,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         if (switch_pref_write(EUSHULLY_SD_ROOT, NULL, theme ? "theme" : "palette", next)) {
                             *choice = next;
                             view.colors = switch_colors(hub.theme, hub.palette);
+                            view.light_theme = sw_rgb_is_light(view.colors.background);
+                            view.bg_cache_valid = false;
+                            view.target_accent = view.colors.accent;
                             ++hub.revision;
                         } else
                             notice = (SwitchPickerNotice){"Could not save appearance settings", NULL};
@@ -1622,18 +2209,124 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 }
             }
         }
-        if (redraw) {
-            draw_hub(&view, &hub, notice);
-            eushully_switch_video_present(surface);
-            redraw = 0;
+        /* Detect screen push/pop and grid/list page turns BEFORE drawing so prev_frame captures old screen! */
+        size_t cur_grid_page = hub.selected / COLUMNS;
+        size_t cur_list_page = hub.focus / ROWS;
+        if (view.prev_frame_ready && view.prev_frame && view.present_surface) {
+            int tdir = 0, tdur = 0;
+            if (hub.screen != view.prev_screen) {
+                tdir = screen_depth(hub.screen) < screen_depth(view.prev_screen) ? -1 : 1;
+                tdur = 210;
+            } else if (hub.screen == LIBRARY && cur_grid_page != view.prev_grid_page) {
+                tdir = cur_grid_page > view.prev_grid_page ? 1 : -1;
+                tdur = 185;
+            } else if (hub.screen != LIBRARY && hub.screen != TERMS && hub.screen != DOCUMENT &&
+                       cur_list_page != view.prev_list_page) {
+                tdir = cur_list_page > view.prev_list_page ? 1 : -1;
+                tdur = 170;
+            }
+            if (tdur > 0) {
+                memcpy(view.prev_frame, surface->pixels, (size_t)surface->pitch * (size_t)surface->h);
+                view.trans_active = true;
+                view.trans_start_ms = now_ms;
+                view.trans_duration_ms = tdur;
+                view.trans_dir = tdir;
+                view.list_focus_valid = false;
+                memset(view.card_lift, 0, sizeof(view.card_lift));
+                redraw = 1;
+            }
+        }
+        view.prev_screen = hub.screen;
+        view.prev_grid_page = cur_grid_page;
+        view.prev_list_page = cur_list_page;
+
+        if (notice.title && !view.notice_was_open) {
+            view.notice_anim_start_ms = now_ms;
+            redraw = 1;
+        }
+        view.notice_was_open = notice.title != NULL;
+
+        /* Update target accent from focused game's cover art on game-centric screens */
+        if ((hub.screen == LIBRARY && !hub.online_focus && hub.count > 0 && hub.selected < hub.count) ||
+            ((hub.screen == DETAILS || hub.screen == SAVES || hub.screen == PATCHES ||
+              hub.screen == MODIFIERS || hub.screen == PRESETS) && hub.count > 0 && hub.selected < hub.count)) {
+            view.target_accent = lookup_game_accent(&view, &hub.games[hub.selected], hub.revision);
+        } else {
+            view.target_accent = view.colors.accent;
+        }
+
+        Uint64 anim_now = SDL_GetTicks64();
+        Uint64 dt_ms = anim_now >= last_anim_ms ? (anim_now - last_anim_ms) : 16u;
+        if (dt_ms > 100u) dt_ms = 100u;
+        last_anim_ms = anim_now;
+
+        bool animating = false;
+        if (sw_step_rgb24(&view.current_accent, view.target_accent, dt_ms))
+            animating = true;
+        if (hub.screen == LIBRARY) {
+            if (sw_step_exp_f(&view.online_glow, hub.online_focus ? 1.0f : 0.0f, dt_ms, 38.0f, 0.015f))
+                animating = true;
+            size_t active_col = (!hub.online_focus && hub.count > 0) ? (hub.selected % COLUMNS) : COLUMNS;
+            for (size_t c = 0; c < COLUMNS; ++c) {
+                float tgt = (c == active_col) ? 1.0f : 0.0f;
+                if (sw_step_exp_f(&view.card_lift[c], tgt, dt_ms, 40.0f, 0.015f))
+                    animating = true;
+            }
+        } else if (hub.screen != TERMS && hub.screen != DOCUMENT) {
+            float target_y = (float)(236 + (int)(hub.focus % ROWS) * 70);
+            if (!view.list_focus_valid) {
+                view.list_focus_y = target_y;
+                view.list_focus_valid = true;
+            } else if (sw_step_exp_f(&view.list_focus_y, target_y, dt_ms, 34.0f, 0.4f)) {
+                animating = true;
+            }
+        }
+        if (notice.title && anim_now >= view.notice_anim_start_ms && (anim_now - view.notice_anim_start_ms) < 190u)
+            animating = true;
+        if (view.trans_active)
+            animating = true;
+
+        if (redraw || animating) {
+            draw_hub(&view, &hub, notice, anim_now);
+            view.prev_frame_ready = true;
+            /* Refresh target accent immediately after newly-loaded artwork updates cover accent */
+            if (hub.screen == LIBRARY && !hub.online_focus && hub.count > 0 && hub.selected < hub.count) {
+                unsigned post_accent = lookup_game_accent(&view, &hub.games[hub.selected], hub.revision);
+                if (post_accent != view.target_accent) {
+                    view.target_accent = post_accent;
+                    animating = true;
+                }
+            }
+            if (view.trans_active && view.prev_frame && view.present_surface) {
+                Uint64 comp_ms = SDL_GetTicks64();
+                float prog = comp_ms >= view.trans_start_ms
+                    ? (float)(comp_ms - view.trans_start_ms) / (float)view.trans_duration_ms
+                    : 0.0f;
+                if (prog >= 1.0f) {
+                    view.trans_active = false;
+                    eushully_switch_video_present(surface);
+                } else {
+                    sw_compose_slide_fade_rgba32(
+                        (uint8_t *)view.present_surface->pixels, view.present_surface->pitch,
+                        view.prev_frame, (const uint8_t *)surface->pixels, surface->pitch,
+                        SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, 97, 628, prog, view.trans_dir);
+                    eushully_switch_video_present(view.present_surface);
+                }
+            } else {
+                eushully_switch_video_present(surface);
+            }
+            redraw = animating ? 1 : 0;
         } else {
             SDL_Delay(16);
         }
     }
 quit_ui:
+    free(view.bg_cache);
+    free(view.prev_frame);
+    if (view.present_surface) SDL_FreeSurface(view.present_surface);
     for (size_t i = 0; i < ART_CACHE; i++)
-        if (view.art[i].texture)
-            SDL_DestroyTexture(view.art[i].texture);
+        if (view.art[i].surface)
+            SDL_FreeSurface(view.art[i].surface);
     for (size_t i = 0; i < TEXT_CACHE; i++)
         if (view.text_cache[i].texture)
             SDL_DestroyTexture(view.text_cache[i].texture);
@@ -1642,6 +2335,7 @@ quit_ui:
     if (view.large) TTF_CloseFont(view.large);
     if (view.normal) TTF_CloseFont(view.normal);
     if (view.small) TTF_CloseFont(view.small);
+    if (view.tiny) TTF_CloseFont(view.tiny);
     TTF_Quit();
 quit_sdl:
     SDL_Quit();

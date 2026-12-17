@@ -778,6 +778,138 @@ int main(void)
 EOF
 "$tmp/test_raster"
 
+"${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -x c - \
+    -o "$tmp/test_ui" <<'EOF'
+#include "switch_ui.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static double ui_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+int main(void)
+{
+    /* 1. Easing & clamping endpoints + monotonicity (no <math.h>) */
+    assert(sw_clamp01(-0.5f) == 0.0f && sw_clamp01(0.4f) == 0.4f && sw_clamp01(2.0f) == 1.0f);
+    assert(sw_ease_out_cubic(0.0f) == 0.0f && sw_ease_out_cubic(1.0f) == 1.0f);
+    assert(sw_ease_out_quint(0.0f) == 0.0f && sw_ease_out_quint(1.0f) == 1.0f);
+    assert(sw_ease_in_out_cubic(0.0f) == 0.0f && sw_ease_in_out_cubic(1.0f) == 1.0f);
+    assert(sw_ease_out_cubic(0.5f) > 0.8f && sw_ease_out_quint(0.5f) > sw_ease_out_cubic(0.5f));
+
+    /* 2. Exponential damping converges & snaps cleanly */
+    float v = 0.0f;
+    int steps = 0;
+    while (sw_step_exp_f(&v, 1.0f, 16u, 36.0f, 0.01f) && steps < 100) {
+        assert(v > 0.0f && v <= 1.0f);
+        ++steps;
+    }
+    assert(steps >= 8 && steps <= 40 && v == 1.0f);
+    assert(!sw_step_exp_f(&v, 1.0f, 16u, 36.0f, 0.01f));
+
+    /* 3. RGB24 lerp & smooth step */
+    assert(sw_lerp_rgb24(0x102030u, 0xF0E0D0u, 0u) == 0x102030u);
+    assert(sw_lerp_rgb24(0x102030u, 0xF0E0D0u, 255u) == 0xF0E0D0u);
+    unsigned cur_c = 0x102030u;
+    int csteps = 0;
+    while (sw_step_rgb24(&cur_c, 0xE14B86u, 16u) && csteps < 40)
+        ++csteps;
+    assert(cur_c == 0xE14B86u && csteps >= 3 && csteps <= 25);
+
+    /* 4. Cover dominant accent extraction (vibrant cyan vs monochrome fallback) */
+    uint8_t cyan_img[64 * 48 * 4];
+    uint8_t gray_img[64 * 48 * 4];
+    for (int i = 0; i < 64 * 48; ++i) {
+        cyan_img[i * 4 + 0] = 24; cyan_img[i * 4 + 1] = 188; cyan_img[i * 4 + 2] = 240; cyan_img[i * 4 + 3] = 255;
+        gray_img[i * 4 + 0] = 90; gray_img[i * 4 + 1] = 90;  gray_img[i * 4 + 2] = 90;  gray_img[i * 4 + 3] = 255;
+    }
+    unsigned acc_cyan = sw_extract_cover_accent_rgba32(cyan_img, 64, 48, 64 * 4, SW_UI_ACCENT_ROSE, false);
+    assert((acc_cyan & 0xffu) > ((acc_cyan >> 16) & 0xffu) + 60u);
+    assert(sw_extract_cover_accent_rgba32(gray_img, 64, 48, 64 * 4, SW_UI_ACCENT_ROSE, false) == SW_UI_ACCENT_ROSE);
+    assert(sw_extract_cover_accent_rgba32(NULL, 64, 48, 64 * 4, SW_UI_PRIMARY, false) == SW_UI_PRIMARY);
+
+    /* 5. Integer sqrt & AA corner symmetry */
+    assert(sw_isqrt32(0u) == 0u && sw_isqrt32(15u) == 3u && sw_isqrt32(16u) == 4u && sw_isqrt32(1000000u) == 1000u);
+    assert(sw_corner_alpha(0, 0, 100, 100, 20) == 0u);
+    assert(sw_corner_alpha(99, 99, 100, 100, 20) == 0u);
+    assert(sw_corner_alpha(50, 50, 100, 100, 20) == 255u);
+    bool saw_aa = false;
+    for (int r = 0; r < 20; ++r) {
+        for (int col = 0; col < 20; ++col) {
+            unsigned a = sw_corner_alpha(col, r, 100, 100, 20);
+            assert(a == sw_corner_alpha(99 - col, r, 100, 100, 20));
+            assert(a == sw_corner_alpha(col, 99 - r, 100, 100, 20));
+            if (a > 0u && a < 255u) saw_aa = true;
+        }
+    }
+    assert(saw_aa);
+
+    /* 6. Slide + crossfade compositor (header/footer steady, content slides both directions) */
+    const int SW = 128, SH = 96;
+    uint8_t *prev = calloc((size_t)SW * SH * 4, 1);
+    uint8_t *curr = calloc((size_t)SW * SH * 4, 1);
+    uint8_t *out  = calloc((size_t)SW * SH * 4, 1);
+    assert(prev && curr && out);
+    for (int y = 0; y < SH; ++y) {
+        for (int x = 0; x < SW; ++x) {
+            uint8_t *p = prev + ((size_t)y * SW + x) * 4u;
+            uint8_t *q = curr + ((size_t)y * SW + x) * 4u;
+            p[0] = (y < 16 || y >= 80) ? 30 : 220; p[1] = 40; p[2] = 60; p[3] = 255;
+            q[0] = (y < 16 || y >= 80) ? 30 : 40;  q[1] = (y < 16 || y >= 80) ? 40 : 180; q[2] = 240; q[3] = 255;
+        }
+    }
+    curr[(8 * SW + 10) * 4 + 0] = 255; curr[(8 * SW + 10) * 4 + 1] = 255; curr[(8 * SW + 10) * 4 + 2] = 255;
+    curr[(40 * SW + 10) * 4 + 0] = 255; curr[(40 * SW + 10) * 4 + 1] = 255; curr[(40 * SW + 10) * 4 + 2] = 255;
+    sw_compose_slide_fade_rgba32(out, SW * 4, prev, curr, SW * 4, SW, SH, 16, 80, 1.0f, +1);
+    assert(memcmp(out, curr, (size_t)SW * SH * 4) == 0);
+    sw_compose_slide_fade_rgba32(out, SW * 4, prev, curr, SW * 4, SW, SH, 16, 80, 0.0f, +1);
+    assert(memcmp(out, prev, (size_t)SW * SH * 4) == 0);
+    sw_compose_slide_fade_rgba32(out, SW * 4, prev, curr, SW * 4, SW, SH, 16, 80, 0.25f, +1);
+    assert(out[(8 * SW + 10) * 4 + 0] != out[(8 * SW + 11) * 4 + 0]); /* header steady */
+    assert(out[(40 * SW + 10) * 4 + 0] == out[(40 * SW + 9) * 4 + 0]); /* content slid right */
+    sw_compose_slide_fade_rgba32(out, SW * 4, prev, curr, SW * 4, SW, SH, 16, 80, 0.5f, -1);
+    free(prev); free(curr); free(out);
+
+    /* 7. Full 1280x720 primitives bounds-clipping + speed benchmark */
+    const int W = 1280, H = 720;
+    uint8_t *fb = calloc((size_t)W * H * 4, 1);
+    uint8_t *fb2 = calloc((size_t)W * H * 4, 1);
+    uint8_t *fb3 = calloc((size_t)W * H * 4, 1);
+    assert(fb && fb2 && fb3);
+    SwCanvas c = { fb, W, H, W * 4 };
+    sw_ambient_bg(fb, W, H, W * 4, SW_UI_BG_TOP_DARK, SW_UI_BG_BOT_DARK, SW_UI_ACCENT_ROSE, SW_UI_ACCENT_CYAN, false);
+    assert(fb[0] != 0 || fb[(100 * W + 200) * 4 + 2] != 0);
+    sw_panel_alpha(&c, -20, -15, 60, 50, 16, SW_UI_PRIMARY, 200u);
+    sw_gradient_panel(&c, -10, 100, W + 20, 80, 24, 0x1D2335u, 0x151926u, 240u);
+    sw_gradient_h_bar(&c, -5, 95, W + 20, 2, SW_UI_ACCENT_ROSE, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, 255u);
+    sw_stroke_aa(&c, -8, -8, 120, 90, 22, 2, SW_UI_ACCENT_ROSE, 255u);
+    sw_shadow(&c, 0, 0, 200, 200, 20, 12, 6, 150u);
+    sw_cover_placeholder(&c, 64, 248, 252, 200, 16, "IkusaMegamiZERO");
+    sw_progress_bar(&c, 256, 366, 768, 14, 65, 0x0F1320u, SW_UI_ACCENT_ROSE, SW_UI_ACCENT_CYAN, 0x313C56u);
+    sw_blit_rounded_rgba(&c, -10, -10, 64, 48, 12, cyan_img, 64 * 4);
+    sw_dim_rect(&c, -10, -10, W + 20, H + 20, 128u);
+    /* Zero/negative no-ops */
+    sw_panel_alpha(&c, 10, 10, 0, 10, 4, 0xFFFFFFu, 255u);
+    sw_gradient_panel(&c, 10, 10, 10, -5, 4, 0xFFFFFFu, 0x000000u, 255u);
+    sw_stroke_aa(&c, 10, 10, 10, 10, 4, 0, 0xFFFFFFu, 255u);
+
+    memcpy(fb2, fb, (size_t)W * H * 4);
+    double t0 = ui_now_ms();
+    for (int f = 0; f < 30; ++f)
+        sw_compose_slide_fade_rgba32(fb3, W * 4, fb, fb2, W * 4, W, H, 97, 628, 0.4f, +1);
+    double slide_ms = (ui_now_ms() - t0) / 30.0;
+    printf("Switch UI 1280x720 RGBA32 slide+fade transition: %.2f ms/frame (%.1f FPS)\n", slide_ms, 1000.0 / slide_ms);
+    free(fb); free(fb2); free(fb3);
+    return 0;
+}
+EOF
+"$tmp/test_ui"
+
 python3 - <<'PY'
 from pathlib import Path
 
@@ -804,11 +936,19 @@ assert "SwitchRegisterNativeAccel" in bridge_c
 assert "switch_configure_engine_thread" in bridge_c
 
 picker_c = Path("picker.c").read_text()
+assert '#include "switch_ui.h"' in picker_c
 assert "eushully_switch_video_present_rgba" in picker_c
 assert "PIXEL_FORMAT_RGBA_8888, 3)" in picker_c
 assert "padInitializeAny" in picker_c
 assert "hidGetTouchScreenStates" in picker_c
 assert "switch_raster_draw_hud_text" in picker_c
+assert "sw_ambient_bg(" in picker_c
+assert "sw_compose_slide_fade_rgba32(" in picker_c
+assert "sw_extract_cover_accent_rgba32(" in picker_c
+assert "sw_step_exp_f(&view.card_lift[" in picker_c
+# Transition snapshot ordering: copy surface->pixels into prev_frame BEFORE draw_hub!
+loop_body = picker_c.split("/* Detect screen push/pop", 1)[1]
+assert loop_body.index("memcpy(view.prev_frame, surface->pixels") < loop_body.index("draw_hub(&view, &hub, notice, anim_now)")
 
 audio_c = Path("../eushully_sdl/src/audio_mixer.c").read_text()
 assert "audoutWaitPlayFinish" in audio_c
@@ -818,8 +958,12 @@ main_sdl_c = Path("../eushully_sdl/src/main_sdl.c").read_text()
 assert "eushully_switch_video_present_rgba" in main_sdl_c
 assert "padInitializeAny" in main_sdl_c
 assert "fps-overlay" in main_sdl_c
+assert "switch_menu_is_animating(" in main_sdl_c
 
 menu_c = Path("runtime_menu.c").read_text()
+assert '#include "switch_ui.h"' in menu_c
 assert "FPS overlay" in menu_c
-print("Switch stability, rasterizer, codecs, boost, threads & input guards verified.")
+assert "sw_step_exp_f(&menu->anim_focus_y" in menu_c
+assert "sw_gradient_h_bar(" in menu_c
+print("Switch stability, rasterizer, codecs, boost, threads, UI polish & input guards verified.")
 PY
