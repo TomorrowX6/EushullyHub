@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  EUSHULLY_RELEASE_VERSION: '0.5.15'
+  EUSHULLY_RELEASE_VERSION: '0.5.16'
 
 jobs:
   ios-ipa:
