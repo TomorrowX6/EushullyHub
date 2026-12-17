@@ -26,6 +26,8 @@ public sealed class ReferenceRenderer
     private byte[] _transitionSourcePixels = [];
     private byte[] _dynamicScratch = [];
     private byte[] _dynamicScratch2 = [];
+    private RgbaImage? _lastDynamicSource;
+    private long _lastDynamicKey = -1;
     // A static asset's pixels with its colour key baked in. Source: the decoded pixels the entry was prepared from,
     // held weakly so the cache does not keep an image the graphics native has let go. A static asset's decoded image is
     // one instance until the native drops it (past its budget, or a language switch), so another instance under the
@@ -65,6 +67,8 @@ public sealed class ReferenceRenderer
         _pixelCache.Clear();
         _dynamicScratch = [];
         _dynamicScratch2 = [];
+        _lastDynamicSource = null;
+        _lastDynamicKey = -1;
         _transitionSourcePixels = [];
     }
 
@@ -74,6 +78,8 @@ public sealed class ReferenceRenderer
     public void Draw(FrameDescription frame)
     {
         _pixelCache.BeginFrame();
+        _lastDynamicSource = null;
+        _lastDynamicKey = -1;
         long phase = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         FrameScreenTransition? screen = frame.ScreenTransition;
         if (screen != null || !frame.PreserveExistingPixels)
@@ -82,6 +88,10 @@ public sealed class ReferenceRenderer
             {
                 FillOpaqueCanvas(frame.BackgroundRgb);
                 Perf?.RecordFillLayer();
+            }
+            else if (NativeAcceleration.FillU32 is { } nativeZero)
+            {
+                nativeZero(_pixels, _pixels.Length, 0u);
             }
             else
             {
@@ -228,10 +238,10 @@ public sealed class ReferenceRenderer
         int firstWidth = 0, firstHeight = 0, secondWidth = 0, secondHeight = 0;
         if (item.Pixels is { } pixels)
             first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, ref _dynamicScratch,
-                                   out firstWidth, out firstHeight);
+                                   useDynamicCache: true, out firstWidth, out firstHeight);
         if (item.SecondTexture is { Pixels: { } secondPixels } texture)
             second = PreparedPixels(secondPixels, texture.AssetId, texture.Dynamic, texture.ColorKey,
-                                    ref _dynamicScratch2, out secondWidth, out secondHeight);
+                                    ref _dynamicScratch2, useDynamicCache: false, out secondWidth, out secondHeight);
         SoftwareAffineRasterizer.DrawPolygonRgba(
             _pixels, _width, _height, item.Polygon!.Vertices, item.Polygon.Blend, item.Opacity,
             first, firstWidth, firstHeight, second, secondWidth, secondHeight);
@@ -253,7 +263,7 @@ public sealed class ReferenceRenderer
         long sourcePrepStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long sourcePrepAllocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         byte[] sourcePixels = PreparedPixels(item.Pixels!, item.AssetId, item.Dynamic, item.ColorKey,
-                                             ref _dynamicScratch, out int sourceWidth, out int sourceHeight);
+                                             ref _dynamicScratch, useDynamicCache: true, out int sourceWidth, out int sourceHeight);
         Perf?.RecordSourcePrep(PerformanceFrameLog.Timestamp() - sourcePrepStarted);
         Perf?.RecordSourcePrepAllocation(PerformanceFrameLog.AllocatedBytes() - sourcePrepAllocated);
         long rasterStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -268,7 +278,7 @@ public sealed class ReferenceRenderer
     // A texture's pixels with its colour key applied: the decoded pixels themselves when it has no key, a cached
     // copy for a static asset, a reused scratch buffer for a dynamic surface (avoiding per-frame LOH churn).
     private byte[] PreparedPixels(RgbaImage decoded, int assetId, bool dynamic, long colorKey,
-                                  ref byte[] dynamicScratch, out int width, out int height)
+                                  ref byte[] dynamicScratch, bool useDynamicCache, out int width, out int height)
     {
         if (dynamic || !BlendMath.HasColorKey(colorKey))
         {
@@ -281,10 +291,20 @@ public sealed class ReferenceRenderer
             if (BlendMath.HasColorKey(colorKey))
             {
                 int byteLen = source.Length;
+                if (useDynamicCache && ReferenceEquals(decoded, _lastDynamicSource)
+                    && colorKey == _lastDynamicKey && dynamicScratch.Length >= byteLen)
+                {
+                    return dynamicScratch;
+                }
                 if (dynamicScratch.Length < byteLen)
                     dynamicScratch = new byte[byteLen];
                 System.Buffer.BlockCopy(source, 0, dynamicScratch, 0, byteLen);
                 BakeColorKey(dynamicScratch, byteLen, colorKey);
+                if (useDynamicCache)
+                {
+                    _lastDynamicSource = decoded;
+                    _lastDynamicKey = colorKey;
+                }
                 return dynamicScratch;
             }
             return source;
@@ -319,6 +339,11 @@ public sealed class ReferenceRenderer
         if (System.BitConverter.IsLittleEndian)
         {
             uint packed = (uint)r | ((uint)g << 8) | ((uint)b << 16) | 0xff00_0000u;
+            if (NativeAcceleration.FillU32 is { } nativeFill)
+            {
+                nativeFill(_pixels, _pixels.Length, packed);
+                return;
+            }
             MemoryMarshal.Cast<byte, uint>(_pixels.AsSpan()).Fill(packed);
             return;
         }

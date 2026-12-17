@@ -21,9 +21,24 @@ static SDL_Surface *load(const char *path)
 
 SDL_Surface *switch_load_artwork(const char *game_path, const char *art_root, const char *id)
 {
+    char path[PATH_MAX];
+    // Fast path: check bundled WebP artwork first (1 stat) before probing 30 custom cover filenames on SD.
+    if (id && *id && art_root && *art_root) {
+        char name[64];
+        size_t length = strlen(id);
+        if (length < sizeof(name) && strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == length) {
+            for (size_t i = 0; i <= length; i++)
+                name[i] = id[i] == '-' ? '_' : id[i];
+            int count = snprintf(path, sizeof(path), "%s/ic_game_%s.webp", art_root, name);
+            if (count > 0 && (size_t)count < sizeof(path)) {
+                SDL_Surface *bundled = load(path);
+                if (bundled)
+                    return bundled;
+            }
+        }
+    }
     static const char *const names[] = {"cover", "thumbnail", "folder", "poster", "banner", "icon"};
     static const char *const extensions[] = {"png", "jpg", "jpeg", "webp", "bmp"};
-    char path[PATH_MAX];
     if (game_path)
         for (size_t i = 0; i < SDL_arraysize(names); i++)
             for (size_t j = 0; j < SDL_arraysize(extensions); j++) {
@@ -34,14 +49,5 @@ SDL_Surface *switch_load_artwork(const char *game_path, const char *art_root, co
                         return surface;
                 }
             }
-    if (!id || !*id)
-        return NULL;
-    char name[64];
-    size_t length = strlen(id);
-    if (length >= sizeof(name) || strspn(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != length)
-        return NULL;
-    for (size_t i = 0; i <= length; i++)
-        name[i] = id[i] == '-' ? '_' : id[i];
-    int count = snprintf(path, sizeof(path), "%s/ic_game_%s.webp", art_root, name);
-    return count > 0 && (size_t)count < sizeof(path) ? load(path) : NULL;
+    return NULL;
 }

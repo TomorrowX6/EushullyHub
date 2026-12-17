@@ -152,6 +152,7 @@ static const char *const translations[][3] = {
     {"Resume", "再開", "继续"},
     {"Game speed", "ゲーム速度", "游戏速度"},
     {"Ctrl skip", "Ctrlスキップ", "Ctrl 跳过"},
+    {"FPS overlay", "FPS表示", "帧率显示"},
     {"Remap controller", "ボタン割り当て", "重映射手柄"},
     {"Return to title", "タイトルに戻る", "返回标题"},
     {"Return to library", "ライブラリに戻る", "返回游戏库"},

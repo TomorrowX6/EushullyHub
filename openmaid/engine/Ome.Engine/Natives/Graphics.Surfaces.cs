@@ -674,7 +674,10 @@ public sealed partial class Graphics
     {
         if (_opaqueRenderTargets.Count == 0 || !_opaqueRenderTargets.Contains(slot)) return image;
         byte[] pixels = image.Pixels;
-        for (int index = 3; index < pixels.Length; index += 4) pixels[index] = 255;
+        if (Ome.Engine.Hosting.NativeAcceleration.SetAlphaOpaque is { } nativeOpaque)
+            nativeOpaque(pixels, pixels.Length);
+        else
+            for (int index = 3; index < pixels.Length; index += 4) pixels[index] = 255;
         return image;
     }
 
@@ -699,7 +702,10 @@ public sealed partial class Graphics
             && prev.Height == safeHeight
             && prev.Pixels.Length == byteCount)
         {
-            System.Array.Clear(prev.Pixels);
+            if (Ome.Engine.Hosting.NativeAcceleration.FillU32 is { } nativeZero)
+                nativeZero(prev.Pixels, prev.Pixels.Length, 0u);
+            else
+                System.Array.Clear(prev.Pixels);
             _surfaceImages[slot] = prev;
         }
         else
@@ -1476,6 +1482,8 @@ public sealed partial class Graphics
     private static bool HasNonOpaqueAlpha(RgbaImage image)
     {
         byte[] pixels = image.Pixels;
+        if (Ome.Engine.Hosting.NativeAcceleration.HasNonOpaqueAlpha is { } nativeCheck)
+            return nativeCheck(pixels, pixels.Length);
         if (BitConverter.IsLittleEndian)
         {
             ReadOnlySpan<uint> span = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());

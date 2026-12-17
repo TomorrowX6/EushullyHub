@@ -62,6 +62,9 @@ public sealed partial class VirtualMachine
     /// <summary>The most catch-up runs op 0xcf queues after the first: its loop stops at a count of 128.</summary>
     private const int MaxQueuedCatchUps = 127;
 
+    /// <summary>Optional cap on queued catch-up runs per op 0xcf dispatch (lowered on Switch to prevent catch-up spirals).</summary>
+    public static int MaxQueuedCatchUpsLimit { get; set; } = MaxQueuedCatchUps;
+
     // 0xcf (op_0xcf_dispatch_timed_catchup_callback; AGE 4.45D 0x41a830, the same code as 4.24J's 0x417f80). Once the
     // interval has passed (at once under fast-forward) it restarts the timer and pushes the following pc, as a call
     // does. Within two intervals it runs the on-time target; a -1 target pops the pc again. Later, it runs the catch-up
@@ -97,8 +100,9 @@ public sealed partial class VirtualMachine
         }
         if (!IsSameScript(owner, _cur.Script))
             return StepResult.Jump(RaiseInstructionScriptError(DepthError(owner), pc));
+        int maxQueued = System.Math.Clamp(MaxQueuedCatchUpsLimit, 1, MaxQueuedCatchUps);
         int queued = 0;
-        for (int remaining = unchecked(elapsed - interval); interval < remaining && queued < MaxQueuedCatchUps; queued++)
+        for (int remaining = unchecked(elapsed - interval); interval < remaining && queued < maxQueued; queued++)
             remaining = unchecked(remaining - interval);
         int late = _scene.TimedCatchUpLateTarget;
         if (late == -1) return StepResult.Next;

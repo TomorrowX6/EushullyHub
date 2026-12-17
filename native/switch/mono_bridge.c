@@ -6,6 +6,34 @@
 
 #include <stdio.h>
 #include <string.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
+static void switch_configure_engine_thread(void)
+{
+#ifdef __SWITCH__
+    // libnx pthread_create spawns Mono threads at priority 0x3B on Core 0 (lower than Main 0x2C
+    // and Audio 0x24), causing cooperative starvation. Match Main priority and pin to Core 1.
+    (void)svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2C);
+    (void)svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
+#endif
+}
+
+static const SwitchNativeAccelTable g_switch_accel_table = {
+    .abi_version = SWITCH_NATIVE_ACCEL_ABI_VERSION,
+    .pad0 = 0,
+    .blit_rgba = switch_accel_blit_rgba,
+    .fill_rgba = switch_accel_fill_rgba,
+    .draw_polygon = switch_accel_draw_polygon,
+    .buffer_op = switch_accel_buffer_op,
+    .draw_glyph = switch_accel_draw_glyph,
+    .lzss_decode = switch_accel_lzss_decode,
+    .agf_convert = switch_accel_agf_convert,
+    .png_decode = switch_accel_png_decode,
+    .surface_op = switch_accel_surface_op,
+    .configure_engine_thread = switch_configure_engine_thread,
+};
 
 extern void *mono_threads_enter_gc_unsafe_region(void **stackdata);
 extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
@@ -64,7 +92,7 @@ static MonoMethod *managed_update_check;
 static MonoMethod *managed_modifier_profile;
 static MonoMethod *managed_detect_codepage;
 static MonoMethod *managed_remember_save_folder;
-static MonoMethod *managed_register_native_raster;
+static MonoMethod *managed_register_native_accel;
 
 static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_size)
 {
@@ -178,14 +206,11 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(modifier_profile, SwitchModifierProfile, 3)
     BIND(detect_codepage, SwitchDetectCodePage, 1)
     BIND(remember_save_folder, SwitchRememberSaveFolder, 5)
-    BIND(register_native_raster, SwitchRegisterNativeRaster, 4)
+    BIND(register_native_accel, SwitchRegisterNativeAccel, 1)
     if (ome_version() != 2)
         return 0;
-    (void)call_int(managed_register_native_raster, ARGS(
-        PTR(switch_raster_blit_rgba),
-        PTR(switch_raster_fill_rgba),
-        PTR(switch_raster_bake_colorkey),
-        PTR(switch_raster_blend_transition)), -1);
+    if (call_int(managed_register_native_accel, ARGS(PTR(&g_switch_accel_table)), -1) != 0)
+        io_debugf("SwitchRegisterNativeAccel failed");
     return 1;
 }
 

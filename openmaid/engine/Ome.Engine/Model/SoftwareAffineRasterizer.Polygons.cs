@@ -15,6 +15,15 @@ public static partial class SoftwareAffineRasterizer
     private const int SubpixelBits = 8;
     private const long SubpixelOne = 1L << SubpixelBits;
 
+    /// <summary>Optional native polygon rasterizer hook (used on Switch Mono interpreter).</summary>
+    public delegate void PolygonOverride(
+        byte[] dst, int dstW, int dstH, FramePolygonVertex[] vertices,
+        FramePolygonBlend blend, float opacity,
+        byte[]? first, int firstW, int firstH,
+        byte[]? second, int secondW, int secondH);
+
+    public static PolygonOverride? NativeDrawPolygon;
+
     /// <summary>
     /// Draw <paramref name="vertices"/>, a triangle list in destination pixels, into <paramref name="dst"/>.
     /// <paramref name="first"/> and <paramref name="second"/> are the polygon's textures as RGBA8 pixels with their
@@ -25,6 +34,13 @@ public static partial class SoftwareAffineRasterizer
                                        byte[]? first, int firstW, int firstH,
                                        byte[]? second, int secondW, int secondH)
     {
+        if (vertices.Length < 3) return;
+        if (NativeDrawPolygon is { } nativePolygon)
+        {
+            nativePolygon(dst, dstW, dstH, vertices, blend, opacity,
+                          first, firstW, firstH, second, secondW, secondH);
+            return;
+        }
         float alphaScale = System.Math.Clamp(opacity, 0f, 1f);
         if (alphaScale == 0 && blend != FramePolygonBlend.Replace) return;
         if (first == null || firstW <= 0 || firstH <= 0)

@@ -358,6 +358,7 @@ int eushully_font_init(const char* font_dirs_colon) {
         }
     }
 
+#ifndef __SWITCH__
     // 2. Android (AOSP + OEM Chinese ROMs: MIUI/HyperOS, HarmonyOS, OneUI) & Linux system CJK font fallbacks
     static const char* sys_sans_cjk[] = {
         "/system/fonts/NotoSansCJK-Regular.ttc",
@@ -422,6 +423,7 @@ int eushully_font_init(const char* font_dirs_colon) {
         try_load_file_into_slot(2, sys_sans_latin[i], 1);
     for (int i = 0; sys_serif_latin[i] && !g_slots[3].active; i++)
         try_load_file_into_slot(3, sys_serif_latin[i], 1);
+#endif
 
     if (!g_slots[0].active && g_slots[1].active) {
         g_slots[0] = g_slots[1];

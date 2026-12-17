@@ -29,7 +29,7 @@ typedef struct {
     int shoulder_x, shoulder_y;
     int language;
     SwitchColors colors;
-    bool latched_skip, wait_release, write_failed;
+    bool latched_skip, wait_release, write_failed, fps_overlay;
     const SwitchPreset *presets;
     int preset_count, quick, address;
     const SwitchCharacterSpec *char_spec;

@@ -67,6 +67,14 @@ public static class BmpDecoder
         var rgba = new byte[checked((int)pixelCount * 4)];
         int bytesPerPixel = sourceBpp / 8;
         bool topDown = storedHeight < 0;
+        if (sourceBpp is 24 or 32
+            && Ome.Engine.Hosting.NativeAcceleration.AgfConvert is { } nativeConvert)
+        {
+            nativeConvert(file.Slice(pixelOffset, checked((int)sourceLength)), default, default,
+                          rgba, width, height, sourceStride, sourceBpp,
+                          hasAlpha: false, topDown: topDown, useSrcAlpha: sourceBpp == 32);
+            return new RgbaImage(width, height, rgba);
+        }
         for (int y = 0; y < height; y++)
         {
             int sourceY = topDown ? y : height - 1 - y;

@@ -49,7 +49,8 @@ public static partial class SoftwareAffineRasterizer
         // A copy that writes every texel (BlendKind.CopyAll) writes even at opacity 0.
         if (alphaScale == 0 && blend != BlendKind.CopyAll) return;
         int tr=(int)(tint>>16&255), tg=(int)(tint>>8&255), tb=(int)(tint&255);
-        bool unmodulatedSourceOver = alphaScale == 1 && strength == 0 && !multiplyTint
+        bool effectiveMultiply = multiplyTint && !(tr == 255 && tg == 255 && tb == 255);
+        bool unmodulatedSourceOver = alphaScale == 1 && strength == 0 && !effectiveMultiply
                                      && blend is BlendKind.Alpha or BlendKind.Opaque;
         if (TryIntegerTranslation(localToDest, out int tx, out int ty))
         {

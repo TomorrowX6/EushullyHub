@@ -60,7 +60,10 @@ public static class LegacyScreenTransitionComposite
             }
         }
         System.Buffer.BlockCopy(source, 0, target, 0, target.Length);
-        for (int i = 3; i < target.Length; i += 4) target[i] = 255;
+        if (Ome.Engine.Hosting.NativeAcceleration.SetAlphaOpaque is { } nativeOpaque)
+            nativeOpaque(target, target.Length);
+        else
+            for (int i = 3; i < target.Length; i += 4) target[i] = 255;
     }
 
     /// <summary>Native MosaicTexture (AGE 4.38D <c>0x48ee10</c>; op 0x36's transition draws through it): every pixel
@@ -72,6 +75,11 @@ public static class LegacyScreenTransitionComposite
         if (dot <= 1) return;
         if (pixels.Length != (long)width * height * 4)
             throw new System.ArgumentException("The frame's size does not match its pixels.", nameof(pixels));
+        if (Ome.Engine.Hosting.NativeAcceleration.Mosaic is { } nativeMosaic)
+        {
+            nativeMosaic(pixels, width, height, dot);
+            return;
+        }
         int stride = width * 4;
         for (int y = 0; y < height; y++)
         {

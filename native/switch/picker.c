@@ -21,7 +21,7 @@
 #include <sys/statvfs.h>
 #include <switch.h>
 
-enum { COLUMNS = 4, ROWS = 5 };
+enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 16, TEXT_CACHE = 64 };
 typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
     PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT } Screen;
 typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
@@ -32,16 +32,28 @@ enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE =
     DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE,
     CONFIRM_UNINSTALL_WITHOUT_LINK };
 typedef struct {
+    SDL_Texture *texture;
+    TTF_Font *font;
+    unsigned color;
+    int w, h;
+    uint64_t stamp;
+    char text[192];
+} TextCacheSlot;
+typedef struct {
     SDL_Renderer *renderer;
     TTF_Font *large, *normal, *small;
     int language;
     SwitchColors colors;
+    uint64_t art_clock;
+    uint64_t text_clock;
     struct {
         SDL_Texture *texture;
         unsigned revision;
         bool loaded;
+        uint64_t stamp;
         char name[NAME_MAX + 1];
-    } art[COLUMNS];
+    } art[ART_CACHE];
+    TextCacheSlot text_cache[TEXT_CACHE];
 } View;
 typedef struct {
     char path[PATH_MAX];
@@ -96,19 +108,68 @@ static size_t terms_pages(int language)
     return (count + TERMS_PAGE - 1) / TERMS_PAGE;
 }
 
-static void text(SDL_Renderer *renderer, TTF_Font *font, const char *label,
-                 int x, int y, int max_width, unsigned color)
+static void text_view(View *v, TTF_Font *font, const char *label,
+                      int x, int y, int max_width, unsigned color)
 {
+    if (!v || !v->renderer || !font || !label || !*label)
+        return;
+    size_t len = strlen(label);
+    if (len < sizeof(v->text_cache[0].text)) {
+        int victim = 0;
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < TEXT_CACHE; i++) {
+            TextCacheSlot *s = &v->text_cache[i];
+            if (s->texture && s->font == font && s->color == color && strcmp(s->text, label) == 0) {
+                s->stamp = ++v->text_clock;
+                int width = SDL_min(s->w, max_width);
+                SDL_Rect src = {0, 0, width, s->h};
+                SDL_Rect dst = {x, y, width, s->h};
+                SDL_RenderCopy(v->renderer, s->texture, &src, &dst);
+                return;
+            }
+            if (!s->texture) {
+                victim = i;
+                oldest = 0;
+            } else if (s->stamp < oldest) {
+                oldest = s->stamp;
+                victim = i;
+            }
+        }
+        SDL_Color rgba = {color >> 16, color >> 8, color, 255};
+        SDL_Surface *surface = TTF_RenderUTF8_Blended(font, label, rgba);
+        if (!surface)
+            return;
+        SDL_Texture *texture = SDL_CreateTextureFromSurface(v->renderer, surface);
+        int sw = surface->w, sh = surface->h;
+        SDL_FreeSurface(surface);
+        if (!texture)
+            return;
+        TextCacheSlot *dst_slot = &v->text_cache[victim];
+        if (dst_slot->texture)
+            SDL_DestroyTexture(dst_slot->texture);
+        dst_slot->texture = texture;
+        dst_slot->font = font;
+        dst_slot->color = color;
+        dst_slot->w = sw;
+        dst_slot->h = sh;
+        dst_slot->stamp = ++v->text_clock;
+        memcpy(dst_slot->text, label, len + 1);
+        int width = SDL_min(sw, max_width);
+        SDL_Rect src = {0, 0, width, sh};
+        SDL_Rect dst = {x, y, width, sh};
+        SDL_RenderCopy(v->renderer, texture, &src, &dst);
+        return;
+    }
     SDL_Color rgba = {color >> 16, color >> 8, color, 255};
     SDL_Surface *surface = TTF_RenderUTF8_Blended(font, label, rgba);
     if (!surface)
         return;
-    SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(v->renderer, surface);
     if (texture) {
         int width = SDL_min(surface->w, max_width);
         SDL_Rect src = {0, 0, width, surface->h};
         SDL_Rect dst = {x, y, width, surface->h};
-        SDL_RenderCopy(renderer, texture, &src, &dst);
+        SDL_RenderCopy(v->renderer, texture, &src, &dst);
         SDL_DestroyTexture(texture);
     }
     SDL_FreeSurface(surface);
@@ -131,7 +192,7 @@ static void panel(View *v, int x, int y, int w, int h, int radius, unsigned colo
 
 static void label(View *v, TTF_Font *font, const char *value, int x, int y, int width, unsigned color)
 {
-    text(v->renderer, font, switch_tr(v->language, value), x, y, width, color);
+    text_view(v, font, switch_tr(v->language, value), x, y, width, color);
 }
 
 static void dialog_label(View *v, TTF_Font *font, const char *value, SDL_Rect bounds, unsigned color)
@@ -196,10 +257,27 @@ static bool change_encoding(const char *game, int *current)
     return true;
 }
 
-static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, size_t slot, int x, int y)
+static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int x, int y)
 {
     enum { WIDTH = 252, HEIGHT = 216 };
-    if (!v->art[slot].loaded || v->art[slot].revision != revision || strcmp(v->art[slot].name, game->name)) {
+    int slot = -1;
+    int victim = 0;
+    uint64_t oldest = UINT64_MAX;
+    for (int i = 0; i < ART_CACHE; i++) {
+        if (v->art[i].loaded && v->art[i].revision == revision && strcmp(v->art[i].name, game->name) == 0) {
+            slot = i;
+            break;
+        }
+        if (!v->art[i].loaded) {
+            victim = i;
+            oldest = 0;
+        } else if (v->art[i].stamp < oldest) {
+            oldest = v->art[i].stamp;
+            victim = i;
+        }
+    }
+    if (slot < 0) {
+        slot = victim;
         if (v->art[slot].texture)
             SDL_DestroyTexture(v->art[slot].texture);
         v->art[slot].loaded = true;
@@ -226,6 +304,7 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, siz
             SDL_FreeSurface(art);
         }
     }
+    v->art[slot].stamp = ++v->art_clock;
     if (!v->art[slot].texture)
         return false;
     SDL_Rect dest = {x, y, WIDTH, HEIGHT};
@@ -265,17 +344,17 @@ static void draw_library(View *v, const Hub *hub)
         bool active = i == hub->selected && !hub->online_focus;
         panel(v, x, 242, 276, 334, 22, active ? v->colors.accent : v->colors.outline);
         panel(v, x + 3, 245, 270, 328, 19, active ? v->colors.selected : v->colors.surface);
-        if (!draw_artwork(v, game, hub->revision, i - first, x + 12, 254)) {
+        if (!draw_artwork(v, game, hub->revision, x + 12, 254)) {
             panel(v, x + 12, 254, 252, 216, 16, v->colors.selected);
             label(v, v->large, game->system == 5 ? "SYS5" : game->system == 4 ? "SYS4" : "SYS3", x + 76, 326, 170, v->colors.accent);
         }
-        text(v->renderer, v->normal, game->display_title ? game->display_title : game->name,
-             x + 17, 484, 242, v->colors.ink);
+        text_view(v, v->normal, game->display_title ? game->display_title : game->name,
+                  x + 17, 484, 242, v->colors.ink);
         if (game->duplicate_title)
-            text(v->renderer, v->small, game->name, x + 17, 511, 242, v->colors.muted);
+            text_view(v, v->small, game->name, x + 17, 511, 242, v->colors.muted);
         char status[80];
         snprintf(status, sizeof(status), "%s  /  %s", system_name(game), switch_tr(v->language, "Installed"));
-        text(v->renderer, v->small, status, x + 17, 537, 242, v->colors.muted);
+        text_view(v, v->small, status, x + 17, 537, 242, v->colors.muted);
     }
 }
 
@@ -299,9 +378,13 @@ static const char *list_entry(const char *name, size_t index)
 
 static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
 {
-    for (int y = 106; y < 628; ++y) {
+    for (int y = 106; y < 628; ) {
         unsigned fade = (unsigned)y * 9 / SWITCH_VIDEO_HEIGHT;
-        panel(v, 0, y, SWITCH_VIDEO_WIDTH, 1, 0, v->colors.background - fade * 0x010102);
+        int next_y = (int)(((fade + 1) * SWITCH_VIDEO_HEIGHT + 8) / 9);
+        if (next_y <= y) next_y = y + 1;
+        if (next_y > 628) next_y = 628;
+        panel(v, 0, y, SWITCH_VIDEO_WIDTH, next_y - y, 0, v->colors.background - fade * 0x010102);
+        y = next_y;
     }
     panel(v, 0, 0, SWITCH_VIDEO_WIDTH, 106, 0, v->colors.surface);
     panel(v, 64, 24, 58, 58, 16, v->colors.selected);
@@ -534,7 +617,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice)
         size_t start = hub->focus * DOCUMENT_PAGE;
         for (size_t i = start; i < start + DOCUMENT_PAGE && i < hub->line_count; i++)
             if (hub->lines[i][0])
-                text(v->renderer, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, v->colors.ink);
+                text_view(v, v->small, hub->lines[i], 70, 220 + (i - start) * 32, DOCUMENT_WIDTH, v->colors.ink);
         if (!hub->line_count)
             label(v, v->small, "No readable text", 88, 240, 1100, v->colors.muted);
         hint(v, "L", "Previous page", 64, 173);
@@ -567,7 +650,7 @@ SDL_Surface *eushully_switch_video_surface(void)
     if (!framebuffer.has_init) {
         NWindow *window = nwindowGetDefault();
         if (R_FAILED(framebufferCreate(&framebuffer, window, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
-                                       PIXEL_FORMAT_RGBA_8888, 2)) ||
+                                       PIXEL_FORMAT_RGBA_8888, 3)) ||
             R_FAILED(framebufferMakeLinear(&framebuffer))) {
             eushully_switch_video_close();
             SDL_SetError("Could not open the Switch framebuffer");
@@ -580,6 +663,7 @@ SDL_Surface *eushully_switch_video_surface(void)
 
 void eushully_switch_video_close(void)
 {
+    switch_raster_present_reset_letterbox_cache();
     if (framebuffer.has_init) framebufferClose(&framebuffer);
 }
 
@@ -589,6 +673,7 @@ void eushully_switch_video_present(const SDL_Surface *surface)
         return;
     if (surface->w <= 0 || surface->h <= 0 || surface->pitch <= 0)
         return;
+    switch_raster_present_reset_letterbox_cache();
     u32 stride = 0;
     uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
     if (!pixels)
@@ -608,7 +693,8 @@ void eushully_switch_video_present(const SDL_Surface *surface)
 
 void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, int src_h,
                                         int vp_x, int vp_y, int vp_w, int vp_h,
-                                        int cursor_visible, int pointer_x, int pointer_y)
+                                        int cursor_visible, int pointer_x, int pointer_y,
+                                        const char *hud_text)
 {
     if (!src_pixels || !framebuffer.has_init || src_w <= 0 || src_h <= 0)
         return;
@@ -619,6 +705,10 @@ void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, in
     switch_raster_present_rgba(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
                                src_pixels, src_w, src_h, vp_x, vp_y, vp_w, vp_h,
                                cursor_visible, pointer_x, pointer_y);
+    if (hud_text && *hud_text) {
+        switch_raster_draw_hud_text(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
+                                    12, 12, hud_text);
+    }
     framebufferEnd(&framebuffer);
 }
 
@@ -1541,9 +1631,12 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         }
     }
 quit_ui:
-    for (size_t i = 0; i < COLUMNS; i++)
+    for (size_t i = 0; i < ART_CACHE; i++)
         if (view.art[i].texture)
             SDL_DestroyTexture(view.art[i].texture);
+    for (size_t i = 0; i < TEXT_CACHE; i++)
+        if (view.text_cache[i].texture)
+            SDL_DestroyTexture(view.text_cache[i].texture);
     if (view.renderer) SDL_DestroyRenderer(view.renderer);
     if (surface) SDL_FreeSurface(surface);
     if (view.large) TTF_CloseFont(view.large);

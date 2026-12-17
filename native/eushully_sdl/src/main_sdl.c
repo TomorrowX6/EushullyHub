@@ -2229,13 +2229,22 @@ int main(int argc, char** argv) {
     Uint64 last_pad_update = SDL_GetTicks64();
     const char* profile_game = cfg.game_root ? strrchr(cfg.game_root, '/') : NULL;
     profile_game = profile_game ? profile_game + 1 : cfg.game_root;
+    int fps_overlay_pref = 0;
+    (void)switch_pref_read(EUSHULLY_SD_ROOT, NULL, "fps-overlay", &fps_overlay_pref);
     SwitchMenu switch_menu = {
         .profile = switch_profile_load(EUSHULLY_SD_ROOT, profile_game),
         .game = profile_game, .speed = (int)(ome_get_speed() * 100 + 0.5f),
         .language = switch_language(EUSHULLY_SD_ROOT),
+        .fps_overlay = fps_overlay_pref != 0,
         .live_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_LIVE_MODIFIER),
         .skip_enabled = switch_modifier_enabled(EUSHULLY_SD_ROOT, SWITCH_CTRL_SKIP),
     };
+    const Uint64 switch_perf_freq = SDL_GetPerformanceFrequency();
+    Uint64 switch_fps_window_start = SDL_GetPerformanceCounter();
+    Uint64 switch_step_ticks_acc = 0;
+    Uint64 switch_present_ticks_acc = 0;
+    int switch_fps_frames = 0;
+    char switch_hud_buf[64] = "";
     if (cfg.game_root && switch_menu.live_enabled) {
         char id[64] = {0};
         switch_modifier_profile(cfg.game_root, id, sizeof(id));
@@ -2378,10 +2387,15 @@ int main(int argc, char** argv) {
         int fw = 0, fh = 0;
 #ifdef __SWITCH__
         int step_timeout = (consecutive_idle < 4) ? 12 : 4;
+        Uint64 step_t0 = switch_menu.fps_overlay ? SDL_GetPerformanceCounter() : 0;
+        int rc = ome_step_frame(step_timeout, &pixels, &fw, &fh);
+        if (switch_menu.fps_overlay && rc == 1) {
+            switch_step_ticks_acc += SDL_GetPerformanceCounter() - step_t0;
+        }
 #else
         int step_timeout = (consecutive_idle < 4) ? 8 : 4;
-#endif
         int rc = ome_step_frame(step_timeout, &pixels, &fw, &fh);
+#endif
 
         if (rc == 1) {
             consecutive_idle = 0;
@@ -2499,10 +2513,30 @@ int main(int argc, char** argv) {
 #ifdef __SWITCH__
                 if (switch_menu.page == IN_GAME && switch_last_pixels && switch_last_w > 0 && switch_last_h > 0) {
                     // Direct single-pass copy/scale into Switch linear framebuffer (skips 3 intermediate full-screen copies).
+                    Uint64 pres_t0 = switch_menu.fps_overlay ? SDL_GetPerformanceCounter() : 0;
                     eushully_switch_video_present_rgba(
                         switch_last_pixels, switch_last_w, switch_last_h,
                         g_viewport.x, g_viewport.y, g_viewport.w, g_viewport.h,
-                        cursor_visible, pointer_x, pointer_y);
+                        cursor_visible, pointer_x, pointer_y,
+                        switch_menu.fps_overlay ? switch_hud_buf : NULL);
+                    if (switch_menu.fps_overlay) {
+                        Uint64 now_perf = SDL_GetPerformanceCounter();
+                        switch_present_ticks_acc += now_perf - pres_t0;
+                        switch_fps_frames++;
+                        Uint64 win_ticks = now_perf - switch_fps_window_start;
+                        if (win_ticks >= switch_perf_freq / 2 && switch_fps_frames > 0) {
+                            double win_sec = (double)win_ticks / (double)switch_perf_freq;
+                            int fps = (int)((double)switch_fps_frames / win_sec + 0.5);
+                            double avg_step = ((double)switch_step_ticks_acc * 1000.0 / (double)switch_perf_freq) / (double)switch_fps_frames;
+                            double avg_pres = ((double)switch_present_ticks_acc * 1000.0 / (double)switch_perf_freq) / (double)switch_fps_frames;
+                            snprintf(switch_hud_buf, sizeof(switch_hud_buf), "%d FPS | S:%.1f P:%.1fms",
+                                     fps, avg_step, avg_pres);
+                            switch_fps_window_start = now_perf;
+                            switch_step_ticks_acc = 0;
+                            switch_present_ticks_acc = 0;
+                            switch_fps_frames = 0;
+                        }
+                    }
                 } else {
                     if (switch_tex_dirty && switch_last_pixels && switch_last_w == g_canvas_w && switch_last_h == g_canvas_h) {
                         SDL_UpdateTexture(g_texture, NULL, switch_last_pixels, switch_last_w * 4);
@@ -2669,6 +2703,10 @@ int main(int argc, char** argv) {
         }
         g_use_gpu = 0;
     }
+#ifdef __SWITCH__
+    // Destroy cached menu text textures BEFORE tearing down g_renderer.
+    switch_menu_close(&switch_menu);
+#endif
     if (g_texture) {
         SDL_DestroyTexture(g_texture);
         g_texture = NULL;
@@ -2678,7 +2716,6 @@ int main(int argc, char** argv) {
         g_renderer = NULL;
     }
 #ifdef __SWITCH__
-    switch_menu_close(&switch_menu);
     SDL_FreeSurface(g_switch_surface);
     g_switch_surface = NULL;
 #endif

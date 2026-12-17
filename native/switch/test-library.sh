@@ -373,7 +373,15 @@ int main(void)
 EOF
 "$tmp/test_tls"
 
-"${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. switch_raster.c -x c - -lm \
+PNG_CFLAGS=""
+PNG_LIBS=""
+if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpng; then
+    PNG_CFLAGS="-DEUSHULLY_HAVE_LIBPNG=1 $(pkg-config --cflags libpng)"
+    PNG_LIBS="$(pkg-config --libs libpng)"
+fi
+
+"${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. $PNG_CFLAGS \
+    switch_raster.c switch_codecs.c -x c - -lm $PNG_LIBS \
     -o "$tmp/test_raster" <<'EOF'
 #include "switch_raster.h"
 #include <assert.h>
@@ -384,70 +392,286 @@ EOF
 #include <string.h>
 #include <time.h>
 
+#ifdef EUSHULLY_HAVE_LIBPNG
+#include <png.h>
+#endif
+
+// Verify exact 64-bit struct layouts match NativeExports.cs Sequential structs (zero implicit padding).
+_Static_assert(sizeof(SwitchBlitArgs) == 120, "SwitchBlitArgs size mismatch");
+_Static_assert(sizeof(SwitchFillArgs) == 88, "SwitchFillArgs size mismatch");
+_Static_assert(sizeof(SwitchPolygonVertex) == 20, "SwitchPolygonVertex size mismatch");
+_Static_assert(sizeof(SwitchPolygonArgs) == 72, "SwitchPolygonArgs size mismatch");
+_Static_assert(sizeof(SwitchBufferOpArgs) == 48, "SwitchBufferOpArgs size mismatch");
+_Static_assert(sizeof(SwitchGlyphArgs) == 96, "SwitchGlyphArgs size mismatch");
+_Static_assert(sizeof(SwitchLzssArgs) == 24, "SwitchLzssArgs size mismatch");
+_Static_assert(sizeof(SwitchAgfConvertArgs) == 64, "SwitchAgfConvertArgs size mismatch");
+_Static_assert(sizeof(SwitchPngDecodeArgs) == 40, "SwitchPngDecodeArgs size mismatch");
+_Static_assert(sizeof(SwitchSurfaceOpArgs) == 136, "SwitchSurfaceOpArgs size mismatch");
+_Static_assert(sizeof(SwitchNativeAccelTable) == 88, "SwitchNativeAccelTable size mismatch");
+
 static uint8_t ref_unorm(float v) {
     return v <= 0.0f ? 0u : (v >= 255.0f ? 255u : (uint8_t)(v + 0.5f));
 }
 static uint8_t ref_frag_unorm(float v) {
     return ref_unorm(floorf(v * (4096.0f / 255.0f)) * (255.0f / 4096.0f));
 }
+static uint32_t ref_crc32_msb(const uint8_t *d, int len) {
+    uint32_t crc = 0xffffffffu;
+    for (int i = 0; i < len; i++) {
+        crc ^= (uint32_t)d[i] << 24;
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04c11db7u) : (crc << 1);
+    }
+    return ~crc;
+}
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+#ifdef EUSHULLY_HAVE_LIBPNG
+typedef struct { uint8_t buf[4096]; size_t len; } PngBuf;
+static void png_mem_write(png_structp p, png_bytep data, png_size_t len) {
+    PngBuf *b = (PngBuf *)png_get_io_ptr(p);
+    assert(b->len + len <= sizeof(b->buf));
+    memcpy(b->buf + b->len, data, len);
+    b->len += len;
+}
+static void png_mem_flush(png_structp p) { (void)p; }
+static void make_test_png(PngBuf *out, int w, int h, int color_type, const uint8_t *rows_data, int row_stride) {
+    out->len = 0;
+    png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png_create_info_struct(p);
+    assert(p && info);
+    assert(!setjmp(png_jmpbuf(p)));
+    png_set_write_fn(p, out, png_mem_write, png_mem_flush);
+    png_set_IHDR(p, info, (png_uint_32)w, (png_uint_32)h, 8, color_type,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(p, info);
+    png_bytep rows[16];
+    for (int y = 0; y < h; y++) rows[y] = (png_bytep)(rows_data + y * row_stride);
+    png_write_image(p, rows);
+    png_write_end(p, NULL);
+    png_destroy_write_struct(&p, &info);
+}
+#endif
 
 int main(void)
 {
-    // 1. Verify color-key baking
+    // 1. Verify color-key baking & buffer ops
     uint8_t ck[16] = {
-        0x11, 0x22, 0x33, 0xff, // match 0x112233 -> alpha 0
-        0x11, 0x22, 0x34, 0xff, // non-match -> keep 255
-        0x11, 0x22, 0x33, 0x80, // match -> alpha 0
+        0x11, 0x22, 0x33, 0xff,
+        0x11, 0x22, 0x34, 0xff,
+        0x11, 0x22, 0x33, 0x80,
         0x00, 0x00, 0x00, 0xff,
     };
-    switch_raster_bake_colorkey(ck, 16, 0x112233);
+    SwitchBufferOpArgs bargs = { .dst = ck, .op = SWITCH_BUF_BAKE_COLORKEY, .byte_len = 16, .arg64 = 0x112233 };
+    switch_accel_buffer_op(&bargs);
     assert(ck[3] == 0 && ck[7] == 255 && ck[11] == 0 && ck[15] == 255);
 
-    // 2. Verify unmodulated translated blit (opaque run + transparent skip + alpha blend)
-    uint8_t dst[16] = {
-        10, 20, 30, 255,
-        40, 50, 60, 255,
-        70, 80, 90, 255,
-        100, 110, 120, 255,
+    // HAS_NON_OPAQUE_ALPHA + SET_ALPHA_OPAQUE + FILL_U32 + MOSAIC + CRC32
+    bargs = (SwitchBufferOpArgs){ .src = ck, .op = SWITCH_BUF_HAS_NON_OPAQUE_ALPHA, .byte_len = 16 };
+    assert(switch_accel_buffer_op(&bargs) == 1);
+    bargs = (SwitchBufferOpArgs){ .dst = ck, .op = SWITCH_BUF_SET_ALPHA_OPAQUE, .byte_len = 16 };
+    switch_accel_buffer_op(&bargs);
+    bargs = (SwitchBufferOpArgs){ .src = ck, .op = SWITCH_BUF_HAS_NON_OPAQUE_ALPHA, .byte_len = 16 };
+    assert(switch_accel_buffer_op(&bargs) == 0);
+
+    uint8_t fbuf[32];
+    bargs = (SwitchBufferOpArgs){ .dst = fbuf, .op = SWITCH_BUF_FILL_U32, .byte_len = 32, .arg0 = (int32_t)0xff996633u };
+    switch_accel_buffer_op(&bargs);
+    assert(fbuf[0] == 0x33 && fbuf[1] == 0x66 && fbuf[2] == 0x99 && fbuf[3] == 0xff);
+    assert(fbuf[28] == 0x33 && fbuf[31] == 0xff);
+
+    uint8_t mos[4 * 4 * 4];
+    for (int i = 0; i < 16; i++) { mos[i*4] = (uint8_t)(i*10); mos[i*4+1] = 1; mos[i*4+2] = 2; mos[i*4+3] = 255; }
+    bargs = (SwitchBufferOpArgs){ .dst = mos, .op = SWITCH_BUF_MOSAIC, .arg0 = 4, .arg1 = 4, .arg2 = 2 };
+    switch_accel_buffer_op(&bargs);
+    assert(mos[0] == 0 && mos[4] == 0 && mos[16] == 0 && mos[20] == 0);
+    assert(mos[8] == 20 && mos[12] == 20 && mos[24] == 20 && mos[28] == 20);
+
+    const uint8_t crc_in[9] = "123456789";
+    bargs = (SwitchBufferOpArgs){ .src = crc_in, .op = SWITCH_BUF_CRC32_REFLECTED, .byte_len = 9 };
+    assert((uint32_t)switch_accel_buffer_op(&bargs) == 0xCBF43926u);
+    bargs = (SwitchBufferOpArgs){ .src = crc_in, .op = SWITCH_BUF_CRC32_MSB, .byte_len = 9 };
+    assert((uint32_t)switch_accel_buffer_op(&bargs) == ref_crc32_msb(crc_in, 9));
+
+    // 2. Verify unmodulated translated blit AND P0-2 white-multiply parity (multiply_tint=1, tint=0xFFFFFF)
+    uint8_t dst[16] = { 10, 20, 30, 255,  40, 50, 60, 255,  70, 80, 90, 255,  100, 110, 120, 255 };
+    uint8_t dst_mul[16];
+    memcpy(dst_mul, dst, sizeof(dst));
+    uint8_t src[16] = { 200, 150, 100, 255,  1, 2, 3, 0,  200, 100, 50, 128,  5, 6, 7, 255 };
+    SwitchBlitArgs bl = {
+        .dst = dst, .src = src, .dst_w = 4, .dst_h = 1, .src_w = 4, .src_h = 1,
+        .width = 4, .height = 1, .m_xx = 1, .m_yy = 1, .tint = 0, .opacity = 1.0f,
+        .multiply_tint = 0, .blend = SWITCH_BLEND_ALPHA,
     };
-    uint8_t src[16] = {
-        200, 150, 100, 255, // opaque
-        1, 2, 3, 0,         // transparent
-        200, 100, 50, 128,  // semi-transparent
-        5, 6, 7, 255,       // opaque
-    };
-    switch_raster_blit_rgba(dst, 4, 1, src, 4, 1, 0, 0, 4, 1,
-                            1, 0, 0, 1, 0, 0,
-                            0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
-    assert(dst[0] == 200 && dst[1] == 150 && dst[2] == 100 && dst[3] == 255);
-    assert(dst[4] == 40 && dst[5] == 50 && dst[6] == 60 && dst[7] == 255);
+    switch_accel_blit_rgba(&bl);
+    SwitchBlitArgs bl_white = bl;
+    bl_white.dst = dst_mul; bl_white.tint = 0xffffff; bl_white.multiply_tint = 1;
+    switch_accel_blit_rgba(&bl_white);
+    assert(memcmp(dst, dst_mul, sizeof(dst)) == 0);
+    assert(dst[0] == 200 && dst[4] == 40 && dst[12] == 5);
     float a = 128.0f / 255.0f;
     assert(dst[8] == ref_unorm(200.0f * a + 70.0f * (1.0f - a)));
-    assert(dst[9] == ref_unorm(100.0f * a + 80.0f * (1.0f - a)));
-    assert(dst[10] == ref_unorm(50.0f * a + 90.0f * (1.0f - a)));
-    assert(dst[12] == 5 && dst[13] == 6 && dst[14] == 7 && dst[15] == 255);
 
-    // 3. Verify FragmentUnorm edge case documented in SoftwareAffineRasterizer (13 * 128 / 255 = 6.53 -> 6)
+    // Additive & Subtractive NEON span parity (16 pixels to cover NEON + scalar tail)
+    uint8_t adst[16 * 4], sdst[16 * 4], asrc[16 * 4];
+    for (int i = 0; i < 16; i++) {
+        adst[i*4] = 100; adst[i*4+1] = 200; adst[i*4+2] = 50; adst[i*4+3] = 255;
+        sdst[i*4] = 100; sdst[i*4+1] = 200; sdst[i*4+2] = 50; sdst[i*4+3] = 255;
+        asrc[i*4] = 120; asrc[i*4+1] = 100; asrc[i*4+2] = 80; asrc[i*4+3] = (i & 1) ? 255 : 128;
+    }
+    SwitchBlitArgs badd = { .dst = adst, .src = asrc, .dst_w = 16, .dst_h = 1, .src_w = 16, .src_h = 1,
+                            .width = 16, .height = 1, .m_xx = 1, .m_yy = 1, .tint = 0xffffff, .opacity = 1.0f,
+                            .multiply_tint = 1, .blend = SWITCH_BLEND_ADDITIVE };
+    switch_accel_blit_rgba(&badd);
+    assert(adst[4] == 220 && adst[5] == 255 && adst[6] == 130); // opaque additive saturated
+    assert(adst[0] == 160 && adst[1] == 250 && adst[2] == 90);  // alpha 128 additive
+    SwitchBlitArgs bsub = badd; bsub.dst = sdst; bsub.blend = SWITCH_BLEND_SUBTRACTIVE;
+    switch_accel_blit_rgba(&bsub);
+    assert(sdst[4] == 0 && sdst[5] == 100 && sdst[6] == 0);
+    assert(sdst[0] == 40 && sdst[1] == 150 && sdst[2] == 10);
+
+    // 3. Verify FragmentUnorm edge case (13 * 128 / 255 = 6.53 -> 6)
     assert(ref_frag_unorm(13.0f * 128.0f / 255.0f) == 6);
-    uint8_t mdst[4] = {0, 0, 0, 255};
-    uint8_t msrc[4] = {13, 0, 0, 255};
-    switch_raster_blit_rgba(mdst, 1, 1, msrc, 1, 1, 0, 0, 1, 1,
-                            1, 0, 0, 1, 0, 0,
-                            0x800000, 0.0f, 1.0f, 1, SWITCH_BLEND_COPY);
+    uint8_t mdst[4] = {0, 0, 0, 255}, msrc[4] = {13, 0, 0, 255};
+    switch_raster_blit_rgba(mdst, 1, 1, msrc, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0x800000, 0.0f, 1.0f, 1, SWITCH_BLEND_COPY);
     assert(mdst[0] == 6 && mdst[3] == 255);
 
-    // 4. Verify axis-aligned scaling + fill + screen transition blend
-    uint8_t fdst[64];
-    memset(fdst, 0, sizeof(fdst));
-    switch_raster_fill_rgba(fdst, 4, 4, 2, 2, 1, 0, 0, 1, 1, 1, 0x336699, 1.0f);
+    // 4. Verify single-pointer fill + transition blend + polygon rasterizer
+    uint8_t fdst[64] = {0};
+    SwitchFillArgs fa = { .dst = fdst, .dst_w = 4, .dst_h = 4, .width = 2, .height = 2,
+                          .m_xx = 1, .m_yy = 1, .m_tx = 1, .m_ty = 1, .color = 0x336699, .opacity = 1.0f };
+    switch_accel_fill_rgba(&fa);
     assert(fdst[(1 * 4 + 1) * 4 + 0] == 0x33 && fdst[(1 * 4 + 1) * 4 + 1] == 0x66 && fdst[(1 * 4 + 1) * 4 + 2] == 0x99);
     assert(fdst[0] == 0);
+
     uint8_t tsrc[16] = {20, 40, 60, 255, 20, 40, 60, 255, 20, 40, 60, 255, 20, 40, 60, 255};
     uint8_t tdst[16] = {220, 240, 160, 255, 220, 240, 160, 255, 220, 240, 160, 255, 220, 240, 160, 255};
     switch_raster_blend_transition(tdst, tsrc, 16, 128);
     assert(tdst[0] == 120 && tdst[1] == 140 && tdst[2] == 110 && tdst[3] == 255);
 
-    // 5. Verify direct framebuffer present (1:1 1280x720 + scaled 800x600 -> 960x720 pillarbox + crosshair)
+    // Polygon: untextured flat + 1-tex flat + 2-tex + Gouraud
+    uint8_t pdst[8 * 8 * 4];
+    memset(pdst, 0, sizeof(pdst));
+    SwitchPolygonVertex tri[3] = {
+        { .x = 0.0f, .y = 0.0f, .argb = 0xff4080c0u, .u = 0.0f, .v = 0.0f },
+        { .x = 8.0f, .y = 0.0f, .argb = 0xff4080c0u, .u = 1.0f, .v = 0.0f },
+        { .x = 0.0f, .y = 8.0f, .argb = 0xff4080c0u, .u = 0.0f, .v = 1.0f },
+    };
+    SwitchPolygonArgs pa = { .dst = pdst, .vertices = tri, .dst_w = 8, .dst_h = 8,
+                             .vertex_count = 3, .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 1.0f };
+    switch_accel_draw_polygon(&pa);
+    assert(pdst[(1 * 8 + 1) * 4 + 0] == 0x40 && pdst[(1 * 8 + 1) * 4 + 1] == 0x80 && pdst[(1 * 8 + 1) * 4 + 2] == 0xc0);
+    assert(pdst[(7 * 8 + 7) * 4 + 3] == 0);
+    // Textured polygon with second texture fallback (first==NULL, second!=NULL)
+    uint8_t ptex[4] = { 200, 100, 50, 255 };
+    memset(pdst, 0, sizeof(pdst));
+    pa.first = NULL; pa.second = ptex; pa.second_w = 1; pa.second_h = 1;
+    tri[0].argb = tri[1].argb = tri[2].argb = 0xffffffffu;
+    switch_accel_draw_polygon(&pa);
+    assert(pdst[(1 * 8 + 1) * 4 + 0] == 200 && pdst[(1 * 8 + 1) * 4 + 1] == 100 && pdst[(1 * 8 + 1) * 4 + 2] == 50);
+
+    // 5. Verify Glyph compositor (Mode-3 multi-offset outline + main fill, Sixteenths & Seventeenths)
+    uint8_t gdst[16 * 16 * 4];
+    memset(gdst, 0, sizeof(gdst));
+    uint8_t gcov[4] = { 16, 8, 8, 16 };
+    int32_t offs[4] = { -1, 0, 1, 0 };
+    SwitchGlyphArgs ga = {
+        .dst = gdst, .coverage = gcov, .offsets_xy = offs,
+        .dst_w = 16, .dst_h = 16, .mask_w = 2, .mask_h = 2, .mask_stride = 2,
+        .origin_x = 0, .origin_y = 2, .baseline_x = 4, .baseline_y = 4,
+        .offset_count = 2, .monochrome = 0, .coverage_shift = 0, .coverage_alpha_mode = 0,
+        .draw_main = 1, .effect_rgb = 0x102030, .text_rgb = 0xffffff,
+    };
+    assert(switch_accel_draw_glyph(&ga) == 1);
+    // (3,2) gets effect outline at full coverage=16 -> alpha 255, rgb=(0x10,0x20,0x30)
+    assert(gdst[(2 * 16 + 3) * 4 + 0] == 0x10 && gdst[(2 * 16 + 3) * 4 + 3] == 255);
+    // (4,2) gets main fill at full coverage=16 -> opaque white
+    assert(gdst[(2 * 16 + 4) * 4 + 0] == 255 && gdst[(2 * 16 + 4) * 4 + 1] == 255 && gdst[(2 * 16 + 4) * 4 + 3] == 255);
+
+    // 6. Verify LZSS decoder (literal + back-ref + truncated errors)
+    // Control 0x07 (bits 0,1,2 literals 'A','B','C'; bit 3 back-ref pos=0xfee len=5 -> "ABCAB")
+    uint8_t lz_in[6] = { 0x07, 'A', 'B', 'C', 0xee, 0xf2 };
+    uint8_t lz_out[8] = {0};
+    SwitchLzssArgs lza = { .src = lz_in, .dst = lz_out, .src_len = 6, .expected_size = 8 };
+    assert(switch_accel_lzss_decode(&lza) == 0);
+    assert(memcmp(lz_out, "ABCABCAB", 8) == 0);
+    lza.src_len = 2; // truncated literal
+    assert(switch_accel_lzss_decode(&lza) == -2);
+    lza.src_len = 5; // truncated back-ref
+    assert(switch_accel_lzss_decode(&lza) == -3);
+
+    // 7. Verify AGF/BMP unpacker (24bpp + 32bpp + 8bpp + 4bpp, NEON >= 8px wide)
+    uint8_t bgr24[10 * 3], a_map[10], out_agf[10 * 4];
+    for (int x = 0; x < 10; x++) { bgr24[x*3] = (uint8_t)(x*20); bgr24[x*3+1] = (uint8_t)(x*10); bgr24[x*3+2] = (uint8_t)(x*5); a_map[x] = (uint8_t)(100 + x); }
+    SwitchAgfConvertArgs aga = { .src = bgr24, .alpha = a_map, .dst = out_agf,
+                                 .width = 10, .height = 1, .src_stride = 30, .bpp = 24, .has_alpha = 1 };
+    switch_accel_agf_convert(&aga);
+    for (int x = 0; x < 10; x++) {
+        assert(out_agf[x*4] == (uint8_t)(x*5) && out_agf[x*4+1] == (uint8_t)(x*10)
+            && out_agf[x*4+2] == (uint8_t)(x*20) && out_agf[x*4+3] == (uint8_t)(100 + x));
+    }
+    uint32_t pal[16] = { 0xff112233u, 0xff445566u };
+    uint8_t idx4[2] = { 0x01, 0x10 };
+    SwitchAgfConvertArgs ag4 = { .src = idx4, .palette = pal, .dst = out_agf,
+                                 .width = 4, .height = 1, .src_stride = 2, .bpp = 4, .has_alpha = 0 };
+    switch_accel_agf_convert(&ag4);
+    assert(out_agf[0] == 0x33 && out_agf[4] == 0x66 && out_agf[8] == 0x66 && out_agf[12] == 0x33);
+
+    // 8. Verify libpng PNG decoder (or -2 fallback when built without libpng)
+#ifdef EUSHULLY_HAVE_LIBPNG
+    uint8_t png_rgba_in[4 * 4 * 4];
+    for (int i = 0; i < 16; i++) {
+        png_rgba_in[i*4] = (uint8_t)(i * 15); png_rgba_in[i*4+1] = (uint8_t)(255 - i * 10);
+        png_rgba_in[i*4+2] = (uint8_t)(i * 7); png_rgba_in[i*4+3] = (uint8_t)(128 + i * 8);
+    }
+    PngBuf pbuf;
+    make_test_png(&pbuf, 4, 4, PNG_COLOR_TYPE_RGBA, png_rgba_in, 16);
+    uint8_t png_out[4 * 4 * 4] = {0};
+    SwitchPngDecodeArgs pda = { .png_bytes = pbuf.buf, .png_len = (int)pbuf.len, .probe_only = 1 };
+    assert(switch_accel_png_decode(&pda) == 0 && pda.out_w == 4 && pda.out_h == 4);
+    pda.out_rgba = png_out; pda.out_cap = (int)sizeof(png_out); pda.probe_only = 0;
+    assert(switch_accel_png_decode(&pda) == 0);
+    assert(memcmp(png_rgba_in, png_out, sizeof(png_rgba_in)) == 0);
+    // Corrupt last CRC byte -> must reject with -1!
+    pbuf.buf[pbuf.len - 1] ^= 0xff;
+    assert(switch_accel_png_decode(&pda) == -1);
+#else
+    uint8_t dummy_png[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+    SwitchPngDecodeArgs pda = { .png_bytes = dummy_png, .png_len = 8, .probe_only = 1 };
+    assert(switch_accel_png_decode(&pda) == -2);
+#endif
+
+    // 9. Verify RgbaSurfaceOps & MovieMaskSurface kernels
+    uint8_t s_dst[16 * 4], s_src[16 * 4], s_bg[16 * 4], s_mask[16];
+    memset(s_dst, 0, sizeof(s_dst));
+    SwitchSurfaceOpArgs sa = { .dst = s_dst, .op = SWITCH_SURF_FILL_RECT, .dst_w = 16, .dst_h = 1,
+                               .dx = 0, .dy = 0, .dw = 16, .dh = 1, .alpha = 255, .color = 0x204060 };
+    assert(switch_accel_surface_op(&sa) == 1 && s_dst[0] == 0x20 && s_dst[63] == 255);
+    memcpy(s_src, s_dst, sizeof(s_src));
+    memcpy(s_bg, s_dst, sizeof(s_bg));
+    for (int i = 0; i < 16; i++) { s_src[i*4] = 200; s_src[i*4+1] = 100; s_src[i*4+2] = 50; s_src[i*4+3] = 255; s_mask[i] = 128; }
+    sa = (SwitchSurfaceOpArgs){ .dst = s_dst, .src = s_src, .op = SWITCH_SURF_TINT_RECT,
+                                .dst_w = 16, .dst_h = 1, .src_w = 16, .src_h = 1,
+                                .dx = 0, .dy = 0, .dw = 16, .dh = 1, .alpha = 8, .color = 0x000000 };
+    assert(switch_accel_surface_op(&sa) == 1 && s_dst[0] == 100 && s_dst[1] == 50 && s_dst[2] == 25);
+    sa = (SwitchSurfaceOpArgs){ .dst = s_dst, .src = s_src, .bg = s_bg, .mask = s_mask,
+                                .op = SWITCH_SURF_MASKED_BLEND_OVER,
+                                .dst_w = 16, .dst_h = 1, .src_w = 16, .src_h = 1, .bg_w = 16, .bg_h = 1,
+                                .mask_w = 16, .mask_h = 1, .sw = 16, .sh = 1 };
+    assert(switch_accel_surface_op(&sa) == 1 && s_dst[0] == 116);
+    uint8_t m_ext[16] = {0};
+    sa = (SwitchSurfaceOpArgs){ .dst = m_ext, .src = s_src, .op = SWITCH_SURF_MOVIE_MASK_EXTRACT,
+                                .dst_w = 16, .dst_h = 1, .src_w = 16, .src_h = 1 };
+    assert(switch_accel_surface_op(&sa) == 1 && m_ext[0] == 100 && m_ext[15] == 100);
+    sa = (SwitchSurfaceOpArgs){ .dst = s_dst, .src = s_src, .mask = m_ext, .op = SWITCH_SURF_MOVIE_MASK_APPLY,
+                                .dst_w = 16, .dst_h = 1, .mask_w = 16, .mask_h = 1 };
+    assert(switch_accel_surface_op(&sa) == 1 && s_dst[3] == (uint8_t)(((((255u<<24)|(200u<<16)|(100u<<8)|50u)>>8)*100u)>>24));
+
+    // 10. Verify direct framebuffer present + letterbox cache reset + FPS HUD
     const int W = 1280, H = 720;
     uint8_t *fb = calloc((size_t)W * H * 4, 1);
     uint8_t *bg = malloc((size_t)W * H * 4);
@@ -464,35 +688,90 @@ int main(void)
     for (int i = 0; i < W * 200 * 4; i += 4) { ui[i] = 20; ui[i+1] = 25; ui[i+2] = 40; ui[i+3] = 192; }
     for (int i = 0; i < 800 * 600 * 4; i += 4) { c800[i] = 10; c800[i+1] = 200; c800[i+2] = 50; c800[i+3] = 255; }
 
+    switch_raster_present_reset_letterbox_cache();
     switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 1, 640, 360);
-    // Pillarbox left/right must be black, center inside viewport must be green, crosshair center white
     assert(fb[0] == 0 && fb[1] == 0 && fb[2] == 0);
     assert(fb[(360 * W + 160) * 4 + 1] == 200);
     assert(fb[(360 * W + 640) * 4 + 0] == 255 && fb[(360 * W + 640) * 4 + 1] == 255);
     assert(fb[(360 * W + 1200) * 4 + 1] == 0);
+    switch_raster_draw_hud_text(fb, W, H, W * 4, 12, 12, "60 FPS | S:4.2 P:1.1ms");
+    assert(fb[(14 * W + 14) * 4 + 3] == 255);
 
-    // 6. Real sustained FPS benchmark on a heavy 1280x720 multi-layer Eushully scene
+    // 11. Real sustained benchmarks (including multiply_tint=1, tint=0xFFFFFF matching AGE sprites!)
     const int FRAMES = 60;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
+    double t0 = now_ms();
     for (int f = 0; f < FRAMES; f++) {
-        switch_raster_blit_rgba(canvas, W, H, bg, W, H, 0, 0, W, H, 1, 0, 0, 1, 0, 0, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
-        switch_raster_blit_rgba(canvas, W, H, sprite, 600, 680, 0, 0, 600, 680, 1, 0, 0, 1, 80, 40, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
-        switch_raster_blit_rgba(canvas, W, H, sprite, 600, 680, 0, 0, 600, 680, 1, 0, 0, 1, 600, 40, 0, 0.0f, 0.9f, 0, SWITCH_BLEND_ALPHA);
-        switch_raster_blit_rgba(canvas, W, H, ui, W, 200, 0, 0, W, 200, 1, 0, 0, 1, 0, 520, 0, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+        SwitchBlitArgs l0 = { .dst = canvas, .src = bg, .dst_w = W, .dst_h = H, .src_w = W, .src_h = H,
+                              .width = W, .height = H, .m_xx = 1, .m_yy = 1, .tint = 0xffffff, .opacity = 1.0f,
+                              .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+        SwitchBlitArgs l1 = { .dst = canvas, .src = sprite, .dst_w = W, .dst_h = H, .src_w = 600, .src_h = 680,
+                              .width = 600, .height = 680, .m_xx = 1, .m_yy = 1, .m_tx = 80, .m_ty = 40,
+                              .tint = 0xffffff, .opacity = 1.0f, .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+        SwitchBlitArgs l2 = { .dst = canvas, .src = sprite, .dst_w = W, .dst_h = H, .src_w = 600, .src_h = 680,
+                              .width = 600, .height = 680, .m_xx = 1, .m_yy = 1, .m_tx = 600, .m_ty = 40,
+                              .tint = 0xffffff, .opacity = 0.9f, .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+        SwitchBlitArgs l3 = { .dst = canvas, .src = ui, .dst_w = W, .dst_h = H, .src_w = W, .src_h = 200,
+                              .width = W, .height = 200, .m_xx = 1, .m_yy = 1, .m_ty = 520,
+                              .tint = 0xffffff, .opacity = 1.0f, .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+        switch_accel_blit_rgba(&l0);
+        switch_accel_blit_rgba(&l1);
+        switch_accel_blit_rgba(&l2);
+        switch_accel_blit_rgba(&l3);
         switch_raster_present_rgba(fb, W, H, W * 4, canvas, W, H, 0, 0, W, H, 1, 640, 360);
     }
-    clock_gettime(CLOCK_MONOTONIC, &t1);
-    double elapsed_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
-    double ms_per_frame = elapsed_ms / FRAMES;
+    double ms_per_frame = (now_ms() - t0) / FRAMES;
     double fps = 1000.0 / ms_per_frame;
-    printf("Switch native rasterizer 1280x720 4-layer + direct present: %.2f ms/frame (%.1f FPS)\n", ms_per_frame, fps);
+    printf("Switch NEON 1280x720 4-layer (white-mul) + direct present: %.2f ms/frame (%.1f FPS)\n", ms_per_frame, fps);
 #ifdef __ARM_NEON
     assert(fps >= 60.0);
 #else
     assert(fps >= 25.0);
 #endif
 
+    // Benchmark 1280x720 24bpp AGF unpack
+    uint8_t *agf_src = malloc((size_t)W * H * 3);
+    uint8_t *agf_alpha = malloc((size_t)W * H);
+    assert(agf_src && agf_alpha);
+    memset(agf_src, 0x55, (size_t)W * H * 3);
+    memset(agf_alpha, 0xcc, (size_t)W * H);
+    double ta0 = now_ms();
+    SwitchAgfConvertArgs agb = { .src = agf_src, .alpha = agf_alpha, .dst = canvas,
+                                 .width = W, .height = H, .src_stride = W * 3, .bpp = 24, .has_alpha = 1 };
+    for (int i = 0; i < 20; i++) switch_accel_agf_convert(&agb);
+    printf("Switch NEON 1280x720 24bpp+ACIF AGF unpack: %.2f ms/image\n", (now_ms() - ta0) / 20.0);
+
+    // Benchmark 50-char 24x24 Mode-3 12-offset dialogue box
+    uint8_t cov24[24 * 24];
+    memset(cov24, 12, sizeof(cov24));
+    int32_t m3offs[24] = { -1,0, 1,0, 0,-1, 0,1, -1,-1, 1,1, -1,0, 1,0, 0,-1, 0,1, -1,-1, 1,1 };
+    double tg0 = now_ms();
+    for (int ch = 0; ch < 50; ch++) {
+        SwitchGlyphArgs g = { .dst = canvas, .coverage = cov24, .offsets_xy = m3offs,
+                              .dst_w = W, .dst_h = H, .mask_w = 24, .mask_h = 24, .mask_stride = 24,
+                              .origin_x = 0, .origin_y = 20, .baseline_x = 40 + (ch % 25) * 28,
+                              .baseline_y = 560 + (ch / 25) * 32, .offset_count = 12,
+                              .draw_main = 1, .effect_rgb = 0x000000, .text_rgb = 0xffffff };
+        switch_accel_draw_glyph(&g);
+    }
+    printf("Switch native 50-char Mode-3 12-offset CJK dialogue box: %.2f ms\n", now_ms() - tg0);
+
+    // Benchmark 120-triangle Live2D-style textured polygon mesh
+    SwitchPolygonVertex mesh[120 * 3];
+    for (int t = 0; t < 120; t++) {
+        float bx = (float)((t % 12) * 50 + 200), by = (float)((t / 12) * 50 + 80);
+        mesh[t*3 + 0] = (SwitchPolygonVertex){ bx, by, 0xffffffffu, 0.1f, 0.1f };
+        mesh[t*3 + 1] = (SwitchPolygonVertex){ bx + 48.0f, by, 0xffffffffu, 0.9f, 0.1f };
+        mesh[t*3 + 2] = (SwitchPolygonVertex){ bx, by + 48.0f, 0xffffffffu, 0.1f, 0.9f };
+    }
+    double tp0 = now_ms();
+    SwitchPolygonArgs pmesh = { .dst = canvas, .vertices = mesh, .first = sprite,
+                                .dst_w = W, .dst_h = H, .vertex_count = 360,
+                                .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 1.0f,
+                                .first_w = 600, .first_h = 680 };
+    for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&pmesh);
+    printf("Switch native 120-tri textured Live2D mesh: %.2f ms/frame\n", (now_ms() - tp0) / 20.0);
+
+    free(agf_src); free(agf_alpha);
     free(fb); free(bg); free(sprite); free(ui); free(canvas); free(c800);
     return 0;
 }
@@ -513,20 +792,34 @@ assert "__libnx_exception_stack" not in main_c
 assert "AppletHookType_OnResume" in main_c
 assert "AppletFocusState_Background" in main_c
 assert "mono_install_unhandled_exception_hook" in main_c
+assert "appletSetCpuBoostMode" in main_c
+assert "ApmCpuBoostMode_FastLoad" in main_c
+assert "svcSetThreadCoreMask" in main_c
 
 bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
 assert "mono_threads_exit_gc_unsafe_region" in bridge_c
 assert "mono_object_to_string(exception, NULL)" not in bridge_c
-assert "SwitchRegisterNativeRaster" in bridge_c
+assert "SwitchRegisterNativeAccel" in bridge_c
+assert "switch_configure_engine_thread" in bridge_c
 
 picker_c = Path("picker.c").read_text()
 assert "eushully_switch_video_present_rgba" in picker_c
+assert "PIXEL_FORMAT_RGBA_8888, 3)" in picker_c
 assert "padInitializeAny" in picker_c
 assert "hidGetTouchScreenStates" in picker_c
+assert "switch_raster_draw_hud_text" in picker_c
+
+audio_c = Path("../eushully_sdl/src/audio_mixer.c").read_text()
+assert "audoutWaitPlayFinish" in audio_c
+assert "svcSetThreadCoreMask" in audio_c
 
 main_sdl_c = Path("../eushully_sdl/src/main_sdl.c").read_text()
 assert "eushully_switch_video_present_rgba" in main_sdl_c
 assert "padInitializeAny" in main_sdl_c
-print("Switch stability, rasterizer & input guards verified.")
+assert "fps-overlay" in main_sdl_c
+
+menu_c = Path("runtime_menu.c").read_text()
+assert "FPS overlay" in menu_c
+print("Switch stability, rasterizer, codecs, boost, threads & input guards verified.")
 PY

@@ -15,6 +15,12 @@ public static class MovieMaskSurface
         if (fill != 0) System.Array.Fill(mask, fill);
         int copyWidth = System.Math.Min(safeWidth, frame.Width);
         int copyHeight = System.Math.Min(safeHeight, frame.Height);
+        if (copyWidth > 0 && copyHeight > 0
+            && Ome.Engine.Hosting.NativeAcceleration.MovieMaskExtract is { } nativeExtract)
+        {
+            nativeExtract(frame.Pixels, frame.Width, frame.Height, mask, safeWidth, safeHeight);
+            return mask;
+        }
         for (int row = 0; row < copyHeight; row++)
         {
             int source = checked(row * frame.Width * 4 + 1);
@@ -41,6 +47,13 @@ public static class MovieMaskSurface
         long right = System.Math.Min((long)captured.Width, (long)x + maskWidth);
         long bottom = System.Math.Min((long)captured.Height, (long)y + maskHeight);
         if (right <= left || bottom <= top) return output;
+
+        if (Ome.Engine.Hosting.NativeAcceleration.MovieMaskApply is { } nativeApply)
+        {
+            nativeApply(captured.Pixels, output.Pixels, captured.Width, captured.Height,
+                        mask, maskWidth, maskHeight, x, y);
+            return output;
+        }
 
         for (int destinationY = (int)top; destinationY < (int)bottom; destinationY++)
         {

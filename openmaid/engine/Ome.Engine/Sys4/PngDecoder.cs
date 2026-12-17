@@ -22,6 +22,15 @@ public static class PngDecoder
     public static RgbaImage Decode(ReadOnlySpan<byte> file, string name = "PNG")
     {
         if (!IsPng(file)) throw new InvalidDataException($"{name}: expected a PNG image");
+        if (Ome.Engine.Hosting.NativeAcceleration.PngDecode is { } nativePng)
+        {
+            int rc = nativePng(file, out int nativeW, out int nativeH, out byte[]? nativeRgba);
+            if (rc == 0 && nativeRgba != null)
+                return new RgbaImage(nativeW, nativeH, nativeRgba);
+            if (rc == -1)
+                throw new InvalidDataException($"{name}: invalid or corrupt PNG image");
+            // rc == -2: libpng unavailable or fallback requested; continue to managed decoder.
+        }
         int width = 0, height = 0, depth = 0, colour = -1, interlace = 0;
         byte[]? palette = null, transparency = null;
         int firstIdatOffset = -1, firstIdatLength = 0;

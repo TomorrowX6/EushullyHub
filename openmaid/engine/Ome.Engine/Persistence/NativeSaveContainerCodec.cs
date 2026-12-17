@@ -303,6 +303,8 @@ public static class NativeSaveContainerCodec
 
     public static uint Crc32Msb(ReadOnlySpan<byte> data)
     {
+        if (Ome.Engine.Hosting.NativeAcceleration.Crc32Msb is { } nativeCrc)
+            return nativeCrc(data);
         uint[] table = Crc32MsbTable;
         uint crc = uint.MaxValue;
         for (int i = 0; i < data.Length; i++)
@@ -312,6 +314,8 @@ public static class NativeSaveContainerCodec
 
     public static uint Crc32Reflected(ReadOnlySpan<byte> data)
     {
+        if (Ome.Engine.Hosting.NativeAcceleration.Crc32Reflected is { } nativeCrc)
+            return nativeCrc(data);
         uint[] table = Crc32ReflectedTable;
         uint crc = uint.MaxValue;
         for (int i = 0; i < data.Length; i++)
