@@ -34,12 +34,12 @@ int switch_download_concurrency(const char *root)
 SwitchColors switch_colors(int theme, int palette)
 {
     static const unsigned accents[][4] = {
-        {0xacc4ff, 0x263558, 0x24448d, 0xe0e8ff},
-        {0xffb5cb, 0x58263e, 0x8b2951, 0xffe1ea},
-        {0x9be7ff, 0x1f4358, 0x14546f, 0xd9f5ff},
-        {0xb4e9b4, 0x274b37, 0x255732, 0xd8f4dd},
-        {0xffd591, 0x503b24, 0x744807, 0xffeacb},
-        {0xd9baff, 0x42305c, 0x603a83, 0xeee0ff},
+        {0x8ea4ff, 0x233056, 0x24448d, 0xe0e8ff},
+        {0xe14b86, 0x4d223b, 0xa82a5c, 0xffe1ea},
+        {0x38bdf8, 0x193c52, 0x0f6082, 0xd9f5ff},
+        {0x4ade80, 0x1d4431, 0x1e6b3a, 0xd8f4dd},
+        {0xf59e0b, 0x4a351d, 0x8f5605, 0xffeacb},
+        {0xc084fc, 0x3b2859, 0x6734a1, 0xeee0ff},
     };
     if ((unsigned)palette >= SWITCH_PALETTES)
         palette = 0;
@@ -52,8 +52,8 @@ SwitchColors switch_colors(int theme, int palette)
     }
 #endif
     return theme == SWITCH_THEME_LIGHT
-        ? (SwitchColors){0x202539, 0x44506a, accents[palette][2], 0xf5f7ff, 0xa1adc7, accents[palette][3], 0xe9edf8}
-        : (SwitchColors){0xf0f1f8, 0xafb7cf, accents[palette][0], 0x181d2b, 0x373f55, accents[palette][1], 0x171c2e};
+        ? (SwitchColors){0x1c2236, 0x56627d, accents[palette][2], 0xf7f9ff, 0xb8c3da, accents[palette][3], 0xedf1fb}
+        : (SwitchColors){0xf2f4fa, 0x99a3b8, accents[palette][0], 0x151926, 0x313c56, accents[palette][1], 0x131729};
 }
 
 static int valid_codepage(int codepage)
