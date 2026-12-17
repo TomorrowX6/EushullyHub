@@ -11,19 +11,37 @@ public static class Sys4StringCodec
     public static (byte[]? Raw, int NDwords) DecodeRaw(IReadOnlyList<uint> dwords, int start, int limit = 4096)
     {
         int n = dwords.Count, end = Math.Min(start + limit, n);
-        var raw = new List<byte>();
-        bool sawNul = false;
+        int byteLen = -1;
         for (int j = start; j < end; j++)
         {
             uint x = dwords[j] ^ 0xFFFFFFFFu;
-            raw.Add((byte)(x & 0xFF)); raw.Add((byte)((x >> 8) & 0xFF));
-            raw.Add((byte)((x >> 16) & 0xFF)); raw.Add((byte)((x >> 24) & 0xFF));
-            if (raw[^1] == 0 || raw[^2] == 0 || raw[^3] == 0 || raw[^4] == 0) { sawNul = true; break; }
+            if ((x & 0xFFu) == 0) { byteLen = (j - start) * 4; break; }
+            if ((x & 0xFF00u) == 0) { byteLen = (j - start) * 4 + 1; break; }
+            if ((x & 0xFF0000u) == 0) { byteLen = (j - start) * 4 + 2; break; }
+            if ((x & 0xFF000000u) == 0) { byteLen = (j - start) * 4 + 3; break; }
         }
-        if (!sawNul) return (null, 0);
-        int nul = raw.IndexOf(0);
-        byte[] s = raw.GetRange(0, nul < 0 ? raw.Count : nul).ToArray();
-        return (s, s.Length < 1 ? 1 : (s.Length / 4) + 1);
+        if (byteLen < 0) return (null, 0);
+        if (byteLen == 0) return ([], 1);
+        var s = new byte[byteLen];
+        int fullDwords = byteLen >> 2;
+        int offset = 0;
+        for (int k = 0; k < fullDwords; k++)
+        {
+            uint x = dwords[start + k] ^ 0xFFFFFFFFu;
+            s[offset] = (byte)x;
+            s[offset + 1] = (byte)(x >> 8);
+            s[offset + 2] = (byte)(x >> 16);
+            s[offset + 3] = (byte)(x >> 24);
+            offset += 4;
+        }
+        int rem = byteLen & 3;
+        if (rem > 0)
+        {
+            uint x = dwords[start + fullDwords] ^ 0xFFFFFFFFu;
+            for (int r = 0; r < rem; r++)
+                s[offset + r] = (byte)(x >> (r * 8));
+        }
+        return (s, (byteLen / 4) + 1);
     }
 
     public static (string? Text, int NDwords) Decode(IReadOnlyList<uint> dwords, int start, int limit = 4096)

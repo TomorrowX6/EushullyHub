@@ -904,58 +904,583 @@ public static unsafe class NativeExports
         }
     }
 
-    public static int SwitchRegisterNativeRaster(
-        delegate* unmanaged[Cdecl]<
-            byte*, int, int, byte*, int, int, int, int, int, int,
-            double, double, double, double, double, double,
-            long, float, float, int, int, void> blit,
-        delegate* unmanaged[Cdecl]<
-            byte*, int, int, int, int,
-            double, double, double, double, double, double,
-            long, float, void> fill,
-        delegate* unmanaged[Cdecl]<byte*, int, long, void> bakeColorKey,
-        delegate* unmanaged[Cdecl]<byte*, byte*, int, int, void> blendTransition)
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchBlitArgs
     {
+        public byte* Dst;
+        public byte* Src;
+        public int DstW, DstH, SrcW, SrcH, SrcX, SrcY, Width, Height;
+        public double MXX, MXY, MYX, MYY, MTX, MTY;
+        public long Tint;
+        public float TintStrength, Opacity;
+        public int MultiplyTint, Blend;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchFillArgs
+    {
+        public byte* Dst;
+        public int DstW, DstH, Width, Height;
+        public double MXX, MXY, MYX, MYY, MTX, MTY;
+        public long Color;
+        public float Opacity;
+        public int Pad1;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchPolygonArgs
+    {
+        public byte* Dst;
+        public Ome.Engine.Devices.FramePolygonVertex* Vertices;
+        public byte* First;
+        public byte* Second;
+        public int DstW, DstH, VertexCount, Blend;
+        public float Opacity;
+        public int FirstW, FirstH, SecondW, SecondH, Pad0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchBufferOpArgs
+    {
+        public byte* Dst;
+        public byte* Src;
+        public int Op, ByteLen, Arg0, Arg1, Arg2, Pad0;
+        public long Arg64;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchGlyphArgs
+    {
+        public byte* Dst;
+        public byte* Coverage;
+        public int* OffsetsXy;
+        public int DstW, DstH, MaskW, MaskH, MaskStride;
+        public int OriginX, OriginY, BaselineX, BaselineY;
+        public int OffsetCount, Monochrome, CoverageShift, CoverageAlphaMode, DrawMain;
+        public long EffectRgb, TextRgb;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchLzssArgs
+    {
+        public byte* Src;
+        public byte* Dst;
+        public int SrcLen, ExpectedSize;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchAgfConvertArgs
+    {
+        public byte* Src;
+        public byte* Alpha;
+        public uint* Palette;
+        public byte* Dst;
+        public int Width, Height, SrcStride, Bpp, HasAlpha, TopDown, UseSrcAlpha, Pad0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchPngDecodeArgs
+    {
+        public byte* PngBytes;
+        public byte* OutRgba;
+        public int PngLen, OutCap, OutW, OutH, ProbeOnly, Pad0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchSurfaceOpArgs
+    {
+        public byte* Dst;
+        public byte* Src;
+        public byte* Bg;
+        public byte* Mask;
+        public int Op, DstW, DstH, SrcW, SrcH, BgW, BgH, MaskW, MaskH;
+        public int Sx, Sy, Sw, Sh, Dx, Dy, Dw, Dh;
+        public int ClipL, ClipT, ClipR, ClipB, Alpha, Flags, Pad0;
+        public long Color;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchNativeAccelTable
+    {
+        public int AbiVersion;
+        public int Pad0;
+        public delegate* unmanaged[Cdecl]<SwitchBlitArgs*, void> BlitRgba;
+        public delegate* unmanaged[Cdecl]<SwitchFillArgs*, void> FillRgba;
+        public delegate* unmanaged[Cdecl]<SwitchPolygonArgs*, void> DrawPolygon;
+        public delegate* unmanaged[Cdecl]<SwitchBufferOpArgs*, int> BufferOp;
+        public delegate* unmanaged[Cdecl]<SwitchGlyphArgs*, int> DrawGlyph;
+        public delegate* unmanaged[Cdecl]<SwitchLzssArgs*, int> LzssDecode;
+        public delegate* unmanaged[Cdecl]<SwitchAgfConvertArgs*, void> AgfConvert;
+        public delegate* unmanaged[Cdecl]<SwitchPngDecodeArgs*, int> PngDecode;
+        public delegate* unmanaged[Cdecl]<SwitchSurfaceOpArgs*, int> SurfaceOp;
+        public delegate* unmanaged[Cdecl]<void> ConfigureEngineThread;
+    }
+
+    private const int SwitchNativeAccelAbiVersion = 2;
+    private const int SwitchBufFillU32 = 0;
+    private const int SwitchBufBakeColorKey = 1;
+    private const int SwitchBufSetAlphaOpaque = 2;
+    private const int SwitchBufBlendTransition = 3;
+    private const int SwitchBufHasNonOpaqueAlpha = 4;
+    private const int SwitchBufMosaic = 5;
+    private const int SwitchBufCrc32Msb = 6;
+    private const int SwitchBufCrc32Reflected = 7;
+
+    private const int SwitchSurfFillRect = 0;
+    private const int SwitchSurfBlitAlphaKey = 1;
+    private const int SwitchSurfScaleBlitAlphaKey = 2;
+    private const int SwitchSurfScaleCopyRect = 3;
+    private const int SwitchSurfTintRect = 4;
+    private const int SwitchSurfAlphaBlendOver = 5;
+    private const int SwitchSurfAdditiveBlendOver = 6;
+    private const int SwitchSurfMaskedBlendOver = 7;
+    private const int SwitchSurfMovieMaskExtract = 8;
+    private const int SwitchSurfMovieMaskApply = 9;
+
+    public static int SwitchRegisterNativeAccel(SwitchNativeAccelTable* table)
+    {
+        if (table == null || table->AbiVersion != SwitchNativeAccelAbiVersion)
+            return -1;
+
+        var blit = table->BlitRgba;
+        var fill = table->FillRgba;
+        var drawPolygon = table->DrawPolygon;
+        var bufferOp = table->BufferOp;
+        var drawGlyph = table->DrawGlyph;
+        var lzssDecode = table->LzssDecode;
+        var agfConvert = table->AgfConvert;
+        var pngDecode = table->PngDecode;
+        var surfaceOp = table->SurfaceOp;
+        var configureThread = table->ConfigureEngineThread;
+
+        // Bound op 0xcf catch-up bursts so a slow load/render frame on Switch never triggers a 127-frame spiral.
+        Ome.Engine.Vm.VirtualMachine.MaxQueuedCatchUpsLimit = 4;
+
         Ome.Engine.Model.SoftwareAffineRasterizer.NativeBlit = blit != null
             ? (dst, dstW, dstH, src, srcW, srcH, srcX, srcY, width, height, m, tint, tintStrength, opacity, multiplyTint, blend) =>
             {
                 if (dst.Length < (long)dstW * dstH * 4 || src.Length < (long)srcW * srcH * 4)
                     return;
                 fixed (byte* d = dst, s = src)
-                    blit(d, dstW, dstH, s, srcW, srcH, srcX, srcY, width, height,
-                         m.XX, m.XY, m.YX, m.YY, m.TX, m.TY,
-                         tint, tintStrength, opacity, multiplyTint ? 1 : 0, (int)blend);
+                {
+                    SwitchBlitArgs args = new()
+                    {
+                        Dst = d, Src = s,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        SrcX = srcX, SrcY = srcY, Width = width, Height = height,
+                        MXX = m.XX, MXY = m.XY, MYX = m.YX, MYY = m.YY, MTX = m.TX, MTY = m.TY,
+                        Tint = tint, TintStrength = tintStrength, Opacity = opacity,
+                        MultiplyTint = multiplyTint ? 1 : 0, Blend = (int)blend,
+                    };
+                    blit(&args);
+                }
             }
             : null;
+
         Ome.Engine.Model.SoftwareAffineRasterizer.NativeFill = fill != null
             ? (dst, dstW, dstH, width, height, m, color, opacity) =>
             {
                 if (dst.Length < (long)dstW * dstH * 4)
                     return;
                 fixed (byte* d = dst)
-                    fill(d, dstW, dstH, width, height,
-                         m.XX, m.XY, m.YX, m.YY, m.TX, m.TY,
-                         color, opacity);
+                {
+                    SwitchFillArgs args = new()
+                    {
+                        Dst = d, DstW = dstW, DstH = dstH, Width = width, Height = height,
+                        MXX = m.XX, MXY = m.XY, MYX = m.YX, MYY = m.YY, MTX = m.TX, MTY = m.TY,
+                        Color = color, Opacity = opacity,
+                    };
+                    fill(&args);
+                }
             }
             : null;
-        Ome.Engine.Hosting.ReferenceRenderer.NativeBakeColorKey = bakeColorKey != null
+
+        Ome.Engine.Model.SoftwareAffineRasterizer.NativeDrawPolygon = drawPolygon != null
+            ? (dst, dstW, dstH, vertices, blend, opacity, first, firstW, firstH, second, secondW, secondH) =>
+            {
+                if (dst.Length < (long)dstW * dstH * 4 || vertices.Length < 3)
+                    return;
+                if (first != null && first.Length < (long)firstW * firstH * 4)
+                    first = null;
+                if (second != null && second.Length < (long)secondW * secondH * 4)
+                    second = null;
+                fixed (byte* d = dst, f = first, s = second)
+                fixed (Ome.Engine.Devices.FramePolygonVertex* v = vertices)
+                {
+                    SwitchPolygonArgs args = new()
+                    {
+                        Dst = d, Vertices = v, First = f, Second = s,
+                        DstW = dstW, DstH = dstH, VertexCount = vertices.Length,
+                        Blend = (int)blend, Opacity = opacity,
+                        FirstW = first != null ? firstW : 0, FirstH = first != null ? firstH : 0,
+                        SecondW = second != null ? secondW : 0, SecondH = second != null ? secondH : 0,
+                    };
+                    drawPolygon(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.ReferenceRenderer.NativeBakeColorKey = bufferOp != null
             ? (px, length, colorKey) =>
             {
                 int safeLen = Math.Min(length, px.Length);
                 if (safeLen < 4) return;
                 fixed (byte* p = px)
-                    bakeColorKey(p, safeLen, colorKey);
+                {
+                    SwitchBufferOpArgs args = new() { Dst = p, Op = SwitchBufBakeColorKey, ByteLen = safeLen, Arg64 = colorKey };
+                    bufferOp(&args);
+                }
             }
             : null;
-        Ome.Engine.Model.LegacyScreenTransitionComposite.NativeBlendTargetOverSource = blendTransition != null
+
+        Ome.Engine.Model.LegacyScreenTransitionComposite.NativeBlendTargetOverSource = bufferOp != null
             ? (target, source, alpha) =>
             {
                 int safeLen = Math.Min(target.Length, source.Length);
                 if (safeLen < 4) return;
                 fixed (byte* t = target, s = source)
-                    blendTransition(t, s, safeLen, alpha);
+                {
+                    SwitchBufferOpArgs args = new() { Dst = t, Src = s, Op = SwitchBufBlendTransition, ByteLen = safeLen, Arg0 = alpha };
+                    bufferOp(&args);
+                }
             }
             : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.FillU32 = bufferOp != null
+            ? (dst, length, packed) =>
+            {
+                int safeLen = Math.Min(length, dst.Length);
+                if (safeLen <= 0) return;
+                fixed (byte* d = dst)
+                {
+                    SwitchBufferOpArgs args = new() { Dst = d, Op = SwitchBufFillU32, ByteLen = safeLen, Arg0 = unchecked((int)packed) };
+                    bufferOp(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SetAlphaOpaque = bufferOp != null
+            ? (dst, length) =>
+            {
+                int safeLen = Math.Min(length, dst.Length);
+                if (safeLen < 4) return;
+                fixed (byte* d = dst)
+                {
+                    SwitchBufferOpArgs args = new() { Dst = d, Op = SwitchBufSetAlphaOpaque, ByteLen = safeLen };
+                    bufferOp(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.HasNonOpaqueAlpha = bufferOp != null
+            ? (src, length) =>
+            {
+                int safeLen = Math.Min(length, src.Length);
+                if (safeLen < 4) return false;
+                fixed (byte* s = src)
+                {
+                    SwitchBufferOpArgs args = new() { Src = s, Op = SwitchBufHasNonOpaqueAlpha, ByteLen = safeLen };
+                    return bufferOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.Mosaic = bufferOp != null
+            ? (pixels, width, height, dot) =>
+            {
+                if (pixels.Length < (long)width * height * 4) return;
+                fixed (byte* p = pixels)
+                {
+                    SwitchBufferOpArgs args = new() { Dst = p, Op = SwitchBufMosaic, Arg0 = width, Arg1 = height, Arg2 = dot };
+                    bufferOp(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.Crc32Msb = bufferOp != null
+            ? data =>
+            {
+                fixed (byte* s = data)
+                {
+                    SwitchBufferOpArgs args = new() { Src = s, Op = SwitchBufCrc32Msb, ByteLen = data.Length };
+                    return unchecked((uint)bufferOp(&args));
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.Crc32Reflected = bufferOp != null
+            ? data =>
+            {
+                fixed (byte* s = data)
+                {
+                    SwitchBufferOpArgs args = new() { Src = s, Op = SwitchBufCrc32Reflected, ByteLen = data.Length };
+                    return unchecked((uint)bufferOp(&args));
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.DrawGlyph = drawGlyph != null
+            ? (dst, dstW, dstH, coverage, maskW, maskH, maskStride, originX, originY,
+               baselineX, baselineY, offsetsXy, monochrome, coverageShift, coverageAlphaMode,
+               drawMain, effectRgb, textRgb) =>
+            {
+                if (dst.Length < (long)dstW * dstH * 4 || maskW <= 0 || maskH <= 0 || maskStride < maskW
+                    || coverage.Length < (long)(maskH - 1) * maskStride + maskW)
+                    return false;
+                fixed (byte* d = dst, cov = coverage)
+                fixed (int* offs = offsetsXy)
+                {
+                    SwitchGlyphArgs args = new()
+                    {
+                        Dst = d, Coverage = cov, OffsetsXy = offs,
+                        DstW = dstW, DstH = dstH, MaskW = maskW, MaskH = maskH, MaskStride = maskStride,
+                        OriginX = originX, OriginY = originY, BaselineX = baselineX, BaselineY = baselineY,
+                        OffsetCount = offsetsXy.Length >> 1, Monochrome = monochrome ? 1 : 0,
+                        CoverageShift = coverageShift, CoverageAlphaMode = coverageAlphaMode,
+                        DrawMain = drawMain ? 1 : 0, EffectRgb = effectRgb, TextRgb = textRgb,
+                    };
+                    return drawGlyph(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.LzssDecode = lzssDecode != null
+            ? (source, destination) =>
+            {
+                fixed (byte* s = source, d = destination)
+                {
+                    SwitchLzssArgs args = new() { Src = s, Dst = d, SrcLen = source.Length, ExpectedSize = destination.Length };
+                    return lzssDecode(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.AgfConvert = agfConvert != null
+            ? (src, alpha, palette, dst, width, height, srcStride, bpp, hasAlpha, topDown, useSrcAlpha) =>
+            {
+                if (dst.Length < (long)width * height * 4 || src.Length < (long)srcStride * height)
+                    return;
+                if (hasAlpha && alpha.Length < (long)width * height)
+                    hasAlpha = false;
+                fixed (byte* s = src, a = alpha, d = dst)
+                fixed (uint* pal = palette)
+                {
+                    SwitchAgfConvertArgs args = new()
+                    {
+                        Src = s, Alpha = hasAlpha ? a : null, Palette = pal, Dst = d,
+                        Width = width, Height = height, SrcStride = srcStride, Bpp = bpp,
+                        HasAlpha = hasAlpha ? 1 : 0, TopDown = topDown ? 1 : 0, UseSrcAlpha = useSrcAlpha ? 1 : 0,
+                    };
+                    agfConvert(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.PngDecode = pngDecode != null
+            ? (ReadOnlySpan<byte> pngBytes, out int width, out int height, out byte[]? rgba) =>
+            {
+                width = 0; height = 0; rgba = null;
+                fixed (byte* p = pngBytes)
+                {
+                    SwitchPngDecodeArgs probe = new() { PngBytes = p, PngLen = pngBytes.Length, ProbeOnly = 1 };
+                    int rc = pngDecode(&probe);
+                    if (rc != 0) return rc;
+                    long needed = (long)probe.OutW * probe.OutH * 4L;
+                    if (probe.OutW <= 0 || probe.OutH <= 0 || needed > int.MaxValue) return -1;
+                    var buffer = new byte[(int)needed];
+                    fixed (byte* outPtr = buffer)
+                    {
+                        SwitchPngDecodeArgs dec = new()
+                        {
+                            PngBytes = p, OutRgba = outPtr,
+                            PngLen = pngBytes.Length, OutCap = buffer.Length, ProbeOnly = 0,
+                        };
+                        rc = pngDecode(&dec);
+                        if (rc != 0) return rc;
+                        width = dec.OutW;
+                        height = dec.OutH;
+                        rgba = buffer;
+                        return 0;
+                    }
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceFillRect = surfaceOp != null
+            ? (dst, dstW, dstH, x, y, w, h, alpha, rgb) =>
+            {
+                if (dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Op = SwitchSurfFillRect, DstW = dstW, DstH = dstH,
+                        Dx = x, Dy = y, Dw = w, Dh = h, Alpha = alpha, Color = rgb,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceBlitAlphaKey = surfaceOp != null
+            ? (src, srcW, srcH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy, colorKey) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfBlitAlphaKey,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy, Color = colorKey,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceScaleBlitAlphaKey = surfaceOp != null
+            ? (src, srcW, srcH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy, dw, dh, colorKey, clipL, clipT, clipR, clipB) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfScaleBlitAlphaKey,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy, Dw = dw, Dh = dh,
+                        ClipL = clipL, ClipT = clipT, ClipR = clipR, ClipB = clipB, Color = colorKey,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceScaleCopyRect = surfaceOp != null
+            ? (src, srcW, srcH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy, dw, dh, opaqueSource, clipL, clipT, clipR, clipB) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfScaleCopyRect,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy, Dw = dw, Dh = dh,
+                        ClipL = clipL, ClipT = clipT, ClipR = clipR, ClipB = clipB,
+                        Flags = opaqueSource ? 1 : 0,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceTintRect = surfaceOp != null
+            ? (src, srcW, srcH, dst, dstW, dstH, x, y, w, h, alpha, rgb) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfTintRect,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        Dx = x, Dy = y, Dw = w, Dh = h, Alpha = alpha, Color = rgb,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceAlphaBlendOver = surfaceOp != null
+            ? (src, srcW, srcH, bg, bgW, bgH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy, alpha, colorKey) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || bg.Length < (long)bgW * bgH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, b = bg, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Bg = b, Op = SwitchSurfAlphaBlendOver,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH, BgW = bgW, BgH = bgH,
+                        Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy, Alpha = alpha, Color = colorKey,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceAdditiveBlendOver = surfaceOp != null
+            ? (src, srcW, srcH, bg, bgW, bgH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy, alpha, colorKey) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || bg.Length < (long)bgW * bgH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* s = src, b = bg, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Bg = b, Op = SwitchSurfAdditiveBlendOver,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH, BgW = bgW, BgH = bgH,
+                        Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy, Alpha = alpha, Color = colorKey,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.SurfaceMaskedBlendOver = surfaceOp != null
+            ? (mask, maskW, maskH, src, srcW, srcH, bg, bgW, bgH, dst, dstW, dstH, sx, sy, sw, sh, dx, dy) =>
+            {
+                if (mask.Length < (long)maskW * maskH || src.Length < (long)srcW * srcH * 4
+                    || bg.Length < (long)bgW * bgH * 4 || dst.Length < (long)dstW * dstH * 4) return false;
+                fixed (byte* m = mask, s = src, b = bg, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Bg = b, Mask = m, Op = SwitchSurfMaskedBlendOver,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH, BgW = bgW, BgH = bgH,
+                        MaskW = maskW, MaskH = maskH, Sx = sx, Sy = sy, Sw = sw, Sh = sh, Dx = dx, Dy = dy,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.MovieMaskExtract = surfaceOp != null
+            ? (src, srcW, srcH, dst, dstW, dstH) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH) return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfMovieMaskExtract,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.MovieMaskApply = surfaceOp != null
+            ? (src, dst, dstW, dstH, mask, maskW, maskH, x, y) =>
+            {
+                if (src.Length < (long)dstW * dstH * 4 || dst.Length < (long)dstW * dstH * 4 || mask.Length < (long)maskW * maskH) return false;
+                fixed (byte* s = src, d = dst, m = mask)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Mask = m, Op = SwitchSurfMovieMaskApply,
+                        DstW = dstW, DstH = dstH, MaskW = maskW, MaskH = maskH, Dx = x, Dy = y,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.ConfigureEngineThread = configureThread != null
+            ? () => configureThread()
+            : null;
+
         return 0;
     }
 

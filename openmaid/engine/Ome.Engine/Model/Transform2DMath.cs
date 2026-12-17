@@ -11,17 +11,30 @@ public static class Transform2DMath
                                  ScaleCycleState scaleCycle = default,
                                  TranslationCycleState translationCycle = default)
     {
+        // Fast path for non-rotated transforms (covers >95% of retained sprites/UI/backgrounds).
+        // Exact algebra for T(-a) * S(sx,sy) * T(tx,ty) * T(+a):
+        //   XX = sx, XY = 0, YX = 0, YY = sy, TX = -ax*sx + tx + ax, TY = -ay*sy + ty + ay.
+        if (!cycle.Enabled && !scaleCycle.Enabled && !translationCycle.Enabled &&
+            System.Math.Abs(t.RotationAngleDegrees) < 1e-12)
+        {
+            if (t.ScaleX == 1.0 && t.ScaleY == 1.0)
+                return new(1.0, 0.0, 0.0, 1.0, t.TranslateX, t.TranslateY);
+            double tx = (-t.AnchorX * t.ScaleX) + t.TranslateX + t.AnchorX;
+            double ty = (-t.AnchorY * t.ScaleY) + t.TranslateY + t.AnchorY;
+            return new(t.ScaleX, 0.0, 0.0, t.ScaleY, tx, ty);
+        }
+
         Matrix3D m = Identity();
-        m = Mul(m, Translation(-t.AnchorX, -t.AnchorY, -t.AnchorZ));
-        m = Mul(m, Scale(t.ScaleX, t.ScaleY, t.ScaleZ));
-        m = Mul(m, AxisAngle(t.RotationAxisX, t.RotationAxisY, t.RotationAxisZ, t.RotationAngleDegrees));
-        m = Mul(m, Translation(t.TranslateX, t.TranslateY, t.TranslateZ));
-        if (scaleCycle.Enabled) m = Mul(m, Scale(scaleCycle.ScaleX, scaleCycle.ScaleY, scaleCycle.ScaleZ));
-        if (cycle.Enabled) m = Mul(m, AxisAngle(cycle.AxisX, cycle.AxisY, cycle.AxisZ, cycle.AngleDegrees));
+        m = Mul(in m, Translation(-t.AnchorX, -t.AnchorY, -t.AnchorZ));
+        m = Mul(in m, Scale(t.ScaleX, t.ScaleY, t.ScaleZ));
+        m = Mul(in m, AxisAngle(t.RotationAxisX, t.RotationAxisY, t.RotationAxisZ, t.RotationAngleDegrees));
+        m = Mul(in m, Translation(t.TranslateX, t.TranslateY, t.TranslateZ));
+        if (scaleCycle.Enabled) m = Mul(in m, Scale(scaleCycle.ScaleX, scaleCycle.ScaleY, scaleCycle.ScaleZ));
+        if (cycle.Enabled) m = Mul(in m, AxisAngle(cycle.AxisX, cycle.AxisY, cycle.AxisZ, cycle.AngleDegrees));
         if (translationCycle.Enabled)
-            m = Mul(m, Translation(translationCycle.TranslateX, translationCycle.TranslateY,
-                                   translationCycle.TranslateZ));
-        m = Mul(m, Translation(t.AnchorX, t.AnchorY, t.AnchorZ));
+            m = Mul(in m, Translation(translationCycle.TranslateX, translationCycle.TranslateY,
+                                      translationCycle.TranslateZ));
+        m = Mul(in m, Translation(t.AnchorX, t.AnchorY, t.AnchorZ));
         return new(m.M11, m.M12, m.M21, m.M22, m.TX, m.TY);
     }
 
@@ -62,29 +75,17 @@ public static class Transform2DMath
             0,0,0);
     }
 
-    private static Matrix3D Mul(Matrix3D a, Matrix3D b) => new(
-        Sum4(a.M11*b.M11, a.M12*b.M21, a.M13*b.M31, 0),
-        Sum4(a.M11*b.M12, a.M12*b.M22, a.M13*b.M32, 0),
-        Sum4(a.M11*b.M13, a.M12*b.M23, a.M13*b.M33, 0),
-        Sum4(a.M21*b.M11, a.M22*b.M21, a.M23*b.M31, 0),
-        Sum4(a.M21*b.M12, a.M22*b.M22, a.M23*b.M32, 0),
-        Sum4(a.M21*b.M13, a.M22*b.M23, a.M23*b.M33, 0),
-        Sum4(a.M31*b.M11, a.M32*b.M21, a.M33*b.M31, 0),
-        Sum4(a.M31*b.M12, a.M32*b.M22, a.M33*b.M32, 0),
-        Sum4(a.M31*b.M13, a.M32*b.M23, a.M33*b.M33, 0),
-        Sum4(a.TX*b.M11, a.TY*b.M21, a.TZ*b.M31, b.TX),
-        Sum4(a.TX*b.M12, a.TY*b.M22, a.TZ*b.M32, b.TY),
-        Sum4(a.TX*b.M13, a.TY*b.M23, a.TZ*b.M33, b.TZ));
-
-    // Accumulate in the same order as the former 4x4 loop so boundary-sensitive nearest-neighbour
-    // projection retains its floating-point behavior while avoiding an intermediate array.
-    private static double Sum4(double a, double b, double c, double d)
-    {
-        double result = 0;
-        result += a;
-        result += b;
-        result += c;
-        result += d;
-        return result;
-    }
+    private static Matrix3D Mul(in Matrix3D a, Matrix3D b) => new(
+        ((0.0 + a.M11 * b.M11) + a.M12 * b.M21) + a.M13 * b.M31,
+        ((0.0 + a.M11 * b.M12) + a.M12 * b.M22) + a.M13 * b.M32,
+        ((0.0 + a.M11 * b.M13) + a.M12 * b.M23) + a.M13 * b.M33,
+        ((0.0 + a.M21 * b.M11) + a.M22 * b.M21) + a.M23 * b.M31,
+        ((0.0 + a.M21 * b.M12) + a.M22 * b.M22) + a.M23 * b.M32,
+        ((0.0 + a.M21 * b.M13) + a.M22 * b.M23) + a.M23 * b.M33,
+        ((0.0 + a.M31 * b.M11) + a.M32 * b.M21) + a.M33 * b.M31,
+        ((0.0 + a.M31 * b.M12) + a.M32 * b.M22) + a.M33 * b.M32,
+        ((0.0 + a.M31 * b.M13) + a.M32 * b.M23) + a.M33 * b.M33,
+        (((0.0 + a.TX * b.M11) + a.TY * b.M21) + a.TZ * b.M31) + b.TX,
+        (((0.0 + a.TX * b.M12) + a.TY * b.M22) + a.TZ * b.M32) + b.TY,
+        (((0.0 + a.TX * b.M13) + a.TY * b.M23) + a.TZ * b.M33) + b.TZ);
 }

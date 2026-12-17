@@ -11,6 +11,9 @@ public static class RgbaSurfaceOps
     {
         long left = x, top = y, right = left + width, bottom = top + height;
         if (width <= 0 || height <= 0) return false;
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceFillRect is { } nativeFill)
+            return nativeFill(destination.Pixels, destination.Width, destination.Height,
+                              x, y, width, height, alpha, rgb);
         left = System.Math.Max(0, left);
         top = System.Math.Max(0, top);
         right = System.Math.Min(destination.Width, right);
@@ -48,6 +51,11 @@ public static class RgbaSurfaceOps
     {
         if (!Ome.Engine.Model.BlendMath.HasColorKey(colorKey)) return source;
         byte[] pixels = (byte[])source.Pixels.Clone();
+        if (Ome.Engine.Hosting.ReferenceRenderer.NativeBakeColorKey is { } nativeBake)
+        {
+            nativeBake(pixels, pixels.Length, colorKey);
+            return new RgbaImage(source.Width, source.Height, pixels);
+        }
         if (BitConverter.IsLittleEndian)
         {
             uint keyRgb = (uint)(((colorKey >> 16) & 0xff)
@@ -155,6 +163,13 @@ public static class RgbaSurfaceOps
             : source.Pixels;
         byte[] dstPixels = destination.Pixels;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceScaleCopyRect is { } nativeScaleCopy)
+            return nativeScaleCopy(srcPixels, source.Width, source.Height,
+                                   dstPixels, destination.Width, destination.Height,
+                                   sourceX, sourceY, sourceWidth, sourceHeight,
+                                   destinationX, destinationY, destinationWidth, destinationHeight,
+                                   opaqueSource, clipLeft, clipTop, clipRight, clipBottom);
+
         bool wrote = false;
         for (int y = (int)top; y < (int)bottom; y++)
         {
@@ -246,6 +261,11 @@ public static class RgbaSurfaceOps
             : source.Pixels;
         byte[] dstBuf = destination.Pixels;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceBlitAlphaKey is { } nativeBlit)
+            return nativeBlit(srcBuf, source.Width, source.Height,
+                              dstBuf, destination.Width, destination.Height,
+                              (int)sx, (int)sy, cw, ch, (int)dx, (int)dy, colorKey);
+
         for (int row = 0; row < ch; row++)
         {
             int sOff = checked(((int)sy + row) * source.Width * 4 + (int)sx * 4);
@@ -294,6 +314,12 @@ public static class RgbaSurfaceOps
             : source.Pixels;
         byte[] dstBuf = destination.Pixels;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceScaleBlitAlphaKey is { } nativeScaleBlit)
+            return nativeScaleBlit(srcBuf, source.Width, source.Height,
+                                   dstBuf, destination.Width, destination.Height,
+                                   sx, sy, sw, sh, dx, dy, dw, dh, colorKey,
+                                   clipLeft, clipTop, clipRight, clipBottom);
+
         for (int y = (int)top; y < (int)bottom; y++)
         {
             int srcY = sy + (int)((long)(y - dy) * sh / dh);
@@ -334,6 +360,10 @@ public static class RgbaSurfaceOps
                                 int x, int y, int width, int height, int alpha, long rgb)
     {
         if (width <= 0 || height <= 0) return false;
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceTintRect is { } nativeTint)
+            return nativeTint(source.Pixels, source.Width, source.Height,
+                              destination.Pixels, destination.Width, destination.Height,
+                              x, y, width, height, alpha, rgb);
         long leftL = System.Math.Max(0L, x);
         long topL = System.Math.Max(0L, y);
         long rightL = System.Math.Min((long)System.Math.Min(source.Width, destination.Width), (long)x + width);
@@ -405,6 +435,12 @@ public static class RgbaSurfaceOps
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceAlphaBlendOver is { } nativeAlphaOver)
+            return nativeAlphaOver(srcBuf, source.Width, source.Height,
+                                   bgBuf, background.Width, background.Height,
+                                   dstBuf, destination.Width, destination.Height,
+                                   (int)sX, (int)sY, cw, ch, (int)dX, (int)dY, alpha, srcColorKey);
+
         for (int row = 0; row < ch; row++)
         {
             int sOff = (((int)sY + row) * source.Width + (int)sX) * 4;
@@ -466,6 +502,12 @@ public static class RgbaSurfaceOps
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceAdditiveBlendOver is { } nativeAddOver)
+            return nativeAddOver(srcBuf, source.Width, source.Height,
+                                 bgBuf, background.Width, background.Height,
+                                 dstBuf, destination.Width, destination.Height,
+                                 (int)sX, (int)sY, cw, ch, (int)dX, (int)dY, alpha, srcColorKey);
+
         for (int row = 0; row < ch; row++)
         {
             int sOff = (((int)sY + row) * source.Width + (int)sX) * 4;
@@ -522,6 +564,13 @@ public static class RgbaSurfaceOps
             ? (byte[])background.Pixels.Clone()
             : background.Pixels;
         byte[] dstBuf = destination.Pixels;
+
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceMaskedBlendOver is { } nativeMasked)
+            return nativeMasked(mask.Alpha, mask.Width, mask.Height,
+                                srcBuf, source.Width, source.Height,
+                                bgBuf, background.Width, background.Height,
+                                dstBuf, destination.Width, destination.Height,
+                                (int)sX, (int)sY, cw, ch, (int)dX, (int)dY);
 
         for (int row = 0; row < ch; row++)
         {

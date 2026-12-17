@@ -41,6 +41,61 @@ public static class AgeGlyphMaskCompositor
         ValidateDestination(destination);
         int baselineY = checked(cellY + topToBaseline);
 
+        if (Ome.Engine.Hosting.NativeAcceleration.DrawGlyph is { } nativeDraw)
+        {
+            int alphaMode = coverageAlpha == GlyphCoverageAlpha.Seventeenths ? 1 : 0;
+            if (style.RenderMode == 1)
+            {
+                _ = checked(cellX + style.EffectOffsetX);
+                _ = checked(baselineY + style.EffectOffsetY);
+                Span<int> oneOffset = [style.EffectOffsetX, style.EffectOffsetY];
+                nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                           mask.Coverage.Span, mask.Width, mask.Height, mask.Stride,
+                           mask.OriginX, mask.OriginY, cellX, baselineY,
+                           oneOffset, mask.Monochrome, 0, alphaMode,
+                           drawMain: true, style.EffectColor, style.TextColor);
+                return;
+            }
+            if (style.RenderMode == 3)
+            {
+                int[] flatOffsets = mask.Monochrome
+                    ? GetUniqueMode3FlatOffsets(style.EffectOffsetX, style.EffectOffsetY)
+                    : GetMode3FlatOffsets(style.EffectOffsetX, style.EffectOffsetY);
+                nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                           mask.Coverage.Span, mask.Width, mask.Height, mask.Stride,
+                           mask.OriginX, mask.OriginY, cellX, baselineY,
+                           flatOffsets, mask.Monochrome, 0, alphaMode,
+                           drawMain: true, style.EffectColor, style.TextColor);
+                return;
+            }
+            nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                       mask.Coverage.Span, mask.Width, mask.Height, mask.Stride,
+                       mask.OriginX, mask.OriginY, cellX, baselineY,
+                       default, mask.Monochrome, 0, alphaMode,
+                       drawMain: true, 0, style.TextColor);
+            if (style.RenderMode == 2)
+            {
+                if (mask.Monochrome)
+                {
+                    GlyphMask shifted = ModeTwoBitmapPass(mask);
+                    nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                               shifted.Coverage.Span, shifted.Width, shifted.Height, shifted.Stride,
+                               shifted.OriginX, shifted.OriginY, cellX, baselineY,
+                               default, monochrome: true, 0, 0,
+                               drawMain: true, 0, style.TextColor);
+                }
+                else
+                {
+                    nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                               mask.Coverage.Span, mask.Width, mask.Height, mask.Stride,
+                               mask.OriginX, mask.OriginY, cellX, baselineY,
+                               default, monochrome: false, 2, alphaMode,
+                               drawMain: true, 0, style.TextColor);
+                }
+            }
+            return;
+        }
+
         if (style.RenderMode == 1)
             DrawMask(destination, mask,
                 checked(cellX + style.EffectOffsetX),
@@ -114,6 +169,18 @@ public static class AgeGlyphMaskCompositor
         ValidateDestination(destination);
         if (coverageShift is < 0 or > 4)
             throw new ArgumentOutOfRangeException(nameof(coverageShift));
+
+        if (Ome.Engine.Hosting.NativeAcceleration.DrawGlyph is { } nativeDraw)
+        {
+            _ = checked(baselineX + mask.OriginX);
+            _ = checked(baselineY - mask.OriginY);
+            int alphaMode = coverageAlpha == GlyphCoverageAlpha.Seventeenths ? 1 : 0;
+            return nativeDraw(destination.Pixels, destination.Width, destination.Height,
+                              mask.Coverage.Span, mask.Width, mask.Height, mask.Stride,
+                              mask.OriginX, mask.OriginY, baselineX, baselineY,
+                              default, mask.Monochrome, coverageShift, alphaMode,
+                              drawMain: true, 0, rgb);
+        }
 
         int red = (int)((rgb >> 16) & 0xff);
         int green = (int)((rgb >> 8) & 0xff);
@@ -192,8 +259,40 @@ public static class AgeGlyphMaskCompositor
     /// </summary>
     private static readonly ConcurrentDictionary<(int Rx, int Ry), (int X, int Y)[]> Mode3OutlineCache = new();
     private static readonly ConcurrentDictionary<(int Rx, int Ry), (int X, int Y)[]> Mode3UniqueOutlineCache = new();
+    private static readonly ConcurrentDictionary<(int Rx, int Ry), int[]> Mode3FlatOutlineCache = new();
+    private static readonly ConcurrentDictionary<(int Rx, int Ry), int[]> Mode3UniqueFlatOutlineCache = new();
     private static readonly byte[] SixteenthsAlphaTable = BuildAlphaTable(16);
     private static readonly byte[] SeventeenthsAlphaTable = BuildAlphaTable(17);
+
+    private static int[] GetMode3FlatOffsets(int radiusX, int radiusY)
+    {
+        return Mode3FlatOutlineCache.GetOrAdd((radiusX, radiusY), static key =>
+        {
+            IReadOnlyList<(int X, int Y)> offsets = GetMode3OutlineOffsets(key.Rx, key.Ry);
+            var flat = new int[offsets.Count * 2];
+            for (int i = 0; i < offsets.Count; i++)
+            {
+                flat[i * 2] = offsets[i].X;
+                flat[i * 2 + 1] = offsets[i].Y;
+            }
+            return flat;
+        });
+    }
+
+    private static int[] GetUniqueMode3FlatOffsets(int radiusX, int radiusY)
+    {
+        return Mode3UniqueFlatOutlineCache.GetOrAdd((radiusX, radiusY), static key =>
+        {
+            IReadOnlyList<(int X, int Y)> offsets = GetUniqueMode3OutlineOffsets(key.Rx, key.Ry);
+            var flat = new int[offsets.Count * 2];
+            for (int i = 0; i < offsets.Count; i++)
+            {
+                flat[i * 2] = offsets[i].X;
+                flat[i * 2 + 1] = offsets[i].Y;
+            }
+            return flat;
+        });
+    }
 
     private static byte[] BuildAlphaTable(int divisor)
     {

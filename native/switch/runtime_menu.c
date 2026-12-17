@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { RESUME, SPEED, SKIP, REMAP, RETURN_TO_TITLE, EXIT, LIVE, MENU_ROWS };
+enum { RESUME, SPEED, SKIP, FPS_HUD, REMAP, RETURN_TO_TITLE, EXIT, LIVE, MENU_ROWS };
 enum { ITEM_FILTER_MATERIALS = 0, ITEM_FILTER_CONSUMABLES = 1, ITEM_FILTER_EQUIPMENT = 2, ITEM_FILTER_ALL = 3, ITEM_FILTER_COUNT = 4 };
 enum {
     SCAN_ACT_NEXT_EXACT = 0,
@@ -42,7 +42,7 @@ struct SwitchLiveItem {
 };
 
 static const char *const options[MENU_ROWS] = {
-    "Resume", "Game speed", "Ctrl skip", "Remap controller", "Return to title", "Return to library", "Live modifiers",
+    "Resume", "Game speed", "Ctrl skip", "FPS overlay", "Remap controller", "Return to title", "Return to library", "Live modifiers",
 };
 static const u64 masks[PAD_BUTTONS] = {
     HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y, HidNpadButton_L, HidNpadButton_R,
@@ -1419,6 +1419,12 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
             ome_set_ctrl_skip(menu->latched_skip);
         }
         break;
+    case FPS_HUD:
+        if (confirm || delta) {
+            menu->fps_overlay = !menu->fps_overlay;
+            (void)switch_pref_write(EUSHULLY_SD_ROOT, NULL, "fps-overlay", menu->fps_overlay ? 1 : 0);
+        }
+        break;
     case REMAP:
         if (confirm) {
             menu->focus = 0;
@@ -1456,11 +1462,88 @@ static void rectangle(SDL_Renderer *renderer, SDL_Rect area, unsigned color, Uin
     SDL_RenderFillRect(renderer, &area);
 }
 
+enum { MENU_TEXT_CACHE = 48 };
+typedef struct {
+    SDL_Renderer *renderer;
+    TTF_Font *font;
+    SDL_Texture *texture;
+    uint32_t rgba_key;
+    int w, h;
+    uint64_t stamp;
+    char text[160];
+} MenuTextSlot;
+
+static MenuTextSlot g_menu_text_cache[MENU_TEXT_CACHE];
+static uint64_t g_menu_text_clock;
+
+static void clear_menu_text_cache(void)
+{
+    for (int i = 0; i < MENU_TEXT_CACHE; i++) {
+        if (g_menu_text_cache[i].texture) {
+            SDL_DestroyTexture(g_menu_text_cache[i].texture);
+            g_menu_text_cache[i].texture = NULL;
+        }
+        g_menu_text_cache[i].renderer = NULL;
+        g_menu_text_cache[i].font = NULL;
+        g_menu_text_cache[i].text[0] = '\0';
+    }
+}
+
 static void label_clipped(SDL_Renderer *renderer, const SwitchMenu *menu, const char *value, int x, int y, int max_w, SDL_Color color)
 {
     if (!menu->font || !value || !*value)
         return;
-    SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, switch_tr(menu->language, value), color);
+    const char *tr = switch_tr(menu->language, value);
+    size_t len = strlen(tr);
+    uint32_t ckey = ((uint32_t)color.r << 16) | ((uint32_t)color.g << 8) | (uint32_t)color.b;
+    if (len < sizeof(g_menu_text_cache[0].text)) {
+        int victim = 0;
+        uint64_t oldest = UINT64_MAX;
+        for (int i = 0; i < MENU_TEXT_CACHE; i++) {
+            MenuTextSlot *s = &g_menu_text_cache[i];
+            if (s->texture && s->renderer == renderer && s->font == menu->font &&
+                s->rgba_key == ckey && strcmp(s->text, tr) == 0) {
+                s->stamp = ++g_menu_text_clock;
+                int w = (max_w > 0 && s->w > max_w) ? max_w : s->w;
+                SDL_Rect src = {0, 0, w, s->h};
+                SDL_Rect target = {x, y, w, s->h};
+                SDL_RenderCopy(renderer, s->texture, &src, &target);
+                return;
+            }
+            if (!s->texture) {
+                victim = i;
+                oldest = 0;
+            } else if (s->stamp < oldest) {
+                oldest = s->stamp;
+                victim = i;
+            }
+        }
+        SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, tr, color);
+        if (!text)
+            return;
+        SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, text);
+        int tw = text->w, th = text->h;
+        SDL_FreeSurface(text);
+        if (!texture)
+            return;
+        MenuTextSlot *dst = &g_menu_text_cache[victim];
+        if (dst->texture)
+            SDL_DestroyTexture(dst->texture);
+        dst->renderer = renderer;
+        dst->font = menu->font;
+        dst->texture = texture;
+        dst->rgba_key = ckey;
+        dst->w = tw;
+        dst->h = th;
+        dst->stamp = ++g_menu_text_clock;
+        memcpy(dst->text, tr, len + 1);
+        int w = (max_w > 0 && tw > max_w) ? max_w : tw;
+        SDL_Rect src = {0, 0, w, th};
+        SDL_Rect target = {x, y, w, th};
+        SDL_RenderCopy(renderer, texture, &src, &target);
+        return;
+    }
+    SDL_Surface *text = TTF_RenderUTF8_Blended(menu->font, tr, color);
     if (!text)
         return;
     SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, text);
@@ -1725,11 +1808,13 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
     label(renderer, menu, heading, 325, 130, accent);
     if (menu->page != EXIT_PROMPT) {
         const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
+        const int row_y0 = menu->page == GAME_MENU ? 172 : 180;
+        const int row_step = menu->page == GAME_MENU ? 46 : 57;
         for (int i = 0; i < count; ++i) {
-            int y = 180 + i * (menu->page == GAME_MENU ? 50 : 57);
+            int y = row_y0 + i * row_step;
             if (i == menu->focus)
-                rectangle(renderer, (SDL_Rect){315, y, 650, 44}, menu->colors.selected, 255);
-            label(renderer, menu, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 8, ink);
+                rectangle(renderer, (SDL_Rect){315, y, 650, 42}, menu->colors.selected, 255);
+            label(renderer, menu, menu->page == REMAP_MENU ? switch_pad_actions[i] : options[i], 335, y + 6, ink);
             const char *value = NULL;
             char speed[16];
             if (menu->page == REMAP_MENU)
@@ -1740,10 +1825,12 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
                 value = speed;
             } else if (i == SKIP)
                 value = !menu->skip_enabled ? "Disabled" : menu->latched_skip ? "On" : "Off";
+            else if (i == FPS_HUD)
+                value = menu->fps_overlay ? "On" : "Off";
             else if (i == LIVE && !menu->live_enabled)
                 value = "Disabled";
             if (value)
-                label(renderer, menu, value, 696, y + 8, accent);
+                label(renderer, menu, value, 696, y + 6, accent);
         }
     }
     const char *footer = menu->page == EXIT_PROMPT ? "A  Confirm     B  Cancel" :
@@ -1755,6 +1842,7 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer)
 
 void switch_menu_close(SwitchMenu *menu)
 {
+    clear_menu_text_cache();
     free_live_items(menu);
     free_scanner_buffers(menu);
     if (menu->font) {

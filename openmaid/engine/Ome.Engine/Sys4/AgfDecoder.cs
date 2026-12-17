@@ -241,6 +241,12 @@ public static class AgfDecoder
             int sourceStride = (int)sourceStrideLong;
 
             var rgba = new byte[checked((int)pixelCount * 4)];
+            if (Ome.Engine.Hosting.NativeAcceleration.AgfConvert is { } nativeConvert)
+            {
+                nativeConvert(pixels, alpha, paletteRgba, rgba, width, height, sourceStride,
+                              sourceBpp, hasAlpha, topDown: false, useSrcAlpha: false);
+                return new RgbaImage(width, height, rgba);
+            }
             Span<uint> dstPixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
 
             if (sourceBpp == 8)

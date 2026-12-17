@@ -26,6 +26,18 @@ public static class LzssDecoder
         ValidateSize(source.Length, expectedSize, name);
         if (expectedSize == 0) return;
 
+        if (Ome.Engine.Hosting.NativeAcceleration.LzssDecode is { } nativeLzss)
+        {
+            int rc = nativeLzss(source, destination);
+            if (rc == 0) return;
+            throw rc switch
+            {
+                -2 => new InvalidDataException($"{name}: truncated literal"),
+                -3 => new InvalidDataException($"{name}: truncated back-reference"),
+                _ => new InvalidDataException($"{name}: stream ended early"),
+            };
+        }
+
         Span<byte> frame = stackalloc byte[RingSize];
         ref byte frameRef = ref MemoryMarshal.GetReference(frame);
         ref byte srcRef = ref MemoryMarshal.GetReference(source);

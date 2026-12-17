@@ -98,6 +98,17 @@ public sealed partial class Graphics
         RgbaImage image = _surfaceImages[ScratchSurface];
         byte r = (byte)(rgb >> 16), g = (byte)(rgb >> 8), b = (byte)rgb;
         byte[] pixels = image.Pixels;
+        if (BitConverter.IsLittleEndian)
+        {
+            uint packed = (uint)r | ((uint)g << 8) | ((uint)b << 16) | 0xff00_0000u;
+            if (Ome.Engine.Hosting.NativeAcceleration.FillU32 is { } nativeFill)
+            {
+                nativeFill(pixels, pixels.Length, packed);
+                return;
+            }
+            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels.AsSpan()).Fill(packed);
+            return;
+        }
         for (int at = 0; at < pixels.Length; at += 4)
         {
             pixels[at] = r;

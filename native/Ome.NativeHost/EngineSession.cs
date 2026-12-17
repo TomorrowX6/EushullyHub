@@ -76,17 +76,17 @@ internal sealed unsafe class EngineSession : IDisposable
     private const int  GlyphCacheCapacity               = 2048;
     private const long ManagedMemoryCapacityBytes       = 0;
 #elif EUSHULLY_SWITCH
-    private const long GpuDecodedImageBudgetBytes       = 24L << 20;
-    private const long SoftwareDecodedImageBudgetBytes  = 40L << 20;
-    private const long SoftwarePreparedPixelBudgetBytes = 20L << 20;
-    private const long ColorKeyedImageBudgetBytes       = 6L << 20;
-    private const long DecodedAlphaMaskBudgetBytes      = 3L << 20;
-    private const long Live2DModelCacheBudgetBytes      = 16L << 20;
-    private const long ScriptCacheBudgetBytes           = 12L << 20;
-    private const int  MaxCachedScripts                 = 16;
-    private const long SoundEffectCacheBudgetBytes      = 6L << 20;
-    private const int  GlyphCacheCapacity               = 1024;
-    private const long SwitchManagedMemoryCapacityBytes = 768L << 20;
+    private const long GpuDecodedImageBudgetBytes       = 32L << 20;
+    private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
+    private const long SoftwarePreparedPixelBudgetBytes = 48L << 20;
+    private const long ColorKeyedImageBudgetBytes       = 16L << 20;
+    private const long DecodedAlphaMaskBudgetBytes      = 8L << 20;
+    private const long Live2DModelCacheBudgetBytes      = 32L << 20;
+    private const long ScriptCacheBudgetBytes           = 24L << 20;
+    private const int  MaxCachedScripts                 = 32;
+    private const long SoundEffectCacheBudgetBytes      = 12L << 20;
+    private const int  GlyphCacheCapacity               = 3072;
+    private const long SwitchManagedMemoryCapacityBytes = 1536L << 20;
     private const long ManagedMemoryCapacityBytes       = SwitchManagedMemoryCapacityBytes;
 #else
     private const long GpuDecodedImageBudgetBytes       = 64L << 20;
@@ -760,6 +760,7 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             try
             {
+                NativeAcceleration.ConfigureEngineThread?.Invoke();
                 _waits.RunEngine(() => _vm.Run());
             }
             catch (Exception ex)

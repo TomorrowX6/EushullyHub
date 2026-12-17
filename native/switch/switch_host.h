@@ -18,7 +18,8 @@ struct SDL_Surface *eushully_switch_video_surface(void);
 void eushully_switch_video_present(const struct SDL_Surface *surface);
 void eushully_switch_video_present_rgba(const uint8_t *pixels, int src_w, int src_h,
                                         int vp_x, int vp_y, int vp_w, int vp_h,
-                                        int cursor_visible, int pointer_x, int pointer_y);
+                                        int cursor_visible, int pointer_x, int pointer_y,
+                                        const char *hud_text);
 void eushully_switch_video_close(void);
 
 int eushully_switch_engine_main(int argc, char **argv);

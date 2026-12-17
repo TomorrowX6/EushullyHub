@@ -837,6 +837,10 @@ public sealed partial class GfxState
         int nextPolygon = 0;
         List<long> live2D = OrderedLive2DHandles();
         int nextLive2D = 0;
+        bool hasSurfTransitions = _scene.SurfaceTransitions.Count > 0;
+        bool hasPatternedTransitions = _scene.PatternedSurfaceTransitions.Count > 0;
+        bool hasRadialBlur = _scene.RadialBlurTransitions.Count > 0;
+        bool hasDirectionalBlur = _scene.DirectionalBlurTransitions.Count > 0;
         foreach (long handle in _scene.OrderedObjectHandles)
         {
             SnapshotUpTo(handle);
@@ -993,16 +997,16 @@ public sealed partial class GfxState
                 cycleTranslationZ = o.TranslationCycleTarget.Z * weight;
             }
 
-            SurfaceTransitionState? transition = _scene.SurfaceTransitions.TryGetValue(o.SourceSlot, out var st)
+            SurfaceTransitionState? transition = hasSurfTransitions && _scene.SurfaceTransitions.TryGetValue(o.SourceSlot, out var st)
                 ? SampleTransition(st, nowMs) : null;
             PatternedSurfaceTransitionState? patternedTransition =
-                _scene.PatternedSurfaceTransitions.TryGetValue(handle, out var pt)
+                hasPatternedTransitions && _scene.PatternedSurfaceTransitions.TryGetValue(handle, out var pt)
                     ? SampleTransition(pt, nowMs) : null;
             RadialBlurRangeTransitionState? radialBlur =
-                _scene.RadialBlurTransitions.TryGetValue(handle, out var rb)
+                hasRadialBlur && _scene.RadialBlurTransitions.TryGetValue(handle, out var rb)
                     ? SampleTransition(rb, nowMs) : null;
             DirectionalBlurRangeTransitionState? directionalBlur =
-                _scene.DirectionalBlurTransitions.TryGetValue(handle, out var db)
+                hasDirectionalBlur && _scene.DirectionalBlurTransitions.TryGetValue(handle, out var db)
                     ? SampleTransition(db, nowMs) : null;
             Affine2D? objectRangeTransform = rangeAffine is { } ra &&
                 handle >= _scene.RangeTransformFirst && handle - _scene.RangeTransformFirst < _scene.RangeTransformCount

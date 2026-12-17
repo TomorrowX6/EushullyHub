@@ -1776,6 +1776,8 @@ static int switch_restart_audio_out(void) {
 
 static int switch_audio_worker(void *userdata) {
     (void)userdata;
+    // Pin audio worker to Core 2 so it never preempts Main (Core 0) or ome-engine (Core 1).
+    (void)svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 1u << 2);
     (void)svcSetThreadPriority(CUR_THREAD_HANDLE, 0x24);
 
     enum { MAX_CONSECUTIVE_FAILURES = 25 };
@@ -1785,12 +1787,17 @@ static int switch_audio_worker(void *userdata) {
     while (SDL_AtomicGet(&g_audio_running)) {
         AudioOutBuffer *released = NULL;
         u32 count = 0;
-        Result rc = audoutGetReleasedAudioOutBuffer(&released, &count);
+        // Event-driven wait (50 ms timeout so shutdown exits cleanly) instead of 250 Hz SDL_Delay(4) polling.
+        Result rc = audoutWaitPlayFinish(&released, &count, 50000000ULL);
         if (R_FAILED(rc)) {
+            if (R_VALUE(rc) == KERNELRESULT(TimedOut)) {
+                consecutive_failures = 0;
+                continue;
+            }
             consecutive_failures++;
             if (consecutive_failures == 1 || consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO,
-                            "audoutGetReleasedAudioOutBuffer failed (%d/%d): 0x%x",
+                            "audoutWaitPlayFinish failed (%d/%d): 0x%x",
                             consecutive_failures, MAX_CONSECUTIVE_FAILURES, rc);
             }
             if (consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
@@ -1798,7 +1805,7 @@ static int switch_audio_worker(void *userdata) {
                     restarted_once = 1;
                     consecutive_failures = 0;
                     if (switch_restart_audio_out()) {
-                        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restarted after get-released failure");
+                        SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restarted after wait failure");
                         continue;
                     }
                     SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Switch audout restart failed");
@@ -1810,7 +1817,6 @@ static int switch_audio_worker(void *userdata) {
         }
         if (!count || !released) {
             consecutive_failures = 0;
-            SDL_Delay(4);
             continue;
         }
         if (__atomic_load_n(&g_audio_global_paused, __ATOMIC_ACQUIRE)) {

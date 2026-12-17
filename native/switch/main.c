@@ -78,6 +78,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
 #endif
 
 static int exit_requested;
+static int cpu_boost_active;
 
 static int is_full_application(void)
 {
@@ -85,13 +86,31 @@ static int is_full_application(void)
     return type == AppletType_Application || type == AppletType_SystemApplication;
 }
 
+static void set_cpu_boost(int enable)
+{
+#ifdef __SWITCH__
+    if (!is_full_application())
+        return;
+    int want = enable ? 1 : 0;
+    if (want == cpu_boost_active)
+        return;
+    // FastLoad unlocks 1.785 GHz CPU (+75% over default 1.02 GHz) while throttling the unused GPU.
+    if (R_SUCCEEDED(appletSetCpuBoostMode(want ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal)))
+        cpu_boost_active = want;
+#else
+    (void)enable;
+#endif
+}
+
 static void on_applet_event(AppletHookType event, void *userdata)
 {
     (void)userdata;
     if (event == AppletHookType_OnExitRequest) {
         exit_requested = 1;
+        set_cpu_boost(0);
     } else if (event == AppletHookType_OnFocusState || event == AppletHookType_OnResume) {
         int background = appletGetFocusState() == AppletFocusState_Background;
+        set_cpu_boost(!background);
         eushully_switch_set_paused(background ? 1 : 0);
     }
 }
@@ -230,8 +249,15 @@ int main(int argc, char **argv)
         show_error("Hold R while launching a game to open EushullyHub in full-memory mode.", NULL);
         return 1;
     }
-    if (!application_initialize(EUSHULLY_RUNTIME "/config.ini"))
+#ifdef __SWITCH__
+    // Pin main render/input thread to Core 0 (engine thread runs on Core 1, audio worker on Core 2).
+    (void)svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 1u << 0);
+#endif
+    set_cpu_boost(1);
+    if (!application_initialize(EUSHULLY_RUNTIME "/config.ini")) {
+        set_cpu_boost(0);
         return 1;
+    }
 
     mono_jit_set_aot_mode(MONO_AOT_MODE_INTERP_ONLY);
     application_configure_mono();
@@ -274,6 +300,7 @@ int main(int argc, char **argv)
     }
 
     appletUnhook(&exit_hook);
+    set_cpu_boost(0);
     eushully_switch_video_close();
     mono_jit_cleanup(domain);
     application_terminate();

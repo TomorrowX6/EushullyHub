@@ -18,6 +18,7 @@ public enum FramePolygonBlend
 
 /// <summary>One corner of a polygon item's triangle: its place on the canvas in pixels, its colour (0xAARRGGBB) and its
 /// texture coordinates, where 0 and 1 are a texture's edges.</summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 public readonly record struct FramePolygonVertex(float X, float Y, uint Argb, float U, float V);
 
 /// <summary>
