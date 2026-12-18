@@ -65,6 +65,7 @@ public sealed partial class InputAndWaits
     /// engine thread is the same given the port's threads (docs/engine-re.md, the sleep section).</summary>
     public void Sleep(long duration)
     {
+        FlushDirtySharedProfile();
         // Native sleep_timer_arm clamps the duration to at least 1 ms. In menu poll loops, sleep(0)
         // therefore yields to the next engine tick instead of becoming a free-running no-op.
         long ms = NormalizeSleepMilliseconds(duration, SleepScale);

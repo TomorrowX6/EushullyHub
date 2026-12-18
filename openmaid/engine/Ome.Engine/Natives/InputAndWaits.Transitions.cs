@@ -81,6 +81,7 @@ public sealed partial class InputAndWaits
     /// reaches op 0x20c instead and presents the completed endpoint at once.</summary>
     public void WaitForForegroundTransition(GfxState gfx)
     {
+        FlushDirtySharedProfile();
         _foregroundTransitionWaitBypassed = false;
         long startedAtMs = _clock.NowMs;
         int started = gfx.StartForegroundTransitions(startedAtMs);
@@ -165,6 +166,7 @@ public sealed partial class InputAndWaits
     /// transition runs, then until the compositor has drawn its endpoint.</summary>
     public void WaitForScreenTransition(ScreenTransitionStart transition)
     {
+        FlushDirtySharedProfile();
         long start = transition.StartMs;
         long duration = transition.DurationMs;
         _scene.ForegroundGfx = null;

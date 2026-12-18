@@ -179,15 +179,34 @@ public sealed class ReferenceRenderer
         RgbaImage? lastResult = null;
         Dictionary<(RgbaImage Source, long ColorKey), RgbaImage>? batchCache = null;
 
-        for (int index = 0; index < items.Count; index++)
+        if (items is List<FrameItem> list)
         {
-            FrameItem item = items[index];
+            ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(list);
+            for (int index = 0; index < span.Length; index++)
+                DrawStaticItem(in span[index]);
+        }
+        else if (items is FrameItem[] array)
+        {
+            for (int index = 0; index < array.Length; index++)
+                DrawStaticItem(in array[index]);
+        }
+        else
+        {
+            for (int index = 0; index < items.Count; index++)
+            {
+                FrameItem item = items[index];
+                DrawStaticItem(in item);
+            }
+        }
+
+        void DrawStaticItem(in FrameItem item)
+        {
             if (item.Kind == FrameItemKind.Fill)
             {
                 SoftwareAffineRasterizer.FillRgba(
                     destination.Pixels, destination.Width, destination.Height,
                     item.Width, item.Height, item.Matrix, item.Tint, item.Opacity);
-                continue;
+                return;
             }
             if (item.Kind == FrameItemKind.Polygon)
             {
@@ -199,17 +218,25 @@ public sealed class ReferenceRenderer
                     : null;
                 SoftwareAffineRasterizer.DrawPolygonRgba(
                     destination.Pixels, destination.Width, destination.Height,
-                    item.Polygon!.Vertices, item.Polygon.Blend, item.Opacity,
+                    item.Polygon!.VertexSpan, item.Polygon.Blend, item.Opacity,
                     first?.Pixels, first?.Width ?? 0, first?.Height ?? 0,
                     second?.Pixels, second?.Width ?? 0, second?.Height ?? 0);
-                continue;
+                return;
             }
-            if (!item.TryClipToImage(out FrameItem clipped)) continue;
-            RgbaImage source = PrepareColorKeyed(item.Pixels!, item.AssetId, item.Dynamic, item.ColorKey);
+            if (item.Pixels is not { } texPixels || item.Width <= 0 || item.Height <= 0) return;
+            int srcX = item.SourceX, srcY = item.SourceY, width = item.Width, height = item.Height;
+            Affine2D matrix = item.Matrix;
+            if (srcX < 0 || srcY < 0 || (long)srcX + width > texPixels.Width || (long)srcY + height > texPixels.Height)
+            {
+                if (!FrameItem.ClipSourceToImage(texPixels.Width, texPixels.Height,
+                                                 ref srcX, ref srcY, ref width, ref height, ref matrix))
+                    return;
+            }
+            RgbaImage source = PrepareColorKeyed(texPixels, item.AssetId, item.Dynamic, item.ColorKey);
             SoftwareAffineRasterizer.BlitRgba(
                 destination.Pixels, destination.Width, destination.Height,
                 source.Pixels, source.Width, source.Height,
-                clipped.SourceX, clipped.SourceY, clipped.Width, clipped.Height, clipped.Matrix,
+                srcX, srcY, width, height, matrix,
                 item.Tint, item.TintStrength / 255f, item.Opacity, item.MultiplyTint, item.Blend);
         }
 
@@ -398,10 +425,12 @@ public sealed class ReferenceRenderer
     {
         int count = current.Count;
         if (count != cached.Count) return false;
+        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(current);
+        ReadOnlySpan<FrameItem> cacheSpan = CollectionsMarshal.AsSpan(cached);
         for (int i = 0; i < count; i++)
         {
-            FrameItem a = current[i];
-            FrameItem b = cached[i];
+            ref readonly FrameItem a = ref curSpan[i];
+            ref readonly FrameItem b = ref cacheSpan[i];
             if (a.Kind != b.Kind
                 || a.AssetId != b.AssetId
                 || a.Dynamic != b.Dynamic
@@ -425,7 +454,14 @@ public sealed class ReferenceRenderer
             {
                 return false;
             }
-            if ((a.Dynamic || a.SecondTexture is { Dynamic: true })
+            if (a.Dynamic)
+            {
+                long curVer = a.SurfaceContentVersion >= 0 ? a.SurfaceContentVersion : currentSurfaceVersion;
+                long oldVer = b.SurfaceContentVersion >= 0 ? b.SurfaceContentVersion : cachedSurfaceVersion;
+                if (curVer < 0 || curVer != oldVer)
+                    return false;
+            }
+            if (a.SecondTexture is { Dynamic: true }
                 && (currentSurfaceVersion < 0 || currentSurfaceVersion != cachedSurfaceVersion))
             {
                 return false;
@@ -456,15 +492,16 @@ public sealed class ReferenceRenderer
 
     private void DrawItems(List<FrameItem> items)
     {
-        for (int index = 0; index < items.Count; index++)
+        ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items);
+        for (int index = 0; index < span.Length; index++)
         {
-            FrameItem item = items[index];
+            ref readonly FrameItem item = ref span[index];
             if (item.Kind == FrameItemKind.Fill)
                 FillAffineQuad(item.Width, item.Height, item.Matrix, item.Tint, item.Opacity);
             else if (item.Kind == FrameItemKind.Polygon)
-                DrawPolygon(item);
+                DrawPolygon(in item);
             else
-                BlitLayer(item);
+                BlitLayer(in item);
         }
     }
 
@@ -475,13 +512,13 @@ public sealed class ReferenceRenderer
         byte[]? first = null, second = null;
         int firstWidth = 0, firstHeight = 0, secondWidth = 0, secondHeight = 0;
         if (item.Pixels is { } pixels)
-            first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey,
+            first = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, item.SurfaceContentVersion,
                                    useDynamicCache: true, out firstWidth, out firstHeight);
         if (item.SecondTexture is { Pixels: { } secondPixels } texture)
-            second = PreparedPixels(secondPixels, texture.AssetId, texture.Dynamic, texture.ColorKey,
+            second = PreparedPixels(secondPixels, texture.AssetId, texture.Dynamic, texture.ColorKey, -1,
                                     useDynamicCache: false, out secondWidth, out secondHeight);
         SoftwareAffineRasterizer.DrawPolygonRgba(
-            _pixels, _width, _height, item.Polygon!.Vertices, item.Polygon.Blend, item.Opacity,
+            _pixels, _width, _height, item.Polygon!.VertexSpan, item.Polygon.Blend, item.Opacity,
             first, firstWidth, firstHeight, second, secondWidth, secondHeight);
         Perf?.RecordRaster(_width, _height, new Affine2D(1, 0, 0, 1, 0, 0), _width, _height, item.Dynamic,
                            BlendKind.Alpha, PerformanceFrameLog.Timestamp() - rasterStarted);
@@ -497,26 +534,34 @@ public sealed class ReferenceRenderer
         // right<=left or bottom<=top. FIELD deliberately creates zero-area prototype objects from SO005;
         // expanding those dimensions to the full texture leaks the entire spritesheet onto the map.
         // A rectangle that reaches outside the image is clipped as native clips it (FrameItem.ClipSourceToImage).
-        if (!item.TryClipToImage(out FrameItem clipped)) return;
+        if (item.Pixels is not { } pixels || item.Width <= 0 || item.Height <= 0) return;
+        int srcX = item.SourceX, srcY = item.SourceY, width = item.Width, height = item.Height;
+        Affine2D matrix = item.Matrix;
+        if (srcX < 0 || srcY < 0 || (long)srcX + width > pixels.Width || (long)srcY + height > pixels.Height)
+        {
+            if (!FrameItem.ClipSourceToImage(pixels.Width, pixels.Height,
+                                             ref srcX, ref srcY, ref width, ref height, ref matrix))
+                return;
+        }
         long sourcePrepStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long sourcePrepAllocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-        byte[] sourcePixels = PreparedPixels(item.Pixels!, item.AssetId, item.Dynamic, item.ColorKey,
+        byte[] sourcePixels = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, item.SurfaceContentVersion,
                                              useDynamicCache: true, out int sourceWidth, out int sourceHeight);
         Perf?.RecordSourcePrep(PerformanceFrameLog.Timestamp() - sourcePrepStarted);
         Perf?.RecordSourcePrepAllocation(PerformanceFrameLog.AllocatedBytes() - sourcePrepAllocated);
         long rasterStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         SoftwareAffineRasterizer.BlitRgba(
             _pixels, _width, _height, sourcePixels, sourceWidth, sourceHeight,
-            clipped.SourceX, clipped.SourceY, clipped.Width, clipped.Height, clipped.Matrix, item.Tint,
+            srcX, srcY, width, height, matrix, item.Tint,
             item.TintStrength / 255f, item.Opacity, item.MultiplyTint, item.Blend);
-        Perf?.RecordRaster(clipped.Width, clipped.Height, clipped.Matrix, _width, _height, item.Dynamic, item.Blend,
+        Perf?.RecordRaster(width, height, matrix, _width, _height, item.Dynamic, item.Blend,
                            PerformanceFrameLog.Timestamp() - rasterStarted);
     }
 
     // A texture's pixels with its colour key applied: the decoded pixels themselves when it has no key, a cached
-    // copy for a static asset, or a 4-entry LRU cache keyed by (pixels identity, colorKey, surfaceVersion) for
+    // copy for a static asset, or a 4-entry LRU cache keyed by (pixels identity, colorKey, per-slot surfaceVersion) for
     // dynamic surfaces (avoiding per-frame LOH churn and repeated baking across z-order interleaving/frames).
-    private byte[] PreparedPixels(RgbaImage decoded, int assetId, bool dynamic, long colorKey,
+    private byte[] PreparedPixels(RgbaImage decoded, int assetId, bool dynamic, long colorKey, long contentVersion,
                                   bool useDynamicCache, out int width, out int height)
     {
         if (dynamic || !BlendMath.HasColorKey(colorKey))
@@ -532,7 +577,7 @@ public sealed class ReferenceRenderer
                 int byteLen = source.Length;
                 if (useDynamicCache)
                 {
-                    long version = _currentFrameSurfaceVersion;
+                    long version = contentVersion >= 0 ? contentVersion : _currentFrameSurfaceVersion;
                     int victim = 0;
                     ulong oldest = ulong.MaxValue;
                     for (int i = 0; i < _dynamicColorKeyCache.Length; i++)

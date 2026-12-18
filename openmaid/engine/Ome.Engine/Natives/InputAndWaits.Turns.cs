@@ -202,6 +202,7 @@ public sealed partial class InputAndWaits
             perf?.RecordShouldRecomposite(PerformanceFrameLog.Timestamp() - phase);
             return;
         }
+        FlushDirtySharedProfile();
         long allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         PresentationReason reasons = ConsumePresentationReasons();
         perf?.RecordPresentationReasons((int)reasons);

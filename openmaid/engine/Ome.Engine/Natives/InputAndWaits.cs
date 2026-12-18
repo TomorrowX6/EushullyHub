@@ -33,6 +33,7 @@ public sealed partial class InputAndWaits : IFastForwardListener, IDisposable
     private readonly FrameClock _clock;
     private readonly PageLocatorState _locator;
     private readonly TimelineLog? _timeline;
+    private SavesAndSettings? _saves;
 
     private readonly SemaphoreSlim _gate = new(0, 1);                       // a click or Auto ends a text wait
     private readonly AutoResetEvent _inputCallbackSignal = new(false);      // input arrived for a wait's callbacks
@@ -94,11 +95,12 @@ public sealed partial class InputAndWaits : IFastForwardListener, IDisposable
                          ShellServices shell, TextManager text, FrameClock clock, PageLocatorState locator,
                          TimelineLog? timeline = null, bool synchronizeExplicitPresentation = true,
                          Persistence.Sys4RegIniStore? settings = null, Sys4.ResourceMap? cursors = null,
-                         Devices.ICursorDevice? cursor = null)
+                         Devices.ICursorDevice? cursor = null, SavesAndSettings? saves = null)
     {
         _settings = settings;
         _cursors = cursors;
         _cursor = cursor;
+        _saves = saves;
         _skip = skipAndAuto ?? throw new ArgumentNullException(nameof(skipAndAuto));
         _audio = audio ?? throw new ArgumentNullException(nameof(audio));
         _tick = tick ?? throw new ArgumentNullException(nameof(tick));
@@ -117,6 +119,16 @@ public sealed partial class InputAndWaits : IFastForwardListener, IDisposable
         _movies.WakeWaitsWith(QueueWork);   // its frame service's frames and completions wait for the engine thread
         _shell.WakeWaitsWith(WakeInputCallbackService);   // a menu request reaches a text wait at once
         _text.ReadInputWaitFrom(() => _scene.Waiting);           // the wait indicator shows only in an input wait
+    }
+
+    /// <summary>Attach the save native so dirty shared-profile cells (<c>SAVE.DAT</c>) flush promptly at safe
+    /// engine-thread wait/yield boundaries.</summary>
+    public void AttachSaves(SavesAndSettings saves) => _saves = saves;
+
+    private void FlushDirtySharedProfile()
+    {
+        if (_saves is { HasDirtySharedProfile: true } saves)
+            saves.FlushSharedProfileIfDirty(force: false);
     }
 
     /// <summary>A text wait or op 0xfa's poll waits for input (native run-state 0x80000000).</summary>

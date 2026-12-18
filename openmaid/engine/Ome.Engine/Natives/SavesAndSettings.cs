@@ -32,11 +32,15 @@ public readonly record struct SharedProfileShutdownFlushResult(
 /// </remarks>
 public sealed partial class SavesAndSettings
 {
+    private const long SharedProfilePeriodicFlushIntervalMs = 2000;
+
     private readonly SharedProfile _profile;
     private readonly INativeDatStore? _store;
     private readonly Sys4RegIniStore? _settings;
     private readonly bool _noSaveDat;
     private bool _shutdownHandled;
+    private bool _pendingPostSaveProfileFlush;
+    private long _lastSharedProfileFlushMs = long.MinValue;
     // The save container's playtime clock (docs/engine-re.md, "Playtime"): a save stores now + base - start in whole
     // seconds. Construction and op 0x9 zero it from now; reading a save container sets only the pending value, which
     // a full load's frame restores and op 0xad commit as the new base. Native's now is timeGetTime(), milliseconds
@@ -117,8 +121,49 @@ public sealed partial class SavesAndSettings
     /// <summary>The save store, or null when the run writes no saves.</summary>
     public INativeDatStore? Store => _store;
 
-    /// <summary>op_0x9_reset_scene_and_reload_root: save_container_playtime_reset after the hotspot resets.</summary>
-    public void ResetScene() => _scene = new(PlayClockSeconds());
+    /// <summary>True when shared-profile cells (<c>SAVE.DAT</c>) have unsaved writes waiting to flush.</summary>
+    public bool HasDirtySharedProfile => !_noSaveDat && _store != null && _profile.HasDirtyCells;
+
+    /// <summary>op_0x9_reset_scene_and_reload_root: flush dirty shared cells, then save_container_playtime_reset after
+    /// the hotspot resets.</summary>
+    public void ResetScene()
+    {
+        FlushSharedProfileIfDirty(force: true);
+        _scene = new(PlayClockSeconds());
+    }
+
+    /// <summary>
+    /// Persist dirty shared-profile cells (<c>SAVE.DAT</c>) while the session is still running so save-slot metadata
+    /// written via ops 0x1a2/0x1a9 after a numbered save (0x19e) or thumbnail write (0x1ae) survives crashes, power
+    /// loss, or Switch HOME termination without waiting for clean shutdown. Does not set <see cref="_shutdownHandled"/>.
+    /// </summary>
+    public bool FlushSharedProfileIfDirty(bool force = true)
+    {
+        if (_noSaveDat || _store == null || !_profile.HasDirtyCells)
+            return false;
+
+        long nowMs = PlayClockMilliseconds();
+        if (!force && !_pendingPostSaveProfileFlush
+            && _lastSharedProfileFlushMs != long.MinValue
+            && nowMs - _lastSharedProfileFlushMs < SharedProfilePeriodicFlushIntervalMs)
+        {
+            return false;
+        }
+
+        try
+        {
+            _profile.Save(_store, NativeSystemTime.FromLocalDateTime(DateTime.Now), AccumulatedPlaySeconds);
+            _pendingPostSaveProfileFlush = false;
+            _lastSharedProfileFlushMs = nowMs;
+            return true;
+        }
+        catch (Exception error) when (IsRecoverablePersistenceError(error))
+        {
+            LogPersistenceError("FlushSharedProfileIfDirty", error);
+            _lastSharedProfileFlushMs = nowMs;
+            return false;
+        }
+    }
 
     /// <summary>save_container_encode_and_write@0x42fac0's playtime: timeGetTime() / 1000 + base - start, each
     /// truncated to whole seconds on its own.</summary>
@@ -211,4 +256,11 @@ public sealed partial class SavesAndSettings
         => Console.Error.WriteLine($"[save] {operation} failed: {FormatPersistenceError(error)}");
 
     private long PlayClockSeconds() => _playClock.GetTimestamp() / _playClock.TimestampFrequency;
+
+    private long PlayClockMilliseconds()
+    {
+        long ts = _playClock.GetTimestamp();
+        long freq = _playClock.TimestampFrequency;
+        return (ts / freq) * 1000L + (ts % freq) * 1000L / freq;
+    }
 }

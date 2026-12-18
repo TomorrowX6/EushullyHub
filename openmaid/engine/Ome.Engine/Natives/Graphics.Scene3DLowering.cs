@@ -17,19 +17,31 @@ public sealed partial class Graphics
     private const int MostStepsAFrameNativeAccel = 4;
     private const int DirectionalLight = 3;
 
+    private sealed class Scene3DScratch
+    {
+        // Scratch for one leaf's corners: projected screen coords, depth-in-range flag, lighting / single-material colors.
+        public float[] LeafScreenX = [];
+        public float[] LeafScreenY = [];
+        public bool[] LeafInDepth = [];
+        public Vector3[] LeafLight = [];
+        public uint[] LeafVertexColor = [];
+        // Pre-filtered directional lights for the current LowerLeaves pass: (toLightX,Y,Z, diffR,G,B) * LightCount.
+        public readonly float[] LeafLights = new float[Scene3DState.LightCount * 6];
+        // Double-buffered frame vertex storage ([0],[1] match _frames[0],[1]; [2] for synchronous offscreen publishes)
+        // so animated 3D effects produce zero per-frame LOH allocations without aliasing across in-flight frames.
+        public readonly FramePolygonVertex[][] LeafVertexBuffers = [[], [], []];
+        public readonly FramePolygonVertex[][] RainRingVertexBuffers = [[], [], []];
+        public readonly FramePolygonVertex[][] RainStreakVertexBuffers = [[], [], []];
+        public readonly FramePolygonVertex[][] SnowVertexBuffers = [[], [], []];
+        public float[] SnowDepth = [];
+    }
+
     private long? _sceneEffectsLastMs;
     // The viewport the effects land in: the screen, or the surface a render target publication draws into, whose
     // whole size Direct3D's SetRenderTarget makes the viewport. The projection stays the device's (the screen's).
     private (int Width, int Height) _effectViewport;
     private readonly bool[] _skippedLightReported = new bool[Scene3DState.LightCount];
-    // Scratch for one leaf's corners: projected screen coords, depth-in-range flag, and lighting, reused leaf to leaf.
-    private float[] _leafScreenX = [];
-    private float[] _leafScreenY = [];
-    private bool[] _leafInDepth = [];
-    private Vector3[] _leafLight = [];
-    // Reusable scratch for batched 3D scene effect lowering (snow depths & batched triangle vertices).
-    private float[] _snowDepth = [];
-    private readonly List<FramePolygonVertex> _scene3DVertices = new();
+    private readonly Scene3DScratch _scene3DScratch = new();
 
     /// <summary>Whether a walk has an effect to draw at op 0x325's first handle: the rain's rings.</summary>
     private bool HasFirstHandleEffects => _scene3D.Rain is { Drops.Count: > 0 };
@@ -115,6 +127,8 @@ public sealed partial class Graphics
         LowerLeaves(items);
     }
 
+    private int ActiveScene3DBufferIndex => _surfaceCoW.InDisplayLowerFrame ? _surfaceCoW.CurrentLowerFrameBuffer : 2;
+
     /// <summary>
     /// The leaves where they are, batched into one polygon item in exact index order, as leaf_effect_draw_all@0x471e50
     /// draws them: world = scale · yaw-pitch-roll · translation; every material colour times (1, 1, 1, sin(π(5 - y)/5));
@@ -122,93 +136,106 @@ public sealed partial class Graphics
     /// </summary>
     private void LowerLeaves(List<FrameItem> items)
     {
-        if (_scene3D.Leaf is not { } effect || !EffectsDrawable) return;
+        if (_scene3D.Leaf is not { } effect || effect.Leaves.Count == 0 || !EffectsDrawable) return;
+
+        int leafCount = effect.Leaves.Count;
+        int totalExpectedVerts = 0;
+        for (int i = 0; i < leafCount; i++)
+        {
+            if (effect.Meshes[effect.Leaves[i].Mesh].Geometry is { TriangleCount: > 0 } m)
+                totalExpectedVerts += m.TriangleCount * 3;
+        }
+        if (totalExpectedVerts == 0) return;
+
         Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
         Vector3 ambient = Rgb(_scene3D.AmbientArgb ?? 0);
-        List<FramePolygonVertex> corners = _scene3DVertices;
-        corners.Clear();
-        foreach (Scene3DLeaf leaf in effect.Leaves)
+        uint leafColor = _scene3D.LeafColorArgb;
+        float tintR = ((leafColor >> 16) & 0xff) / 255f;
+        float tintG = ((leafColor >> 8) & 0xff) / 255f;
+        float tintB = (leafColor & 0xff) / 255f;
+        float tintA = (leafColor >> 24) / 255f;
+        float viewportW = _effectViewport.Width;
+        float viewportH = _effectViewport.Height;
+
+        Scene3DScratch scratch = _scene3DScratch;
+        float[] lightsBuf = scratch.LeafLights;
+        int lightCount = CollectDirectionalLights(lightsBuf);
+
+        int bufIdx = ActiveScene3DBufferIndex;
+        FramePolygonVertex[] outBuf = scratch.LeafVertexBuffers[bufIdx];
+        if (outBuf.Length < totalExpectedVerts)
         {
+            outBuf = new FramePolygonVertex[totalExpectedVerts];
+            scratch.LeafVertexBuffers[bufIdx] = outBuf;
+        }
+        int outCount = 0;
+        NativeAcceleration.LowerLeafDelegate? nativeLowerLeaf = NativeAcceleration.LowerLeaf;
+
+        for (int i = 0; i < leafCount; i++)
+        {
+            Scene3DLeaf leaf = effect.Leaves[i];
             if (effect.Meshes[leaf.Mesh].Geometry is not { TriangleCount: > 0 } mesh) continue;
+            int maxLeafVerts = mesh.TriangleCount * 3;
+            if (outBuf.Length - outCount < maxLeafVerts)
+            {
+                int needed = outCount + maxLeafVerts;
+                int newCap = Math.Max(needed, outBuf.Length * 2);
+                Array.Resize(ref outBuf, newCap);
+                scratch.LeafVertexBuffers[bufIdx] = outBuf;
+            }
+
             Matrix4x4 rotation = Matrix4x4.CreateFromYawPitchRoll(leaf.Rotation.X, leaf.Rotation.Y, leaf.Rotation.Z);
             Matrix4x4 world = Matrix4x4.CreateScale(leaf.Scale) * rotation * Matrix4x4.CreateTranslation(leaf.Position);
+            Matrix4x4 clipFromMesh = world * viewProjection;
             // leaf_particle_draw@0x471c80: the angle in floats, as native's single-precision x87 computes it.
             float fade = (float)Math.Sin((Scene3DLeafEffect.Height - leaf.Position.Y) * Scene3DLeafEffect.NativePi
                                          / Scene3DLeafEffect.Height);
-            AppendLeafVertices(mesh, rotation, leaf.Scale, world, world * viewProjection, ambient, fade, corners);
-        }
-        if (corners.Count > 0)
-            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend), 1f));
-    }
+            float invScale = leaf.Scale != 0f ? 1f / leaf.Scale : 0f;
+            bool useDirectNormal = leaf.Scale != 0f && float.IsFinite(invScale);
 
-    private void AppendLeafVertices(XMesh mesh, Matrix4x4 rotation, float scale, Matrix4x4 world,
-                                    Matrix4x4 clipFromMesh, Vector3 ambient,
-                                    float fade, List<FramePolygonVertex> corners)
-    {
-        XMeshVertex[] vertices = mesh.VertexArray;
-        if (_leafScreenX.Length < vertices.Length)
-        {
-            _leafScreenX = new float[vertices.Length];
-            _leafScreenY = new float[vertices.Length];
-            _leafInDepth = new bool[vertices.Length];
-            _leafLight = new Vector3[vertices.Length];
-        }
-        // Direct3D lights in camera space, with the normal through the inverse transpose of world·view and not
-        // renormalized (D3DRS_NORMALIZENORMALS is off). For uniform scale * orthogonal rotation,
-        // Transpose(Invert(s * R)) == (1 / s) * R, avoiding 4x4 matrix inversion on every leaf.
-        float invScale = scale != 0f ? 1f / scale : 0f;
-        bool useDirectNormal = scale != 0f && float.IsFinite(invScale);
-        Matrix4x4 fallbackNormalMatrix = !useDirectNormal
-            ? (Matrix4x4.Invert(world, out Matrix4x4 inverse) ? Matrix4x4.Transpose(inverse) : world)
-            : default;
-        float viewportW = _effectViewport.Width;
-        float viewportH = _effectViewport.Height;
-        for (int index = 0; index < vertices.Length; index++)
-        {
-            Vector4 clip = Vector4.Transform(new Vector4(vertices[index].Position, 1f), clipFromMesh);
-            bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
-            _leafInDepth[index] = inDepth;
-            if (inDepth)
+            if (nativeLowerLeaf != null && useDirectNormal)
             {
-                float x = clip.X / clip.W, y = clip.Y / clip.W;
-                _leafScreenX[index] = (1f + x) * viewportW / 2f + 0.5f;
-                _leafScreenY[index] = (1f - y) * viewportH / 2f + 0.5f;
+                int written = nativeLowerLeaf(
+                    mesh.VertexArray,
+                    mesh.IndexArray,
+                    mesh.TriangleMaterialArray,
+                    mesh.MaterialParamsArray,
+                    mesh.MaterialArray.Length,
+                    in rotation,
+                    in clipFromMesh,
+                    lightsBuf.AsSpan(0, lightCount * 6),
+                    lightCount,
+                    outBuf.AsSpan(outCount),
+                    leafColor,
+                    viewportW,
+                    viewportH,
+                    invScale,
+                    fade,
+                    ambient.X,
+                    ambient.Y,
+                    ambient.Z);
+                if (written >= 0)
+                {
+                    outCount += written;
+                    continue;
+                }
             }
-            Vector3 transformedNormal = useDirectNormal
-                ? Vector3.TransformNormal(vertices[index].Normal, rotation) * invScale
-                : Vector3.TransformNormal(vertices[index].Normal, fallbackNormalMatrix);
-            _leafLight[index] = LightAt(transformedNormal, ambient);
+
+            outCount = AppendLeafVerticesManaged(
+                mesh, in rotation, invScale, useDirectNormal, in world, in clipFromMesh,
+                lightsBuf, lightCount, ambient, fade, tintR, tintG, tintB, tintA,
+                viewportW, viewportH, outBuf, outCount);
         }
 
-        int[] indices = mesh.IndexArray;
-        int[] triangleMaterials = mesh.TriangleMaterialArray;
-        XMeshMaterial[] materials = mesh.MaterialArray;
-        uint leafColor = _scene3D.LeafColorArgb;
-        for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
-        {
-            int baseIdx = triangle * 3;
-            int i0 = indices[baseIdx];
-            int i1 = indices[baseIdx + 1];
-            int i2 = indices[baseIdx + 2];
-            if (!_leafInDepth[i0] || !_leafInDepth[i1] || !_leafInDepth[i2]) continue;
-            float x0 = _leafScreenX[i0], y0 = _leafScreenY[i0];
-            float x1 = _leafScreenX[i1], y1 = _leafScreenY[i1];
-            float x2 = _leafScreenX[i2], y2 = _leafScreenY[i2];
-            // On a screen whose y runs down, a positive cross product is a clockwise winding (D3DCULL_CCW).
-            if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0f) continue;
-            XMeshMaterial material = materials[triangleMaterials[triangle]];
-            corners.Add(new FramePolygonVertex(x0, y0, LitColor(material, _leafLight[i0], fade, leafColor), 0, 0));
-            corners.Add(new FramePolygonVertex(x1, y1, LitColor(material, _leafLight[i1], fade, leafColor), 0, 0));
-            corners.Add(new FramePolygonVertex(x2, y2, LitColor(material, _leafLight[i2], fade, leafColor), 0, 0));
-        }
+        if (outCount > 0)
+            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(outBuf, outCount, _scene3D.EffectBlend), 1f));
     }
 
-    // The light a corner gets, before the material: the ambient colour plus each directional light's diffuse times
-    // max(0, N·-direction). Native's lights have no ambient or specular part (gfx_set_light@0x4867a0), and Direct3D's
-    // specular is off by default. A light of another type is skipped, and reported once.
-    private Vector3 LightAt(Vector3 normal, Vector3 ambient)
+    // Pre-filter active directional lights once per LowerLeaves pass so per-vertex lighting never touches
+    // IReadOnlyList<Scene3DLight?> or allocates/unpacks RGB per vertex. Non-directional lights are reported once.
+    private int CollectDirectionalLights(float[] lightsBuf)
     {
-        Vector3 light = ambient;
+        int count = 0;
         IReadOnlyList<Scene3DLight?> lights = _scene3D.Lights;
         for (int index = 0; index < lights.Count; index++)
         {
@@ -222,26 +249,179 @@ public sealed partial class Graphics
                 }
                 continue;
             }
-            var toLight = new Vector3(-set.Direction.X, -set.Direction.Y, -set.Direction.Z);
-            float lit = Vector3.Dot(normal, toLight);
-            if (lit > 0) light += Rgb(set.DiffuseArgb) * lit;
+            int off = count * 6;
+            lightsBuf[off] = -set.Direction.X;
+            lightsBuf[off + 1] = -set.Direction.Y;
+            lightsBuf[off + 2] = -set.Direction.Z;
+            uint diff = set.DiffuseArgb;
+            lightsBuf[off + 3] = ((diff >> 16) & 0xff) / 255f;
+            lightsBuf[off + 4] = ((diff >> 8) & 0xff) / 255f;
+            lightsBuf[off + 5] = (diff & 0xff) / 255f;
+            count++;
         }
-        return light;
+        return count;
+    }
+
+    private int AppendLeafVerticesManaged(
+        XMesh mesh, in Matrix4x4 rotation, float invScale, bool useDirectNormal,
+        in Matrix4x4 world, in Matrix4x4 clipFromMesh,
+        float[] lightsBuf, int lightCount, Vector3 ambient,
+        float fade, float tintR, float tintG, float tintB, float tintA,
+        float viewportW, float viewportH, FramePolygonVertex[] outBuf, int outCount)
+    {
+        XMeshVertex[] vertices = mesh.VertexArray;
+        int vertCount = vertices.Length;
+        Scene3DScratch scratch = _scene3DScratch;
+        if (scratch.LeafScreenX.Length < vertCount)
+        {
+            scratch.LeafScreenX = new float[vertCount];
+            scratch.LeafScreenY = new float[vertCount];
+            scratch.LeafInDepth = new bool[vertCount];
+            scratch.LeafLight = new Vector3[vertCount];
+            scratch.LeafVertexColor = new uint[vertCount];
+        }
+        float[] screenX = scratch.LeafScreenX;
+        float[] screenY = scratch.LeafScreenY;
+        bool[] inDepthArr = scratch.LeafInDepth;
+
+        // Direct3D lights in camera space, with the normal through the inverse transpose of world·view and not
+        // renormalized (D3DRS_NORMALIZENORMALS is off). For uniform scale * orthogonal rotation,
+        // Transpose(Invert(s * R)) == (1 / s) * R, avoiding 4x4 matrix inversion on every leaf.
+        Matrix4x4 fallbackNormalMatrix = !useDirectNormal
+            ? (Matrix4x4.Invert(world, out Matrix4x4 inverse) ? Matrix4x4.Transpose(inverse) : world)
+            : default;
+
+        XMeshMaterial[] materials = mesh.MaterialArray;
+        bool singleMaterial = materials.Length == 1;
+        float halfW = viewportW * 0.5f;
+        float halfH = viewportH * 0.5f;
+
+        if (singleMaterial)
+        {
+            XMeshMaterial m0 = materials[0];
+            uint alphaBits = UnitByte(m0.Diffuse.W * fade * tintA) << 24;
+            float dR = m0.Diffuse.X, dG = m0.Diffuse.Y, dB = m0.Diffuse.Z;
+            float eR = m0.Emissive.X, eG = m0.Emissive.Y, eB = m0.Emissive.Z;
+            uint[] vertColors = scratch.LeafVertexColor;
+
+            for (int index = 0; index < vertCount; index++)
+            {
+                ref readonly XMeshVertex v = ref vertices[index];
+                Vector4 clip = Vector4.Transform(new Vector4(v.Position, 1f), clipFromMesh);
+                bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
+                inDepthArr[index] = inDepth;
+                if (!inDepth) continue;
+                float invW = 1f / clip.W;
+                screenX[index] = (1f + clip.X * invW) * halfW + 0.5f;
+                screenY[index] = (1f - clip.Y * invW) * halfH + 0.5f;
+
+                Vector3 n = useDirectNormal
+                    ? Vector3.TransformNormal(v.Normal, rotation) * invScale
+                    : Vector3.TransformNormal(v.Normal, fallbackNormalMatrix);
+                float lx = ambient.X, ly = ambient.Y, lz = ambient.Z;
+                for (int l = 0; l < lightCount; l++)
+                {
+                    int off = l * 6;
+                    float lit = n.X * lightsBuf[off] + n.Y * lightsBuf[off + 1] + n.Z * lightsBuf[off + 2];
+                    if (lit > 0f)
+                    {
+                        lx += lightsBuf[off + 3] * lit;
+                        ly += lightsBuf[off + 4] * lit;
+                        lz += lightsBuf[off + 5] * lit;
+                    }
+                }
+                vertColors[index] = alphaBits
+                    | (UnitByte((eR + dR * lx) * tintR) << 16)
+                    | (UnitByte((eG + dG * ly) * tintG) << 8)
+                    | UnitByte((eB + dB * lz) * tintB);
+            }
+
+            int[] indices = mesh.IndexArray;
+            int triCount = mesh.TriangleCount;
+            for (int triangle = 0; triangle < triCount; triangle++)
+            {
+                int baseIdx = triangle * 3;
+                int i0 = indices[baseIdx];
+                int i1 = indices[baseIdx + 1];
+                int i2 = indices[baseIdx + 2];
+                if (!inDepthArr[i0] || !inDepthArr[i1] || !inDepthArr[i2]) continue;
+                float x0 = screenX[i0], y0 = screenY[i0];
+                float x1 = screenX[i1], y1 = screenY[i1];
+                float x2 = screenX[i2], y2 = screenY[i2];
+                // On a screen whose y runs down, a positive cross product is a clockwise winding (D3DCULL_CCW).
+                if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0f) continue;
+                outBuf[outCount++] = new FramePolygonVertex(x0, y0, vertColors[i0], 0, 0);
+                outBuf[outCount++] = new FramePolygonVertex(x1, y1, vertColors[i1], 0, 0);
+                outBuf[outCount++] = new FramePolygonVertex(x2, y2, vertColors[i2], 0, 0);
+            }
+            return outCount;
+        }
+
+        Vector3[] lightArr = scratch.LeafLight;
+        for (int index = 0; index < vertCount; index++)
+        {
+            ref readonly XMeshVertex v = ref vertices[index];
+            Vector4 clip = Vector4.Transform(new Vector4(v.Position, 1f), clipFromMesh);
+            bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
+            inDepthArr[index] = inDepth;
+            if (!inDepth) continue;
+            float invW = 1f / clip.W;
+            screenX[index] = (1f + clip.X * invW) * halfW + 0.5f;
+            screenY[index] = (1f - clip.Y * invW) * halfH + 0.5f;
+
+            Vector3 n = useDirectNormal
+                ? Vector3.TransformNormal(v.Normal, rotation) * invScale
+                : Vector3.TransformNormal(v.Normal, fallbackNormalMatrix);
+            float lx = ambient.X, ly = ambient.Y, lz = ambient.Z;
+            for (int l = 0; l < lightCount; l++)
+            {
+                int off = l * 6;
+                float lit = n.X * lightsBuf[off] + n.Y * lightsBuf[off + 1] + n.Z * lightsBuf[off + 2];
+                if (lit > 0f)
+                {
+                    lx += lightsBuf[off + 3] * lit;
+                    ly += lightsBuf[off + 4] * lit;
+                    lz += lightsBuf[off + 5] * lit;
+                }
+            }
+            lightArr[index] = new Vector3(lx, ly, lz);
+        }
+
+        int[] mIndices = mesh.IndexArray;
+        int[] triangleMaterials = mesh.TriangleMaterialArray;
+        int mTriCount = mesh.TriangleCount;
+        for (int triangle = 0; triangle < mTriCount; triangle++)
+        {
+            int baseIdx = triangle * 3;
+            int i0 = mIndices[baseIdx];
+            int i1 = mIndices[baseIdx + 1];
+            int i2 = mIndices[baseIdx + 2];
+            if (!inDepthArr[i0] || !inDepthArr[i1] || !inDepthArr[i2]) continue;
+            float x0 = screenX[i0], y0 = screenY[i0];
+            float x1 = screenX[i1], y1 = screenY[i1];
+            float x2 = screenX[i2], y2 = screenY[i2];
+            if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0f) continue;
+            XMeshMaterial material = materials[triangleMaterials[triangle]];
+            outBuf[outCount++] = new FramePolygonVertex(x0, y0, LitColor(material, lightArr[i0], fade, tintR, tintG, tintB, tintA), 0, 0);
+            outBuf[outCount++] = new FramePolygonVertex(x1, y1, LitColor(material, lightArr[i1], fade, tintR, tintG, tintB, tintA), 0, 0);
+            outBuf[outCount++] = new FramePolygonVertex(x2, y2, LitColor(material, lightArr[i2], fade, tintR, tintG, tintB, tintA), 0, 0);
+        }
+        return outCount;
     }
 
     // The fixed function's colour with the material native draws: its ambient is its diffuse (mesh_load_from_x_memory
     // copies it), and every colour is multiplied by (1, 1, 1, fade); AGE 4.43B multiplies it by op 0x33f's colour, alpha
     // times fade (the leaf draw 0x474970 and 0x4747d0), which is white until the op runs. Each channel is clamped, then
     // rounded to a byte.
-    private static uint LitColor(XMeshMaterial material, Vector3 light, float fade, uint argb)
+    private static uint LitColor(XMeshMaterial material, Vector3 light, float fade,
+                                 float tintR, float tintG, float tintB, float tintA)
     {
-        var tint = new Vector4((argb >> 16 & 0xff) / 255f, (argb >> 8 & 0xff) / 255f, (argb & 0xff) / 255f,
-                               (argb >> 24) / 255f);
         Vector4 diffuse = material.Diffuse;
-        Vector3 color = (material.Emissive + new Vector3(diffuse.X, diffuse.Y, diffuse.Z) * light)
-                        * new Vector3(tint.X, tint.Y, tint.Z);
-        return UnitByte(diffuse.W * fade * tint.W) << 24 | UnitByte(color.X) << 16 | UnitByte(color.Y) << 8
-               | UnitByte(color.Z);
+        Vector3 emissive = material.Emissive;
+        return UnitByte(diffuse.W * fade * tintA) << 24
+             | UnitByte((emissive.X + diffuse.X * light.X) * tintR) << 16
+             | UnitByte((emissive.Y + diffuse.Y * light.Y) * tintG) << 8
+             | UnitByte((emissive.Z + diffuse.Z * light.Z) * tintB);
     }
 
     /// <summary>A colour channel from 0 to 1 as a byte: clamped, then rounded.</summary>
@@ -258,13 +438,28 @@ public sealed partial class Graphics
     /// </summary>
     private void LowerRain(List<FrameItem> items, bool rings)
     {
-        if (_scene3D.Rain is not { } effect || !EffectsDrawable) return;
+        if (_scene3D.Rain is not { } effect || effect.Drops.Count == 0 || !EffectsDrawable) return;
+        int matchingDrops = 0;
+        for (int i = 0; i < effect.Drops.Count; i++)
+            if (effect.Drops[i].Rippling == rings) matchingDrops++;
+        if (matchingDrops == 0) return;
+
+        int maxVerts = matchingDrops * (rings ? Scene3DRainEffect.RingSegments * 6 : 6);
+        int bufIdx = ActiveScene3DBufferIndex;
+        FramePolygonVertex[][] pool = rings ? _scene3DScratch.RainRingVertexBuffers : _scene3DScratch.RainStreakVertexBuffers;
+        FramePolygonVertex[] outBuf = pool[bufIdx];
+        if (outBuf.Length < maxVerts)
+        {
+            outBuf = new FramePolygonVertex[maxVerts];
+            pool[bufIdx] = outBuf;
+        }
+        int outCount = 0;
+
         Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
         uint rgb = (_scene3D.AmbientArgb ?? 0) & 0xffffff;
-        List<FramePolygonVertex> corners = _scene3DVertices;
-        corners.Clear();
-        foreach (Scene3DRainDrop drop in effect.Drops)
+        for (int i = 0; i < effect.Drops.Count; i++)
         {
+            Scene3DRainDrop drop = effect.Drops[i];
             if (drop.Rippling != rings) continue;
             Matrix4x4 clipFromDrop = Matrix4x4.CreateScale(drop.Scale)
                                      * Matrix4x4.CreateFromYawPitchRoll(drop.Rotation.X, drop.Rotation.Y, drop.Rotation.Z)
@@ -274,19 +469,20 @@ public sealed partial class Graphics
             {
                 for (int segment = 0; segment < Scene3DRainEffect.RingSegments; segment++)
                     LowerLine(Scene3DRainEffect.Ring[segment], Scene3DRainEffect.Ring[segment + 1], clipFromDrop, argb,
-                              corners);
+                              outBuf, ref outCount);
             }
-            else LowerLine(Scene3DRainEffect.StreakTop, Scene3DRainEffect.StreakBottom, clipFromDrop, argb, corners);
+            else LowerLine(Scene3DRainEffect.StreakTop, Scene3DRainEffect.StreakBottom, clipFromDrop, argb, outBuf, ref outCount);
         }
-        if (corners.Count > 0)
-            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend), 1f));
+        if (outCount > 0)
+            items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(outBuf, outCount, _scene3D.EffectBlend), 1f));
     }
 
     // A line as Direct3D 9 draws one, a pixel thick: the part of it inside the depth range, then a parallelogram that
     // reaches half a pixel either side of it along its shorter screen axis. With the item's pixel-centre rule that
     // covers one pixel a column of a wide line and one a row of a tall one, as the line rule does; the pixel where two
     // lines of a ring meet may be covered by both.
-    private void LowerLine(Vector3 from, Vector3 to, Matrix4x4 clipFromLocal, uint argb, List<FramePolygonVertex> corners)
+    private void LowerLine(Vector3 from, Vector3 to, Matrix4x4 clipFromLocal, uint argb,
+                           FramePolygonVertex[] outBuf, ref int outCount)
     {
         Vector4 a = Vector4.Transform(new Vector4(from, 1f), clipFromLocal);
         Vector4 b = Vector4.Transform(new Vector4(to, 1f), clipFromLocal);
@@ -298,12 +494,12 @@ public sealed partial class Graphics
         var a1 = new FramePolygonVertex(ax + dx, ay + dy, argb, 0, 0);
         var b0 = new FramePolygonVertex(bx - dx, by - dy, argb, 0, 0);
         var b1 = new FramePolygonVertex(bx + dx, by + dy, argb, 0, 0);
-        corners.Add(a0);
-        corners.Add(b0);
-        corners.Add(b1);
-        corners.Add(a0);
-        corners.Add(b1);
-        corners.Add(a1);
+        outBuf[outCount++] = a0;
+        outBuf[outCount++] = b0;
+        outBuf[outCount++] = b1;
+        outBuf[outCount++] = a0;
+        outBuf[outCount++] = b1;
+        outBuf[outCount++] = a1;
     }
 
     // The part of a line in clip space inside 0 <= z <= w, Direct3D's near and far planes; false when none is.
@@ -340,21 +536,31 @@ public sealed partial class Graphics
         Matrix4x4 view = _scene3D.EffectView,
                   projection = Projection(_screenWidth, _screenHeight, _scene3D.EffectProjection);
         int flakeCount = effect.Flakes.Count;
-        if (_snowDepth.Length < flakeCount) _snowDepth = new float[flakeCount];
+        Scene3DScratch scratch = _scene3DScratch;
+        if (scratch.SnowDepth.Length < flakeCount) scratch.SnowDepth = new float[flakeCount];
+        float[] snowDepth = scratch.SnowDepth;
         for (int index = 0; index < flakeCount; index++)
-            _snowDepth[index] = Vector4.Transform(new Vector4(effect.Flakes[index].Position, 1f), view).Z;
-        effect.SortFarthestFirst(_snowDepth);
+            snowDepth[index] = Vector4.Transform(new Vector4(effect.Flakes[index].Position, 1f), view).Z;
+        effect.SortFarthestFirst(snowDepth);
         long resId = _surfaceResources.GetValueOrDefault(effect.TextureSlot);
         ResolvedFrameTexture? texture = allowGpuResident
             ? ResolveDisplaySurfaceTexture(effect.TextureSlot, resId, -1)
             : ResolveSurfaceTexture(effect.TextureSlot, resId) is { } cpu
                 ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
-                                           cpu.Image.Width, cpu.Image.Height)
+                                           cpu.Image.Width, cpu.Image.Height, cpu.ContentVersion)
                 : null;
-        List<FramePolygonVertex> corners = _scene3DVertices;
-        corners.Clear();
-        foreach (Scene3DSnowFlake flake in effect.Flakes)
+        int maxVerts = flakeCount * 6;
+        int bufIdx = ActiveScene3DBufferIndex;
+        FramePolygonVertex[] outBuf = scratch.SnowVertexBuffers[bufIdx];
+        if (outBuf.Length < maxVerts)
         {
+            outBuf = new FramePolygonVertex[maxVerts];
+            scratch.SnowVertexBuffers[bufIdx] = outBuf;
+        }
+        int outCount = 0;
+        for (int i = 0; i < flakeCount; i++)
+        {
+            Scene3DSnowFlake flake = effect.Flakes[i];
             Vector4 centre = Vector4.Transform(new Vector4(flake.Position, 1f), view);
             float size = flake.Size;
             Vector4 topLeft = Corner(centre.X - size, centre.Y + size), topRight = Corner(centre.X + size, centre.Y + size);
@@ -364,12 +570,12 @@ public sealed partial class Graphics
             uint argb = UnitByte(effect.Alpha(flake)) << 24 | 0xffffff;
             FramePolygonVertex v0 = Vertex(topLeft, 0, 0), v1 = Vertex(topRight, 1, 0);
             FramePolygonVertex v2 = Vertex(bottomLeft, 0, 1), v3 = Vertex(bottomRight, 1, 1);
-            corners.Add(v0);
-            corners.Add(v1);
-            corners.Add(v2);
-            corners.Add(v1);
-            corners.Add(v3);
-            corners.Add(v2);
+            outBuf[outCount++] = v0;
+            outBuf[outCount++] = v1;
+            outBuf[outCount++] = v2;
+            outBuf[outCount++] = v1;
+            outBuf[outCount++] = v3;
+            outBuf[outCount++] = v2;
 
             Vector4 Corner(float x, float y) => Vector4.Transform(new Vector4(x, y, centre.Z, 1f), projection);
 
@@ -379,12 +585,13 @@ public sealed partial class Graphics
                 return new FramePolygonVertex(x, y, argb, u, v);
             }
         }
-        if (corners.Count > 0)
+        if (outCount > 0)
         {
-            var geometry = new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend);
+            var geometry = new FramePolygonGeometry(outBuf, outCount, _scene3D.EffectBlend);
             items.Add(texture is { } image
                 ? FrameItem.PolygonItem(geometry, 1f, image.Image, image.AssetId, image.IsDynamic,
-                                        effect.TextureSlot, -1, second: null, image.Width, image.Height)
+                                        effect.TextureSlot, -1, second: null, image.Width, image.Height,
+                                        image.ContentVersion)
                 : FrameItem.PolygonItem(geometry, 1f));
         }
     }

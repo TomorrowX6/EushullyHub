@@ -363,7 +363,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
             _waits = new InputAndWaits(skipAndAuto, _audio, tick, _graphics, _movies, _shell, _text, _clock,
                                        _locator, timeline: null, synchronizeExplicitPresentation: false,
-                                       settings: null, cursors: null, cursor: _frontEnd);
+                                       settings: null, cursors: null, cursor: _frontEnd, saves: _saves);
 
             // Render a test text banner onto a visible surface so SDL2 displays real FreeType glyphs in selftest!
             _graphics.CreateSurface(0, _canvas.Width, _canvas.Height);
@@ -657,7 +657,7 @@ internal sealed unsafe class EngineSession : IDisposable
         _waits = new InputAndWaits(
             skipAndAutoNative, _audio, engineTick, _graphics, _movies, _shell, _text, _clock, _locator,
             timeline: null, synchronizeExplicitPresentation: true,
-            settings: settingsStore, cursors: resources, cursor: _frontEnd)
+            settings: settingsStore, cursors: resources, cursor: _frontEnd, saves: _saves)
         {
             SleepScale = 1.0,
             ClickOnUp = catalog.StartupSettings.ClickOnUp,
@@ -1096,6 +1096,13 @@ internal sealed unsafe class EngineSession : IDisposable
             _graphics.RecoverMemoryPressure();
             return true;
         }, 15, out _);
+    }
+
+    /// <summary>Flushes dirty shared-profile metadata (SAVE.DAT) to disk on the engine thread (safe from any thread).</summary>
+    public void FlushSaves()
+    {
+        if (_disposed || _selftest) return;
+        _waits.TryInvoke(() => _saves.FlushSharedProfileIfDirty(force: true), 500, out _);
     }
 
     public void ResetGpuTextures()

@@ -109,11 +109,9 @@ public class SceneReloadTests
             // AGE 4.38D's 3D scene (mesh slots, camera, lights, the display's effects): native's scene reset touches
             // none of it, and the scripts release what they built (Graphics.Scene3D.cs).
             "_scene3D",
-            // The effects' 60 Hz clock, which the display keeps and the step reads after every frame walk; the lowering's
-            // scratch arrays and the viewport each walk sets before it draws; and the skipped-light report, once a run
-            // (Graphics.Scene3DLowering.cs).
-            "_sceneEffectsLastMs", "_leafClip", "_leafLight", "_snowDepth", "_scene3DVertices",
-            "_effectViewport", "_skippedLightReported",
+            // The effects' 60 Hz clock, which the display keeps and the step reads after every frame walk; the viewport
+            // each walk sets before it draws; and the skipped-light report, once a run (Graphics.Scene3DLowering.cs).
+            "_sceneEffectsLastMs", "_effectViewport", "_skippedLightReported",
             // The pixel-shader level start-up reads once, which picks the composite surfaces' kind.
             "_pixelShaderLevel",
             // Parts set after construction, tracing, and host-lifetime memory-pressure hooks.
@@ -125,7 +123,7 @@ public class SceneReloadTests
         [
             // The surfaces stay; the display background (its color or picture) and the tiled-surface edge are the
             // process's.
-            "_surfaces", "_createdSurfaces", "DisplayBackgroundColor", "DisplayBackgroundPicture",
+            "_surfaces", "_createdSurfaces", "_externalLoadedSurfaces", "DisplayBackgroundColor", "DisplayBackgroundPicture",
             "TiledSurfaceEdgeLength",
             // AGE 4.48I's cull mode is the device's render state, which lasts the process.
             "CullMode",
@@ -133,7 +131,8 @@ public class SceneReloadTests
             // models are drawn on is the device's, and the handle list a snapshot's walk rebuilds each time.
             "_live2DSlots", "Live2DScreen", "_live2DOrder",
             // The Live2D lowering's scratch vertex and batch lists, which each lowering empties before it fills them.
-            "_live2DVertices", "_live2DMeshBatch",
+            "_live2DMeshBatch", "_allowLive2DPingPong", "_live2DDisplayFrameId", "_live2DVertBuf",
+            "_live2DTransformed",
             // The animation clock: the reset runs the object clear's part (ClearAnimationServiceForObjectClear), which
             // keeps the persistent flags and counts the generation on.
             "AnimClockDurationTicks", "AnimClockGeneration", "_animClockStartMs", "AnimationServiceFlags",
@@ -151,8 +150,8 @@ public class SceneReloadTests
             "_afterRequests",
             // The run's page counts (the reset posts a notice).
             "_pages", "_pageNotices",
-            // The interpreter input goes to, and its script frames (none at a reload).
-            "_interpreter", "_scriptDepth",
+            // The interpreter input goes to, its script frames (none at a reload), and the saves native for dirty flushes.
+            "_interpreter", "_saves", "_scriptDepth",
             // Presentation's generations and burst, which count on across scenes.
             "_explicitPresentationRequestGeneration", "_consumedPresentationRequestGeneration",
             "_lastSynchronizedPresentationTimestamp", "_presentationWithheldByStatementBlock", "_burstSuspended",
@@ -161,8 +160,9 @@ public class SceneReloadTests
         ],
         [typeof(SavesAndSettings)] =
         [
-            // A full load's state until its frames are restored, the last load's records, and the run's shutdown.
-            "_loaded", "_retained", "_shutdownHandled",
+            // A full load's state until its frames are restored, the last load's records, the run's shutdown,
+            // and the shared-profile dirty-flush throttle state.
+            "_loaded", "_retained", "_shutdownHandled", "_pendingPostSaveProfileFlush", "_lastSharedProfileFlushMs",
             // The settings a script wrote in a run with no SYS4REG.INI, which AGE:reg keeps while the game runs.
             "_unstoredSettings",
         ],

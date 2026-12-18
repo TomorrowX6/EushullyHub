@@ -36,6 +36,7 @@ public sealed partial class InputAndWaits
         bool scriptSuspended = SuspendScriptForPresentation();
         try
         {
+            FlushDirtySharedProfile();
             // Publish the completed pre-wait burst once. Callback scripts temporarily reacquire the
             // write side below, so each hover/click update is likewise exposed only after it returns.
             RequestSynchronizedPresentation();
@@ -66,7 +67,11 @@ public sealed partial class InputAndWaits
                     // re-arms a marker stopped by nested HISTORY. Our blocking wait keeps the parent wait
                     // parked, so restore that parent-owned state at the equivalent callback boundary.
                     _text.RestoreWaitIndicator(markerWasEnabled);
-                    if (!keepServicing) break;
+                    if (!keepServicing)
+                    {
+                        FlushDirtySharedProfile();
+                        break;
+                    }
                 }
                 if (_skip.FastForwardActive)
                 {

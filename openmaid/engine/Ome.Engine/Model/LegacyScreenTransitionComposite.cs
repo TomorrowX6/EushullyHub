@@ -70,8 +70,29 @@ public static class LegacyScreenTransitionComposite
     private static void CopyRevealRects(byte[] target, byte[] dst, int width, int height,
                                         System.Collections.Generic.IReadOnlyList<Ome.Engine.Devices.FrameRect> rects)
     {
-        int stride = width * 4;
         int count = rects.Count;
+        if (count == 0) return;
+        if (Ome.Engine.Hosting.NativeAcceleration.RevealRects is { } nativeReveal)
+        {
+            if (rects is System.Collections.Generic.List<Ome.Engine.Devices.FrameRect> list)
+            {
+                if (nativeReveal(dst, target, width, height, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list)))
+                    return;
+            }
+            else if (rects is Ome.Engine.Devices.FrameRect[] array)
+            {
+                if (nativeReveal(dst, target, width, height, array))
+                    return;
+            }
+            else
+            {
+                var flat = new Ome.Engine.Devices.FrameRect[count];
+                for (int i = 0; i < count; i++) flat[i] = rects[i];
+                if (nativeReveal(dst, target, width, height, flat))
+                    return;
+            }
+        }
+        int stride = width * 4;
         for (int index = 0; index < count; index++)
         {
             Ome.Engine.Devices.FrameRect rect = rects[index];

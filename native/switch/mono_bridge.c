@@ -33,6 +33,7 @@ static const SwitchNativeAccelTable g_switch_accel_table = {
     .png_decode = switch_accel_png_decode,
     .surface_op = switch_accel_surface_op,
     .configure_engine_thread = switch_configure_engine_thread,
+    .lower_leaf = switch_accel_lower_leaf,
 };
 
 extern void *mono_threads_enter_gc_unsafe_region(void **stackdata);
@@ -66,6 +67,7 @@ extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
     V(request_redraw, RequestRedraw, 0, (void), ARGS()) \
     V(gpu_reset_textures, GpuResetTextures, 0, (void), ARGS()) \
     V(trim_memory, TrimMemory, 1, (int level), ARGS(&level)) \
+    V(flush_saves, FlushSaves, 0, (void), ARGS()) \
     R(int, 0, is_waiting, IsWaiting, 0, (void), ARGS()) \
     R(int, -1, get_step_count, GetStepCount, 1, (int64_t *out), ARGS(out)) \
     R(int, 0, get_last_error, GetLastError, 2, (char *out, int cap), ARGS(out, &cap)) \

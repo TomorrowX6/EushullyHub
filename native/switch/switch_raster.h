@@ -32,6 +32,7 @@ enum {
     SWITCH_BUF_MOSAIC = 5,
     SWITCH_BUF_CRC32_MSB = 6,
     SWITCH_BUF_CRC32_REFLECTED = 7,
+    SWITCH_BUF_REVEAL_RECTS = 8,
 };
 
 // Surface opcodes for SwitchSurfaceOpArgs.op.
@@ -218,6 +219,35 @@ typedef struct {
 } SwitchSurfaceOpArgs;
 
 typedef struct {
+    const float *vertices;           // vertex_count * 6 floats: (px, py, pz, nx, ny, nz)
+    const int32_t *indices;          // triangle_count * 3 int32_t
+    const int32_t *tri_materials;    // triangle_count int32_t
+    const float *materials;          // material_count * 7 floats: (diffR, diffG, diffB, diffA, emisR, emisG, emisB)
+    const float *rot_m;              // 16 floats: row-major 4x4 rotation matrix
+    const float *clip_m;             // 16 floats: row-major 4x4 (world * viewProjection) matrix
+    const float *lights;             // light_count * 6 floats: (toLightX, toLightY, toLightZ, diffR, diffG, diffB)
+    SwitchPolygonVertex *out_verts;  // capacity out_cap SwitchPolygonVertex
+    int32_t vertex_count;
+    int32_t triangle_count;
+    int32_t material_count;
+    int32_t light_count;
+    int32_t out_cap;
+    uint32_t leaf_color_argb;
+    float viewport_w;
+    float viewport_h;
+    float inv_scale;
+    float fade;
+    float amb_r;
+    float amb_g;
+    float amb_b;
+    float pad0;
+} SwitchLeafArgs;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && (defined(__LP64__) || defined(_WIN64))
+_Static_assert(sizeof(SwitchLeafArgs) == 120, "SwitchLeafArgs size");
+#endif
+
+typedef struct {
     int32_t abi_version;
     int32_t pad0;
     void (*blit_rgba)(const SwitchBlitArgs *args);
@@ -230,9 +260,10 @@ typedef struct {
     int32_t (*png_decode)(SwitchPngDecodeArgs *args);
     int32_t (*surface_op)(const SwitchSurfaceOpArgs *args);
     void (*configure_engine_thread)(void);
+    int32_t (*lower_leaf)(const SwitchLeafArgs *args);
 } SwitchNativeAccelTable;
 
-#define SWITCH_NATIVE_ACCEL_ABI_VERSION 2
+#define SWITCH_NATIVE_ACCEL_ABI_VERSION 3
 
 // Single-pointer accel entry points (fast MINT_CALLI_NAT_FAST ABI).
 void switch_accel_blit_rgba(const SwitchBlitArgs *args);
@@ -244,6 +275,7 @@ int32_t switch_accel_lzss_decode(const SwitchLzssArgs *args);
 void switch_accel_agf_convert(const SwitchAgfConvertArgs *args);
 int32_t switch_accel_png_decode(SwitchPngDecodeArgs *args);
 int32_t switch_accel_surface_op(const SwitchSurfaceOpArgs *args);
+int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args);
 
 // Direct functions retained for C callers & unit tests.
 void switch_raster_blit_rgba(

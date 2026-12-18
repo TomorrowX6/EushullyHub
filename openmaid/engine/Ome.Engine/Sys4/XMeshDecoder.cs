@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ome.Engine.Sys4;
@@ -9,6 +10,7 @@ namespace Ome.Engine.Sys4;
 public sealed record XMeshMaterial(Vector4 Diffuse, float Power, Vector3 Specular, Vector3 Emissive);
 
 /// <summary>A vertex of a decoded mesh: a position and a normal, in the mesh's space after its frames.</summary>
+[StructLayout(LayoutKind.Sequential)]
 public readonly record struct XMeshVertex(Vector3 Position, Vector3 Normal);
 
 /// <summary>A Direct3D <c>.X</c> file as D3DX's <c>D3DXLoadMeshFromX</c> gives it: one mesh, the file's frames
@@ -23,12 +25,27 @@ public sealed class XMesh
         IndexArray = indices;
         TriangleMaterialArray = triangleMaterials;
         MaterialArray = materials;
+        var materialParams = new float[materials.Length * 7];
+        for (int i = 0; i < materials.Length; i++)
+        {
+            XMeshMaterial m = materials[i];
+            int off = i * 7;
+            materialParams[off] = m.Diffuse.X;
+            materialParams[off + 1] = m.Diffuse.Y;
+            materialParams[off + 2] = m.Diffuse.Z;
+            materialParams[off + 3] = m.Diffuse.W;
+            materialParams[off + 4] = m.Emissive.X;
+            materialParams[off + 5] = m.Emissive.Y;
+            materialParams[off + 6] = m.Emissive.Z;
+        }
+        MaterialParamsArray = materialParams;
     }
 
     internal XMeshVertex[] VertexArray { get; }
     internal int[] IndexArray { get; }
     internal int[] TriangleMaterialArray { get; }
     internal XMeshMaterial[] MaterialArray { get; }
+    internal float[] MaterialParamsArray { get; }
 
     public IReadOnlyList<XMeshVertex> Vertices => VertexArray;
     /// <summary>Three vertex indices a triangle.</summary>

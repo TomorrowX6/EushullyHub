@@ -438,7 +438,10 @@ _Static_assert(sizeof(SwitchLzssArgs) == 24, "SwitchLzssArgs size mismatch");
 _Static_assert(sizeof(SwitchAgfConvertArgs) == 64, "SwitchAgfConvertArgs size mismatch");
 _Static_assert(sizeof(SwitchPngDecodeArgs) == 40, "SwitchPngDecodeArgs size mismatch");
 _Static_assert(sizeof(SwitchSurfaceOpArgs) == 136, "SwitchSurfaceOpArgs size mismatch");
-_Static_assert(sizeof(SwitchNativeAccelTable) == 88, "SwitchNativeAccelTable size mismatch");
+_Static_assert(sizeof(SwitchLeafArgs) == 120, "SwitchLeafArgs size mismatch");
+_Static_assert(sizeof(SwitchNativeAccelTable) == 96, "SwitchNativeAccelTable size mismatch");
+_Static_assert(SWITCH_NATIVE_ACCEL_ABI_VERSION == 3, "SWITCH_NATIVE_ACCEL_ABI_VERSION must be 3");
+_Static_assert(SWITCH_BUF_REVEAL_RECTS == 8, "SWITCH_BUF_REVEAL_RECTS must be 8");
 
 // Pin SWITCH_BLEND_* enum values to match C# Ome.Engine.Devices/Model/BlendKind.cs EXACTLY!
 _Static_assert(SWITCH_BLEND_OPAQUE == 0, "SWITCH_BLEND_OPAQUE must match BlendKind.Opaque (0)");
@@ -467,6 +470,80 @@ static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static uint32_t ref_leaf_unit_byte(float v) {
+    if (!(v > 0.0f)) return 0u;
+    if (v >= 1.0f) return 255u;
+    return (uint32_t)(v * 255.0f + 0.5f);
+}
+
+static int32_t ref_csharp_lower_leaf(const SwitchLeafArgs *args, SwitchPolygonVertex *out_verts) {
+    int32_t vc = args->vertex_count;
+    float *sx = malloc((size_t)vc * sizeof(float));
+    float *sy = malloc((size_t)vc * sizeof(float));
+    uint8_t *ind = malloc((size_t)vc);
+    float *lr = malloc((size_t)vc * sizeof(float));
+    float *lg = malloc((size_t)vc * sizeof(float));
+    float *lb = malloc((size_t)vc * sizeof(float));
+    assert(sx && sy && ind && lr && lg && lb);
+    const float *cm = args->clip_m;
+    const float *rm = args->rot_m;
+    for (int32_t i = 0; i < vc; i++) {
+        const float *v = args->vertices + (size_t)i * 6u;
+        float cx = v[0]*cm[0] + v[1]*cm[4] + v[2]*cm[8]  + cm[12];
+        float cy = v[0]*cm[1] + v[1]*cm[5] + v[2]*cm[9]  + cm[13];
+        float cz = v[0]*cm[2] + v[1]*cm[6] + v[2]*cm[10] + cm[14];
+        float cw = v[0]*cm[3] + v[1]*cm[7] + v[2]*cm[11] + cm[15];
+        ind[i] = (cw > 0.0f && cz >= 0.0f && cz <= cw) ? 1u : 0u;
+        if (ind[i]) {
+            float x = cx / cw, y = cy / cw;
+            sx[i] = (1.0f + x) * args->viewport_w / 2.0f + 0.5f;
+            sy[i] = (1.0f - y) * args->viewport_h / 2.0f + 0.5f;
+        }
+        float tnx = (v[3]*rm[0] + v[4]*rm[4] + v[5]*rm[8])  * args->inv_scale;
+        float tny = (v[3]*rm[1] + v[4]*rm[5] + v[5]*rm[9])  * args->inv_scale;
+        float tnz = (v[3]*rm[2] + v[4]*rm[6] + v[5]*rm[10]) * args->inv_scale;
+        float r = args->amb_r, g = args->amb_g, b = args->amb_b;
+        for (int32_t l = 0; l < args->light_count; l++) {
+            const float *lp = args->lights + (size_t)l * 6u;
+            float lit = tnx*lp[0] + tny*lp[1] + tnz*lp[2];
+            if (lit > 0.0f) { r += lp[3]*lit; g += lp[4]*lit; b += lp[5]*lit; }
+        }
+        lr[i] = r; lg[i] = g; lb[i] = b;
+    }
+    uint32_t lc = args->leaf_color_argb;
+    float tr = ((lc >> 16) & 0xffu) / 255.0f;
+    float tg = ((lc >> 8) & 0xffu) / 255.0f;
+    float tb = (lc & 0xffu) / 255.0f;
+    float ta = (lc >> 24) / 255.0f;
+    int32_t emitted = 0;
+    for (int32_t t = 0; t < args->triangle_count; t++) {
+        int32_t i0 = args->indices[t*3 + 0];
+        int32_t i1 = args->indices[t*3 + 1];
+        int32_t i2 = args->indices[t*3 + 2];
+        if (i0 < 0 || i0 >= vc || i1 < 0 || i1 >= vc || i2 < 0 || i2 >= vc) continue;
+        if (!ind[i0] || !ind[i1] || !ind[i2]) continue;
+        float x0 = sx[i0], y0 = sy[i0], x1 = sx[i1], y1 = sy[i1], x2 = sx[i2], y2 = sy[i2];
+        if ((x1 - x0)*(y2 - y0) - (y1 - y0)*(x2 - x0) <= 0.0f) continue;
+        int32_t mi = args->tri_materials ? args->tri_materials[t] : 0;
+        if (mi < 0 || mi >= args->material_count) continue;
+        if (emitted + 3 > args->out_cap) break;
+        const float *m = args->materials + (size_t)mi * 7u;
+        uint32_t ahi = ref_leaf_unit_byte(m[3] * args->fade * ta) << 24;
+        int32_t idx3[3] = { i0, i1, i2 };
+        float xs[3] = { x0, x1, x2 }, ys[3] = { y0, y1, y2 };
+        for (int c = 0; c < 3; c++) {
+            int32_t vi = idx3[c];
+            uint32_t argb = ahi
+                | (ref_leaf_unit_byte((m[4] + m[0]*lr[vi]) * tr) << 16)
+                | (ref_leaf_unit_byte((m[5] + m[1]*lg[vi]) * tg) << 8)
+                |  ref_leaf_unit_byte((m[6] + m[2]*lb[vi]) * tb);
+            out_verts[emitted++] = (SwitchPolygonVertex){ xs[c], ys[c], argb, 0.0f, 0.0f };
+        }
+    }
+    free(sx); free(sy); free(ind); free(lr); free(lg); free(lb);
+    return emitted;
 }
 
 #ifdef EUSHULLY_HAVE_LIBPNG
@@ -924,6 +1001,181 @@ int main(void)
         free(src_step); free(src_768); free(fb1080);
     }
 
+    // 10d. Verify SWITCH_BUF_REVEAL_RECTS (full-width coalesced, vertical strips, clipped/OOB, invalid args)
+    {
+        const int RW = 16, RH = 12;
+        uint8_t r_dst[16 * 12 * 4], r_src[16 * 12 * 4], r_exp[16 * 12 * 4];
+        for (int i = 0; i < RW * RH; i++) {
+            r_dst[i*4+0] = 10; r_dst[i*4+1] = 20; r_dst[i*4+2] = 30; r_dst[i*4+3] = 255;
+            r_src[i*4+0] = (uint8_t)(100 + (i % 150)); r_src[i*4+1] = (uint8_t)(i & 255);
+            r_src[i*4+2] = 220; r_src[i*4+3] = 255;
+        }
+        memcpy(r_exp, r_dst, sizeof(r_dst));
+        int32_t rects[] = {
+            0, 1, 16, 3,        // full-width coalesced horizontal band
+            3, 4, 7, 10,        // interior vertical strip
+            -4, 9, 5, 16,       // clipped negative left & overflowing bottom
+            12, -2, 20, 4,      // clipped negative top & overflowing right
+            10, 5, 8, 9,        // inverted X -> no-op
+            20, 0, 25, 12,      // completely OOB -> no-op
+        };
+        int nrects = (int)(sizeof(rects) / (4 * sizeof(int32_t)));
+        for (int ri = 0; ri < nrects; ri++) {
+            int l = rects[ri*4+0], t = rects[ri*4+1], r = rects[ri*4+2], b = rects[ri*4+3];
+            if (l < 0) l = 0;
+            if (r > RW) r = RW;
+            if (t < 0) t = 0;
+            if (b > RH) b = RH;
+            for (int y = t; y < b; y++)
+                for (int x = l; x < r; x++)
+                    memcpy(r_exp + (y*RW + x)*4, r_src + (y*RW + x)*4, 4);
+        }
+        SwitchBufferOpArgs ra = {
+            .dst = r_dst, .src = r_src, .op = SWITCH_BUF_REVEAL_RECTS,
+            .byte_len = RW * RH * 4, .arg0 = RW, .arg1 = RH, .arg2 = nrects,
+            .arg64 = (int64_t)(uintptr_t)rects,
+        };
+        assert(switch_accel_buffer_op(&ra) == 1);
+        assert(memcmp(r_dst, r_exp, sizeof(r_dst)) == 0);
+        // Zero rects with NULL rect pointer -> valid no-op
+        ra.arg2 = 0; ra.arg64 = 0;
+        assert(switch_accel_buffer_op(&ra) == 1);
+        // Same dst == src -> valid no-op
+        ra.src = r_dst; ra.arg2 = nrects; ra.arg64 = (int64_t)(uintptr_t)rects;
+        assert(switch_accel_buffer_op(&ra) == 1);
+        // Invalid args must return 0
+        ra.src = r_src; ra.byte_len = RW * RH * 4 - 4;
+        assert(switch_accel_buffer_op(&ra) == 0);
+        ra.byte_len = RW * RH * 4; ra.arg2 = 1; ra.arg64 = 0;
+        assert(switch_accel_buffer_op(&ra) == 0);
+        ra.arg2 = -1; ra.arg64 = (int64_t)(uintptr_t)rects;
+        assert(switch_accel_buffer_op(&ra) == 0);
+        ra.arg2 = 1; ra.arg0 = 0;
+        assert(switch_accel_buffer_op(&ra) == 0);
+    }
+
+    // 10e. Verify switch_accel_lower_leaf (single-material, multi-material, >1024 heap, out_cap, OOB indices)
+    {
+        // Build simple perspective-like clip_m and rotation rot_m
+        float rot_m[16] = {
+            0.8660254f, 0.5f, 0.0f, 0.0f,
+           -0.5f,       0.8660254f, 0.0f, 0.0f,
+            0.0f,       0.0f, 1.0f, 0.0f,
+            0.0f,       0.0f, 0.0f, 1.0f,
+        };
+        float clip_m[16] = {
+            0.9f,  0.0f,  0.0f, 0.0f,
+            0.0f,  1.2f,  0.0f, 0.0f,
+            0.0f,  0.0f,  0.5f, 0.5f,
+            0.1f, -0.05f, 1.0f, 2.5f,
+        };
+        float lights[2 * 6] = {
+            0.57735f,  0.57735f, -0.57735f,  0.9f, 0.85f, 0.75f,
+           -0.4f,      0.6f,      0.69282f,  0.3f, 0.45f, 0.8f,
+        };
+        float mats[3 * 7] = {
+            0.95f, 0.45f, 0.30f, 0.90f,  0.10f, 0.05f, 0.02f,
+            0.35f, 0.85f, 0.40f, 0.75f,  0.05f, 0.12f, 0.03f,
+            0.40f, 0.50f, 0.95f, 1.00f,  0.02f, 0.04f, 0.15f,
+        };
+        const int VC = 23, TC = 16;
+        float verts[23 * 6];
+        for (int i = 0; i < VC; i++) {
+            float a = (float)i * 0.45f;
+            verts[i*6 + 0] = cosf(a) * 0.6f;
+            verts[i*6 + 1] = sinf(a) * 0.5f;
+            verts[i*6 + 2] = (i == 20) ? -10.0f : ((i == 21) ? 100.0f : (sinf(a * 0.7f) * 0.4f));
+            verts[i*6 + 3] = cosf(a * 1.3f);
+            verts[i*6 + 4] = sinf(a * 1.1f);
+            verts[i*6 + 5] = cosf(a * 0.5f);
+        }
+        int32_t indices[16 * 3];
+        int32_t tri_mats_1[16], tri_mats_m[16];
+        for (int t = 0; t < TC; t++) {
+            indices[t*3 + 0] = (t % 18);
+            if (t & 1) {
+                indices[t*3 + 1] = ((t + 3) % 18);
+                indices[t*3 + 2] = ((t + 7) % 18);
+            } else {
+                indices[t*3 + 1] = ((t + 7) % 18);
+                indices[t*3 + 2] = ((t + 3) % 18);
+            }
+            tri_mats_1[t] = 0;
+            tri_mats_m[t] = t % 3;
+        }
+        // Inject depth-clipped triangle, OOB vertex index, and OOB material index
+        indices[12*3 + 0] = 0; indices[12*3 + 1] = 20; indices[12*3 + 2] = 5;
+        indices[13*3 + 0] = -1; indices[13*3 + 1] = 2; indices[13*3 + 2] = 3;
+        indices[14*3 + 0] = 1; indices[14*3 + 1] = VC; indices[14*3 + 2] = 4;
+        tri_mats_m[15] = 99;
+
+        SwitchPolygonVertex out_nat[64], out_ref[64];
+        SwitchLeafArgs la = {
+            .vertices = verts, .indices = indices, .tri_materials = tri_mats_1,
+            .materials = mats, .rot_m = rot_m, .clip_m = clip_m, .lights = lights,
+            .out_verts = out_nat, .vertex_count = VC, .triangle_count = TC,
+            .material_count = 1, .light_count = 2, .out_cap = 64,
+            .leaf_color_argb = 0xe8ffd8c0u, .viewport_w = 1024.0f, .viewport_h = 576.0f,
+            .inv_scale = 1.25f, .fade = 0.82f, .amb_r = 0.25f, .amb_g = 0.22f, .amb_b = 0.30f,
+        };
+        int32_t n_nat = switch_accel_lower_leaf(&la);
+        int32_t n_ref = ref_csharp_lower_leaf(&la, out_ref);
+        assert(n_nat > 0 && n_nat == n_ref);
+        for (int32_t i = 0; i < n_nat; i++) {
+            assert(fabsf(out_nat[i].x - out_ref[i].x) < 1e-4f);
+            assert(fabsf(out_nat[i].y - out_ref[i].y) < 1e-4f);
+            assert(out_nat[i].argb == out_ref[i].argb);
+            assert(out_nat[i].u == 0.0f && out_nat[i].v == 0.0f);
+        }
+
+        // Multi-material exact match
+        la.material_count = 3;
+        la.tri_materials = tri_mats_m;
+        n_nat = switch_accel_lower_leaf(&la);
+        n_ref = ref_csharp_lower_leaf(&la, out_ref);
+        assert(n_nat > 0 && n_nat == n_ref);
+        for (int32_t i = 0; i < n_nat; i++) {
+            assert(fabsf(out_nat[i].x - out_ref[i].x) < 1e-4f);
+            assert(fabsf(out_nat[i].y - out_ref[i].y) < 1e-4f);
+            assert(out_nat[i].argb == out_ref[i].argb);
+        }
+
+        // out_cap truncation guard (cap=5 -> at most 3 emitted, sentinel untouched!)
+        memset(out_nat, 0xaa, sizeof(out_nat));
+        la.out_cap = 5;
+        n_nat = switch_accel_lower_leaf(&la);
+        assert(n_nat == 3);
+        assert(((uint8_t *)&out_nat[3])[0] == 0xaa);
+
+        // Heap fallback (> 1024 vertices) single-material & multi-material
+        const int BIG_V = 1100;
+        float *big_verts = malloc((size_t)BIG_V * 6 * sizeof(float));
+        int32_t big_idx[9] = { 0, 500, 1099, 10, 600, 1050, 20, 700, 1090 };
+        int32_t big_tm[3] = { 0, 1, 2 };
+        assert(big_verts);
+        for (int i = 0; i < BIG_V; i++) {
+            float t = (float)i * 0.01f;
+            big_verts[i*6 + 0] = (i % 3 == 0) ? -0.4f : ((i % 3 == 1) ? 0.5f : 0.0f);
+            big_verts[i*6 + 1] = (i % 3 == 0) ? -0.4f : ((i % 3 == 1) ? -0.3f : 0.6f);
+            big_verts[i*6 + 2] = 0.2f * sinf(t);
+            big_verts[i*6 + 3] = cosf(t); big_verts[i*6 + 4] = sinf(t); big_verts[i*6 + 5] = 0.5f;
+        }
+        SwitchLeafArgs bla = la;
+        bla.vertices = big_verts; bla.indices = big_idx; bla.tri_materials = big_tm;
+        bla.vertex_count = BIG_V; bla.triangle_count = 3; bla.out_cap = 9;
+        bla.material_count = 3;
+        n_nat = switch_accel_lower_leaf(&bla);
+        n_ref = ref_csharp_lower_leaf(&bla, out_ref);
+        assert(n_nat == n_ref);
+        for (int32_t i = 0; i < n_nat; i++) assert(out_nat[i].argb == out_ref[i].argb);
+        bla.material_count = 1; bla.tri_materials = NULL;
+        n_nat = switch_accel_lower_leaf(&bla);
+        n_ref = ref_csharp_lower_leaf(&bla, out_ref);
+        assert(n_nat == n_ref);
+        for (int32_t i = 0; i < n_nat; i++) assert(out_nat[i].argb == out_ref[i].argb);
+        free(big_verts);
+    }
+
     // 11. Real sustained benchmarks (including multiply_tint=1, tint=0xFFFFFF matching AGE sprites!)
     const int FRAMES = 60;
     double t0 = now_ms();
@@ -1038,6 +1290,114 @@ int main(void)
     for (int f = 0; f < 20; f++) switch_accel_blit_rgba(&b_rot);
     printf("Switch NEON 640x480 rotated sprite blit: %.2f ms/frame\n", (now_ms() - tb_rot) / 20.0);
 
+    // Benchmarks: (c) Arterial Title Screen workload (30 leaves x 556 tris lower_leaf + Gouraud draw_polygon)
+    {
+        const int LEAF_COUNT = 30, LEAF_VERTS = 300, LEAF_TRIS = 556;
+        float *lverts = malloc((size_t)LEAF_VERTS * 6 * sizeof(float));
+        int32_t *lidx = malloc((size_t)LEAF_TRIS * 3 * sizeof(int32_t));
+        int32_t *ltm = calloc((size_t)LEAF_TRIS, sizeof(int32_t));
+        SwitchPolygonVertex *lout = malloc((size_t)LEAF_COUNT * LEAF_TRIS * 3 * sizeof(SwitchPolygonVertex));
+        uint8_t *c1024 = calloc(1024 * 576 * 4, 1);
+        uint8_t *t1024a = malloc(1024 * 576 * 4);
+        uint8_t *t1024b = malloc(1024 * 576 * 4);
+        assert(lverts && lidx && ltm && lout && c1024 && t1024a && t1024b);
+        for (int i = 0; i < 1024 * 576; i++) {
+            t1024a[i*4+0] = (uint8_t)(i & 255); t1024a[i*4+1] = (uint8_t)((i >> 3) & 255);
+            t1024a[i*4+2] = 180; t1024a[i*4+3] = 255;
+            t1024b[i*4+0] = 240; t1024b[i*4+1] = (uint8_t)(255 - (i & 255));
+            t1024b[i*4+2] = 90;  t1024b[i*4+3] = (uint8_t)(i % 256);
+        }
+        // Build realistic curved petal mesh (grid of 15x20 = 300 verts, 556 tris)
+        for (int gy = 0; gy < 20; gy++) {
+            for (int gx = 0; gx < 15; gx++) {
+                int vi = gy * 15 + gx;
+                float u = ((float)gx / 14.0f - 0.5f) * 0.16f;
+                float v = ((float)gy / 19.0f - 0.5f) * 0.18f;
+                lverts[vi*6 + 0] = u;
+                lverts[vi*6 + 1] = v;
+                lverts[vi*6 + 2] = 0.03f * sinf(u * 20.0f);
+                lverts[vi*6 + 3] = sinf((float)gx * 0.3f) * 0.5f;
+                lverts[vi*6 + 4] = cosf((float)gy * 0.2f) * 0.5f;
+                lverts[vi*6 + 5] = -0.8f;
+            }
+        }
+        int ti = 0;
+        for (int gy = 0; gy < 19 && ti < LEAF_TRIS; gy++) {
+            for (int gx = 0; gx < 14 && ti < LEAF_TRIS; gx++) {
+                int v00 = gy * 15 + gx, v10 = v00 + 1, v01 = v00 + 15, v11 = v01 + 1;
+                // Half front-facing CW, half back-facing CCW (~8,340 emitted tris across 30 leaves, matching Arterial LEAF0.X!)
+                lidx[ti*3+0] = v00; lidx[ti*3+1] = v11; lidx[ti*3+2] = v10; ti++;
+                if (ti < LEAF_TRIS) { lidx[ti*3+0] = v00; lidx[ti*3+1] = v11; lidx[ti*3+2] = v01; ti++; }
+            }
+        }
+        while (ti < LEAF_TRIS) { lidx[ti*3+0] = 0; lidx[ti*3+1] = 16; lidx[ti*3+2] = 1; ti++; }
+        float lrot[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        float lmat[7] = { 0.95f, 0.55f, 0.65f, 0.85f, 0.08f, 0.04f, 0.05f };
+        float llights[12] = { 0.5f, 0.6f, -0.6245f, 0.9f, 0.85f, 0.8f, -0.5f, 0.3f, -0.8124f, 0.3f, 0.4f, 0.6f };
+        float lclips[30][16];
+        for (int li = 0; li < LEAF_COUNT; li++) {
+            memset(lclips[li], 0, sizeof(lclips[li]));
+            lclips[li][0] = 0.8f; lclips[li][5] = 0.9f; lclips[li][10] = 0.5f; lclips[li][11] = 0.1f;
+            lclips[li][12] = -0.8f + 1.6f * ((float)(li % 6) / 5.0f);
+            lclips[li][13] = -0.7f + 1.4f * ((float)(li / 6) / 4.0f);
+            lclips[li][14] = 0.5f; lclips[li][15] = 1.0f;
+        }
+        int total_emitted = 0;
+        double t_ll0 = now_ms();
+        for (int f = 0; f < 20; f++) {
+            int off = 0;
+            for (int li = 0; li < LEAF_COUNT; li++) {
+                SwitchLeafArgs a = {
+                    .vertices = lverts, .indices = lidx, .tri_materials = ltm,
+                    .materials = lmat, .rot_m = lrot, .clip_m = lclips[li], .lights = llights,
+                    .out_verts = lout + off, .vertex_count = LEAF_VERTS, .triangle_count = LEAF_TRIS,
+                    .material_count = 1, .light_count = 2, .out_cap = LEAF_COUNT * LEAF_TRIS * 3 - off,
+                    .leaf_color_argb = 0xffffffffu, .viewport_w = 1024.0f, .viewport_h = 576.0f,
+                    .inv_scale = 1.0f, .fade = 0.85f, .amb_r = 0.3f, .amb_g = 0.25f, .amb_b = 0.28f,
+                };
+                off += switch_accel_lower_leaf(&a);
+            }
+            total_emitted = off;
+        }
+        double ll_ms = (now_ms() - t_ll0) / 20.0;
+        SwitchPolygonArgs lpoly = {
+            .dst = c1024, .vertices = lout, .dst_w = 1024, .dst_h = 576,
+            .vertex_count = total_emitted, .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 1.0f,
+        };
+        double t_lp0 = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&lpoly);
+        double lp_ms = (now_ms() - t_lp0) / 20.0;
+        printf("Arterial Title 30 leaves x 556 tris (%d emitted tris): lower_leaf %.2f ms + Gouraud draw_polygon %.2f ms = %.2f ms/frame\n",
+               total_emitted / 3, ll_ms, lp_ms, ll_ms + lp_ms);
+
+        // Fullscreen 1024x576 Gouraud 1-texture & 2-texture polygon benchmark
+        SwitchPolygonVertex fs_gouraud[6] = {
+            {    0.0f,   0.0f, 0xd0ff8040u, 0.0f, 0.0f },
+            { 1024.0f,   0.0f, 0xe840ff80u, 1.0f, 0.0f },
+            {    0.0f, 576.0f, 0xc08040ffu, 0.0f, 1.0f },
+            { 1024.0f,   0.0f, 0xe840ff80u, 1.0f, 0.0f },
+            { 1024.0f, 576.0f, 0xffffffffu, 1.0f, 1.0f },
+            {    0.0f, 576.0f, 0xc08040ffu, 0.0f, 1.0f },
+        };
+        SwitchPolygonArgs g1 = {
+            .dst = c1024, .vertices = fs_gouraud, .first = t1024a,
+            .dst_w = 1024, .dst_h = 576, .vertex_count = 6,
+            .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 0.85f,
+            .first_w = 1024, .first_h = 576,
+        };
+        double t_g1 = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&g1);
+        printf("Fullscreen 1024x576 Gouraud 1-texture polygon: %.2f ms/frame\n", (now_ms() - t_g1) / 20.0);
+
+        SwitchPolygonArgs g2 = g1;
+        g2.second = t1024b; g2.second_w = 1024; g2.second_h = 576;
+        double t_g2 = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&g2);
+        printf("Fullscreen 1024x576 Gouraud 2-texture polygon: %.2f ms/frame\n", (now_ms() - t_g2) / 20.0);
+
+        free(lverts); free(lidx); free(ltm); free(lout); free(c1024); free(t1024a); free(t1024b);
+    }
+
     free(agf_src); free(agf_alpha);
     free(fb); free(bg); free(sprite); free(ui); free(canvas); free(c800);
     return 0;
@@ -1062,6 +1422,7 @@ syms = [
     "switch_accel_buffer_op", "switch_accel_draw_glyph",
     "switch_accel_lzss_decode", "switch_accel_agf_convert",
     "switch_accel_png_decode", "switch_accel_surface_op",
+    "switch_accel_lower_leaf",
 ]
 for fname in ("switch_raster.c", "switch_codecs.c"):
     src = Path(fname).read_text()
@@ -1094,6 +1455,7 @@ decls = "\n".join(line for line in hdr.splitlines() if "ref_switch_" in line and
     "void ref_switch_accel_agf_convert(const SwitchAgfConvertArgs*);\n"
     "int32_t ref_switch_accel_png_decode(SwitchPngDecodeArgs*);\n"
     "int32_t ref_switch_accel_surface_op(const SwitchSurfaceOpArgs*);\n"
+    "int32_t ref_switch_accel_lower_leaf(const SwitchLeafArgs*);\n"
     "#endif\n"
 )
 PY
@@ -1145,6 +1507,100 @@ static int max_abs_diff(const uint8_t *a, const uint8_t *b, size_t n)
         if (d > m) m = d;
     }
     return m;
+}
+
+// Independent exact C# SoftwareAffineRasterizer.Polygons.cs double-precision reference!
+static uint8_t cs_unorm(float v) { return v <= 0.0f ? 0u : (v >= 255.0f ? 255u : (uint8_t)(v + 0.5f)); }
+static uint8_t cs_frag_unorm(float v) { return cs_unorm(floorf(v * (4096.0f / 255.0f)) * (255.0f / 4096.0f)); }
+static uint8_t cs_div255(uint32_t x) { uint32_t t = x + 128u; return (uint8_t)((t + (t >> 8)) >> 8); }
+static int64_t cs_snap(float c) {
+    double s = rint((double)c * 256.0);
+    if (s < -(double)(1LL << 30)) s = -(double)(1LL << 30);
+    if (s >  (double)(1LL << 30)) s =  (double)(1LL << 30);
+    return (int64_t)s;
+}
+static void cs_sample(const uint8_t *tex, int w, int h, double u, double v,
+                      uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a) {
+    double cx = u * (double)w - 0.5, fx = floor(cx);
+    int ix = (int)fx; double frx = (cx - fx) * 256.0; int wx = (int)(frx + 0.5);
+    if (frx - floor(frx) == 0.5 && (wx & 1)) wx--;
+    int xa = ix < 0 ? 0 : (ix > w - 1 ? w - 1 : ix);
+    int xb = ix + 1 < 0 ? 0 : (ix + 1 > w - 1 ? w - 1 : ix + 1);
+    double cy = v * (double)h - 0.5, fy = floor(cy);
+    int iy = (int)fy; double fry = (cy - fy) * 256.0; int wy = (int)(fry + 0.5);
+    if (fry - floor(fry) == 0.5 && (wy & 1)) wy--;
+    int ya = iy < 0 ? 0 : (iy > h - 1 ? h - 1 : iy);
+    int yb = iy + 1 < 0 ? 0 : (iy + 1 > h - 1 ? h - 1 : iy + 1);
+    const uint8_t *p00 = tex + (ya * w + xa) * 4;
+    const uint8_t *p10 = tex + (ya * w + xb) * 4;
+    const uint8_t *p01 = tex + (yb * w + xa) * 4;
+    const uint8_t *p11 = tex + (yb * w + xb) * 4;
+    uint32_t ux = (uint32_t)(256 - wx), uy = (uint32_t)(256 - wy);
+    uint32_t w00 = ux*uy, w10 = (uint32_t)wx*uy, w01 = ux*(uint32_t)wy, w11 = (uint32_t)wx*(uint32_t)wy;
+    *r = (uint8_t)((p00[0]*w00 + p10[0]*w10 + p01[0]*w01 + p11[0]*w11 + 32768u) >> 16);
+    *g = (uint8_t)((p00[1]*w00 + p10[1]*w10 + p01[1]*w01 + p11[1]*w11 + 32768u) >> 16);
+    *b = (uint8_t)((p00[2]*w00 + p10[2]*w10 + p01[2]*w01 + p11[2]*w11 + 32768u) >> 16);
+    *a = (uint8_t)((p00[3]*w00 + p10[3]*w10 + p01[3]*w01 + p11[3]*w11 + 32768u) >> 16);
+}
+static void ref_csharp_draw_polygon(const SwitchPolygonArgs *args) {
+    float alpha_scale = args->opacity < 0.0f ? 0.0f : (args->opacity > 1.0f ? 1.0f : args->opacity);
+    if (alpha_scale == 0.0f && args->blend != SWITCH_POLY_BLEND_REPLACE) return;
+    for (int i = 0; i + 2 < args->vertex_count; i += 3) {
+        SwitchPolygonVertex a = args->vertices[i], b = args->vertices[i+1], c = args->vertices[i+2];
+        int64_t ax = cs_snap(a.x), ay = cs_snap(a.y), bx = cs_snap(b.x), by = cs_snap(b.y), cx = cs_snap(c.x), cy = cs_snap(c.y);
+        int64_t area = (bx - ax)*(cy - ay) - (by - ay)*(cx - ax);
+        if (area == 0) continue;
+        if (area < 0) { SwitchPolygonVertex tv = b; b = c; c = tv; int64_t t = bx; bx = cx; cx = t; t = by; by = cy; cy = t; area = -area; }
+        int64_t min_ab = ((by - ay) < 0 || ((by - ay) == 0 && (bx - ax) > 0)) ? 0 : 1;
+        int64_t min_bc = ((cy - by) < 0 || ((cy - by) == 0 && (cx - bx) > 0)) ? 0 : 1;
+        int64_t min_ca = ((ay - cy) < 0 || ((ay - cy) == 0 && (ax - cx) > 0)) ? 0 : 1;
+        double inv_area = 1.0 / (double)area;
+        for (int y = 0; y < args->dst_h; y++) {
+            int64_t py = ((int64_t)y << 8) + 128;
+            for (int x = 0; x < args->dst_w; x++) {
+                int64_t px = ((int64_t)x << 8) + 128;
+                int64_t eab = (bx - ax)*(py - ay) - (by - ay)*(px - ax);
+                int64_t ebc = (cx - bx)*(py - by) - (cy - by)*(px - bx);
+                int64_t eca = (ax - cx)*(py - cy) - (ay - cy)*(px - cx);
+                if (eab < min_ab || ebc < min_bc || eca < min_ca) continue;
+                double wa = (double)ebc * inv_area, wb = (double)eca * inv_area, wc = (double)eab * inv_area;
+                float al = (float)(((a.argb>>24)&0xff)*wa + ((b.argb>>24)&0xff)*wb + ((c.argb>>24)&0xff)*wc);
+                float rd = (float)(((a.argb>>16)&0xff)*wa + ((b.argb>>16)&0xff)*wb + ((c.argb>>16)&0xff)*wc);
+                float gr = (float)(((a.argb>>8)&0xff)*wa  + ((b.argb>>8)&0xff)*wb  + ((c.argb>>8)&0xff)*wc);
+                float bl = (float)((a.argb&0xff)*wa       + (b.argb&0xff)*wb       + (c.argb&0xff)*wc);
+                if (args->first) {
+                    double u = (double)a.u*wa + (double)b.u*wb + (double)c.u*wc;
+                    double v = (double)a.v*wa + (double)b.v*wb + (double)c.v*wc;
+                    uint8_t r0, g0, b0, a0;
+                    cs_sample(args->first, args->first_w, args->first_h, u, v, &r0, &g0, &b0, &a0);
+                    float tr = r0, tg = g0, tb = b0, ta = a0;
+                    if (args->second) {
+                        uint8_t sr, sg, sb, sa;
+                        cs_sample(args->second, args->second_w, args->second_h, u, v, &sr, &sg, &sb, &sa);
+                        float ov = sa / 255.0f, un = 1.0f - ov;
+                        tr = sr*ov + tr*un; tg = sg*ov + tg*un; tb = sb*ov + tb*un; ta = sa*ov + ta*un;
+                    }
+                    rd = tr * rd / 255.0f; gr = tg * gr / 255.0f; bl = tb * bl / 255.0f; al = ta * al / 255.0f;
+                }
+                uint8_t fr = cs_frag_unorm(rd), fg = cs_frag_unorm(gr), fb = cs_frag_unorm(bl), fa = cs_frag_unorm(al * alpha_scale);
+                uint8_t *d = args->dst + (y * args->dst_w + x) * 4;
+                if (args->blend == SWITCH_POLY_BLEND_REPLACE) { d[0]=fr; d[1]=fg; d[2]=fb; d[3]=fa; }
+                else if (fa != 0u) {
+                    if (args->blend == SWITCH_POLY_BLEND_ADDITIVE) {
+                        uint32_t r1=d[0]+cs_div255(fr*fa), g1=d[1]+cs_div255(fg*fa), b1=d[2]+cs_div255(fb*fa), a1=d[3]+cs_div255(fa*fa);
+                        d[0]=r1<255?r1:255; d[1]=g1<255?g1:255; d[2]=b1<255?b1:255; d[3]=a1<255?a1:255;
+                    } else if (args->blend == SWITCH_POLY_BLEND_SUBTRACTIVE) {
+                        int r1=(int)d[0]-cs_div255(fr*fa), g1=(int)d[1]-cs_div255(fg*fa), b1=(int)d[2]-cs_div255(fb*fa), a1=(int)d[3]-cs_div255(fa*fa);
+                        d[0]=r1>0?(uint8_t)r1:0; d[1]=g1>0?(uint8_t)g1:0; d[2]=b1>0?(uint8_t)b1:0; d[3]=a1>0?(uint8_t)a1:0;
+                    } else {
+                        uint32_t inv = 255u - fa;
+                        d[0]=cs_div255(fr*fa+d[0]*inv); d[1]=cs_div255(fg*fa+d[1]*inv);
+                        d[2]=cs_div255(fb*fa+d[2]*inv); d[3]=cs_div255(fa*fa+d[3]*inv);
+                    }
+                }
+            }
+        }
+    }
 }
 
 typedef struct {
@@ -1297,6 +1753,158 @@ int main(void)
         pa.dst = d_ref;
         ref_switch_accel_draw_polygon(&pa);
         assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 2);
+    }
+
+    // 4b. ABI v3 Polygon Parity (ASan+UBSan): Gouraud untextured, Gouraud 1-tex, 2-tex flat, 2-tex Gouraud
+    //     Verified against BOTH -DSWITCH_RASTER_FORCE_SCALAR AND exact C# double-precision reference (<= 2 LSB)!
+    {
+        const int SW2 = 29, SH2 = 23;
+        uint8_t *src2_same = malloc((size_t)SW * SH * 4);
+        uint8_t *src2_diff = malloc((size_t)SW2 * SH2 * 4);
+        uint8_t *d_cs = malloc((size_t)DW * DH * 4);
+        assert(src2_same && src2_diff && d_cs);
+        fill_pattern(src2_same, SW, SH, 0xfeedfaceu);
+        fill_pattern(src2_diff, SW2, SH2, 0xcafebabeu);
+
+        // Varying RGBA Gouraud + constant-alpha leaf-like Gouraud + thin sliver triangle
+        SwitchPolygonVertex gverts[9] = {
+            {  2.4f,  3.1f, 0xf0ff2040u, 0.05f, 0.08f },
+            { 61.8f,  6.2f, 0x9020ff60u, 0.92f, 0.15f },
+            { 11.7f, 48.9f, 0x403050ffu, 0.18f, 0.94f },
+            // Constant-alpha Gouraud (Arterial leaf workload)
+            { 58.6f,  7.1f, 0xd8f09030u, 0.95f, 0.20f },
+            { 64.2f, 50.3f, 0xd830a0f0u, 0.88f, 0.95f },
+            { 14.3f, 47.4f, 0xd8b040c0u, 0.20f, 0.90f },
+            // Narrow 1-pixel sliver (exercises extreme dc_dx guard!)
+            { 30.1f, 10.0f, 0xff0000ffu, 0.1f,  0.1f },
+            { 30.3f, 10.2f, 0x00ff0000u, 0.9f,  0.1f },
+            { 30.2f, 40.5f, 0x8000ff00u, 0.5f,  0.9f },
+        };
+        float ops[2] = { 1.0f, 0.65f };
+        for (int oi = 0; oi < 2; oi++) {
+            for (int blend = 0; blend <= 3; blend++) {
+                // (a) Untextured Gouraud
+                memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                memcpy(d_cs,   bg0, (size_t)DW * DH * 4);
+                SwitchPolygonArgs pa = { .dst = d_neon, .vertices = gverts, .dst_w = DW, .dst_h = DH,
+                                         .vertex_count = 9, .blend = blend, .opacity = ops[oi] };
+                switch_accel_draw_polygon(&pa);
+                pa.dst = d_ref; ref_switch_accel_draw_polygon(&pa);
+                pa.dst = d_cs;  ref_csharp_draw_polygon(&pa);
+                assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+                assert(max_abs_diff(d_neon, d_cs,  (size_t)DW * DH * 4) <= 2);
+
+                // (b) 1-texture Gouraud
+                memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                memcpy(d_cs,   bg0, (size_t)DW * DH * 4);
+                pa = (SwitchPolygonArgs){ .dst = d_neon, .vertices = gverts, .first = src,
+                                          .dst_w = DW, .dst_h = DH, .vertex_count = 9,
+                                          .blend = blend, .opacity = ops[oi], .first_w = SW, .first_h = SH };
+                switch_accel_draw_polygon(&pa);
+                pa.dst = d_ref; ref_switch_accel_draw_polygon(&pa);
+                pa.dst = d_cs;  ref_csharp_draw_polygon(&pa);
+                assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 1);
+                assert(max_abs_diff(d_neon, d_cs,  (size_t)DW * DH * 4) <= 2);
+
+                // (c) 2-texture Flat (same dims + different dims)
+                for (int dm = 0; dm < 2; dm++) {
+                    memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                    memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                    memcpy(d_cs,   bg0, (size_t)DW * DH * 4);
+                    pa = (SwitchPolygonArgs){
+                        .dst = d_neon, .vertices = pverts, .first = src,
+                        .second = dm ? src2_diff : src2_same,
+                        .dst_w = DW, .dst_h = DH, .vertex_count = 6,
+                        .blend = blend, .opacity = ops[oi],
+                        .first_w = SW, .first_h = SH,
+                        .second_w = dm ? SW2 : SW, .second_h = dm ? SH2 : SH,
+                    };
+                    switch_accel_draw_polygon(&pa);
+                    pa.dst = d_ref; ref_switch_accel_draw_polygon(&pa);
+                    pa.dst = d_cs;  ref_csharp_draw_polygon(&pa);
+                    assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 2);
+                    assert(max_abs_diff(d_neon, d_cs,  (size_t)DW * DH * 4) <= 2);
+
+                    // (d) 2-texture Gouraud (same dims + different dims)
+                    memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                    memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                    memcpy(d_cs,   bg0, (size_t)DW * DH * 4);
+                    pa.dst = d_neon; pa.vertices = gverts; pa.vertex_count = 9;
+                    switch_accel_draw_polygon(&pa);
+                    pa.dst = d_ref; ref_switch_accel_draw_polygon(&pa);
+                    pa.dst = d_cs;  ref_csharp_draw_polygon(&pa);
+                    assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 1);
+                    assert(max_abs_diff(d_neon, d_cs,  (size_t)DW * DH * 4) <= 2);
+                }
+            }
+        }
+        free(src2_same); free(src2_diff); free(d_cs);
+    }
+
+    // 4c. switch_accel_lower_leaf NEON vs scalar parity + SWITCH_BUF_REVEAL_RECTS under ASan+UBSan
+    {
+        float rot_m[16] = { 0.8f, 0.6f, 0, 0, -0.6f, 0.8f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        float clip_m[16] = { 0.9f, 0, 0, 0, 0, 1.1f, 0, 0, 0, 0, 0.4f, 0.5f, 0.05f, -0.05f, 1.0f, 2.0f };
+        float lights[12] = { 0.5f, 0.5f, -0.707f, 0.8f, 0.7f, 0.6f, -0.3f, 0.8f, 0.52f, 0.4f, 0.5f, 0.9f };
+        float mats[14] = { 0.9f, 0.5f, 0.4f, 0.85f, 0.1f, 0.05f, 0.02f,
+                           0.3f, 0.9f, 0.6f, 0.70f, 0.04f, 0.1f, 0.08f };
+        const int VC = 1031, TC = 40;
+        float *lv = malloc((size_t)VC * 6 * sizeof(float));
+        int32_t *li = malloc((size_t)TC * 3 * sizeof(int32_t));
+        int32_t *ltm = malloc((size_t)TC * sizeof(int32_t));
+        SwitchPolygonVertex out_a[120], out_b[120];
+        assert(lv && li && ltm);
+        for (int i = 0; i < VC; i++) {
+            float a = (float)i * 0.17f;
+            lv[i*6+0] = cosf(a) * 0.5f; lv[i*6+1] = sinf(a) * 0.5f; lv[i*6+2] = (i % 19 == 0) ? -5.0f : 0.2f * cosf(a);
+            lv[i*6+3] = sinf(a); lv[i*6+4] = cosf(a); lv[i*6+5] = 0.3f;
+        }
+        for (int t = 0; t < TC; t++) {
+            li[t*3+0] = t % 100; li[t*3+1] = (t*7 + 500) % VC; li[t*3+2] = (t*13 + 900) % VC;
+            ltm[t] = t & 1;
+        }
+        li[38*3+0] = -5; li[39*3+2] = VC + 2;
+        for (int mc = 1; mc <= 2; mc++) {
+            SwitchLeafArgs la = {
+                .vertices = lv, .indices = li, .tri_materials = (mc == 1) ? NULL : ltm,
+                .materials = mats, .rot_m = rot_m, .clip_m = clip_m, .lights = lights,
+                .out_verts = out_a, .vertex_count = VC, .triangle_count = TC,
+                .material_count = mc, .light_count = 2, .out_cap = 120,
+                .leaf_color_argb = 0xf0e0d0c0u, .viewport_w = 1024.0f, .viewport_h = 576.0f,
+                .inv_scale = 1.15f, .fade = 0.77f, .amb_r = 0.2f, .amb_g = 0.25f, .amb_b = 0.3f,
+            };
+            int32_t na = switch_accel_lower_leaf(&la);
+            la.out_verts = out_b;
+            int32_t nb = ref_switch_accel_lower_leaf(&la);
+            assert(na > 0 && na == nb);
+            for (int32_t i = 0; i < na; i++) {
+                assert(fabsf(out_a[i].x - out_b[i].x) < 1e-5f);
+                assert(fabsf(out_a[i].y - out_b[i].y) < 1e-5f);
+                assert(out_a[i].argb == out_b[i].argb);
+            }
+        }
+        free(lv); free(li); free(ltm);
+
+        // SWITCH_BUF_REVEAL_RECTS under ASan+UBSan
+        int32_t rrects[] = { 0, 2, DW, 10, 5, 12, 27, 45, -10, 40, 15, DH + 5, 10, 10, 5, 20 };
+        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+        memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+        SwitchBufferOpArgs ra = {
+            .dst = d_neon, .src = d_neon, .op = SWITCH_BUF_REVEAL_RECTS,
+            .byte_len = DW * DH * 4, .arg0 = DW, .arg1 = DH, .arg2 = 4,
+            .arg64 = (int64_t)(uintptr_t)rrects,
+        };
+        uint8_t *rsrc = malloc((size_t)DW * DH * 4);
+        assert(rsrc);
+        fill_pattern(rsrc, DW, DH, 0x998877u);
+        ra.src = rsrc;
+        assert(switch_accel_buffer_op(&ra) == 1);
+        ra.dst = d_ref;
+        assert(ref_switch_accel_buffer_op(&ra) == 1);
+        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+        free(rsrc);
     }
 
     // 5. Codecs surface ops parity: surf_blit_alpha_key, surf_scale_blit_alpha_key, surf_blend_over (0-diff!)
@@ -1673,8 +2281,43 @@ static inline void swkbdConfigSetInitialText(SwkbdConfig *c, const char *t) { (v
 static inline void swkbdConfigSetStringLenMax(SwkbdConfig *c, u32 l) { (void)c;(void)l; }
 static inline Result swkbdShow(SwkbdConfig *c, char *o, size_t n) { (void)c;(void)o;(void)n; return 1; }
 static inline void swkbdClose(SwkbdConfig *c) { (void)c; }
+#define CUR_THREAD_HANDLE 0xFFFF8000u
+static inline Result svcSetThreadPriority(u32 h, u32 p) { (void)h; (void)p; return 0; }
+static inline Result svcSetThreadCoreMask(u32 h, s32 c, u64 m) { (void)h; (void)c; (void)m; return 0; }
 #endif
 EOF
+cat > "$tmp/mock_inc/core.h" <<'EOF'
+#ifndef MOCK_MONO_CORE_H
+#define MOCK_MONO_CORE_H
+typedef struct MonoDomain MonoDomain;
+typedef struct MonoAssembly MonoAssembly;
+typedef struct MonoImage MonoImage;
+typedef struct MonoClass MonoClass;
+typedef struct MonoMethod MonoMethod;
+typedef struct MonoObject MonoObject;
+typedef struct MonoString MonoString;
+void io_debugf(const char *fmt, ...);
+MonoDomain *mono_domain_get(void);
+MonoAssembly *mono_domain_assembly_open(MonoDomain *d, const char *p);
+MonoImage *mono_assembly_get_image(MonoAssembly *a);
+MonoClass *mono_class_from_name(MonoImage *img, const char *ns, const char *name);
+MonoMethod *mono_class_get_method_from_name(MonoClass *k, const char *name, int param_count);
+MonoObject *mono_runtime_invoke(MonoMethod *m, void *obj, void **params, MonoObject **exc);
+MonoString *mono_object_to_string(MonoObject *obj, MonoObject **exc);
+char *mono_string_to_utf8(MonoString *s);
+void mono_free(void *p);
+const char *mono_method_get_name(MonoMethod *m);
+void *mono_object_unbox(MonoObject *o);
+#endif
+EOF
+
+# Compile-check mono_bridge.c, switch_raster.c, and switch_codecs.c under -D__SWITCH__ -Wall -Wextra -Werror
+"${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -DEUSHULLY_BUILD_COMMIT='"test"' -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -I../eushully_sdl/src -c mono_bridge.c -o "$tmp/mono_bridge_check.o"
+"${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -c switch_raster.c -o "$tmp/switch_raster_check.o"
+"${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -c switch_codecs.c -o "$tmp/switch_codecs_check.o"
 
 "${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -I../eushully_sdl/src -I"$tmp" \
@@ -1817,6 +2460,7 @@ codecs_c = Path("switch_codecs.c").read_text()
 assert "png_bytep *volatile rows = NULL;" in codecs_c
 # SW-03: reject signed negative out_cap
 assert "args->out_cap <= 0" in codecs_c
+assert "SWITCH_BUF_REVEAL_RECTS" in codecs_c
 
 bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
@@ -1824,6 +2468,8 @@ assert "mono_threads_exit_gc_unsafe_region" in bridge_c
 assert "mono_object_to_string(exception, NULL)" not in bridge_c
 assert "SwitchRegisterNativeAccel" in bridge_c
 assert "switch_configure_engine_thread" in bridge_c
+assert "switch_accel_lower_leaf" in bridge_c
+assert "FlushSaves" in bridge_c
 
 picker_c = Path("picker.c").read_text()
 assert '#include "switch_ui.h"' in picker_c
@@ -1864,8 +2510,12 @@ raster_h = Path("switch_raster.h").read_text()
 assert "SWITCH_BLEND_SUBTRACTIVE = 3," in raster_h
 assert "SWITCH_BLEND_COPY = 4," in raster_h
 assert "SWITCH_BLEND_COPY_ALL = 5," in raster_h
+assert "SWITCH_NATIVE_ACCEL_ABI_VERSION 3" in raster_h
+assert "SWITCH_BUF_REVEAL_RECTS = 8," in raster_h
+assert "SwitchLeafArgs" in raster_h
 raster_c = Path("switch_raster.c").read_text()
 assert "s_axis_cols" not in raster_c
+assert "switch_accel_lower_leaf" in raster_c
 
 menu_c = Path("runtime_menu.c").read_text()
 assert '#include "switch_ui.h"' in menu_c

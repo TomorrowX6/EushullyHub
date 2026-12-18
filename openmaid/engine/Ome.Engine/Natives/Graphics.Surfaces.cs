@@ -8,12 +8,13 @@ namespace Ome.Engine.Natives;
 
 /// <summary>A texture a surface or a resource resolves to: its pixels, a name for the logs, its asset id, and whether
 /// its pixels are replaced while it is shown (a script-drawn surface, a movie).</summary>
-public readonly record struct SurfaceTexture(RgbaImage Image, string Name, int AssetId, bool IsDynamic);
+public readonly record struct SurfaceTexture(RgbaImage Image, string Name, int AssetId, bool IsDynamic,
+                                             long ContentVersion = -1);
 
 /// <summary>Display-lowering texture reference: either CPU <see cref="Image"/> pixels or a GPU-resident static
 /// texture (<see cref="Image"/> is null, dimensions carried in <see cref="Width"/>/<see cref="Height"/>).</summary>
 internal readonly record struct ResolvedFrameTexture(
-    RgbaImage? Image, string Name, int AssetId, bool IsDynamic, int Width, int Height);
+    RgbaImage? Image, string Name, int AssetId, bool IsDynamic, int Width, int Height, long ContentVersion = -1);
 
 // The surface table (native's 1,000 surface records) and its pixels. Each op that native runs as one call is one
 // method here, doing the record (GfxState) and the pixels in native's order.
@@ -52,6 +53,10 @@ public sealed partial class Graphics
         public readonly Dictionary<int, FrameExposedBuffer> CowBackBuffers = new();
         public readonly List<FrameItem> PublishItems = new();
         public long Version;
+        // Per-slot monotonic mutation counter so mutating one animated surface does not invalidate
+        // unrelated dynamic color-key cache entries in ReferenceRenderer.
+        public readonly long[] SlotVersions = new long[GfxState.SurfaceRecordCount];
+        public readonly Dictionary<int, long> OverflowSlotVersions = new();
         public long LowerFrameGen;
         public int CurrentLowerFrameBuffer;
         public bool InDisplayLowerFrame;
@@ -59,6 +64,23 @@ public sealed partial class Graphics
             new(ColorKeyedImageBudgetBytes);
         public ByteBudgetCache<int, AciMask?> AciMasks = new(DecodedAlphaMaskBudgetBytes);
         public readonly Dictionary<int, bool> DecodedHasEmbeddedAlpha = new();
+
+        public long BumpSlotVersion(int slot)
+        {
+            long version = ++Version;
+            if ((uint)slot < (uint)SlotVersions.Length)
+                SlotVersions[slot] = version;
+            else
+                OverflowSlotVersions[slot] = version;
+            return version;
+        }
+
+        public long GetSlotVersion(int slot)
+        {
+            if ((uint)slot < (uint)SlotVersions.Length)
+                return SlotVersions[slot];
+            return OverflowSlotVersions.TryGetValue(slot, out long version) ? version : Version;
+        }
     }
 
     private static readonly string?[] SurfaceSlotNames = new string?[1000];
@@ -85,6 +107,9 @@ public sealed partial class Graphics
 
     /// <summary>Monotonic counter incremented whenever any surface's pixel contents are mutated.</summary>
     public long SurfaceVersion => _surfaceCoW.Version;
+
+    /// <summary>Per-slot monotonic counter incremented only when <paramref name="slot"/>'s pixels mutate.</summary>
+    public long SurfaceSlotVersion(int slot) => _surfaceCoW.GetSlotVersion(slot);
 
     internal bool IsSurfacePrivate(int slot) => _surfaceCoW.PrivateSlots.Contains(slot);
 
@@ -668,14 +693,14 @@ public sealed partial class Graphics
                 {
                     System.Array.Clear(image.Pixels);
                     KeepOpaque(surfaceSlot, image);
-                    _surfaceCoW.Version++;
+                    _surfaceCoW.BumpSlotVersion(surfaceSlot);
                 }
                 else
                 {
                     _surfaceImages[surfaceSlot] = KeepOpaque(
                         surfaceSlot, new RgbaImage(image.Width, image.Height, AcquireCoWBuffer(surfaceSlot, image, copyPixels: false)));
                     _surfaceCoW.PrivateSlots.Add(surfaceSlot);
-                    _surfaceCoW.Version++;
+                    _surfaceCoW.BumpSlotVersion(surfaceSlot);
                 }
             }
             else if (_slotDims.TryGetValue(surfaceSlot, out var dimensions)
@@ -685,7 +710,7 @@ public sealed partial class Graphics
                     dimensions.W, dimensions.H,
                     AllocatePixelBytes(checked(dimensions.W * dimensions.H * 4))));
                 _surfaceCoW.PrivateSlots.Add(surfaceSlot);
-                _surfaceCoW.Version++;
+                _surfaceCoW.BumpSlotVersion(surfaceSlot);
             }
         }
         _timeline?.Event("render-target-clear", new() { ["surface"] = surfaceSlot });
@@ -739,7 +764,7 @@ public sealed partial class Graphics
         }
         _surfaceCoW.PrivateSlots.Add(slot);
         _surfaceCoW.FrameOnlyShared.Remove(slot);
-        _surfaceCoW.Version++;
+        _surfaceCoW.BumpSlotVersion(slot);
         _surfaceColorKeys.Remove(slot);
         _scene.SurfaceClipRects.Remove(slot);
         _slotDims[slot] = (safeWidth, safeHeight);
@@ -891,13 +916,13 @@ public sealed partial class Graphics
         if (image.Width <= 0 || image.Height <= 0
             || image.Pixels.Length != checked(image.Width * image.Height * 4))
             return false;
-        State.CreateSurface(slot);
+        State.SetExternalSurface(slot);
         _surfaceImages[slot] =
             new RgbaImage(image.Width, image.Height, ClonePixelBytes(image.Pixels));
         _surfaceCoW.PrivateSlots.Add(slot);
         _surfaceCoW.FrameOnlyShared.Remove(slot);
         _surfaceCoW.CowBackBuffers.Remove(slot);
-        _surfaceCoW.Version++;
+        _surfaceCoW.BumpSlotVersion(slot);
         _surfaceColorKeys.Remove(slot);
         _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources.Remove(slot);
@@ -931,7 +956,7 @@ public sealed partial class Graphics
         // Caller retains a reference to image; treat as shared so later Graphics mutations never alias it.
         MarkExternallyShared(slot);
         _surfaceCoW.CowBackBuffers.Remove(slot);
-        _surfaceCoW.Version++;
+        _surfaceCoW.BumpSlotVersion(slot);
         if (updateSize) _slotDims[slot] = (image.Width, image.Height);
     }
 
@@ -944,12 +969,12 @@ public sealed partial class Graphics
             if (_surfaceCoW.PrivateSlots.Contains(slot))
             {
                 System.Array.Clear(image.Pixels);
-                _surfaceCoW.Version++;
+                _surfaceCoW.BumpSlotVersion(slot);
                 return true;
             }
             _surfaceImages[slot] = new RgbaImage(image.Width, image.Height, AcquireCoWBuffer(slot, image, copyPixels: false));
             _surfaceCoW.PrivateSlots.Add(slot);
-            _surfaceCoW.Version++;
+            _surfaceCoW.BumpSlotVersion(slot);
             return true;
         }
         if (TryGetSurfaceSize(slot, out var dimensions) && dimensions.W > 0 && dimensions.H > 0)
@@ -958,7 +983,7 @@ public sealed partial class Graphics
             if (byteCount <= 0 || byteCount > 256L * 1024L * 1024L) return false;
             _surfaceImages[slot] = new RgbaImage(dimensions.W, dimensions.H, AllocatePixelBytes((int)byteCount));
             _surfaceCoW.PrivateSlots.Add(slot);
-            _surfaceCoW.Version++;
+            _surfaceCoW.BumpSlotVersion(slot);
             return true;
         }
         return false;
@@ -1451,7 +1476,7 @@ public sealed partial class Graphics
                 RgbaSurfaceOps.FillRect(blank, 0, 0, _screenWidth, _screenHeight, 255, 0);
                 _surfaceImages[slot] = blank;
                 _surfaceCoW.PrivateSlots.Add(slot);
-                _surfaceCoW.Version++;
+                _surfaceCoW.BumpSlotVersion(slot);
             }
         }
     }
@@ -1465,7 +1490,7 @@ public sealed partial class Graphics
             RgbaSurfaceOps.FillRect(blank, 0, 0, dim.W, dim.H, 255, 0);
             _surfaceImages[slot] = blank;
             _surfaceCoW.PrivateSlots.Add(slot);
-            _surfaceCoW.Version++;
+            _surfaceCoW.BumpSlotVersion(slot);
             return blank;
         }
         if ((slot == 0 || (DrawMode == 0 && slot is 1 or 2)) && _screenWidth > 0 && _screenHeight > 0)
@@ -1476,7 +1501,7 @@ public sealed partial class Graphics
             RgbaSurfaceOps.FillRect(sys, 0, 0, _screenWidth, _screenHeight, 255, 0);
             _surfaceImages[slot] = sys;
             _surfaceCoW.PrivateSlots.Add(slot);
-            _surfaceCoW.Version++;
+            _surfaceCoW.BumpSlotVersion(slot);
             return sys;
         }
         return null;
@@ -1803,7 +1828,7 @@ public sealed partial class Graphics
         RgbaImage finalImage = KeepOpaque(slot, target);
         if (!inPlace) _surfaceImages[slot] = finalImage;
         _surfaceCoW.PrivateSlots.Add(slot);
-        _surfaceCoW.Version++;
+        _surfaceCoW.BumpSlotVersion(slot);
     }
 
     private static string SurfaceName(int slot)
@@ -1855,7 +1880,8 @@ public sealed partial class Graphics
             if (_surfaceImages.TryGetValue(surfaceSlot, out var masked))
             {
                 MarkDisplayFrameExposed(surfaceSlot, masked.Pixels);
-                return new SurfaceTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
+                return new SurfaceTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true,
+                                          _surfaceCoW.GetSlotVersion(surfaceSlot));
             }
         if (_movies.TryResolveSurface(surfaceSlot, out var movie) && movie != null)
             return new SurfaceTexture(movie.Image, movie.Name, movie.AssetId, true);
@@ -1863,7 +1889,8 @@ public sealed partial class Graphics
         if (_surfaceImages.TryGetValue(surfaceSlot, out var surface))
         {
             MarkDisplayFrameExposed(surfaceSlot, surface.Pixels);
-            return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true);
+            return new SurfaceTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot, true,
+                                      _surfaceCoW.GetSlotVersion(surfaceSlot));
         }
         if (fallbackResourceId == 0) return null;
         SurfaceTexture? resolved = ResolveResIdTexture(fallbackResourceId);
@@ -1905,7 +1932,8 @@ public sealed partial class Graphics
             {
                 MarkDisplayFrameExposed(surfaceSlot, masked.Pixels);
                 return new ResolvedFrameTexture(masked, MovieMaskSurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
-                                                IsDynamic: true, masked.Width, masked.Height);
+                                                IsDynamic: true, masked.Width, masked.Height,
+                                                ContentVersion: _surfaceCoW.GetSlotVersion(surfaceSlot));
             }
         if (_movies.TryResolveSurface(surfaceSlot, out var movie) && movie != null)
             return new ResolvedFrameTexture(movie.Image, movie.Name, movie.AssetId, IsDynamic: true,
@@ -1915,7 +1943,8 @@ public sealed partial class Graphics
         {
             MarkDisplayFrameExposed(surfaceSlot, surface.Pixels);
             return new ResolvedFrameTexture(surface, SurfaceName(surfaceSlot), int.MinValue + surfaceSlot,
-                                            IsDynamic: true, surface.Width, surface.Height);
+                                            IsDynamic: true, surface.Width, surface.Height,
+                                            ContentVersion: _surfaceCoW.GetSlotVersion(surfaceSlot));
         }
         if (fallbackResourceId == 0) return null;
         ResolvedFrameTexture? resolved = ResolveDisplayResIdTexture(fallbackResourceId, colorKey);

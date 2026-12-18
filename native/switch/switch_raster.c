@@ -196,15 +196,26 @@ static inline uint32_t sample_bilinear_u32(
         uint32_t ga = (((u00 >> 8) & 0x00ff00ffu) * uy + ((u01 >> 8) & 0x00ff00ffu) * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
         return (rb >> 8) | ga;
     }
-    uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
-    uint32_t uy = (uint32_t)(WEIGHT_ONE - wy);
-    uint32_t h0_rb = (((u00 & 0x00ff00ffu) * ux + (u10 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
-    uint32_t h0_ga = ((((u00 >> 8) & 0x00ff00ffu) * ux + ((u10 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
-    uint32_t h1_rb = (((u01 & 0x00ff00ffu) * ux + (u11 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
-    uint32_t h1_ga = ((((u01 >> 8) & 0x00ff00ffu) * ux + ((u11 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
-    uint32_t rb = (h0_rb * uy + h1_rb * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
-    uint32_t ga = (h0_ga * uy + h1_ga * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
-    return (rb >> 8) | ga;
+    uint64_t ux = (uint64_t)(uint32_t)(WEIGHT_ONE - wx);
+    uint64_t uy = (uint64_t)(uint32_t)(WEIGHT_ONE - wy);
+    uint64_t w00 = ux * uy;
+    uint64_t w10 = (uint64_t)(uint32_t)wx * uy;
+    uint64_t w01 = ux * (uint64_t)(uint32_t)wy;
+    uint64_t w11 = (uint64_t)(uint32_t)wx * (uint64_t)(uint32_t)wy;
+    uint64_t rb = (((uint64_t)(u00 & 0xffu)) | ((uint64_t)((u00 >> 16) & 0xffu) << 32)) * w00
+                + (((uint64_t)(u10 & 0xffu)) | ((uint64_t)((u10 >> 16) & 0xffu) << 32)) * w10
+                + (((uint64_t)(u01 & 0xffu)) | ((uint64_t)((u01 >> 16) & 0xffu) << 32)) * w01
+                + (((uint64_t)(u11 & 0xffu)) | ((uint64_t)((u11 >> 16) & 0xffu) << 32)) * w11
+                + 0x0000800000008000ULL;
+    uint64_t ga = (((uint64_t)((u00 >> 8) & 0xffu)) | ((uint64_t)(u00 >> 24) << 32)) * w00
+                + (((uint64_t)((u10 >> 8) & 0xffu)) | ((uint64_t)(u10 >> 24) << 32)) * w10
+                + (((uint64_t)((u01 >> 8) & 0xffu)) | ((uint64_t)(u01 >> 24) << 32)) * w01
+                + (((uint64_t)((u11 >> 8) & 0xffu)) | ((uint64_t)(u11 >> 24) << 32)) * w11
+                + 0x0000800000008000ULL;
+    return (uint32_t)((rb >> 16) & 0xffu)
+         | ((uint32_t)((ga >> 16) & 0xffu) << 8)
+         | ((uint32_t)((rb >> 48) & 0xffu) << 16)
+         | ((uint32_t)((ga >> 48) & 0xffu) << 24);
 }
 
 static inline void sample_bilinear_rows(
@@ -400,6 +411,11 @@ static inline ModParams make_mod_params(
 }
 
 #if RASTER_USE_NEON
+static inline int neon_all_zero_u8x8(uint8x8_t v)
+{
+    return vget_lane_u64(vreinterpret_u64_u8(v), 0) == 0ULL;
+}
+
 static inline uint8x8_t neon_div255_round_u16(uint16x8_t x)
 {
     uint16x8_t t = vaddq_u16(x, vdupq_n_u16(128));
@@ -423,8 +439,10 @@ static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *r
     const uint8x8_t v255 = vdup_n_u8(255);
     for (; i + 8 <= count; i += 8) {
         uint8x8x4_t s = vld4_u8(src + (size_t)i * 4u);
-        uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
         uint8x8_t a = s.val[3];
+        if (neon_all_zero_u8x8(a))
+            continue;
+        uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
         uint8x8_t inv = vsub_u8(v255, a);
         d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
         d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
@@ -536,8 +554,10 @@ static inline void neon_store_blended_8(uint8_t *restrict dst, uint8x8x4_t s, co
         vst4_u8(dst, s);
         return;
     }
-    uint8x8x4_t d = vld4_u8(dst);
     uint8x8_t a = s.val[3];
+    if (neon_all_zero_u8x8(a))
+        return;
+    uint8x8x4_t d = vld4_u8(dst);
     if (blend == SWITCH_BLEND_COPY) {
         uint8x8_t mask = vcgt_u8(a, ctx->vzero);
         d.val[0] = vbsl_u8(mask, s.val[0], d.val[0]);
@@ -556,6 +576,36 @@ static inline void neon_store_blended_8(uint8_t *restrict dst, uint8x8x4_t s, co
         d.val[3] = vqsub_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
     } else {
         uint8x8_t inv = vsub_u8(ctx->v255, a);
+        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
+    }
+    vst4_u8(dst, d);
+}
+
+static inline void neon_store_poly_8(uint8_t *restrict dst, uint8x8x4_t s, int blend)
+{
+    if (blend == SWITCH_POLY_BLEND_REPLACE) {
+        vst4_u8(dst, s);
+        return;
+    }
+    uint8x8_t a = s.val[3];
+    if (neon_all_zero_u8x8(a))
+        return;
+    uint8x8x4_t d = vld4_u8(dst);
+    if (blend == SWITCH_POLY_BLEND_ADDITIVE) {
+        d.val[0] = vqadd_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
+        d.val[1] = vqadd_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
+        d.val[2] = vqadd_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
+        d.val[3] = vqadd_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
+    } else if (blend == SWITCH_POLY_BLEND_SUBTRACTIVE) {
+        d.val[0] = vqsub_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
+        d.val[1] = vqsub_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
+        d.val[2] = vqsub_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
+        d.val[3] = vqsub_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
+    } else {
+        uint8x8_t inv = vsub_u8(vdup_n_u8(255), a);
         d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
         d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
         d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
@@ -954,10 +1004,12 @@ static void blit_subpixel_translated(
                     uint8x8x4_t p0 = vld4_u8((const uint8_t *)(row_a + sx));
                     uint8x8x4_t p1 = vld4_u8((const uint8_t *)(row_a + sx + 1));
                     uint8x8x4_t s;
+                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[3], v_ux), p1.val[3], v_wx), 8);
+                    if (allow_zero_skip && neon_all_zero_u8x8(s.val[3]))
+                        continue;
                     s.val[0] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[0], v_ux), p1.val[0], v_wx), 8);
                     s.val[1] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[1], v_ux), p1.val[1], v_wx), 8);
                     s.val[2] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[2], v_ux), p1.val[2], v_wx), 8);
-                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[3], v_ux), p1.val[3], v_wx), 8);
                     if (unmodulated) {
                         uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
                         uint8x8_t a = s.val[3];
@@ -977,10 +1029,12 @@ static void blit_subpixel_translated(
                     uint8x8x4_t pa = vld4_u8((const uint8_t *)(row_a + sx));
                     uint8x8x4_t pb = vld4_u8((const uint8_t *)(row_b + sx));
                     uint8x8x4_t s;
+                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[3], v_uy8), pb.val[3], v_wy8), 8);
+                    if (allow_zero_skip && neon_all_zero_u8x8(s.val[3]))
+                        continue;
                     s.val[0] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[0], v_uy8), pb.val[0], v_wy8), 8);
                     s.val[1] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[1], v_uy8), pb.val[1], v_wy8), 8);
                     s.val[2] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[2], v_uy8), pb.val[2], v_wy8), 8);
-                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[3], v_uy8), pb.val[3], v_wy8), 8);
                     if (unmodulated) {
                         uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
                         uint8x8_t a = s.val[3];
@@ -1002,10 +1056,12 @@ static void blit_subpixel_translated(
                     uint8x8x4_t p01 = vld4_u8((const uint8_t *)(row_b + sx));
                     uint8x8x4_t p11 = vld4_u8((const uint8_t *)(row_b + sx + 1));
                     uint8x8x4_t s;
+                    s.val[3] = neon_bilerp_2d_u8(p00.val[3], p10.val[3], p01.val[3], p11.val[3], v_ux, v_wx, uy16, wy16);
+                    if (allow_zero_skip && neon_all_zero_u8x8(s.val[3]))
+                        continue;
                     s.val[0] = neon_bilerp_2d_u8(p00.val[0], p10.val[0], p01.val[0], p11.val[0], v_ux, v_wx, uy16, wy16);
                     s.val[1] = neon_bilerp_2d_u8(p00.val[1], p10.val[1], p01.val[1], p11.val[1], v_ux, v_wx, uy16, wy16);
                     s.val[2] = neon_bilerp_2d_u8(p00.val[2], p10.val[2], p01.val[2], p11.val[2], v_ux, v_wx, uy16, wy16);
-                    s.val[3] = neon_bilerp_2d_u8(p00.val[3], p10.val[3], p01.val[3], p11.val[3], v_ux, v_wx, uy16, wy16);
                     if (unmodulated) {
                         uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
                         uint8x8_t a = s.val[3];
@@ -1206,6 +1262,7 @@ void switch_raster_blit_rgba(
             for (int base = valid_i0; base < valid_i1; base += 64) {
                 int len = valid_i1 - base;
                 if (len > 64) len = 64;
+                uint32_t any_alpha = 0u;
                 for (int k = 0; k < len; k++) {
                     int slot = (base + k) * 3;
                     int xa = cols[slot];
@@ -1215,19 +1272,28 @@ void switch_raster_blit_rgba(
                     }
                     int rx0 = xa - min_sx;
                     int wx = cols[slot + 2];
+                    uint32_t px;
                     if (wx == 0) {
-                        chunk32[k] = vrow[rx0];
+                        px = vrow[rx0];
                     } else if (wx == WEIGHT_ONE) {
-                        chunk32[k] = vrow[cols[slot + 1] - min_sx];
+                        px = vrow[cols[slot + 1] - min_sx];
                     } else {
                         uint32_t u0 = vrow[rx0];
                         uint32_t u1 = vrow[cols[slot + 1] - min_sx];
-                        uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
-                        uint32_t rb = ((u0 & 0x00ff00ffu) * ux + (u1 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
-                        uint32_t ga = (((u0 >> 8) & 0x00ff00ffu) * ux + ((u1 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
-                        chunk32[k] = (rb >> 8) | ga;
+                        if (allow_zero_skip && ((u0 | u1) & 0xff000000u) == 0u) {
+                            px = 0u;
+                        } else {
+                            uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
+                            uint32_t rb = ((u0 & 0x00ff00ffu) * ux + (u1 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                            uint32_t ga = (((u0 >> 8) & 0x00ff00ffu) * ux + ((u1 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                            px = (rb >> 8) | ga;
+                        }
                     }
+                    chunk32[k] = px;
+                    any_alpha |= px;
                 }
+                if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
+                    continue;
                 if (unmodulated) {
                     neon_blend_span_alpha(drow + (size_t)base * 4u, (const uint8_t *)chunk32, len);
                 } else {
@@ -1543,14 +1609,59 @@ static inline int poly_clip_edge_span(int64_t e0, int64_t step, int64_t min_e, i
     return *dx0 <= *dx1;
 }
 
-static inline float poly_channel(uint32_t a, uint32_t b, uint32_t c, int shift, double wa, double wb, double wc)
+static inline uint8_t fp16_to_u8(int32_t v)
 {
-    double v = (double)((a >> shift) & 0xffu) * wa
-             + (double)((b >> shift) & 0xffu) * wb
-             + (double)((c >> shift) & 0xffu) * wc;
-    if (v <= 0.0) return 0.0f;
-    if (v >= 255.0) return 255.0f;
-    return (float)v;
+    if (v <= 0) return 0u;
+    uint32_t q = ((uint32_t)v + 32768u) >> 16;
+    return q >= 255u ? 255u : (uint8_t)q;
+}
+
+static inline uint32_t poly_combine_stage1_u32(uint32_t px0, uint32_t px1)
+{
+    uint32_t sa = px1 >> 24;
+    if (sa == 0u) return px0;
+    if (sa == 255u) return px1;
+    uint32_t inv = 255u - sa;
+    uint32_t r = div255_round((px1 & 0xffu) * sa + (px0 & 0xffu) * inv);
+    uint32_t g = div255_round(((px1 >> 8) & 0xffu) * sa + ((px0 >> 8) & 0xffu) * inv);
+    uint32_t b = div255_round(((px1 >> 16) & 0xffu) * sa + ((px0 >> 16) & 0xffu) * inv);
+    uint32_t a = div255_round(sa * sa + (px0 >> 24) * inv);
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+static inline uint32_t poly_sample_two_tex_fp24(
+    const uint32_t *restrict tex1, int w1, int last_w1, int last_h1, int64_t u1_fp, int64_t v1_fp,
+    const uint32_t *restrict tex2, int w2, int last_w2, int last_h2, int64_t u2_fp, int64_t v2_fp,
+    int same_dims, int allow_zero_skip)
+{
+    int xa2, xb2, wx2, ya2, yb2, wy2;
+    if (same_dims) {
+        tap_from_fp24(u1_fp, last_w1, &xa2, &xb2, &wx2);
+        tap_from_fp24(v1_fp, last_h1, &ya2, &yb2, &wy2);
+        const uint32_t *ra2 = tex2 + (size_t)ya2 * (size_t)w2;
+        const uint32_t *rb2 = tex2 + (size_t)yb2 * (size_t)w2;
+        uint32_t px1 = sample_bilinear_u32(ra2, rb2, xa2, xb2, wx2, wy2, 1);
+        uint32_t sa = px1 >> 24;
+        if (sa == 255u) return px1;
+        const uint32_t *ra1 = tex1 + (size_t)ya2 * (size_t)w1;
+        const uint32_t *rb1 = tex1 + (size_t)yb2 * (size_t)w1;
+        uint32_t px0 = sample_bilinear_u32(ra1, rb1, xa2, xb2, wx2, wy2, sa == 0u ? allow_zero_skip : 0);
+        return sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
+    }
+    tap_from_fp24(u2_fp, last_w2, &xa2, &xb2, &wx2);
+    tap_from_fp24(v2_fp, last_h2, &ya2, &yb2, &wy2);
+    const uint32_t *ra2 = tex2 + (size_t)ya2 * (size_t)w2;
+    const uint32_t *rb2 = tex2 + (size_t)yb2 * (size_t)w2;
+    uint32_t px1 = sample_bilinear_u32(ra2, rb2, xa2, xb2, wx2, wy2, 1);
+    uint32_t sa = px1 >> 24;
+    if (sa == 255u) return px1;
+    int xa1, xb1, wx1, ya1, yb1, wy1;
+    tap_from_fp24(u1_fp, last_w1, &xa1, &xb1, &wx1);
+    tap_from_fp24(v1_fp, last_h1, &ya1, &yb1, &wy1);
+    const uint32_t *ra1 = tex1 + (size_t)ya1 * (size_t)w1;
+    const uint32_t *rb1 = tex1 + (size_t)yb1 * (size_t)w1;
+    uint32_t px0 = sample_bilinear_u32(ra1, rb1, xa1, xb1, wx1, wy1, sa == 0u ? allow_zero_skip : 0);
+    return sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
 }
 
 static inline void poly_sample_clamped(const uint8_t *tex, int w, int h, double u, double v,
@@ -1887,6 +1998,25 @@ static void draw_triangle(
             return;
         }
 
+        poly_flat_luts_ensure(flat_luts, ca_col, alpha_scale);
+        int white_rgb = flat_luts->white_rgb;
+        int unit_a = flat_luts->unit_a;
+        double du1_w_dx = du_dx * (double)first_w;
+        double dv1_h_dx = dv_dx * (double)first_h;
+        double du2_w_dx = du_dx * (double)second_w;
+        double dv2_h_dx = dv_dx * (double)second_h;
+        int can_fp = (isfinite(du1_w_dx) && isfinite(dv1_h_dx) && fabs(du1_w_dx) < 1e6 && fabs(dv1_h_dx) < 1e6 &&
+                      isfinite(du2_w_dx) && isfinite(dv2_h_dx) && fabs(du2_w_dx) < 1e6 && fabs(dv2_h_dx) < 1e6);
+        int64_t du1_fp = can_fp ? (int64_t)llround(du1_w_dx * (double)FP_ONE) : 0;
+        int64_t dv1_fp = can_fp ? (int64_t)llround(dv1_h_dx * (double)FP_ONE) : 0;
+        int64_t du2_fp = can_fp ? (int64_t)llround(du2_w_dx * (double)FP_ONE) : 0;
+        int64_t dv2_fp = can_fp ? (int64_t)llround(dv2_h_dx * (double)FP_ONE) : 0;
+        int last_w1 = first_w - 1, last_h1 = first_h - 1;
+        int last_w2 = second_w - 1, last_h2 = second_h - 1;
+        int same_dims = (second_w == first_w && second_h == first_h);
+        const uint32_t *tex1_32 = (const uint32_t *)first;
+        const uint32_t *tex2_32 = (const uint32_t *)second;
+
         for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
             int dx0 = 0, dx1 = max_dx;
             if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
@@ -1899,29 +2029,218 @@ static void draw_triangle(
                      + (double)dx0 * du_dx;
             double v = ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area
                      + (double)dx0 * dv_dx;
+            double u1_w = u * (double)first_w, v1_h = v * (double)first_h;
+            double u2_w = u * (double)second_w, v2_h = v * (double)second_h;
             uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
-            for (int k = 0; k < span_len; k++, u += du_dx, v += dv_dx) {
-                uint8_t r0, g0, b0, a0, sr, sg, sb, sa;
-                poly_sample_clamped(first, first_w, first_h, u, v, allow_zero_skip, &r0, &g0, &b0, &a0);
-                poly_sample_clamped(second, second_w, second_h, u, v, allow_zero_skip, &sr, &sg, &sb, &sa);
-                float over = (float)sa / 255.0f, under = 1.0f - over;
-                float tr = (float)sr * over + (float)r0 * under;
-                float tg = (float)sg * over + (float)g0 * under;
-                float tb = (float)sb * over + (float)b0 * under;
-                float ta = (float)sa * over + (float)a0 * under;
-                poly_blend(dspan + (size_t)k * 4u,
-                           fragment_unorm(tr * flat_r / 255.0f),
-                           fragment_unorm(tg * flat_g / 255.0f),
-                           fragment_unorm(tb * flat_b / 255.0f),
-                           fragment_unorm((ta * flat_a / 255.0f) * alpha_scale),
-                           blend);
+
+            if (can_fp && isfinite(u1_w) && isfinite(v1_h) && fabs(u1_w) < 1e8 && fabs(v1_h) < 1e8 &&
+                isfinite(u2_w) && isfinite(v2_h) && fabs(u2_w) < 1e8 && fabs(v2_h) < 1e8) {
+                int64_t u1_fp = (int64_t)llround((u1_w - 0.5) * (double)FP_ONE);
+                int64_t v1_fp = (int64_t)llround((v1_h - 0.5) * (double)FP_ONE);
+                int64_t u2_fp = (int64_t)llround((u2_w - 0.5) * (double)FP_ONE);
+                int64_t v2_fp = (int64_t)llround((v2_h - 0.5) * (double)FP_ONE);
+#if RASTER_USE_NEON
+                if (span_len >= 8) {
+                    int blit_blend = (blend == SWITCH_POLY_BLEND_REPLACE) ? SWITCH_BLEND_COPY_ALL :
+                                     (blend == SWITCH_POLY_BLEND_ADDITIVE) ? SWITCH_BLEND_ADDITIVE :
+                                     (blend == SWITCH_POLY_BLEND_SUBTRACTIVE) ? SWITCH_BLEND_SUBTRACTIVE :
+                                     SWITCH_BLEND_ALPHA;
+                    uint32_t chunk32[64];
+                    for (int base = 0; base < span_len; base += 64) {
+                        int len = span_len - base;
+                        if (len > 64) len = 64;
+                        uint32_t any_alpha = 0u;
+                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
+                            uint32_t px = poly_sample_two_tex_fp24(
+                                tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
+                                tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
+                                same_dims, allow_zero_skip);
+                            chunk32[k] = px;
+                            any_alpha |= px;
+                        }
+                        if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
+                            continue;
+                        if (white_rgb && unit_a && blit_blend == SWITCH_BLEND_ALPHA)
+                            neon_blend_span_alpha(dspan + (size_t)base * 4u, (const uint8_t *)chunk32, len);
+                        else
+                            neon_blend_span_mod(dspan + (size_t)base * 4u, (const uint8_t *)chunk32, len,
+                                                &flat_luts->mp, &flat_luts->luts, blit_blend);
+                    }
+                    continue;
+                }
+#endif
+                for (int k = 0; k < span_len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
+                    uint32_t px = poly_sample_two_tex_fp24(
+                        tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
+                        tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
+                        same_dims, allow_zero_skip);
+                    uint8_t fa = unit_a ? (uint8_t)(px >> 24) : flat_luts->luts.a[px >> 24];
+                    if (fa != 0u || !allow_zero_skip) {
+                        uint8_t fr = white_rgb ? (uint8_t)(px & 0xffu) : flat_luts->luts.r[px & 0xffu];
+                        uint8_t fg = white_rgb ? (uint8_t)((px >> 8) & 0xffu) : flat_luts->luts.g[(px >> 8) & 0xffu];
+                        uint8_t fb = white_rgb ? (uint8_t)((px >> 16) & 0xffu) : flat_luts->luts.b[(px >> 16) & 0xffu];
+                        poly_blend(dspan + (size_t)k * 4u, fr, fg, fb, fa, blend);
+                    }
+                }
+            } else {
+                for (int k = 0; k < span_len; k++, u += du_dx, v += dv_dx) {
+                    uint8_t r0, g0, b0, a0, sr, sg, sb, sa;
+                    poly_sample_clamped(second, second_w, second_h, u, v, 1, &sr, &sg, &sb, &sa);
+                    uint32_t px1 = (uint32_t)sr | ((uint32_t)sg << 8) | ((uint32_t)sb << 16) | ((uint32_t)sa << 24);
+                    uint32_t px;
+                    if (sa == 255u) {
+                        px = px1;
+                    } else {
+                        poly_sample_clamped(first, first_w, first_h, u, v, sa == 0u ? allow_zero_skip : 0, &r0, &g0, &b0, &a0);
+                        uint32_t px0 = (uint32_t)r0 | ((uint32_t)g0 << 8) | ((uint32_t)b0 << 16) | ((uint32_t)a0 << 24);
+                        px = sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
+                    }
+                    uint8_t fa = unit_a ? (uint8_t)(px >> 24) : flat_luts->luts.a[px >> 24];
+                    if (fa != 0u || !allow_zero_skip) {
+                        uint8_t fr = white_rgb ? (uint8_t)(px & 0xffu) : flat_luts->luts.r[px & 0xffu];
+                        uint8_t fg = white_rgb ? (uint8_t)((px >> 8) & 0xffu) : flat_luts->luts.g[(px >> 8) & 0xffu];
+                        uint8_t fb = white_rgb ? (uint8_t)((px >> 16) & 0xffu) : flat_luts->luts.b[(px >> 16) & 0xffu];
+                        poly_blend(dspan + (size_t)k * 4u, fr, fg, fb, fa, blend);
+                    }
+                }
             }
         }
         return;
     }
 
-    double g_du_dx = first ? ((double)a.u * (double)bc_step_x + (double)b.u * (double)ca_step_x + (double)c.u * (double)ab_step_x) * inv_area : 0.0;
-    double g_dv_dx = first ? ((double)a.v * (double)bc_step_x + (double)b.v * (double)ca_step_x + (double)c.v * (double)ab_step_x) * inv_area : 0.0;
+    // Gouraud-shaded triangles: exact 16.16 affine color stepping + 8.24 FP UV + NEON span blending!
+    double a_a = (double)((ca_col >> 24) & 0xffu) * (double)alpha_scale;
+    double b_a = (double)((cb_col >> 24) & 0xffu) * (double)alpha_scale;
+    double c_a = (double)((cc_col >> 24) & 0xffu) * (double)alpha_scale;
+    if (allow_zero_skip && a_a == 0.0 && b_a == 0.0 && c_a == 0.0)
+        return;
+    double a_r = (double)((ca_col >> 16) & 0xffu);
+    double b_r = (double)((cb_col >> 16) & 0xffu);
+    double c_r = (double)((cc_col >> 16) & 0xffu);
+    double a_g = (double)((ca_col >> 8) & 0xffu);
+    double b_g = (double)((cb_col >> 8) & 0xffu);
+    double c_g = (double)((cc_col >> 8) & 0xffu);
+    double a_b = (double)(ca_col & 0xffu);
+    double b_b = (double)(cb_col & 0xffu);
+    double c_b = (double)(cc_col & 0xffu);
+
+    double dr_dx = (a_r * (double)bc_step_x + b_r * (double)ca_step_x + c_r * (double)ab_step_x) * inv_area;
+    double dg_dx = (a_g * (double)bc_step_x + b_g * (double)ca_step_x + c_g * (double)ab_step_x) * inv_area;
+    double db_dx = (a_b * (double)bc_step_x + b_b * (double)ca_step_x + c_b * (double)ab_step_x) * inv_area;
+    double da_dx = (a_a * (double)bc_step_x + b_a * (double)ca_step_x + c_a * (double)ab_step_x) * inv_area;
+    // Any span with >= 2 covered pixels satisfies |dc_dx| <= 255.0; 1-pixel spans never add d*_fp.
+    int can_col_fp = (isfinite(dr_dx) && isfinite(dg_dx) && isfinite(db_dx) && isfinite(da_dx) &&
+                      fabs(dr_dx) <= 512.0 && fabs(dg_dx) <= 512.0 &&
+                      fabs(db_dx) <= 512.0 && fabs(da_dx) <= 512.0);
+    int32_t dr_fp = can_col_fp ? (int32_t)llround(dr_dx * 65536.0) : 0;
+    int32_t dg_fp = can_col_fp ? (int32_t)llround(dg_dx * 65536.0) : 0;
+    int32_t db_fp = can_col_fp ? (int32_t)llround(db_dx * 65536.0) : 0;
+    int32_t da_fp = can_col_fp ? (int32_t)llround(da_dx * 65536.0) : 0;
+
+    if (!first) {
+        int const_alpha = ((ca_col >> 24) == (cb_col >> 24) && (cb_col >> 24) == (cc_col >> 24));
+        uint8_t flat_a = const_alpha ? fp16_to_u8((int32_t)llround(a_a * 65536.0)) : 0u;
+        if (const_alpha && flat_a == 0u && allow_zero_skip)
+            return;
+#if RASTER_USE_NEON
+        static const int32_t k_ramp0[4] = { 0, 1, 2, 3 };
+        static const int32_t k_ramp1[4] = { 4, 5, 6, 7 };
+        const int32x4_t v_ramp0 = vld1q_s32(k_ramp0);
+        const int32x4_t v_ramp1 = vld1q_s32(k_ramp1);
+        const int32x4_t vdr8 = vdupq_n_s32(dr_fp * 8);
+        const int32x4_t vdg8 = vdupq_n_s32(dg_fp * 8);
+        const int32x4_t vdb8 = vdupq_n_s32(db_fp * 8);
+        const int32x4_t vda8 = vdupq_n_s32(da_fp * 8);
+        const uint8x8_t v_flata = vdup_n_u8(flat_a);
+#endif
+        for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+            int dx0 = 0, dx1 = max_dx;
+            if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+                !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+                !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+                continue;
+            }
+            int span_len = dx1 - dx0 + 1;
+            double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
+            double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
+            double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
+            int32_t r_fp = (int32_t)llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
+            int32_t g_fp = (int32_t)llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
+            int32_t b_fp = (int32_t)llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
+            int32_t a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                                       : (int32_t)llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+            uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+            int k = 0;
+#if RASTER_USE_NEON
+            if (span_len >= 8) {
+                int32x4_t vr0 = vmlaq_n_s32(vdupq_n_s32(r_fp), v_ramp0, dr_fp);
+                int32x4_t vr1 = vmlaq_n_s32(vdupq_n_s32(r_fp), v_ramp1, dr_fp);
+                int32x4_t vg0 = vmlaq_n_s32(vdupq_n_s32(g_fp), v_ramp0, dg_fp);
+                int32x4_t vg1 = vmlaq_n_s32(vdupq_n_s32(g_fp), v_ramp1, dg_fp);
+                int32x4_t vb0 = vmlaq_n_s32(vdupq_n_s32(b_fp), v_ramp0, db_fp);
+                int32x4_t vb1 = vmlaq_n_s32(vdupq_n_s32(b_fp), v_ramp1, db_fp);
+                int32x4_t va0 = const_alpha ? vdupq_n_s32(0) : vmlaq_n_s32(vdupq_n_s32(a_fp), v_ramp0, da_fp);
+                int32x4_t va1 = const_alpha ? vdupq_n_s32(0) : vmlaq_n_s32(vdupq_n_s32(a_fp), v_ramp1, da_fp);
+                for (; k + 8 <= span_len; k += 8) {
+                    uint8x8x4_t s;
+                    s.val[0] = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vr0, 16), vqrshrn_n_s32(vr1, 16)));
+                    s.val[1] = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vg0, 16), vqrshrn_n_s32(vg1, 16)));
+                    s.val[2] = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vb0, 16), vqrshrn_n_s32(vb1, 16)));
+                    s.val[3] = const_alpha ? v_flata
+                                           : vqmovun_s16(vcombine_s16(vqrshrn_n_s32(va0, 16), vqrshrn_n_s32(va1, 16)));
+                    vr0 = vaddq_s32(vr0, vdr8); vr1 = vaddq_s32(vr1, vdr8);
+                    vg0 = vaddq_s32(vg0, vdg8); vg1 = vaddq_s32(vg1, vdg8);
+                    vb0 = vaddq_s32(vb0, vdb8); vb1 = vaddq_s32(vb1, vdb8);
+                    if (!const_alpha) { va0 = vaddq_s32(va0, vda8); va1 = vaddq_s32(va1, vda8); }
+                    if (const_alpha && flat_a == 255u && blend == SWITCH_POLY_BLEND_ALPHA)
+                        vst4_u8(dspan + (size_t)k * 4u, s);
+                    else
+                        neon_store_poly_8(dspan + (size_t)k * 4u, s, blend);
+                }
+                r_fp += (int32_t)((int64_t)k * dr_fp);
+                g_fp += (int32_t)((int64_t)k * dg_fp);
+                b_fp += (int32_t)((int64_t)k * db_fp);
+                if (!const_alpha) a_fp += (int32_t)((int64_t)k * da_fp);
+            }
+#endif
+            for (; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                uint8_t pa = const_alpha ? flat_a : fp16_to_u8(a_fp);
+                if (pa != 0u || !allow_zero_skip)
+                    poly_blend(dspan + (size_t)k * 4u, fp16_to_u8(r_fp), fp16_to_u8(g_fp), fp16_to_u8(b_fp), pa, blend);
+            }
+        }
+        return;
+    }
+
+    // Textured Gouraud (1-texture and 2-texture)
+    double g_du_dx = ((double)a.u * (double)bc_step_x + (double)b.u * (double)ca_step_x + (double)c.u * (double)ab_step_x) * inv_area;
+    double g_dv_dx = ((double)a.v * (double)bc_step_x + (double)b.v * (double)ca_step_x + (double)c.v * (double)ab_step_x) * inv_area;
+    double du1_w_dx = g_du_dx * (double)first_w;
+    double dv1_h_dx = g_dv_dx * (double)first_h;
+    double du2_w_dx = second ? g_du_dx * (double)second_w : 0.0;
+    double dv2_h_dx = second ? g_dv_dx * (double)second_h : 0.0;
+    int can_fp = (isfinite(du1_w_dx) && isfinite(dv1_h_dx) && fabs(du1_w_dx) < 1e6 && fabs(dv1_h_dx) < 1e6 &&
+                  (!second || (isfinite(du2_w_dx) && isfinite(dv2_h_dx) && fabs(du2_w_dx) < 1e6 && fabs(dv2_h_dx) < 1e6)));
+    int64_t du1_fp = can_fp ? (int64_t)llround(du1_w_dx * (double)FP_ONE) : 0;
+    int64_t dv1_fp = can_fp ? (int64_t)llround(dv1_h_dx * (double)FP_ONE) : 0;
+    int64_t du2_fp = (can_fp && second) ? (int64_t)llround(du2_w_dx * (double)FP_ONE) : 0;
+    int64_t dv2_fp = (can_fp && second) ? (int64_t)llround(dv2_h_dx * (double)FP_ONE) : 0;
+    int last_w1 = first_w - 1, last_h1 = first_h - 1;
+    int last_w2 = second ? second_w - 1 : 0, last_h2 = second ? second_h - 1 : 0;
+    int same_dims = (second != NULL && second_w == first_w && second_h == first_h);
+    const uint32_t *tex1_32 = (const uint32_t *)first;
+    const uint32_t *tex2_32 = (const uint32_t *)second;
+#if RASTER_USE_NEON
+    static const int32_t k_tramp0[4] = { 0, 1, 2, 3 };
+    static const int32_t k_tramp1[4] = { 4, 5, 6, 7 };
+    const int32x4_t v_tramp0 = vld1q_s32(k_tramp0);
+    const int32x4_t v_tramp1 = vld1q_s32(k_tramp1);
+    const int32x4_t vdr8 = vdupq_n_s32(dr_fp * 8);
+    const int32x4_t vdg8 = vdupq_n_s32(dg_fp * 8);
+    const int32x4_t vdb8 = vdupq_n_s32(db_fp * 8);
+    const int32x4_t vda8 = vdupq_n_s32(da_fp * 8);
+#endif
+
     for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
         int dx0 = 0, dx1 = max_dx;
         if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
@@ -1930,41 +2249,483 @@ static void draw_triangle(
             continue;
         }
         int span_len = dx1 - dx0 + 1;
-        int64_t ab = ab_row + (int64_t)dx0 * ab_step_x;
-        int64_t bc = bc_row + (int64_t)dx0 * bc_step_x;
-        int64_t ca2 = ca_row + (int64_t)dx0 * ca_step_x;
-        double u = first ? (((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area + (double)dx0 * g_du_dx) : 0.0;
-        double v = first ? (((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area + (double)dx0 * g_dv_dx) : 0.0;
+        double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
+        double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
+        double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
+        int32_t r_fp = (int32_t)llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
+        int32_t g_fp = (int32_t)llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
+        int32_t b_fp = (int32_t)llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
+        int32_t a_fp = (int32_t)llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+        double u = (double)a.u * wa_s + (double)b.u * wb_s + (double)c.u * wc_s;
+        double v = (double)a.v * wa_s + (double)b.v * wb_s + (double)c.v * wc_s;
+        double u1_w = u * (double)first_w, v1_h = v * (double)first_h;
+        double u2_w = second ? u * (double)second_w : 0.0;
+        double v2_h = second ? v * (double)second_h : 0.0;
         uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
-        for (int k = 0; k < span_len; k++, ab += ab_step_x, bc += bc_step_x, ca2 += ca_step_x, u += g_du_dx, v += g_dv_dx) {
-            double wa = (double)bc * inv_area, wb = (double)ca2 * inv_area, wc = (double)ab * inv_area;
-            float alpha = poly_channel(ca_col, cb_col, cc_col, 24, wa, wb, wc);
-            float red   = poly_channel(ca_col, cb_col, cc_col, 16, wa, wb, wc);
-            float green = poly_channel(ca_col, cb_col, cc_col, 8,  wa, wb, wc);
-            float blue  = poly_channel(ca_col, cb_col, cc_col, 0,  wa, wb, wc);
-            if (first) {
-                uint8_t r0, g0, b0, a0;
-                poly_sample_clamped(first, first_w, first_h, u, v, allow_zero_skip, &r0, &g0, &b0, &a0);
-                float tr = (float)r0, tg = (float)g0, tb = (float)b0, ta = (float)a0;
-                if (second) {
-                    uint8_t sr, sg, sb, sa;
-                    poly_sample_clamped(second, second_w, second_h, u, v, allow_zero_skip, &sr, &sg, &sb, &sa);
-                    float over = (float)sa / 255.0f, under = 1.0f - over;
-                    tr = (float)sr * over + tr * under;
-                    tg = (float)sg * over + tg * under;
-                    tb = (float)sb * over + tb * under;
-                    ta = (float)sa * over + ta * under;
+
+        if (can_fp && isfinite(u1_w) && isfinite(v1_h) && fabs(u1_w) < 1e8 && fabs(v1_h) < 1e8 &&
+            (!second || (isfinite(u2_w) && isfinite(v2_h) && fabs(u2_w) < 1e8 && fabs(v2_h) < 1e8))) {
+            int64_t u1_fp = (int64_t)llround((u1_w - 0.5) * (double)FP_ONE);
+            int64_t v1_fp = (int64_t)llround((v1_h - 0.5) * (double)FP_ONE);
+            int64_t u2_fp = second ? (int64_t)llround((u2_w - 0.5) * (double)FP_ONE) : 0;
+            int64_t v2_fp = second ? (int64_t)llround((v2_h - 0.5) * (double)FP_ONE) : 0;
+#if RASTER_USE_NEON
+            if (span_len >= 8) {
+                uint32_t chunk32[64];
+                for (int base = 0; base < span_len; base += 64) {
+                    int len = span_len - base;
+                    if (len > 64) len = 64;
+                    uint32_t any_alpha = 0u;
+                    if (!second) {
+                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp) {
+                            int xa, xb, wx, ya, yb, wy;
+                            tap_from_fp24(u1_fp, last_w1, &xa, &xb, &wx);
+                            tap_from_fp24(v1_fp, last_h1, &ya, &yb, &wy);
+                            const uint32_t *ra = tex1_32 + (size_t)ya * (size_t)first_w;
+                            const uint32_t *rb = tex1_32 + (size_t)yb * (size_t)first_w;
+                            uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                            chunk32[k] = px;
+                            any_alpha |= px;
+                        }
+                    } else {
+                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
+                            uint32_t px = poly_sample_two_tex_fp24(
+                                tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
+                                tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
+                                same_dims, allow_zero_skip);
+                            chunk32[k] = px;
+                            any_alpha |= px;
+                        }
+                    }
+                    if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u) {
+                        r_fp += (int32_t)((int64_t)len * dr_fp);
+                        g_fp += (int32_t)((int64_t)len * dg_fp);
+                        b_fp += (int32_t)((int64_t)len * db_fp);
+                        a_fp += (int32_t)((int64_t)len * da_fp);
+                        continue;
+                    }
+                    int32x4_t vr0 = vmlaq_n_s32(vdupq_n_s32(r_fp), v_tramp0, dr_fp);
+                    int32x4_t vr1 = vmlaq_n_s32(vdupq_n_s32(r_fp), v_tramp1, dr_fp);
+                    int32x4_t vg0 = vmlaq_n_s32(vdupq_n_s32(g_fp), v_tramp0, dg_fp);
+                    int32x4_t vg1 = vmlaq_n_s32(vdupq_n_s32(g_fp), v_tramp1, dg_fp);
+                    int32x4_t vb0 = vmlaq_n_s32(vdupq_n_s32(b_fp), v_tramp0, db_fp);
+                    int32x4_t vb1 = vmlaq_n_s32(vdupq_n_s32(b_fp), v_tramp1, db_fp);
+                    int32x4_t va0 = vmlaq_n_s32(vdupq_n_s32(a_fp), v_tramp0, da_fp);
+                    int32x4_t va1 = vmlaq_n_s32(vdupq_n_s32(a_fp), v_tramp1, da_fp);
+                    int k = 0;
+                    for (; k + 8 <= len; k += 8) {
+                        uint8x8x4_t t = vld4_u8((const uint8_t *)(chunk32 + k));
+                        uint8x8_t vr = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vr0, 16), vqrshrn_n_s32(vr1, 16)));
+                        uint8x8_t vg = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vg0, 16), vqrshrn_n_s32(vg1, 16)));
+                        uint8x8_t vb = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(vb0, 16), vqrshrn_n_s32(vb1, 16)));
+                        uint8x8_t va = vqmovun_s16(vcombine_s16(vqrshrn_n_s32(va0, 16), vqrshrn_n_s32(va1, 16)));
+                        vr0 = vaddq_s32(vr0, vdr8); vr1 = vaddq_s32(vr1, vdr8);
+                        vg0 = vaddq_s32(vg0, vdg8); vg1 = vaddq_s32(vg1, vdg8);
+                        vb0 = vaddq_s32(vb0, vdb8); vb1 = vaddq_s32(vb1, vdb8);
+                        va0 = vaddq_s32(va0, vda8); va1 = vaddq_s32(va1, vda8);
+                        t.val[0] = neon_div255_round_u16(vmull_u8(t.val[0], vr));
+                        t.val[1] = neon_div255_round_u16(vmull_u8(t.val[1], vg));
+                        t.val[2] = neon_div255_round_u16(vmull_u8(t.val[2], vb));
+                        t.val[3] = neon_div255_round_u16(vmull_u8(t.val[3], va));
+                        neon_store_poly_8(dspan + (size_t)(base + k) * 4u, t, blend);
+                    }
+                    r_fp += (int32_t)((int64_t)k * dr_fp);
+                    g_fp += (int32_t)((int64_t)k * dg_fp);
+                    b_fp += (int32_t)((int64_t)k * db_fp);
+                    a_fp += (int32_t)((int64_t)k * da_fp);
+                    for (; k < len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                        uint32_t px = chunk32[k];
+                        uint8_t pa = div255_round((px >> 24) * (uint32_t)fp16_to_u8(a_fp));
+                        if (pa != 0u || !allow_zero_skip) {
+                            uint8_t pr = div255_round((px & 0xffu) * (uint32_t)fp16_to_u8(r_fp));
+                            uint8_t pg = div255_round(((px >> 8) & 0xffu) * (uint32_t)fp16_to_u8(g_fp));
+                            uint8_t pb = div255_round(((px >> 16) & 0xffu) * (uint32_t)fp16_to_u8(b_fp));
+                            poly_blend(dspan + (size_t)(base + k) * 4u, pr, pg, pb, pa, blend);
+                        }
+                    }
                 }
-                red   = tr * red / 255.0f;
-                green = tg * green / 255.0f;
-                blue  = tb * blue / 255.0f;
-                alpha = ta * alpha / 255.0f;
+                continue;
             }
-            poly_blend(dspan + (size_t)k * 4u,
-                       fragment_unorm(red), fragment_unorm(green), fragment_unorm(blue),
-                       fragment_unorm(alpha * alpha_scale), blend);
+#endif
+            if (!second) {
+                for (int k = 0; k < span_len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                    int xa, xb, wx, ya, yb, wy;
+                    tap_from_fp24(u1_fp, last_w1, &xa, &xb, &wx);
+                    tap_from_fp24(v1_fp, last_h1, &ya, &yb, &wy);
+                    const uint32_t *ra = tex1_32 + (size_t)ya * (size_t)first_w;
+                    const uint32_t *rb = tex1_32 + (size_t)yb * (size_t)first_w;
+                    uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                    uint8_t pa = div255_round((px >> 24) * (uint32_t)fp16_to_u8(a_fp));
+                    if (pa != 0u || !allow_zero_skip) {
+                        uint8_t pr = div255_round((px & 0xffu) * (uint32_t)fp16_to_u8(r_fp));
+                        uint8_t pg = div255_round(((px >> 8) & 0xffu) * (uint32_t)fp16_to_u8(g_fp));
+                        uint8_t pb = div255_round(((px >> 16) & 0xffu) * (uint32_t)fp16_to_u8(b_fp));
+                        poly_blend(dspan + (size_t)k * 4u, pr, pg, pb, pa, blend);
+                    }
+                }
+            } else {
+                for (int k = 0; k < span_len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                    uint32_t px = poly_sample_two_tex_fp24(
+                        tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
+                        tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
+                        same_dims, allow_zero_skip);
+                    uint8_t pa = div255_round((px >> 24) * (uint32_t)fp16_to_u8(a_fp));
+                    if (pa != 0u || !allow_zero_skip) {
+                        uint8_t pr = div255_round((px & 0xffu) * (uint32_t)fp16_to_u8(r_fp));
+                        uint8_t pg = div255_round(((px >> 8) & 0xffu) * (uint32_t)fp16_to_u8(g_fp));
+                        uint8_t pb = div255_round(((px >> 16) & 0xffu) * (uint32_t)fp16_to_u8(b_fp));
+                        poly_blend(dspan + (size_t)k * 4u, pr, pg, pb, pa, blend);
+                    }
+                }
+            }
+        } else {
+            for (int k = 0; k < span_len; k++, u += g_du_dx, v += g_dv_dx, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                uint32_t px;
+                if (second) {
+                    uint8_t r0, g0, b0, a0, sr, sg, sb, sa;
+                    poly_sample_clamped(second, second_w, second_h, u, v, 1, &sr, &sg, &sb, &sa);
+                    uint32_t px1 = (uint32_t)sr | ((uint32_t)sg << 8) | ((uint32_t)sb << 16) | ((uint32_t)sa << 24);
+                    if (sa == 255u) {
+                        px = px1;
+                    } else {
+                        poly_sample_clamped(first, first_w, first_h, u, v, sa == 0u ? allow_zero_skip : 0, &r0, &g0, &b0, &a0);
+                        uint32_t px0 = (uint32_t)r0 | ((uint32_t)g0 << 8) | ((uint32_t)b0 << 16) | ((uint32_t)a0 << 24);
+                        px = sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
+                    }
+                } else {
+                    uint8_t r0, g0, b0, a0;
+                    poly_sample_clamped(first, first_w, first_h, u, v, allow_zero_skip, &r0, &g0, &b0, &a0);
+                    px = (uint32_t)r0 | ((uint32_t)g0 << 8) | ((uint32_t)b0 << 16) | ((uint32_t)a0 << 24);
+                }
+                uint8_t pa = div255_round((px >> 24) * (uint32_t)fp16_to_u8(a_fp));
+                if (pa != 0u || !allow_zero_skip) {
+                    uint8_t pr = div255_round((px & 0xffu) * (uint32_t)fp16_to_u8(r_fp));
+                    uint8_t pg = div255_round(((px >> 8) & 0xffu) * (uint32_t)fp16_to_u8(g_fp));
+                    uint8_t pb = div255_round(((px >> 16) & 0xffu) * (uint32_t)fp16_to_u8(b_fp));
+                    poly_blend(dspan + (size_t)k * 4u, pr, pg, pb, pa, blend);
+                }
+            }
         }
     }
+}
+
+// ---- Native 3D Leaf Lowering (matches Graphics.Scene3DLowering.cs:AppendLeafVertices) ----
+
+static inline uint32_t leaf_unit_byte(float value)
+{
+    if (!(value > 0.0f)) return 0u;
+    if (value >= 1.0f) return 255u;
+    return (uint32_t)(value * 255.0f + 0.5f);
+}
+
+int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
+{
+    if (!args || !args->vertices || !args->indices || !args->materials ||
+        !args->rot_m || !args->clip_m || !args->out_verts)
+        return 0;
+    int32_t v_count = args->vertex_count;
+    int32_t tri_count = args->triangle_count;
+    int32_t mat_count = args->material_count;
+    int32_t light_count = args->light_count;
+    int32_t out_cap = args->out_cap;
+    if (v_count <= 0 || tri_count <= 0 || mat_count <= 0 || light_count < 0 || out_cap < 3)
+        return 0;
+    if (light_count > 0 && !args->lights)
+        return 0;
+    if (mat_count > 1 && !args->tri_materials)
+        return 0;
+    if ((uint64_t)(uint32_t)v_count > (uint64_t)INT32_MAX / 24u)
+        return 0;
+
+    int single_mat = (mat_count == 1);
+    float stack_sx[1024];
+    float stack_sy[1024];
+    uint8_t stack_ind[1024];
+    union {
+        uint32_t argb[1024];
+        float light[1024 * 3];
+    } stack_col;
+
+    uint8_t *heap_buf = NULL;
+    float *sx = stack_sx;
+    float *sy = stack_sy;
+    uint8_t *in_depth = stack_ind;
+    uint32_t *v_argb = stack_col.argb;
+    float *lr = stack_col.light;
+    float *lg = stack_col.light + 1024;
+    float *lb = stack_col.light + 2048;
+
+    if (v_count > 1024) {
+        size_t vc = (size_t)v_count;
+        size_t bytes = single_mat ? (vc * 13u) : (vc * 21u);
+        heap_buf = (uint8_t *)malloc(bytes);
+        if (!heap_buf) return 0;
+        sx = (float *)heap_buf;
+        sy = sx + vc;
+        if (single_mat) {
+            v_argb = (uint32_t *)(sy + vc);
+            in_depth = (uint8_t *)(v_argb + vc);
+            lr = lg = lb = NULL;
+        } else {
+            lr = sy + vc;
+            lg = lr + vc;
+            lb = lg + vc;
+            in_depth = (uint8_t *)(lb + vc);
+            v_argb = NULL;
+        }
+    }
+
+    const float *cm = args->clip_m;
+    const float *rm = args->rot_m;
+    const float *lights = args->lights;
+    const float *vertices = args->vertices;
+    const float *mats = args->materials;
+
+    float half_w = args->viewport_w * 0.5f;
+    float half_h = args->viewport_h * 0.5f;
+    float inv_scale = args->inv_scale;
+    float fade = args->fade;
+    float amb_r = args->amb_r;
+    float amb_g = args->amb_g;
+    float amb_b = args->amb_b;
+
+    uint32_t largb = args->leaf_color_argb;
+    float tr = (float)((largb >> 16) & 0xffu) / 255.0f;
+    float tg = (float)((largb >> 8) & 0xffu) / 255.0f;
+    float tb = (float)(largb & 0xffu) / 255.0f;
+    float ta = (float)(largb >> 24) / 255.0f;
+
+    uint32_t single_alpha_hi = single_mat ? (leaf_unit_byte(mats[3] * fade * ta) << 24) : 0u;
+    float sm_dr = single_mat ? mats[0] : 0.0f;
+    float sm_dg = single_mat ? mats[1] : 0.0f;
+    float sm_db = single_mat ? mats[2] : 0.0f;
+    float sm_er = single_mat ? mats[4] : 0.0f;
+    float sm_eg = single_mat ? mats[5] : 0.0f;
+    float sm_eb = single_mat ? mats[6] : 0.0f;
+
+    int32_t i = 0;
+#if RASTER_USE_NEON && defined(__aarch64__)
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+    const float32x4_t vone = vdupq_n_f32(1.0f);
+    const float32x4_t vhalf = vdupq_n_f32(0.5f);
+    const float32x4_t v255f = vdupq_n_f32(255.0f);
+    const float32x4_t v_half_w = vdupq_n_f32(half_w);
+    const float32x4_t v_half_h = vdupq_n_f32(half_h);
+    const float32x4_t v_inv_scale = vdupq_n_f32(inv_scale);
+    const float32x4_t v_amb_r = vdupq_n_f32(amb_r);
+    const float32x4_t v_amb_g = vdupq_n_f32(amb_g);
+    const float32x4_t v_amb_b = vdupq_n_f32(amb_b);
+    const float32x4_t cm00 = vdupq_n_f32(cm[0]),  cm01 = vdupq_n_f32(cm[1]),  cm02 = vdupq_n_f32(cm[2]),  cm03 = vdupq_n_f32(cm[3]);
+    const float32x4_t cm10 = vdupq_n_f32(cm[4]),  cm11 = vdupq_n_f32(cm[5]),  cm12 = vdupq_n_f32(cm[6]),  cm13 = vdupq_n_f32(cm[7]);
+    const float32x4_t cm20 = vdupq_n_f32(cm[8]),  cm21 = vdupq_n_f32(cm[9]),  cm22 = vdupq_n_f32(cm[10]), cm23 = vdupq_n_f32(cm[11]);
+    const float32x4_t cm30 = vdupq_n_f32(cm[12]), cm31 = vdupq_n_f32(cm[13]), cm32 = vdupq_n_f32(cm[14]), cm33 = vdupq_n_f32(cm[15]);
+    const float32x4_t rm00 = vdupq_n_f32(rm[0]), rm01 = vdupq_n_f32(rm[1]), rm02 = vdupq_n_f32(rm[2]);
+    const float32x4_t rm10 = vdupq_n_f32(rm[4]), rm11 = vdupq_n_f32(rm[5]), rm12 = vdupq_n_f32(rm[6]);
+    const float32x4_t rm20 = vdupq_n_f32(rm[8]), rm21 = vdupq_n_f32(rm[9]), rm22 = vdupq_n_f32(rm[10]);
+    const float32x4_t v_tr = vdupq_n_f32(tr), v_tg = vdupq_n_f32(tg), v_tb = vdupq_n_f32(tb);
+    const float32x4_t v_dr = vdupq_n_f32(sm_dr), v_dg = vdupq_n_f32(sm_dg), v_db = vdupq_n_f32(sm_db);
+    const float32x4_t v_er = vdupq_n_f32(sm_er), v_eg = vdupq_n_f32(sm_eg), v_eb = vdupq_n_f32(sm_eb);
+    const uint32x4_t v_alpha_hi = vdupq_n_u32(single_alpha_hi);
+
+    for (; i + 4 <= v_count; i += 4) {
+        const float *v0 = vertices + (size_t)i * 6u;
+        const float *v1 = v0 + 6;
+        const float *v2 = v0 + 12;
+        const float *v3 = v0 + 18;
+        float px_a[4] = { v0[0], v1[0], v2[0], v3[0] };
+        float py_a[4] = { v0[1], v1[1], v2[1], v3[1] };
+        float pz_a[4] = { v0[2], v1[2], v2[2], v3[2] };
+        float32x4_t px = vld1q_f32(px_a);
+        float32x4_t py = vld1q_f32(py_a);
+        float32x4_t pz = vld1q_f32(pz_a);
+
+        float32x4_t cx = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm00), py, cm10), pz, cm20), cm30);
+        float32x4_t cy = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm01), py, cm11), pz, cm21), cm31);
+        float32x4_t cz = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm02), py, cm12), pz, cm22), cm32);
+        float32x4_t cw = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm03), py, cm13), pz, cm23), cm33);
+
+        uint32x4_t in_mask = vandq_u32(vcgtq_f32(cw, vzero),
+                                       vandq_u32(vcgeq_f32(cz, vzero), vcleq_f32(cz, cw)));
+        uint32_t mask_bits[4];
+        vst1q_u32(mask_bits, in_mask);
+        in_depth[i + 0] = (uint8_t)(mask_bits[0] & 1u);
+        in_depth[i + 1] = (uint8_t)(mask_bits[1] & 1u);
+        in_depth[i + 2] = (uint8_t)(mask_bits[2] & 1u);
+        in_depth[i + 3] = (uint8_t)(mask_bits[3] & 1u);
+        if ((mask_bits[0] | mask_bits[1] | mask_bits[2] | mask_bits[3]) == 0u)
+            continue;
+
+        float32x4_t safe_cw = vbslq_f32(in_mask, cw, vone);
+        float32x4_t inv_w = vdivq_f32(vone, safe_cw);
+        vst1q_f32(sx + i, vfmaq_f32(vhalf, vaddq_f32(vone, vmulq_f32(cx, inv_w)), v_half_w));
+        vst1q_f32(sy + i, vfmaq_f32(vhalf, vsubq_f32(vone, vmulq_f32(cy, inv_w)), v_half_h));
+
+        float nx_a[4] = { v0[3], v1[3], v2[3], v3[3] };
+        float ny_a[4] = { v0[4], v1[4], v2[4], v3[4] };
+        float nz_a[4] = { v0[5], v1[5], v2[5], v3[5] };
+        float32x4_t nx = vld1q_f32(nx_a);
+        float32x4_t ny = vld1q_f32(ny_a);
+        float32x4_t nz = vld1q_f32(nz_a);
+        float32x4_t tnx = vmulq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(nx, rm00), ny, rm10), nz, rm20), v_inv_scale);
+        float32x4_t tny = vmulq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(nx, rm01), ny, rm11), nz, rm21), v_inv_scale);
+        float32x4_t tnz = vmulq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(nx, rm02), ny, rm12), nz, rm22), v_inv_scale);
+
+        float32x4_t lrv = v_amb_r, lgv = v_amb_g, lbv = v_amb_b;
+        for (int32_t l = 0; l < light_count; l++) {
+            const float *lp = lights + (size_t)l * 6u;
+            float32x4_t lit = vfmaq_f32(vfmaq_f32(vmulq_f32(tnx, vdupq_n_f32(lp[0])),
+                                                  tny, vdupq_n_f32(lp[1])),
+                                        tnz, vdupq_n_f32(lp[2]));
+            lit = vmaxnmq_f32(lit, vzero);
+            lrv = vfmaq_f32(lrv, vdupq_n_f32(lp[3]), lit);
+            lgv = vfmaq_f32(lgv, vdupq_n_f32(lp[4]), lit);
+            lbv = vfmaq_f32(lbv, vdupq_n_f32(lp[5]), lit);
+        }
+        if (single_mat) {
+            float32x4_t cr = vmulq_f32(vfmaq_f32(v_er, v_dr, lrv), v_tr);
+            float32x4_t cg = vmulq_f32(vfmaq_f32(v_eg, v_dg, lgv), v_tg);
+            float32x4_t cb = vmulq_f32(vfmaq_f32(v_eb, v_db, lbv), v_tb);
+            cr = vminnmq_f32(vmaxnmq_f32(cr, vzero), vone);
+            cg = vminnmq_f32(vmaxnmq_f32(cg, vzero), vone);
+            cb = vminnmq_f32(vmaxnmq_f32(cb, vzero), vone);
+            uint32x4_t ur = vcvtq_u32_f32(vfmaq_f32(vhalf, cr, v255f));
+            uint32x4_t ug = vcvtq_u32_f32(vfmaq_f32(vhalf, cg, v255f));
+            uint32x4_t ub = vcvtq_u32_f32(vfmaq_f32(vhalf, cb, v255f));
+            uint32x4_t packed = vorrq_u32(v_alpha_hi,
+                                vorrq_u32(vshlq_n_u32(ur, 16),
+                                vorrq_u32(vshlq_n_u32(ug, 8), ub)));
+            vst1q_u32(v_argb + i, packed);
+        } else {
+            vst1q_f32(lr + i, lrv);
+            vst1q_f32(lg + i, lgv);
+            vst1q_f32(lb + i, lbv);
+        }
+    }
+#endif
+    for (; i < v_count; i++) {
+        const float *vp = vertices + (size_t)i * 6u;
+        float px = vp[0], py = vp[1], pz = vp[2];
+        float cx = px * cm[0] + py * cm[4] + pz * cm[8]  + cm[12];
+        float cy = px * cm[1] + py * cm[5] + pz * cm[9]  + cm[13];
+        float cz = px * cm[2] + py * cm[6] + pz * cm[10] + cm[14];
+        float cw = px * cm[3] + py * cm[7] + pz * cm[11] + cm[15];
+        uint8_t ind = (cw > 0.0f && cz >= 0.0f && cz <= cw) ? 1u : 0u;
+        in_depth[i] = ind;
+        if (!ind) continue;
+
+        float inv_w = 1.0f / cw;
+        sx[i] = (1.0f + cx * inv_w) * half_w + 0.5f;
+        sy[i] = (1.0f - cy * inv_w) * half_h + 0.5f;
+
+        float nx = vp[3], ny = vp[4], nz = vp[5];
+        float tnx = (nx * rm[0] + ny * rm[4] + nz * rm[8])  * inv_scale;
+        float tny = (nx * rm[1] + ny * rm[5] + nz * rm[9])  * inv_scale;
+        float tnz = (nx * rm[2] + ny * rm[6] + nz * rm[10]) * inv_scale;
+
+        float lrv = amb_r, lgv = amb_g, lbv = amb_b;
+        for (int32_t l = 0; l < light_count; l++) {
+            const float *lp = lights + (size_t)l * 6u;
+            float lit = tnx * lp[0] + tny * lp[1] + tnz * lp[2];
+            if (lit > 0.0f) {
+                lrv += lp[3] * lit;
+                lgv += lp[4] * lit;
+                lbv += lp[5] * lit;
+            }
+        }
+        if (single_mat) {
+            float cr = (sm_er + sm_dr * lrv) * tr;
+            float cg = (sm_eg + sm_dg * lgv) * tg;
+            float cb = (sm_eb + sm_db * lbv) * tb;
+            v_argb[i] = single_alpha_hi
+                      | (leaf_unit_byte(cr) << 16)
+                      | (leaf_unit_byte(cg) << 8)
+                      |  leaf_unit_byte(cb);
+        } else {
+            lr[i] = lrv;
+            lg[i] = lgv;
+            lb[i] = lbv;
+        }
+    }
+
+    int32_t emitted = 0;
+    const int32_t *indices = args->indices;
+    const int32_t *tri_mats = args->tri_materials;
+    SwitchPolygonVertex *out = args->out_verts;
+    if (single_mat) {
+        for (int32_t tri = 0; tri < tri_count; tri++) {
+            int32_t i0 = indices[(size_t)tri * 3u + 0u];
+            int32_t i1 = indices[(size_t)tri * 3u + 1u];
+            int32_t i2 = indices[(size_t)tri * 3u + 2u];
+            if ((uint32_t)i0 >= (uint32_t)v_count ||
+                (uint32_t)i1 >= (uint32_t)v_count ||
+                (uint32_t)i2 >= (uint32_t)v_count)
+                continue;
+            if (!in_depth[i0] || !in_depth[i1] || !in_depth[i2])
+                continue;
+            float x0 = sx[i0], y0 = sy[i0];
+            float x1 = sx[i1], y1 = sy[i1];
+            float x2 = sx[i2], y2 = sy[i2];
+            if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0.0f)
+                continue;
+            if (tri_mats && tri_mats[tri] != 0)
+                continue;
+            if (emitted > out_cap - 3)
+                break;
+            out[emitted + 0] = (SwitchPolygonVertex){ x0, y0, v_argb[i0], 0.0f, 0.0f };
+            out[emitted + 1] = (SwitchPolygonVertex){ x1, y1, v_argb[i1], 0.0f, 0.0f };
+            out[emitted + 2] = (SwitchPolygonVertex){ x2, y2, v_argb[i2], 0.0f, 0.0f };
+            emitted += 3;
+        }
+    } else {
+        int32_t last_mat = -1;
+        uint32_t mat_a_hi = 0u;
+        float m_dr = 0.0f, m_dg = 0.0f, m_db = 0.0f;
+        float m_er = 0.0f, m_eg = 0.0f, m_eb = 0.0f;
+        for (int32_t tri = 0; tri < tri_count; tri++) {
+            int32_t i0 = indices[(size_t)tri * 3u + 0u];
+            int32_t i1 = indices[(size_t)tri * 3u + 1u];
+            int32_t i2 = indices[(size_t)tri * 3u + 2u];
+            if ((uint32_t)i0 >= (uint32_t)v_count ||
+                (uint32_t)i1 >= (uint32_t)v_count ||
+                (uint32_t)i2 >= (uint32_t)v_count)
+                continue;
+            if (!in_depth[i0] || !in_depth[i1] || !in_depth[i2])
+                continue;
+            float x0 = sx[i0], y0 = sy[i0];
+            float x1 = sx[i1], y1 = sy[i1];
+            float x2 = sx[i2], y2 = sy[i2];
+            if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0.0f)
+                continue;
+            int32_t mat_idx = tri_mats[tri];
+            if ((uint32_t)mat_idx >= (uint32_t)mat_count)
+                continue;
+            if (emitted > out_cap - 3)
+                break;
+            if (mat_idx != last_mat) {
+                const float *m = mats + (size_t)mat_idx * 7u;
+                m_dr = m[0]; m_dg = m[1]; m_db = m[2];
+                mat_a_hi = leaf_unit_byte(m[3] * fade * ta) << 24;
+                m_er = m[4]; m_eg = m[5]; m_eb = m[6];
+                last_mat = mat_idx;
+            }
+            uint32_t c0 = mat_a_hi | (leaf_unit_byte((m_er + m_dr * lr[i0]) * tr) << 16)
+                                   | (leaf_unit_byte((m_eg + m_dg * lg[i0]) * tg) << 8)
+                                   |  leaf_unit_byte((m_eb + m_db * lb[i0]) * tb);
+            uint32_t c1 = mat_a_hi | (leaf_unit_byte((m_er + m_dr * lr[i1]) * tr) << 16)
+                                   | (leaf_unit_byte((m_eg + m_dg * lg[i1]) * tg) << 8)
+                                   |  leaf_unit_byte((m_eb + m_db * lb[i1]) * tb);
+            uint32_t c2 = mat_a_hi | (leaf_unit_byte((m_er + m_dr * lr[i2]) * tr) << 16)
+                                   | (leaf_unit_byte((m_eg + m_dg * lg[i2]) * tg) << 8)
+                                   |  leaf_unit_byte((m_eb + m_db * lb[i2]) * tb);
+            out[emitted + 0] = (SwitchPolygonVertex){ x0, y0, c0, 0.0f, 0.0f };
+            out[emitted + 1] = (SwitchPolygonVertex){ x1, y1, c1, 0.0f, 0.0f };
+            out[emitted + 2] = (SwitchPolygonVertex){ x2, y2, c2, 0.0f, 0.0f };
+            emitted += 3;
+        }
+    }
+
+    free(heap_buf);
+    return emitted;
 }
 
 void switch_accel_draw_polygon(const SwitchPolygonArgs *args)

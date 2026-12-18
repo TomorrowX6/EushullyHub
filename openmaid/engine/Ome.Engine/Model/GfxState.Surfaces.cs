@@ -13,6 +13,9 @@ public sealed partial class GfxState
     // Created surfaces have real pixels but no asset resource id. Keep their class separate from both
     // loaded textures and truly surfaceless objects because native mode-0 consumes packed alpha differently.
     private readonly HashSet<int> _createdSurfaces = new();
+    // Externally decoded surfaces (op 0x1af thumbnails; native gfx_surface_decode_and_create): no catalog
+    // resource id, record created=0, and loaded-texture mode-0 semantics so pre-bind alpha=0 renders opaque.
+    private readonly HashSet<int> _externalLoadedSurfaces = new();
 
     // Native surface-record tables (docs/sys4-format-notes.md "numbered save"): the gfx manager keeps a live
     // 1,000 x 0x14 table at +0x700 and a page snapshot at +0x5520. Workers write live fields in place
@@ -108,6 +111,7 @@ public sealed partial class GfxState
         WriteSurfaceRecord(slot, RecordCreated, 0);
         _surfaces[slot] = (resId, colorKey);
         _createdSurfaces.Remove(slot);
+        _externalLoadedSurfaces.Remove(slot);
         _scene.MovieStopTimesMs.Remove(slot);
         MarkRetainedMutation();
     }
@@ -172,6 +176,7 @@ public sealed partial class GfxState
             WriteSurfaceRecord(slot, RecordResourceId, -1);   // retained_gfx_release_surface
             _surfaces.Remove(slot);
             _createdSurfaces.Remove(slot);
+            _externalLoadedSurfaces.Remove(slot);
             _scene.MovieStopTimesMs.Remove(slot);
             _scene.SurfaceTransitions.Remove(slot);
             _scene.MovieMaskTransitions.Remove(slot);
@@ -188,6 +193,22 @@ public sealed partial class GfxState
         WriteSurfaceRecord(slot, RecordCreated, 1);
         _surfaces[slot] = (0, -1); // create-texture: real mutable pixels, no asset id or color key
         _createdSurfaces.Add(slot);
+        _externalLoadedSurfaces.Remove(slot);
+        _scene.MovieStopTimesMs.Remove(slot);
+        MarkRetainedMutation();
+    }
+
+    /// <summary>Externally decoded image loaded into <paramref name="slot"/> (op 0x1af thumbnail; native
+    /// <c>gfx_surface_decode_and_create</c>): records resource id -1, color key 0, created 0, and classifies the slot
+    /// with loaded textures so pre-bind mode-0 alpha-0 objects render opaque rather than invisible.</summary>
+    public void SetExternalSurface(int slot)
+    {
+        WriteSurfaceRecord(slot, RecordResourceId, -1);
+        WriteSurfaceRecord(slot, RecordColorKey, 0);
+        WriteSurfaceRecord(slot, RecordCreated, 0);
+        _surfaces[slot] = (0, -1);
+        _createdSurfaces.Remove(slot);
+        _externalLoadedSurfaces.Add(slot);
         _scene.MovieStopTimesMs.Remove(slot);
         MarkRetainedMutation();
     }
@@ -199,6 +220,7 @@ public sealed partial class GfxState
         WriteSurfaceRecord(slot, RecordResourceId, -1);
         _surfaces.Remove(slot);
         _createdSurfaces.Remove(slot);
+        _externalLoadedSurfaces.Remove(slot);
         _scene.MovieStopTimesMs.Remove(slot);
         _scene.SurfaceTransitions.Remove(slot);
         _scene.MovieMaskTransitions.Remove(slot);
