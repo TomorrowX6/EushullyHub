@@ -21,6 +21,9 @@ void eushully_switch_video_present_rgba(const uint8_t *pixels, int src_w, int sr
                                         int cursor_visible, int pointer_x, int pointer_y,
                                         const char *hud_text);
 void eushully_switch_video_close(void);
+void eushully_switch_video_get_size(int *out_w, int *out_h);
+int  eushully_switch_video_sync_mode(void);
+void eushully_switch_video_mark_mode_dirty(void);
 
 int eushully_switch_engine_main(int argc, char **argv);
 int eushully_switch_bind_engine(const char *assembly_path);

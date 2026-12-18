@@ -42,8 +42,12 @@ public sealed partial class GfxState
         public long FadeDelayMs, FadeDurationMs;
         public uint FadeTarget = 0xffffffff;
 
-        // The triangles last lowered and what they were lowered for: replaced, never changed, so that a frame
-        // description that holds them stays valid (FramePolygonGeometry).
+        // Level 1: unmodulated depth-clipped & winding-culled triangles, invalidated only when vertices or cullMode change.
+        internal FramePolygonVertex[]? ClippedBaseVertices;
+        internal int ClippedCullMode;
+
+        // Level 2: final color-modulated geometry for the current ShownColor and BlendMode. Replaced, never mutated,
+        // so that a frame description holding it stays valid (FramePolygonGeometry).
         internal FramePolygonGeometry? Geometry;
         internal uint GeometryColor;
         internal int GeometryBlendMode;
@@ -105,6 +109,7 @@ public sealed partial class GfxState
         polygon.Fan = (flags & 1) == 1;
         polygon.List = !polygon.Fan && triangleLists && (flags & 2) != 0;
         polygon.ShownColor = polygon.Color;
+        polygon.ClippedBaseVertices = null;
         polygon.Geometry = null;
         MarkRetainedMutation();
     }
@@ -269,12 +274,59 @@ public sealed partial class GfxState
     // and draws a later polygon over an earlier one (backlog.md, "Polygons are not depth-tested").
     private static FramePolygonGeometry LowerPolygon(GfxPolygon polygon, int cullMode)
     {
-        if (polygon.Geometry is { } lowered && polygon.GeometryColor == polygon.ShownColor
+        uint shownColor = polygon.ShownColor;
+        if (polygon.Geometry is { } lowered && polygon.GeometryColor == shownColor
             && polygon.GeometryBlendMode == polygon.BlendMode && polygon.GeometryCullMode == cullMode)
             return lowered;
+
+        FramePolygonVertex[] baseVertices = polygon.ClippedBaseVertices is { } cachedBase
+            && polygon.ClippedCullMode == cullMode
+            ? cachedBase
+            : BuildClippedBaseVertices(polygon, cullMode);
+
+        FramePolygonBlend blend = polygon.BlendMode switch
+        {
+            1 => FramePolygonBlend.Additive,
+            2 => FramePolygonBlend.Replace,
+            3 => FramePolygonBlend.Subtractive,
+            _ => FramePolygonBlend.Alpha,
+        };
+
+        FramePolygonVertex[] finalVertices;
+        if (shownColor == 0xffffffff || baseVertices.Length == 0)
+        {
+            finalVertices = baseVertices;
+        }
+        else
+        {
+            uint ca = shownColor >> 24;
+            uint cr = (shownColor >> 16) & 0xffu;
+            uint cg = (shownColor >> 8) & 0xffu;
+            uint cb = shownColor & 0xffu;
+            finalVertices = new FramePolygonVertex[baseVertices.Length];
+            for (int i = 0; i < baseVertices.Length; i++)
+            {
+                ref readonly FramePolygonVertex v = ref baseVertices[i];
+                uint va = v.Argb;
+                uint argb = (((va >> 24) * ca / 0xffu) << 24)
+                          | ((((va >> 16) & 0xffu) * cr / 0xffu) << 16)
+                          | ((((va >> 8) & 0xffu) * cg / 0xffu) << 8)
+                          | ((va & 0xffu) * cb / 0xffu);
+                finalVertices[i] = new FramePolygonVertex(v.X, v.Y, argb, v.U, v.V);
+            }
+        }
+
+        polygon.Geometry = new FramePolygonGeometry(finalVertices, blend);
+        polygon.GeometryColor = shownColor;
+        polygon.GeometryBlendMode = polygon.BlendMode;
+        polygon.GeometryCullMode = cullMode;
+        return polygon.Geometry;
+    }
+
+    private static FramePolygonVertex[] BuildClippedBaseVertices(GfxPolygon polygon, int cullMode)
+    {
         PolygonVertex[] source = polygon.Vertices;
         int triangles = polygon.List ? source.Length / 3 : System.Math.Max(0, source.Length - 2);
-        uint shownColor = polygon.ShownColor;
         var vertices = new List<FramePolygonVertex>(triangles * 3);
         for (int triangle = 0; triangle < triangles; triangle++)
         {
@@ -288,20 +340,12 @@ public sealed partial class GfxState
             if (!polygon.Fan && !polygon.List && (triangle & 1) == 1) cross = -cross;
             // On a screen whose y runs down, a positive cross product is a clockwise winding.
             if (Culled(cross, cullMode)) continue;
-            ClipToDepthRange(in a, in b, in c, shownColor, vertices);
+            ClipToDepthRange(in a, in b, in c, vertices);
         }
-        FramePolygonBlend blend = polygon.BlendMode switch
-        {
-            1 => FramePolygonBlend.Additive,
-            2 => FramePolygonBlend.Replace,
-            3 => FramePolygonBlend.Subtractive,
-            _ => FramePolygonBlend.Alpha,
-        };
-        polygon.Geometry = new FramePolygonGeometry(vertices.ToArray(), blend);
-        polygon.GeometryColor = shownColor;
-        polygon.GeometryBlendMode = polygon.BlendMode;
-        polygon.GeometryCullMode = cullMode;
-        return polygon.Geometry;
+        FramePolygonVertex[] clipped = vertices.Count == 0 ? [] : vertices.ToArray();
+        polygon.ClippedBaseVertices = clipped;
+        polygon.ClippedCullMode = cullMode;
+        return clipped;
     }
 
     // Whether Direct3D culls a triangle of the cross product's winding: D3DCULL_NONE (1) none, D3DCULL_CW (2) a
@@ -333,13 +377,13 @@ public sealed partial class GfxState
     // The part of a triangle at depths 0 to 1, as triangles fanned from its first corner: none when it lies wholly
     // outside, the triangle itself when wholly inside. A corner the cut makes takes each attribute in proportion.
     private static void ClipToDepthRange(in PolygonVertex a, in PolygonVertex b, in PolygonVertex c,
-                                         uint shownColor, List<FramePolygonVertex> output)
+                                         List<FramePolygonVertex> output)
     {
         if (a.Z is >= 0f and <= 1f && b.Z is >= 0f and <= 1f && c.Z is >= 0f and <= 1f)
         {
-            output.Add(LowerVertex(in a, shownColor));
-            output.Add(LowerVertex(in b, shownColor));
-            output.Add(LowerVertex(in c, shownColor));
+            output.Add(LowerVertex(in a));
+            output.Add(LowerVertex(in b));
+            output.Add(LowerVertex(in c));
             return;
         }
         if ((a.Z < 0f && b.Z < 0f && c.Z < 0f) || (a.Z > 1f && b.Z > 1f && c.Z > 1f))
@@ -356,13 +400,13 @@ public sealed partial class GfxState
         count = CutFar(buf1, count, buf0);
         for (int index = 1; index + 1 < count; index++)
         {
-            output.Add(LowerVertex(in buf0[0], shownColor));
-            output.Add(LowerVertex(in buf0[index], shownColor));
-            output.Add(LowerVertex(in buf0[index + 1], shownColor));
+            output.Add(LowerVertex(in buf0[0]));
+            output.Add(LowerVertex(in buf0[index]));
+            output.Add(LowerVertex(in buf0[index + 1]));
         }
 
-        static FramePolygonVertex LowerVertex(in PolygonVertex vertex, uint color)
-            => new(vertex.X, vertex.Y, ModulatePolygonColor(vertex.Argb, color), vertex.U, vertex.V);
+        static FramePolygonVertex LowerVertex(in PolygonVertex vertex)
+            => new(vertex.X, vertex.Y, vertex.Argb, vertex.U, vertex.V);
 
         // Keeps z >= 0 (Sutherland-Hodgman).
         static int CutNear(ReadOnlySpan<PolygonVertex> input, int inputCount, Span<PolygonVertex> result)

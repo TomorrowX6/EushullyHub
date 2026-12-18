@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -140,6 +141,8 @@ static void on_applet_event(AppletHookType event, void *userdata)
         else
             set_cpu_boost(!background);
         eushully_switch_set_paused(background ? 1 : 0);
+    } else if (event == AppletHookType_OnOperationMode) {
+        eushully_switch_video_mark_mode_dirty();
     }
 }
 
@@ -257,9 +260,9 @@ static SwitchPickerNotice launch_game(const char *name, int codepage)
     int game_length = snprintf(game_path, sizeof(game_path), EUSHULLY_GAMES "/%s", name);
     int save_length = snprintf(save_path, sizeof(save_path), EUSHULLY_SAVES "/%s", name);
     int log_length = snprintf(log_path, sizeof(log_path), "%s/crash.log", save_path);
-    if (game_length < 0 || game_length >= sizeof(game_path) ||
-        save_length < 0 || save_length >= sizeof(save_path) ||
-        log_length < 0 || log_length >= sizeof(log_path) || !make_dir(save_path)) {
+    if (game_length < 0 || (size_t)game_length >= sizeof(game_path) ||
+        save_length < 0 || (size_t)save_length >= sizeof(save_path) ||
+        log_length < 0 || (size_t)log_length >= sizeof(log_path) || !make_dir(save_path)) {
         return (SwitchPickerNotice){"Cannot create the game's save directory.", EUSHULLY_SAVES};
     }
     snprintf(codepage_arg, sizeof(codepage_arg), "%d", codepage);

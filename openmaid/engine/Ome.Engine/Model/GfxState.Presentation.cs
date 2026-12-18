@@ -809,15 +809,23 @@ public sealed partial class GfxState
         if (hadRangeOneShot || _scene.RangeTransformCount > 0)
         {
             if (hadRangeOneShot && rangeObj.OneShotStartMs < 0) rangeObj.OneShotStartMs = nowMs;
-            var rangeScale = SampleMatrixChannel(ref rangeObj.ScaleCurrent, ref rangeObj.ScaleTarget, ref rangeObj.ScaleDelayMs,
-                ref rangeObj.ScaleDurationMs, rangeObj.OneShotStartMs, ref rangeObj.ScaleEnabled, nowMs, IdentityScale);
-            var rangeRotation = SampleRotationChannel(ref rangeObj.RotationCurrent, ref rangeObj.RotationTarget,
-                ref rangeObj.RotationDelayMs, ref rangeObj.RotationDurationMs, rangeObj.OneShotStartMs,
-                ref rangeObj.RotationChannelEnabled, nowMs);
-            rangeObj.EvaluatedRotationCache = RotationCache(rangeRotation);
-            var rangeTranslation = SampleMatrixChannel(ref rangeObj.TranslationCurrent, ref rangeObj.TranslationTarget,
-                ref rangeObj.TranslationDelayMs, ref rangeObj.TranslationDurationMs, rangeObj.OneShotStartMs,
-                ref rangeObj.TranslationEnabled, nowMs, IdentityTranslation);
+            var rangeScale = rangeObj.ScaleEnabled
+                ? SampleMatrixChannel(ref rangeObj.ScaleCurrent, ref rangeObj.ScaleTarget, ref rangeObj.ScaleDelayMs,
+                    ref rangeObj.ScaleDurationMs, rangeObj.OneShotStartMs, ref rangeObj.ScaleEnabled, nowMs, IdentityScale)
+                : rangeObj.ScaleCurrent;
+            bool hadRangeRot = rangeObj.RotationChannelEnabled;
+            var rangeRotation = hadRangeRot
+                ? SampleRotationChannel(ref rangeObj.RotationCurrent, ref rangeObj.RotationTarget,
+                    ref rangeObj.RotationDelayMs, ref rangeObj.RotationDurationMs, rangeObj.OneShotStartMs,
+                    ref rangeObj.RotationChannelEnabled, nowMs)
+                : rangeObj.RotationCurrent;
+            if (hadRangeRot || rangeRotation.Angle != 0.0 || rangeObj.EvaluatedRotationCache.HasValue)
+                rangeObj.EvaluatedRotationCache = RotationCache(rangeRotation);
+            var rangeTranslation = rangeObj.TranslationEnabled
+                ? SampleMatrixChannel(ref rangeObj.TranslationCurrent, ref rangeObj.TranslationTarget,
+                    ref rangeObj.TranslationDelayMs, ref rangeObj.TranslationDurationMs, rangeObj.OneShotStartMs,
+                    ref rangeObj.TranslationEnabled, nowMs, IdentityTranslation)
+                : rangeObj.TranslationCurrent;
             if (!rangeObj.ScaleEnabled && !rangeObj.RotationChannelEnabled && !rangeObj.TranslationEnabled)
                 rangeObj.OneShotStartMs = -1;
             if (_scene.RangeTransformCount > 0)
@@ -946,17 +954,25 @@ public sealed partial class GfxState
             }
 
             // One-shot matrix channels: hold current through delay, then linearly sample current -> target.
-            var scale = SampleMatrixChannel(ref o.ScaleCurrent, ref o.ScaleTarget, ref o.ScaleDelayMs,
-                                            ref o.ScaleDurationMs, o.OneShotStartMs, ref o.ScaleEnabled, nowMs,
-                                            IdentityScale);
-            var rotation = SampleRotationChannel(ref o.RotationCurrent, ref o.RotationTarget,
-                                                 ref o.RotationDelayMs, ref o.RotationDurationMs,
-                                                 o.OneShotStartMs, ref o.RotationChannelEnabled, nowMs);
-            o.EvaluatedRotationCache = RotationCache(rotation);
-            var translation = SampleMatrixChannel(ref o.TranslationCurrent, ref o.TranslationTarget,
-                                                  ref o.TranslationDelayMs, ref o.TranslationDurationMs,
-                                                  o.OneShotStartMs, ref o.TranslationEnabled, nowMs,
-                                                  IdentityTranslation);
+            var scale = o.ScaleEnabled
+                ? SampleMatrixChannel(ref o.ScaleCurrent, ref o.ScaleTarget, ref o.ScaleDelayMs,
+                                      ref o.ScaleDurationMs, o.OneShotStartMs, ref o.ScaleEnabled, nowMs,
+                                      IdentityScale)
+                : o.ScaleCurrent;
+            bool hadRotationChannel = o.RotationChannelEnabled;
+            var rotation = hadRotationChannel
+                ? SampleRotationChannel(ref o.RotationCurrent, ref o.RotationTarget,
+                                        ref o.RotationDelayMs, ref o.RotationDurationMs,
+                                        o.OneShotStartMs, ref o.RotationChannelEnabled, nowMs)
+                : o.RotationCurrent;
+            if (hadRotationChannel || rotation.Angle != 0.0 || o.EvaluatedRotationCache.HasValue)
+                o.EvaluatedRotationCache = RotationCache(rotation);
+            var translation = o.TranslationEnabled
+                ? SampleMatrixChannel(ref o.TranslationCurrent, ref o.TranslationTarget,
+                                      ref o.TranslationDelayMs, ref o.TranslationDurationMs,
+                                      o.OneShotStartMs, ref o.TranslationEnabled, nowMs,
+                                      IdentityTranslation)
+                : o.TranslationCurrent;
             if (!o.OneShotColorEnabled && !o.ScaleEnabled && !o.RotationChannelEnabled && !o.TranslationEnabled
                 && !o.SrcOneShotEnabled)
             {
@@ -1044,7 +1060,8 @@ public sealed partial class GfxState
                                           o.TranslationCyclePeriodMs,
                                           cycleTranslationX, cycleTranslationY,
                                           cycleTranslationZ), patternedTransition,
-                                      CopiesIntoAlphaTarget: o.StaticColorMode == 2));
+                                      CopiesIntoAlphaTarget: o.StaticColorMode == 2,
+                                      SourceSlot: o.SourceSlot));
         }
         SnapshotUpTo(long.MaxValue);
 

@@ -1,5 +1,6 @@
 using System.Numerics;
 using Ome.Engine.Devices;
+using Ome.Engine.Hosting;
 using Ome.Engine.Sys4;
 
 namespace Ome.Engine.Natives;
@@ -13,6 +14,7 @@ public sealed partial class Graphics
 {
     /// <summary>The most steps one frame takes (display_scene_effects_step_60hz@0x44f6f0).</summary>
     private const int MostStepsAFrame = 100;
+    private const int MostStepsAFrameNativeAccel = 4;
     private const int DirectionalLight = 3;
 
     private long? _sceneEffectsLastMs;
@@ -20,8 +22,10 @@ public sealed partial class Graphics
     // whole size Direct3D's SetRenderTarget makes the viewport. The projection stays the device's (the screen's).
     private (int Width, int Height) _effectViewport;
     private readonly bool[] _skippedLightReported = new bool[Scene3DState.LightCount];
-    // Scratch for one leaf's corners: where each lands and the light it gets, reused leaf to leaf.
-    private Vector4[] _leafClip = [];
+    // Scratch for one leaf's corners: projected screen coords, depth-in-range flag, and lighting, reused leaf to leaf.
+    private float[] _leafScreenX = [];
+    private float[] _leafScreenY = [];
+    private bool[] _leafInDepth = [];
     private Vector3[] _leafLight = [];
     // Reusable scratch for batched 3D scene effect lowering (snow depths & batched triangle vertices).
     private float[] _snowDepth = [];
@@ -89,7 +93,8 @@ public sealed partial class Graphics
     {
         long last = _sceneEffectsLastMs ?? nowMs;
         _sceneEffectsLastMs = nowMs;
-        long ticks = Math.Min(FloorDiv(nowMs * 60, 1000) - FloorDiv(last * 60, 1000), MostStepsAFrame);
+        int maxSteps = NativeAcceleration.IsAvailable ? MostStepsAFrameNativeAccel : MostStepsAFrame;
+        long ticks = Math.Min(FloorDiv(nowMs * 60, 1000) - FloorDiv(last * 60, 1000), maxSteps);
         for (long tick = 0; tick < ticks; tick++)
         {
             _scene3D.Rain?.Step(GameRandom);
@@ -125,50 +130,73 @@ public sealed partial class Graphics
         foreach (Scene3DLeaf leaf in effect.Leaves)
         {
             if (effect.Meshes[leaf.Mesh].Geometry is not { TriangleCount: > 0 } mesh) continue;
-            Matrix4x4 world = Matrix4x4.CreateScale(leaf.Scale)
-                              * Matrix4x4.CreateFromYawPitchRoll(leaf.Rotation.X, leaf.Rotation.Y, leaf.Rotation.Z)
-                              * Matrix4x4.CreateTranslation(leaf.Position);
+            Matrix4x4 rotation = Matrix4x4.CreateFromYawPitchRoll(leaf.Rotation.X, leaf.Rotation.Y, leaf.Rotation.Z);
+            Matrix4x4 world = Matrix4x4.CreateScale(leaf.Scale) * rotation * Matrix4x4.CreateTranslation(leaf.Position);
             // leaf_particle_draw@0x471c80: the angle in floats, as native's single-precision x87 computes it.
             float fade = (float)Math.Sin((Scene3DLeafEffect.Height - leaf.Position.Y) * Scene3DLeafEffect.NativePi
                                          / Scene3DLeafEffect.Height);
-            AppendLeafVertices(mesh, world, world * viewProjection, ambient, fade, corners);
+            AppendLeafVertices(mesh, rotation, leaf.Scale, world, world * viewProjection, ambient, fade, corners);
         }
         if (corners.Count > 0)
             items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(corners.ToArray(), _scene3D.EffectBlend), 1f));
     }
 
-    private void AppendLeafVertices(XMesh mesh, Matrix4x4 world, Matrix4x4 clipFromMesh, Vector3 ambient,
+    private void AppendLeafVertices(XMesh mesh, Matrix4x4 rotation, float scale, Matrix4x4 world,
+                                    Matrix4x4 clipFromMesh, Vector3 ambient,
                                     float fade, List<FramePolygonVertex> corners)
     {
         XMeshVertex[] vertices = mesh.VertexArray;
-        if (_leafClip.Length < vertices.Length)
+        if (_leafScreenX.Length < vertices.Length)
         {
-            _leafClip = new Vector4[vertices.Length];
+            _leafScreenX = new float[vertices.Length];
+            _leafScreenY = new float[vertices.Length];
+            _leafInDepth = new bool[vertices.Length];
             _leafLight = new Vector3[vertices.Length];
         }
         // Direct3D lights in camera space, with the normal through the inverse transpose of world·view and not
-        // renormalized (D3DRS_NORMALIZENORMALS is off). The view is a rotation, so a world-space dot product is the same.
-        Matrix4x4 normalMatrix = Matrix4x4.Invert(world, out Matrix4x4 inverse) ? Matrix4x4.Transpose(inverse) : world;
+        // renormalized (D3DRS_NORMALIZENORMALS is off). For uniform scale * orthogonal rotation,
+        // Transpose(Invert(s * R)) == (1 / s) * R, avoiding 4x4 matrix inversion on every leaf.
+        float invScale = scale != 0f ? 1f / scale : 0f;
+        bool useDirectNormal = scale != 0f && float.IsFinite(invScale);
+        Matrix4x4 fallbackNormalMatrix = !useDirectNormal
+            ? (Matrix4x4.Invert(world, out Matrix4x4 inverse) ? Matrix4x4.Transpose(inverse) : world)
+            : default;
+        float viewportW = _effectViewport.Width;
+        float viewportH = _effectViewport.Height;
         for (int index = 0; index < vertices.Length; index++)
         {
-            _leafClip[index] = Vector4.Transform(new Vector4(vertices[index].Position, 1f), clipFromMesh);
-            _leafLight[index] = LightAt(Vector3.TransformNormal(vertices[index].Normal, normalMatrix), ambient);
+            Vector4 clip = Vector4.Transform(new Vector4(vertices[index].Position, 1f), clipFromMesh);
+            bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
+            _leafInDepth[index] = inDepth;
+            if (inDepth)
+            {
+                float x = clip.X / clip.W, y = clip.Y / clip.W;
+                _leafScreenX[index] = (1f + x) * viewportW / 2f + 0.5f;
+                _leafScreenY[index] = (1f - y) * viewportH / 2f + 0.5f;
+            }
+            Vector3 transformedNormal = useDirectNormal
+                ? Vector3.TransformNormal(vertices[index].Normal, rotation) * invScale
+                : Vector3.TransformNormal(vertices[index].Normal, fallbackNormalMatrix);
+            _leafLight[index] = LightAt(transformedNormal, ambient);
         }
 
         int[] indices = mesh.IndexArray;
         int[] triangleMaterials = mesh.TriangleMaterialArray;
         XMeshMaterial[] materials = mesh.MaterialArray;
+        uint leafColor = _scene3D.LeafColorArgb;
         for (int triangle = 0; triangle < mesh.TriangleCount; triangle++)
         {
-            int i0 = indices[triangle * 3];
-            int i1 = indices[triangle * 3 + 1];
-            int i2 = indices[triangle * 3 + 2];
-            if (!Faces(_leafClip[i0], _leafClip[i1], _leafClip[i2])) continue;
+            int baseIdx = triangle * 3;
+            int i0 = indices[baseIdx];
+            int i1 = indices[baseIdx + 1];
+            int i2 = indices[baseIdx + 2];
+            if (!_leafInDepth[i0] || !_leafInDepth[i1] || !_leafInDepth[i2]) continue;
+            float x0 = _leafScreenX[i0], y0 = _leafScreenY[i0];
+            float x1 = _leafScreenX[i1], y1 = _leafScreenY[i1];
+            float x2 = _leafScreenX[i2], y2 = _leafScreenY[i2];
+            // On a screen whose y runs down, a positive cross product is a clockwise winding (D3DCULL_CCW).
+            if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0f) continue;
             XMeshMaterial material = materials[triangleMaterials[triangle]];
-            uint leafColor = _scene3D.LeafColorArgb;
-            (float x0, float y0) = Screen(_leafClip[i0]);
-            (float x1, float y1) = Screen(_leafClip[i1]);
-            (float x2, float y2) = Screen(_leafClip[i2]);
             corners.Add(new FramePolygonVertex(x0, y0, LitColor(material, _leafLight[i0], fade, leafColor), 0, 0));
             corners.Add(new FramePolygonVertex(x1, y1, LitColor(material, _leafLight[i1], fade, leafColor), 0, 0));
             corners.Add(new FramePolygonVertex(x2, y2, LitColor(material, _leafLight[i2], fade, leafColor), 0, 0));
@@ -359,20 +387,6 @@ public sealed partial class Graphics
                                         effect.TextureSlot, -1, second: null, image.Width, image.Height)
                 : FrameItem.PolygonItem(geometry, 1f));
         }
-    }
-
-    // A triangle Direct3D draws: every corner inside the depth range (0 <= z <= w), and wound clockwise on screen,
-    // since D3DCULL_CCW, the default, culls the other winding (no SetRenderState of D3DRS_CULLMODE was found).
-    private bool Faces(Vector4 a, Vector4 b, Vector4 c)
-    {
-        if (!InDepth(a) || !InDepth(b) || !InDepth(c)) return false;
-        (float ax, float ay) = Screen(a);
-        (float bx, float by) = Screen(b);
-        (float cx, float cy) = Screen(c);
-        // On a screen whose y runs down, a positive cross product is a clockwise winding.
-        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0;
-
-        static bool InDepth(Vector4 clip) => clip.W > 0 && clip.Z >= 0 && clip.Z <= clip.W;
     }
 
     // The viewport's mapping (the screen, or a render target's surface), plus the half pixel that makes the renderers' Direct3D 9 pixel-centre rule

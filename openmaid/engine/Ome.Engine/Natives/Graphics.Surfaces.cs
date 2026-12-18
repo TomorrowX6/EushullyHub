@@ -569,17 +569,42 @@ public sealed partial class Graphics
             return new(SurfaceMosaicOutcome.Copied);
         bool opaque = SurfaceKind(copy.SourceSurface) != 0;   // native forces the alpha of a kind other than 0
         byte[] from = source.Pixels, to = updated.Pixels;
-        for (int y = 0; y < height; y++)
+        if (NativeAcceleration.IsAvailable
+            && copy.SourceLeft == 0 && copy.SourceTop == 0
+            && copy.DestinationLeft == 0 && copy.DestinationTop == 0
+            && width == source.Width && height == source.Height
+            && width == updated.Width && height == updated.Height
+            && NativeAcceleration.Mosaic is { } nativeMosaic)
         {
-            long sampleRow = (copy.SourceTop + (y - y % dot)) * source.Width + copy.SourceLeft;
-            int row = (copy.DestinationTop + y) * updated.Width + copy.DestinationLeft;
-            for (int x = 0; x < width; x++)
+            System.Buffer.BlockCopy(from, 0, to, 0, to.Length);
+            if (dot > 1)
             {
-                int at = checked((int)(sampleRow + (x - x % dot)) * 4), into = (row + x) * 4;
-                to[into] = from[at];
-                to[into + 1] = from[at + 1];
-                to[into + 2] = from[at + 2];
-                to[into + 3] = opaque ? (byte)255 : from[at + 3];
+                int maxDim = System.Math.Max(width, height);
+                int effectiveDot = dot > maxDim ? maxDim : (int)dot;
+                nativeMosaic(to, width, height, effectiveDot);
+            }
+            if (opaque)
+            {
+                if (NativeAcceleration.SetAlphaOpaque is { } nativeOpaque)
+                    nativeOpaque(to, to.Length);
+                else
+                    for (int i = 3; i < to.Length; i += 4) to[i] = 255;
+            }
+        }
+        else
+        {
+            for (int y = 0; y < height; y++)
+            {
+                long sampleRow = (copy.SourceTop + (y - y % dot)) * source.Width + copy.SourceLeft;
+                int row = (copy.DestinationTop + y) * updated.Width + copy.DestinationLeft;
+                for (int x = 0; x < width; x++)
+                {
+                    int at = checked((int)(sampleRow + (x - x % dot)) * 4), into = (row + x) * 4;
+                    to[into] = from[at];
+                    to[into + 1] = from[at + 1];
+                    to[into + 2] = from[at + 2];
+                    to[into + 3] = opaque ? (byte)255 : from[at + 3];
+                }
             }
         }
         CommitWriteTarget(copy.DestinationSurface, updated, inPlace);
@@ -866,6 +891,7 @@ public sealed partial class Graphics
         if (image.Width <= 0 || image.Height <= 0
             || image.Pixels.Length != checked(image.Width * image.Height * 4))
             return false;
+        State.CreateSurface(slot);
         _surfaceImages[slot] =
             new RgbaImage(image.Width, image.Height, ClonePixelBytes(image.Pixels));
         _surfaceCoW.PrivateSlots.Add(slot);
@@ -876,8 +902,12 @@ public sealed partial class Graphics
         _scene.SurfaceClipRects.Remove(slot);
         _surfaceResources.Remove(slot);
         _surfaceCopySources.Remove(slot);
+        _alphaRenderTargets.Remove(slot);
+        _opaqueRenderTargets.Remove(slot);
+        _renderTargetSnapshots.Remove(slot);
         foreach (ISurfaceListener listener in _listeners) listener.SurfaceReplaced(slot);
         _slotDims[slot] = (image.Width, image.Height);
+        RequestPresentation();
         return true;
     }
 

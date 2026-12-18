@@ -11,17 +11,88 @@ public static class Transform2DMath
                                  ScaleCycleState scaleCycle = default,
                                  TranslationCycleState translationCycle = default)
     {
-        // Fast path for non-rotated transforms (covers >95% of retained sprites/UI/backgrounds).
-        // Exact algebra for T(-a) * S(sx,sy) * T(tx,ty) * T(+a):
-        //   XX = sx, XY = 0, YX = 0, YY = sy, TX = -ax*sx + tx + ax, TY = -ay*sy + ty + ay.
-        if (!cycle.Enabled && !scaleCycle.Enabled && !translationCycle.Enabled &&
-            System.Math.Abs(t.RotationAngleDegrees) < 1e-12)
+        bool hasRot1 = System.Math.Abs(t.RotationAngleDegrees) >= 1e-12;
+        bool hasRot2 = cycle.Enabled && System.Math.Abs(cycle.AngleDegrees) >= 1e-12;
+
+        // Fast path 1: non-rotated transforms (covers static sprites/UI, scale cycles, and translation cycles).
+        // Exact algebra for T(-a) * S(sx,sy) * T(tx,ty) * [Scycle] * [Tcycle] * T(+a).
+        if (!hasRot1 && !hasRot2)
         {
-            if (t.ScaleX == 1.0 && t.ScaleY == 1.0)
+            if (!scaleCycle.Enabled && !translationCycle.Enabled && t.ScaleX == 1.0 && t.ScaleY == 1.0)
                 return new(1.0, 0.0, 0.0, 1.0, t.TranslateX, t.TranslateY);
-            double tx = (-t.AnchorX * t.ScaleX) + t.TranslateX + t.AnchorX;
-            double ty = (-t.AnchorY * t.ScaleY) + t.TranslateY + t.AnchorY;
-            return new(t.ScaleX, 0.0, 0.0, t.ScaleY, tx, ty);
+            double xx = t.ScaleX;
+            double yy = t.ScaleY;
+            double tx = (0.0 + (-t.AnchorX * t.ScaleX)) + t.TranslateX;
+            double ty = (0.0 + (-t.AnchorY * t.ScaleY)) + t.TranslateY;
+            if (scaleCycle.Enabled)
+            {
+                xx *= scaleCycle.ScaleX;
+                yy *= scaleCycle.ScaleY;
+                tx *= scaleCycle.ScaleX;
+                ty *= scaleCycle.ScaleY;
+            }
+            if (translationCycle.Enabled)
+            {
+                tx += translationCycle.TranslateX;
+                ty += translationCycle.TranslateY;
+            }
+            return new(xx, 0.0, 0.0, yy, tx + t.AnchorX, ty + t.AnchorY);
+        }
+
+        // Fast path 2: pure Z-axis 2D rotations (Z never couples into X/Y when active axes are (0, 0, +-z)).
+        if ((!hasRot1 || (t.RotationAxisX == 0.0 && t.RotationAxisY == 0.0))
+            && (!hasRot2 || (cycle.AxisX == 0.0 && cycle.AxisY == 0.0)))
+        {
+            double m11 = t.ScaleX, m12 = 0.0;
+            double m21 = 0.0, m22 = t.ScaleY;
+            double tx = 0.0 + (-t.AnchorX * t.ScaleX);
+            double ty = 0.0 + (-t.AnchorY * t.ScaleY);
+            if (hasRot1 && System.Math.Abs(t.RotationAxisZ) >= 1e-12)
+            {
+                double r1 = t.RotationAngleDegrees * System.Math.PI / 180.0;
+                double c1 = System.Math.Cos(r1);
+                double s1 = t.RotationAxisZ > 0.0 ? System.Math.Sin(r1) : -System.Math.Sin(r1);
+                m11 = t.ScaleX * c1;
+                m12 = t.ScaleX * s1;
+                m21 = t.ScaleY * (-s1);
+                m22 = t.ScaleY * c1;
+                double ntx = (0.0 + tx * c1) + ty * (-s1);
+                double nty = (0.0 + tx * s1) + ty * c1;
+                tx = ntx;
+                ty = nty;
+            }
+            tx += t.TranslateX;
+            ty += t.TranslateY;
+            if (scaleCycle.Enabled)
+            {
+                m11 *= scaleCycle.ScaleX;
+                m12 *= scaleCycle.ScaleY;
+                m21 *= scaleCycle.ScaleX;
+                m22 *= scaleCycle.ScaleY;
+                tx *= scaleCycle.ScaleX;
+                ty *= scaleCycle.ScaleY;
+            }
+            if (hasRot2 && System.Math.Abs(cycle.AxisZ) >= 1e-12)
+            {
+                double r2 = cycle.AngleDegrees * System.Math.PI / 180.0;
+                double c2 = System.Math.Cos(r2);
+                double s2 = cycle.AxisZ > 0.0 ? System.Math.Sin(r2) : -System.Math.Sin(r2);
+                double nm11 = (0.0 + m11 * c2) + m12 * (-s2);
+                double nm12 = (0.0 + m11 * s2) + m12 * c2;
+                double nm21 = (0.0 + m21 * c2) + m22 * (-s2);
+                double nm22 = (0.0 + m21 * s2) + m22 * c2;
+                double ntx = (0.0 + tx * c2) + ty * (-s2);
+                double nty = (0.0 + tx * s2) + ty * c2;
+                m11 = nm11; m12 = nm12;
+                m21 = nm21; m22 = nm22;
+                tx = ntx; ty = nty;
+            }
+            if (translationCycle.Enabled)
+            {
+                tx += translationCycle.TranslateX;
+                ty += translationCycle.TranslateY;
+            }
+            return new(m11, m12, m21, m22, tx + t.AnchorX, ty + t.AnchorY);
         }
 
         Matrix3D m = Identity();

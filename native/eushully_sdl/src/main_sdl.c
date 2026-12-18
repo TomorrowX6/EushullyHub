@@ -21,6 +21,7 @@
 #include "runtime_menu.h"
 #include "locale.h"
 #include "switch_host.h"
+#include "switch_raster.h"
 #endif
 
 #ifdef EUSHULLY_IOS
@@ -890,23 +891,34 @@ static int cb_dialog_text_entry(const char* prompt, const char* initial_utf8, in
     return 1;
 }
 
-static void compute_viewport(int win_w, int win_h) {
-    if (win_w <= 0 || win_h <= 0 || g_canvas_w <= 0 || g_canvas_h <= 0) return;
+static SDL_Rect compute_viewport_for_size(int win_w, int win_h) {
+    SDL_Rect vp = { 0, 0, win_w > 0 ? win_w : 1, win_h > 0 ? win_h : 1 };
+    if (win_w <= 0 || win_h <= 0 || g_canvas_w <= 0 || g_canvas_h <= 0) return vp;
     double scale_x = (double)win_w / (double)g_canvas_w;
     double scale_y = (double)win_h / (double)g_canvas_h;
     double scale = scale_x < scale_y ? scale_x : scale_y;
     int dst_w = (int)(g_canvas_w * scale + 0.5);
     int dst_h = (int)(g_canvas_h * scale + 0.5);
-    g_viewport.x = (win_w - dst_w) / 2;
-    g_viewport.y = (win_h - dst_h) / 2;
-    g_viewport.w = dst_w > 0 ? dst_w : 1;
-    g_viewport.h = dst_h > 0 ? dst_h : 1;
+    vp.x = (win_w - dst_w) / 2;
+    vp.y = (win_h - dst_h) / 2;
+    vp.w = dst_w > 0 ? dst_w : 1;
+    vp.h = dst_h > 0 ? dst_h : 1;
+    return vp;
+}
+
+static void compute_viewport(int win_w, int win_h) {
+    if (win_w <= 0 || win_h <= 0 || g_canvas_w <= 0 || g_canvas_h <= 0) return;
+    g_viewport = compute_viewport_for_size(win_w, win_h);
 }
 
 static void refresh_window_metrics(void) {
 #ifdef __SWITCH__
-    g_win_w = g_draw_w = SWITCH_VIDEO_WIDTH;
-    g_win_h = g_draw_h = SWITCH_VIDEO_HEIGHT;
+    int sw = SWITCH_VIDEO_WIDTH, sh = SWITCH_VIDEO_HEIGHT;
+    eushully_switch_video_get_size(&sw, &sh);
+    g_draw_w = sw > 0 ? sw : SWITCH_VIDEO_WIDTH;
+    g_draw_h = sh > 0 ? sh : SWITCH_VIDEO_HEIGHT;
+    g_win_w = g_draw_w;
+    g_win_h = g_draw_h;
 #else
     int ww = 0, wh = 0;
     if (g_window) {
@@ -2245,7 +2257,7 @@ int main(int argc, char** argv) {
     g_switch_deferred_release.cursor_fx = (float)cursor_x;
     g_switch_deferred_release.cursor_fy = (float)cursor_y;
     const uint8_t* switch_last_pixels = NULL;
-    int switch_last_w = 0, switch_last_h = 0, switch_tex_dirty = 0;
+    int switch_last_w = 0, switch_last_h = 0;
     Uint64 last_pad_update = SDL_GetTicks64();
     const char* profile_game = cfg.game_root ? strrchr(cfg.game_root, '/') : NULL;
     profile_game = profile_game ? profile_game + 1 : cfg.game_root;
@@ -2338,6 +2350,12 @@ int main(int argc, char** argv) {
         if (!g_headless && ATOMIC_XCHG_ACQREL(g_metrics_dirty, 0) != 0) {
             refresh_window_metrics();
         }
+#ifdef __SWITCH__
+        if (!g_headless && eushully_switch_video_sync_mode()) {
+            refresh_window_metrics();
+            ATOMIC_STORE_REL(g_needs_present, 1);
+        }
+#endif
 
         SDL_Event ev;
         while (!g_headless && SDL_PollEvent(&ev)) {
@@ -2465,7 +2483,6 @@ int main(int argc, char** argv) {
                 switch_last_pixels = pixels;
                 switch_last_w = fw;
                 switch_last_h = fh;
-                switch_tex_dirty = 1;
 #else
                 if (g_renderer && g_texture) {
                     SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
@@ -2557,25 +2574,38 @@ int main(int argc, char** argv) {
                             switch_fps_frames = 0;
                         }
                     }
-                } else {
-                    if (switch_tex_dirty && switch_last_pixels && switch_last_w == g_canvas_w && switch_last_h == g_canvas_h) {
-                        SDL_UpdateTexture(g_texture, NULL, switch_last_pixels, switch_last_w * 4);
-                        switch_tex_dirty = 0;
+                } else if (g_switch_surface && g_switch_surface->pixels) {
+                    SDL_RenderFlush(g_renderer);
+                    if (switch_last_pixels && switch_last_w > 0 && switch_last_h > 0 &&
+                        g_switch_surface->format &&
+                        g_switch_surface->format->format == SDL_PIXELFORMAT_RGBA32) {
+                        SDL_Rect surf_vp = compute_viewport_for_size(g_switch_surface->w, g_switch_surface->h);
+                        switch_raster_present_invalidate_letterbox((const uint8_t*)g_switch_surface->pixels);
+                        switch_raster_present_rgba(
+                            (uint8_t*)g_switch_surface->pixels,
+                            g_switch_surface->w, g_switch_surface->h, g_switch_surface->pitch,
+                            switch_last_pixels, switch_last_w, switch_last_h,
+                            surf_vp.x, surf_vp.y, surf_vp.w, surf_vp.h,
+                            0, 0, 0);
+                    } else {
+                        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+                        SDL_RenderClear(g_renderer);
+                        SDL_RenderFlush(g_renderer);
                     }
-                    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-                    SDL_RenderClear(g_renderer);
-                    SDL_RenderCopy(g_renderer, g_texture, NULL, &g_viewport);
                     if (switch_menu.page != IN_GAME) {
                         switch_menu_draw(&switch_menu, g_renderer, g_switch_surface);
                     } else if (cursor_visible) {
-                        SDL_Rect horizontal = {pointer_x - 7, pointer_y - 1, 15, 3};
-                        SDL_Rect vertical = {pointer_x - 1, pointer_y - 7, 3, 15};
+                        SDL_Rect surf_vp = compute_viewport_for_size(g_switch_surface->w, g_switch_surface->h);
+                        int spx = surf_vp.x + cursor_x * surf_vp.w / g_canvas_w;
+                        int spy = surf_vp.y + cursor_y * surf_vp.h / g_canvas_h;
+                        SDL_Rect horizontal = {spx - 7, spy - 1, 15, 3};
+                        SDL_Rect vertical = {spx - 1, spy - 7, 3, 15};
                         SDL_SetRenderDrawColor(g_renderer, 30, 35, 50, 255);
                         SDL_RenderDrawRect(g_renderer, &horizontal);
                         SDL_RenderDrawRect(g_renderer, &vertical);
                         SDL_SetRenderDrawColor(g_renderer, 255, 255, 255, 255);
-                        SDL_RenderDrawLine(g_renderer, pointer_x - 6, pointer_y, pointer_x + 6, pointer_y);
-                        SDL_RenderDrawLine(g_renderer, pointer_x, pointer_y - 6, pointer_x, pointer_y + 6);
+                        SDL_RenderDrawLine(g_renderer, spx - 6, spy, spx + 6, spy);
+                        SDL_RenderDrawLine(g_renderer, spx, spy - 6, spx, spy + 6);
                     }
                     SDL_RenderPresent(g_renderer);
                     eushully_switch_video_present(g_switch_surface);

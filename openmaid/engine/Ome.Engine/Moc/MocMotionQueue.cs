@@ -21,6 +21,11 @@ public sealed class MocMotion(MtnMotion data)
 
     /// <summary><c>getDurationMSec@0x4bd7e0</c>: -1 for a looping motion, else the file's length.</summary>
     public int DurationMs => Loop ? -1 : Data.LoopDurationMs;
+
+    // Cached track -> parameter/part index mapping for the last bound (MocParameters, MocPose) pair.
+    internal MocParameters? BoundParameters;
+    internal MocPose? BoundPose;
+    internal int[]? TrackTargetIndices;
 }
 
 /// <summary>A model's motion queue (native's <c>MotionQueueManager</c>, <c>0x4bca20</c> to <c>0x4bcd40</c>): the playing
@@ -119,15 +124,38 @@ public sealed class MocMotionQueue
         // The motion's own fades as integers (ftol: 1 only at exactly 1), for a line with a fade of its own.
         int motionFadeIn = (int)FadeIn(motion.FadeInMs, entry, now);
         int motionFadeOut = (int)FadeOut(motion.FadeOutMs, entry, now);
-        foreach (MtnTrack track in data.Tracks)
+        IReadOnlyList<MtnTrack> tracks = data.Tracks;
+        int trackCount = tracks.Count;
+        int[]? targetIndices = motion.TrackTargetIndices;
+        if (targetIndices == null
+            || targetIndices.Length != trackCount
+            || !ReferenceEquals(motion.BoundParameters, parameters)
+            || !ReferenceEquals(motion.BoundPose, pose))
         {
+            targetIndices = new int[trackCount];
+            for (int t = 0; t < trackCount; t++)
+            {
+                MtnTrack tr = tracks[t];
+                if (tr.Values.Count == 0 || tr.Kind == MtnTrackKind.Layout)
+                    targetIndices[t] = -1;
+                else if (tr.Kind == MtnTrackKind.PartOpacity)
+                    targetIndices[t] = pose != null && pose.TryGetPartIndex(tr.Name, out int partIndex) ? partIndex : -1;
+                else
+                    targetIndices[t] = parameters.IndexOf(tr.Name);
+            }
+            motion.TrackTargetIndices = targetIndices;
+            motion.BoundParameters = parameters;
+            motion.BoundPose = pose;
+        }
+        for (int t = 0; t < trackCount; t++)
+        {
+            int targetIdx = targetIndices[t];
+            if (targetIdx < 0) continue;
+            MtnTrack track = tracks[t];
             int count = track.Values.Count;
-            // Native reads values[-1] for a line with none and faults; the port skips the line.
-            if (count == 0 || track.Kind == MtnTrackKind.Layout) continue;
             if (track.Kind == MtnTrackKind.PartOpacity)
             {
-                if (pose == null || !pose.TryGetPartIndex(track.Name, out int partIndex)) continue;
-                float curOp = pose.GetPartOpacityByIndex(partIndex);
+                float curOp = pose!.GetPartOpacityByIndex(targetIdx);
                 float opA = track.Values[System.Math.Min(index, count - 1)];
                 float opB = track.Values[System.Math.Min(index + 1, count - 1)];
                 float opVal = System.MathF.Abs(opB - opA) > 0.4f ? opA : opA + (opB - opA) * fraction;
@@ -140,10 +168,10 @@ public sealed class MocMotionQueue
                     float trackWeight = trackFadeOut * motion.Weight * trackFadeIn;
                     opWritten = curOp + (opVal - curOp) * trackWeight;
                 }
-                pose.SetPartOpacityByIndex(partIndex, System.Math.Clamp(opWritten, 0f, 1f));
+                pose.SetPartOpacityByIndex(targetIdx, System.Math.Clamp(opWritten, 0f, 1f));
                 continue;
             }
-            int parameter = parameters.IndexOf(track.Name);
+            int parameter = targetIdx;
             if (track.Kind == MtnTrackKind.Visible)
             {
                 // ALive2DModel::setParamFloat@0x4bd3e0 at weight 1: the value, no interpolation, no fade.

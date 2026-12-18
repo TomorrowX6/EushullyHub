@@ -5,14 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __ARM_NEON
+#if defined(__ARM_NEON) && !defined(SWITCH_RASTER_FORCE_SCALAR)
 #include <arm_neon.h>
+#define RASTER_USE_NEON 1
+#else
+#define RASTER_USE_NEON 0
 #endif
 
 #define WEIGHT_ONE 256
 #define FRAGMENT_STEPS 4096.0f
 #define POLY_SUBPIXEL_BITS 8
 #define POLY_SUBPIXEL_ONE (1LL << POLY_SUBPIXEL_BITS)
+#define FP_SHIFT 24
+#define FP_ONE (1LL << FP_SHIFT)
+#define FP_HALF_TAP (1LL << (FP_SHIFT - 9))
 
 static inline uint8_t unorm_f(float value)
 {
@@ -111,16 +117,106 @@ static inline void compute_tap(double position, int size, int *first, int *secon
     *second = next < 0 ? 0 : (next > last ? last : next);
 }
 
+// Fast 24-bit fractional fixed-point tap extraction (matches compute_tap with zero floor() calls).
+static inline void tap_from_fp24(int64_t fp_centered, int last, int *xa, int *xb, int *wx)
+{
+    int64_t t = fp_centered + FP_HALF_TAP;
+    if (t <= 0) {
+        *xa = 0;
+        *xb = 0;
+        *wx = 0;
+    } else {
+        int64_t max_t = (int64_t)last << FP_SHIFT;
+        if (t >= max_t) {
+            *xa = last;
+            *xb = last;
+            *wx = 0;
+        } else {
+            int idx = (int)(t >> FP_SHIFT);
+            *xa = idx;
+            *xb = idx + 1;
+            *wx = (int)((t >> (FP_SHIFT - 8)) & 0xff);
+        }
+    }
+}
+
+// Analytically clip integer k in [*k0, *k1] so that p0 + k * step lies in [0, limit).
+static inline int clip_affine_span(double p0, double step, double limit, int *k0, int *k1)
+{
+    if (step == 0.0)
+        return (p0 >= 0.0 && p0 < limit);
+    double t_lo, t_hi;
+    if (step > 0.0) {
+        t_lo = -p0 / step;
+        t_hi = (limit - p0) / step;
+    } else {
+        t_lo = (limit - p0) / step;
+        t_hi = -p0 / step;
+    }
+    double lo_d = floor(t_lo) - 1.0;
+    double hi_d = ceil(t_hi) + 1.0;
+    if (hi_d < (double)*k0 || lo_d > (double)*k1)
+        return 0;
+    if (lo_d > (double)*k0) *k0 = (int)lo_d;
+    if (hi_d < (double)*k1) *k1 = (int)hi_d;
+    while (*k0 <= *k1) {
+        double v = p0 + (double)(*k0) * step;
+        if (v >= 0.0 && v < limit) break;
+        (*k0)++;
+    }
+    while (*k1 >= *k0) {
+        double v = p0 + (double)(*k1) * step;
+        if (v >= 0.0 && v < limit) break;
+        (*k1)--;
+    }
+    return *k0 <= *k1;
+}
+
+static inline uint32_t sample_bilinear_u32(
+    const uint32_t *restrict row_a, const uint32_t *restrict row_b,
+    int xa, int xb, int wx, int wy, int allow_zero_alpha_skip)
+{
+    uint32_t u00 = row_a[xa];
+    uint32_t u10 = row_a[xb];
+    uint32_t u01 = row_b[xa];
+    uint32_t u11 = row_b[xb];
+    if (allow_zero_alpha_skip && ((u00 | u10 | u01 | u11) & 0xff000000u) == 0u)
+        return 0u;
+    if (wx == 0 && wy == 0)
+        return u00;
+    if (wy == 0) {
+        uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
+        uint32_t rb = ((u00 & 0x00ff00ffu) * ux + (u10 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+        uint32_t ga = (((u00 >> 8) & 0x00ff00ffu) * ux + ((u10 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+        return (rb >> 8) | ga;
+    }
+    if (wx == 0) {
+        uint32_t uy = (uint32_t)(WEIGHT_ONE - wy);
+        uint32_t rb = ((u00 & 0x00ff00ffu) * uy + (u01 & 0x00ff00ffu) * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
+        uint32_t ga = (((u00 >> 8) & 0x00ff00ffu) * uy + ((u01 >> 8) & 0x00ff00ffu) * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
+        return (rb >> 8) | ga;
+    }
+    uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
+    uint32_t uy = (uint32_t)(WEIGHT_ONE - wy);
+    uint32_t h0_rb = (((u00 & 0x00ff00ffu) * ux + (u10 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
+    uint32_t h0_ga = ((((u00 >> 8) & 0x00ff00ffu) * ux + ((u10 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
+    uint32_t h1_rb = (((u01 & 0x00ff00ffu) * ux + (u11 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
+    uint32_t h1_ga = ((((u01 >> 8) & 0x00ff00ffu) * ux + ((u11 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) >> 8) & 0x00ff00ffu;
+    uint32_t rb = (h0_rb * uy + h1_rb * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
+    uint32_t ga = (h0_ga * uy + h1_ga * (uint32_t)wy + 0x00800080u) & 0xff00ff00u;
+    return (rb >> 8) | ga;
+}
+
 static inline void sample_bilinear_rows(
     const uint32_t *restrict row_a, const uint32_t *restrict row_b,
-    int xa, int xb, int wx, int wy,
+    int xa, int xb, int wx, int wy, int allow_zero_alpha_skip,
     uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a)
 {
     uint32_t u00 = row_a[xa];
     uint32_t u10 = row_a[xb];
     uint32_t u01 = row_b[xa];
     uint32_t u11 = row_b[xb];
-    if (((u00 | u10 | u01 | u11) & 0xff000000u) == 0u) {
+    if (allow_zero_alpha_skip && ((u00 | u10 | u01 | u11) & 0xff000000u) == 0u) {
         *r = *g = *b = *a = 0u;
         return;
     }
@@ -150,12 +246,12 @@ static inline void sample_bilinear_rows(
 
 static inline void sample_bilinear(
     const uint8_t *restrict src, int src_w,
-    int xa, int xb, int wx, int ya, int yb, int wy,
+    int xa, int xb, int wx, int ya, int yb, int wy, int allow_zero_alpha_skip,
     uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a)
 {
     const uint32_t *row_a = (const uint32_t *)(src + (size_t)ya * (size_t)src_w * 4u);
     const uint32_t *row_b = (const uint32_t *)(src + (size_t)yb * (size_t)src_w * 4u);
-    sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, r, g, b, a);
+    sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, allow_zero_alpha_skip, r, g, b, a);
 }
 
 static inline void blend_pixel_u8(uint8_t *restrict d, uint8_t r, uint8_t g, uint8_t b, uint8_t a, int blend)
@@ -203,11 +299,122 @@ static inline void blend_pixel_u8(uint8_t *restrict d, uint8_t r, uint8_t g, uin
     d[3] = div255_round((uint32_t)a * a + (uint32_t)d[3] * inv);
 }
 
-#ifdef __ARM_NEON
+typedef struct {
+    uint8_t r[256];
+    uint8_t g[256];
+    uint8_t b[256];
+    uint8_t a[256];
+    int identity_rgb;
+} ChannelLuts;
+
+typedef struct {
+    int rgb_mode;      // 0 = identity, 1 = multiply, 2 = lerp
+    int unit_alpha;    // 1 if alpha_scale == 1.0f
+    uint8_t tr, tg, tb;
+    uint8_t strength_u8;
+    uint8_t keep_u8;
+    uint8_t alpha_u8;
+} ModParams;
+
+static void build_channel_luts(ChannelLuts *luts, int tr, int tg, int tb,
+                               float strength, float alpha_scale, int multiply_tint)
+{
+    int identity_rgb = multiply_tint ? (tr == 255 && tg == 255 && tb == 255) : (strength == 0.0f);
+    luts->identity_rgb = identity_rgb;
+    float keep = 1.0f - strength;
+    for (int i = 0; i < 256; i++) {
+        luts->a[i] = fragment_unorm((float)i * alpha_scale);
+        if (identity_rgb) {
+            luts->r[i] = (uint8_t)i;
+            luts->g[i] = (uint8_t)i;
+            luts->b[i] = (uint8_t)i;
+        } else if (multiply_tint) {
+            luts->r[i] = fragment_unorm((float)(i * tr) / 255.0f);
+            luts->g[i] = fragment_unorm((float)(i * tg) / 255.0f);
+            luts->b[i] = fragment_unorm((float)(i * tb) / 255.0f);
+        } else {
+            luts->r[i] = fragment_unorm((float)i * keep + (float)tr * strength);
+            luts->g[i] = fragment_unorm((float)i * keep + (float)tg * strength);
+            luts->b[i] = fragment_unorm((float)i * keep + (float)tb * strength);
+        }
+    }
+}
+
+typedef struct {
+    int valid;
+    int tr, tg, tb;
+    uint32_t strength_bits;
+    uint32_t alpha_bits;
+    int multiply_tint;
+    ChannelLuts luts;
+} CachedChannelLuts;
+
+// Thread-local 1-entry cache avoids rebuilding 1024 floorf() entries per sprite (Core 0 + Core 1 safe).
+static _Thread_local CachedChannelLuts tls_luts_cache;
+
+static const ChannelLuts *get_cached_channel_luts(
+    int tr, int tg, int tb, float strength, float alpha_scale, int multiply_tint)
+{
+    int mul_key = multiply_tint ? 1 : 0;
+    uint32_t str_bits = 0u, alpha_bits = 0u;
+    if (!mul_key)
+        memcpy(&str_bits, &strength, sizeof(uint32_t));
+    memcpy(&alpha_bits, &alpha_scale, sizeof(uint32_t));
+    if (tls_luts_cache.valid &&
+        tls_luts_cache.tr == tr &&
+        tls_luts_cache.tg == tg &&
+        tls_luts_cache.tb == tb &&
+        tls_luts_cache.strength_bits == str_bits &&
+        tls_luts_cache.alpha_bits == alpha_bits &&
+        tls_luts_cache.multiply_tint == mul_key) {
+        return &tls_luts_cache.luts;
+    }
+    build_channel_luts(&tls_luts_cache.luts, tr, tg, tb, strength, alpha_scale, mul_key);
+    tls_luts_cache.valid = 1;
+    tls_luts_cache.tr = tr;
+    tls_luts_cache.tg = tg;
+    tls_luts_cache.tb = tb;
+    tls_luts_cache.strength_bits = str_bits;
+    tls_luts_cache.alpha_bits = alpha_bits;
+    tls_luts_cache.multiply_tint = mul_key;
+    return &tls_luts_cache.luts;
+}
+
+static inline ModParams make_mod_params(
+    int tr, int tg, int tb, float strength, float alpha_scale,
+    int multiply_tint, int identity_rgb, uint8_t alpha_u8)
+{
+    ModParams mp;
+    mp.rgb_mode = identity_rgb ? 0 : (multiply_tint ? 1 : 2);
+    mp.unit_alpha = (alpha_scale == 1.0f);
+    mp.tr = (uint8_t)tr;
+    mp.tg = (uint8_t)tg;
+    mp.tb = (uint8_t)tb;
+    int s8 = (int)(strength * 255.0f + 0.5f);
+    if (s8 < 0) s8 = 0;
+    if (s8 > 255) s8 = 255;
+    mp.strength_u8 = (uint8_t)s8;
+    mp.keep_u8 = (uint8_t)(255 - s8);
+    mp.alpha_u8 = alpha_u8;
+    return mp;
+}
+
+#if RASTER_USE_NEON
 static inline uint8x8_t neon_div255_round_u16(uint16x8_t x)
 {
     uint16x8_t t = vaddq_u16(x, vdupq_n_u16(128));
     return vshrn_n_u16(vaddq_u16(t, vshrq_n_u16(t, 8)), 8);
+}
+
+static inline uint8x8_t neon_bilerp_2d_u8(
+    uint8x8_t p00, uint8x8_t p10, uint8x8_t p01, uint8x8_t p11,
+    uint8x8_t v_ux, uint8x8_t v_wx, uint16_t uy, uint16_t wy)
+{
+    uint16x8_t ha = vmlal_u8(vmull_u8(p00, v_ux), p10, v_wx);
+    uint16x8_t hb = vmlal_u8(vmull_u8(p01, v_ux), p11, v_wx);
+    uint32x4_t lo = vmlal_n_u16(vmull_n_u16(vget_low_u16(ha), uy), vget_low_u16(hb), wy);
+    uint32x4_t hi = vmlal_n_u16(vmull_n_u16(vget_high_u16(ha), uy), vget_high_u16(hb), wy);
+    return vmovn_u16(vcombine_u16(vrshrn_n_u32(lo, 16), vrshrn_n_u32(hi, 16)));
 }
 
 static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *restrict src, int count)
@@ -227,7 +434,8 @@ static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *r
     }
     for (; i < count; i++) {
         const uint8_t *sp = src + (size_t)i * 4u;
-        blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sp[3], SWITCH_BLEND_ALPHA);
+        if (sp[3] != 0u)
+            blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sp[3], SWITCH_BLEND_ALPHA);
     }
 }
 
@@ -251,76 +459,208 @@ static inline void neon_blend_span_const_alpha(uint8_t *restrict dst, const uint
     }
 }
 
-static inline void neon_blend_span_additive_unmod(uint8_t *restrict dst, const uint8_t *restrict src, int count)
+static inline void neon_blend_span_scaled_alpha(
+    uint8_t *restrict dst, const uint8_t *restrict src, int count, uint8_t alpha_u8, const uint8_t *lut_a)
 {
     int i = 0;
+    const uint8x8_t v255 = vdup_n_u8(255);
+    const uint8x8_t va = vdup_n_u8(alpha_u8);
     for (; i + 8 <= count; i += 8) {
         uint8x8x4_t s = vld4_u8(src + (size_t)i * 4u);
         uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
-        uint8x8_t a = s.val[3];
+        uint8x8_t eff_a = neon_div255_round_u16(vmull_u8(s.val[3], va));
+        uint8x8_t inv = vsub_u8(v255, eff_a);
+        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], eff_a), d.val[0], inv));
+        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], eff_a), d.val[1], inv));
+        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], eff_a), d.val[2], inv));
+        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(eff_a, eff_a), d.val[3], inv));
+        vst4_u8(dst + (size_t)i * 4u, d);
+    }
+    for (; i < count; i++) {
+        const uint8_t *sp = src + (size_t)i * 4u;
+        uint8_t sa = lut_a[sp[3]];
+        if (sa)
+            blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sa, SWITCH_BLEND_ALPHA);
+    }
+}
+
+typedef struct {
+    int rgb_mode;
+    int unit_alpha;
+    uint8x8_t v255;
+    uint8x8_t vzero;
+    uint8x8_t v_tr, v_tg, v_tb;
+    uint16x8_t v_tr_s, v_tg_s, v_tb_s;
+    uint8x8_t v_keep;
+    uint8x8_t v_alpha;
+} NeonModCtx;
+
+static inline NeonModCtx neon_mod_ctx_init(const ModParams *mp)
+{
+    NeonModCtx ctx;
+    ctx.rgb_mode = mp->rgb_mode;
+    ctx.unit_alpha = mp->unit_alpha;
+    ctx.v255 = vdup_n_u8(255);
+    ctx.vzero = vdup_n_u8(0);
+    ctx.v_tr = vdup_n_u8(mp->tr);
+    ctx.v_tg = vdup_n_u8(mp->tg);
+    ctx.v_tb = vdup_n_u8(mp->tb);
+    ctx.v_tr_s = vdupq_n_u16((uint16_t)mp->tr * (uint16_t)mp->strength_u8);
+    ctx.v_tg_s = vdupq_n_u16((uint16_t)mp->tg * (uint16_t)mp->strength_u8);
+    ctx.v_tb_s = vdupq_n_u16((uint16_t)mp->tb * (uint16_t)mp->strength_u8);
+    ctx.v_keep = vdup_n_u8(mp->keep_u8);
+    ctx.v_alpha = vdup_n_u8(mp->alpha_u8);
+    return ctx;
+}
+
+static inline uint8x8x4_t neon_modulate_8(uint8x8x4_t s, const NeonModCtx *ctx)
+{
+    if (ctx->rgb_mode == 1) {
+        s.val[0] = neon_div255_round_u16(vmull_u8(s.val[0], ctx->v_tr));
+        s.val[1] = neon_div255_round_u16(vmull_u8(s.val[1], ctx->v_tg));
+        s.val[2] = neon_div255_round_u16(vmull_u8(s.val[2], ctx->v_tb));
+    } else if (ctx->rgb_mode == 2) {
+        s.val[0] = neon_div255_round_u16(vmlal_u8(ctx->v_tr_s, s.val[0], ctx->v_keep));
+        s.val[1] = neon_div255_round_u16(vmlal_u8(ctx->v_tg_s, s.val[1], ctx->v_keep));
+        s.val[2] = neon_div255_round_u16(vmlal_u8(ctx->v_tb_s, s.val[2], ctx->v_keep));
+    }
+    if (!ctx->unit_alpha) {
+        s.val[3] = neon_div255_round_u16(vmull_u8(s.val[3], ctx->v_alpha));
+    }
+    return s;
+}
+
+static inline void neon_store_blended_8(uint8_t *restrict dst, uint8x8x4_t s, const NeonModCtx *ctx, int blend)
+{
+    if (blend == SWITCH_BLEND_COPY_ALL) {
+        vst4_u8(dst, s);
+        return;
+    }
+    uint8x8x4_t d = vld4_u8(dst);
+    uint8x8_t a = s.val[3];
+    if (blend == SWITCH_BLEND_COPY) {
+        uint8x8_t mask = vcgt_u8(a, ctx->vzero);
+        d.val[0] = vbsl_u8(mask, s.val[0], d.val[0]);
+        d.val[1] = vbsl_u8(mask, s.val[1], d.val[1]);
+        d.val[2] = vbsl_u8(mask, s.val[2], d.val[2]);
+        d.val[3] = vbsl_u8(mask, a, d.val[3]);
+    } else if (blend == SWITCH_BLEND_ADDITIVE) {
         d.val[0] = vqadd_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
         d.val[1] = vqadd_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
         d.val[2] = vqadd_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
         d.val[3] = vqadd_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
-        vst4_u8(dst + (size_t)i * 4u, d);
-    }
-    for (; i < count; i++) {
-        const uint8_t *sp = src + (size_t)i * 4u;
-        blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sp[3], SWITCH_BLEND_ADDITIVE);
-    }
-}
-
-static inline void neon_blend_span_subtractive_unmod(uint8_t *restrict dst, const uint8_t *restrict src, int count)
-{
-    int i = 0;
-    for (; i + 8 <= count; i += 8) {
-        uint8x8x4_t s = vld4_u8(src + (size_t)i * 4u);
-        uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
-        uint8x8_t a = s.val[3];
+    } else if (blend == SWITCH_BLEND_SUBTRACTIVE) {
         d.val[0] = vqsub_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
         d.val[1] = vqsub_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
         d.val[2] = vqsub_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
         d.val[3] = vqsub_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
-        vst4_u8(dst + (size_t)i * 4u, d);
+    } else {
+        uint8x8_t inv = vsub_u8(ctx->v255, a);
+        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
     }
+    vst4_u8(dst, d);
+}
+
+static void neon_blend_span_mod(
+    uint8_t *restrict dst, const uint8_t *restrict src, int count,
+    const ModParams *mp, const ChannelLuts *luts, int blend)
+{
+    if (blend == SWITCH_BLEND_COPY_ALL && mp->rgb_mode == 0 && mp->unit_alpha) {
+        memcpy(dst, src, (size_t)count * 4u);
+        return;
+    }
+    NeonModCtx ctx = neon_mod_ctx_init(mp);
+    int i = 0;
+    if (blend == SWITCH_BLEND_COPY_ALL) {
+        for (; i + 8 <= count; i += 8) {
+            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            vst4_u8(dst + (size_t)i * 4u, s);
+        }
+    } else if (blend == SWITCH_BLEND_COPY) {
+        for (; i + 8 <= count; i += 8) {
+            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8_t mask = vcgt_u8(s.val[3], ctx.vzero);
+            d.val[0] = vbsl_u8(mask, s.val[0], d.val[0]);
+            d.val[1] = vbsl_u8(mask, s.val[1], d.val[1]);
+            d.val[2] = vbsl_u8(mask, s.val[2], d.val[2]);
+            d.val[3] = vbsl_u8(mask, s.val[3], d.val[3]);
+            vst4_u8(dst + (size_t)i * 4u, d);
+        }
+    } else if (blend == SWITCH_BLEND_ADDITIVE) {
+        for (; i + 8 <= count; i += 8) {
+            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8_t a = s.val[3];
+            d.val[0] = vqadd_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
+            d.val[1] = vqadd_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
+            d.val[2] = vqadd_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
+            d.val[3] = vqadd_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
+            vst4_u8(dst + (size_t)i * 4u, d);
+        }
+    } else if (blend == SWITCH_BLEND_SUBTRACTIVE) {
+        for (; i + 8 <= count; i += 8) {
+            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8_t a = s.val[3];
+            d.val[0] = vqsub_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
+            d.val[1] = vqsub_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
+            d.val[2] = vqsub_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
+            d.val[3] = vqsub_u8(d.val[3], neon_div255_round_u16(vmull_u8(a, a)));
+            vst4_u8(dst + (size_t)i * 4u, d);
+        }
+    } else {
+        for (; i + 8 <= count; i += 8) {
+            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8_t a = s.val[3];
+            uint8x8_t inv = vsub_u8(ctx.v255, a);
+            d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+            d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+            d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+            d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
+            vst4_u8(dst + (size_t)i * 4u, d);
+        }
+    }
+    int skip_zero = (blend != SWITCH_BLEND_COPY_ALL);
     for (; i < count; i++) {
         const uint8_t *sp = src + (size_t)i * 4u;
-        blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sp[3], SWITCH_BLEND_SUBTRACTIVE);
-    }
-}
-#endif
-
-typedef struct {
-    uint8_t r[256];
-    uint8_t g[256];
-    uint8_t b[256];
-    uint8_t a[256];
-    int identity_rgb;
-} ChannelLuts;
-
-static void build_channel_luts(ChannelLuts *luts, int tr, int tg, int tb,
-                               float strength, float alpha_scale, int multiply_tint)
-{
-    int effective_mul = multiply_tint && !(tr == 255 && tg == 255 && tb == 255);
-    luts->identity_rgb = (strength == 0.0f && !effective_mul);
-    float keep = 1.0f - strength;
-    for (int i = 0; i < 256; i++) {
-        luts->a[i] = fragment_unorm((float)i * alpha_scale);
-        if (luts->identity_rgb) {
-            luts->r[i] = (uint8_t)i;
-            luts->g[i] = (uint8_t)i;
-            luts->b[i] = (uint8_t)i;
-        } else if (effective_mul) {
-            luts->r[i] = fragment_unorm((float)(i * tr) / 255.0f);
-            luts->g[i] = fragment_unorm((float)(i * tg) / 255.0f);
-            luts->b[i] = fragment_unorm((float)(i * tb) / 255.0f);
-        } else {
-            luts->r[i] = fragment_unorm((float)i * keep + (float)tr * strength);
-            luts->g[i] = fragment_unorm((float)i * keep + (float)tg * strength);
-            luts->b[i] = fragment_unorm((float)i * keep + (float)tb * strength);
+        uint8_t sa = luts->a[sp[3]];
+        if (sa != 0u || !skip_zero) {
+            blend_pixel_u8(dst + (size_t)i * 4u, luts->r[sp[0]], luts->g[sp[1]], luts->b[sp[2]], sa, blend);
         }
     }
 }
+
+static inline void neon_lerp_rows_u8(
+    uint8_t *restrict out, const uint8_t *restrict row_a, const uint8_t *restrict row_b,
+    int pixel_count, int wy)
+{
+    int bytes = pixel_count * 4;
+    int i = 0;
+    uint8x8_t v_uy = vdup_n_u8((uint8_t)(WEIGHT_ONE - wy));
+    uint8x8_t v_wy = vdup_n_u8((uint8_t)wy);
+    for (; i + 16 <= bytes; i += 16) {
+        uint8x16_t a = vld1q_u8(row_a + i);
+        uint8x16_t b = vld1q_u8(row_b + i);
+        uint8x8_t lo = vrshrn_n_u16(vmlal_u8(vmull_u8(vget_low_u8(a), v_uy), vget_low_u8(b), v_wy), 8);
+        uint8x8_t hi = vrshrn_n_u16(vmlal_u8(vmull_u8(vget_high_u8(a), v_uy), vget_high_u8(b), v_wy), 8);
+        vst1q_u8(out + i, vcombine_u8(lo, hi));
+    }
+    for (; i + 8 <= bytes; i += 8) {
+        uint8x8_t a = vld1_u8(row_a + i);
+        uint8x8_t b = vld1_u8(row_b + i);
+        vst1_u8(out + i, vrshrn_n_u16(vmlal_u8(vmull_u8(a, v_uy), b, v_wy), 8));
+    }
+    uint32_t uy = (uint32_t)(WEIGHT_ONE - wy);
+    uint32_t wy32 = (uint32_t)wy;
+    for (; i < bytes; i++)
+        out[i] = (uint8_t)((row_a[i] * uy + row_b[i] * wy32 + 128u) >> 8);
+}
+#endif
 
 static void blit_translated_unmodulated(
     uint8_t *restrict dst, int dst_w,
@@ -352,7 +692,7 @@ static void blit_translated_unmodulated(
                     if (p >= 0xff000000u || (p & 0xff000000u) == 0u) break;
                     x++;
                 }
-#ifdef __ARM_NEON
+#if RASTER_USE_NEON
                 int run = x - start;
                 if (run >= 8) {
                     neon_blend_span_alpha((uint8_t *)(drow + start), (const uint8_t *)(srow + start), run);
@@ -398,7 +738,7 @@ static void blit_translated_opacity_only(
             } else if (px >= 0xff000000u) {
                 int start = x++;
                 while (x < span_w && srow[x] >= 0xff000000u) x++;
-#ifdef __ARM_NEON
+#if RASTER_USE_NEON
                 int run = x - start;
                 if (run >= 8) {
                     neon_blend_span_const_alpha((uint8_t *)(drow + start), (const uint8_t *)(srow + start), run, opaque_a);
@@ -411,12 +751,27 @@ static void blit_translated_opacity_only(
                     }
                 }
             } else {
-                uint8_t sa = lut_a[px >> 24];
-                if (sa) {
-                    const uint8_t *sp = (const uint8_t *)(srow + x);
-                    blend_pixel_u8((uint8_t *)(drow + x), sp[0], sp[1], sp[2], sa, SWITCH_BLEND_ALPHA);
+                int start = x++;
+                while (x < span_w) {
+                    uint32_t p = srow[x];
+                    if (p >= 0xff000000u || (p & 0xff000000u) == 0u) break;
+                    x++;
                 }
-                x++;
+#if RASTER_USE_NEON
+                int run = x - start;
+                if (run >= 8) {
+                    neon_blend_span_scaled_alpha((uint8_t *)(drow + start), (const uint8_t *)(srow + start),
+                                                 run, opaque_a, lut_a);
+                } else
+#endif
+                {
+                    for (int k = start; k < x; k++) {
+                        const uint8_t *sp = (const uint8_t *)(srow + k);
+                        uint8_t sa = lut_a[sp[3]];
+                        if (sa)
+                            blend_pixel_u8((uint8_t *)(drow + k), sp[0], sp[1], sp[2], sa, SWITCH_BLEND_ALPHA);
+                    }
+                }
             }
         }
     }
@@ -427,52 +782,276 @@ static void blit_translated_lut_span(
     const uint8_t *restrict src, int src_w,
     int src_x, int src_y, int tx, int ty,
     int x0, int y0, int x1, int y1,
-    const ChannelLuts *luts, int blend)
+    const ChannelLuts *luts, const ModParams *mp, int blend)
 {
     int span_w = x1 - x0;
     if (span_w <= 0 || y1 <= y0) return;
 
     int src_base_x = src_x + x0 - tx;
     int skip_zero = (blend != SWITCH_BLEND_COPY_ALL);
-#ifdef __ARM_NEON
-    int unmod_add_sub = (luts->identity_rgb && luts->a[255] == 255u && luts->a[128] == 128u &&
-                         (blend == SWITCH_BLEND_ADDITIVE || blend == SWITCH_BLEND_SUBTRACTIVE));
+#if !RASTER_USE_NEON
+    (void)mp;
 #endif
 
     for (int y = y0; y < y1; y++) {
         const uint32_t *srow = (const uint32_t *)(src + ((size_t)(src_y + y - ty) * (size_t)src_w + (size_t)src_base_x) * 4u);
         uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
+        if (!skip_zero) {
+            if (luts->identity_rgb && luts->a[255] == 255u && luts->a[1] == 1u) {
+                memcpy(drow, srow, (size_t)span_w * 4u);
+                continue;
+            }
+#if RASTER_USE_NEON
+            if (span_w >= 8) {
+                neon_blend_span_mod(drow, (const uint8_t *)srow, span_w, mp, luts, blend);
+                continue;
+            }
+#endif
+            for (int x = 0; x < span_w; x++) {
+                const uint8_t *sp = (const uint8_t *)(srow + x);
+                blend_pixel_u8(drow + (size_t)x * 4u, luts->r[sp[0]], luts->g[sp[1]], luts->b[sp[2]], luts->a[sp[3]], blend);
+            }
+            continue;
+        }
+
         int x = 0;
         while (x < span_w) {
-            if (skip_zero && (srow[x] & 0xff000000u) == 0u) {
+            if ((srow[x] & 0xff000000u) == 0u) {
                 x++;
                 while (x < span_w && (srow[x] & 0xff000000u) == 0u) x++;
                 continue;
             }
-#ifdef __ARM_NEON
-            if (unmod_add_sub) {
-                int start = x++;
-                while (x < span_w && (srow[x] & 0xff000000u) != 0u) x++;
-                int run = x - start;
-                if (blend == SWITCH_BLEND_ADDITIVE)
-                    neon_blend_span_additive_unmod(drow + (size_t)start * 4u, (const uint8_t *)(srow + start), run);
-                else
-                    neon_blend_span_subtractive_unmod(drow + (size_t)start * 4u, (const uint8_t *)(srow + start), run);
+            int start = x++;
+            while (x < span_w && (srow[x] & 0xff000000u) != 0u) x++;
+            int run = x - start;
+#if RASTER_USE_NEON
+            if (run >= 8) {
+                neon_blend_span_mod(drow + (size_t)start * 4u, (const uint8_t *)(srow + start), run, mp, luts, blend);
                 continue;
             }
 #endif
-            const uint8_t *sp = (const uint8_t *)(srow + x);
-            uint8_t sa = luts->a[sp[3]];
-            if (sa != 0u || !skip_zero) {
-                blend_pixel_u8(drow + (size_t)x * 4u, luts->r[sp[0]], luts->g[sp[1]], luts->b[sp[2]], sa, blend);
+            for (int k = start; k < start + run; k++) {
+                const uint8_t *sp = (const uint8_t *)(srow + k);
+                uint8_t sa = luts->a[sp[3]];
+                if (sa != 0u)
+                    blend_pixel_u8(drow + (size_t)k * 4u, luts->r[sp[0]], luts->g[sp[1]], luts->b[sp[2]], sa, blend);
             }
-            x++;
         }
     }
 }
 
-// Reusable axis-aligned column tap buffer (avoids 48 KiB stack allocation per blit call).
-static int s_axis_cols[4096 * 3];
+static void blit_subpixel_translated(
+    uint8_t *restrict dst, int dst_w,
+    const uint8_t *restrict src, int src_w, int src_h,
+    int src_x, int src_y, int width, int height,
+    double m_tx, double m_ty, int x0, int y0, int x1, int y1,
+    int unmodulated, const ChannelLuts *luts, const ModParams *mp, int blend)
+{
+    int vx0 = x0, vx1 = x1;
+    while (vx0 < vx1) {
+        double u = (vx0 + 0.5) - m_tx;
+        if (u >= 0.0 && u < (double)width) break;
+        vx0++;
+    }
+    while (vx1 > vx0) {
+        double u = (vx1 - 1 + 0.5) - m_tx;
+        if (u >= 0.0 && u < (double)width) break;
+        vx1--;
+    }
+    int vy0 = y0, vy1 = y1;
+    while (vy0 < vy1) {
+        double v = (vy0 + 0.5) - m_ty;
+        if (v >= 0.0 && v < (double)height) break;
+        vy0++;
+    }
+    while (vy1 > vy0) {
+        double v = (vy1 - 1 + 0.5) - m_ty;
+        if (v >= 0.0 && v < (double)height) break;
+        vy1--;
+    }
+    if (vx1 <= vx0 || vy1 <= vy0) return;
+
+    double fx = floor(-m_tx);
+    double fy = floor(-m_ty);
+    double frac_x = (-m_tx - fx) * (double)WEIGHT_ONE;
+    int wx = (int)(frac_x + 0.5);
+    if (frac_x - floor(frac_x) == 0.5 && (wx & 1)) wx--;
+    int base_sx = src_x + (int)fx;
+    if (wx >= WEIGHT_ONE) { wx = 0; base_sx++; }
+
+    double frac_y = (-m_ty - fy) * (double)WEIGHT_ONE;
+    int wy = (int)(frac_y + 0.5);
+    if (frac_y - floor(frac_y) == 0.5 && (wy & 1)) wy--;
+    int base_sy = src_y + (int)fy;
+    if (wy >= WEIGHT_ONE) { wy = 0; base_sy++; }
+
+    int need_right = (wx != 0) ? 1 : 0;
+    int ix0 = vx0;
+    if (base_sx + ix0 < 0) ix0 = -base_sx;
+    if (ix0 > vx1) ix0 = vx1;
+    int ix1 = vx1;
+    if (base_sx + (ix1 - 1) + need_right >= src_w) ix1 = src_w - need_right - base_sx;
+    if (ix1 < ix0) ix1 = ix0;
+
+    int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
+#if RASTER_USE_NEON
+    NeonModCtx ctx;
+    if (!unmodulated)
+        ctx = neon_mod_ctx_init(mp);
+    const uint8x8_t v255 = vdup_n_u8(255);
+    const uint8x8_t v_ux = vdup_n_u8((uint8_t)(WEIGHT_ONE - wx));
+    const uint8x8_t v_wx = vdup_n_u8((uint8_t)wx);
+    const uint8x8_t v_uy8 = vdup_n_u8((uint8_t)(WEIGHT_ONE - wy));
+    const uint8x8_t v_wy8 = vdup_n_u8((uint8_t)wy);
+    const uint16_t uy16 = (uint16_t)(WEIGHT_ONE - wy);
+    const uint16_t wy16 = (uint16_t)wy;
+#else
+    (void)mp;
+#endif
+
+    int last_x = src_w - 1;
+    int last_y = src_h - 1;
+    for (int y = vy0; y < vy1; y++) {
+        int sy0 = base_sy + y;
+        int ya = sy0 < 0 ? 0 : (sy0 > last_y ? last_y : sy0);
+        int sy1 = sy0 + 1;
+        int yb = sy1 < 0 ? 0 : (sy1 > last_y ? last_y : sy1);
+        const uint32_t *row_a = (const uint32_t *)(src + (size_t)ya * (size_t)src_w * 4u);
+        const uint32_t *row_b = (const uint32_t *)(src + (size_t)yb * (size_t)src_w * 4u);
+        uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
+
+        // Left clamped edge (typically 0-1 pixel).
+        for (int x = vx0; x < ix0; x++) {
+            int sx = base_sx + x;
+            int xa = sx < 0 ? 0 : (sx > last_x ? last_x : sx);
+            int xb = (sx + 1) < 0 ? 0 : ((sx + 1) > last_x ? last_x : (sx + 1));
+            uint8_t r, g, b, a;
+            sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+            if (unmodulated) {
+                if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+            } else {
+                uint8_t sa = luts->a[a];
+                if (sa != 0u || !allow_zero_skip)
+                    blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+            }
+        }
+
+        // Interior span [ix0, ix1): sx and sx + need_right strictly in [0, src_w - 1].
+        int x = ix0;
+#if RASTER_USE_NEON
+        int ilen = ix1 - ix0;
+        if (ilen >= 8) {
+            if (wx == 0 && (wy == 0 || ya == yb)) {
+                const uint8_t *sp = (const uint8_t *)(row_a + (base_sx + ix0));
+                if (unmodulated)
+                    neon_blend_span_alpha(drow + (size_t)ix0 * 4u, sp, ilen);
+                else
+                    neon_blend_span_mod(drow + (size_t)ix0 * 4u, sp, ilen, mp, luts, blend);
+                x = ix1;
+            } else if (wy == 0 || ya == yb) {
+                for (; x + 8 <= ix1; x += 8) {
+                    int sx = base_sx + x;
+                    uint8x8x4_t p0 = vld4_u8((const uint8_t *)(row_a + sx));
+                    uint8x8x4_t p1 = vld4_u8((const uint8_t *)(row_a + sx + 1));
+                    uint8x8x4_t s;
+                    s.val[0] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[0], v_ux), p1.val[0], v_wx), 8);
+                    s.val[1] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[1], v_ux), p1.val[1], v_wx), 8);
+                    s.val[2] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[2], v_ux), p1.val[2], v_wx), 8);
+                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(p0.val[3], v_ux), p1.val[3], v_wx), 8);
+                    if (unmodulated) {
+                        uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
+                        uint8x8_t a = s.val[3];
+                        uint8x8_t inv = vsub_u8(v255, a);
+                        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+                        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+                        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+                        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
+                        vst4_u8(drow + (size_t)x * 4u, d);
+                    } else {
+                        neon_store_blended_8(drow + (size_t)x * 4u, neon_modulate_8(s, &ctx), &ctx, blend);
+                    }
+                }
+            } else if (wx == 0) {
+                for (; x + 8 <= ix1; x += 8) {
+                    int sx = base_sx + x;
+                    uint8x8x4_t pa = vld4_u8((const uint8_t *)(row_a + sx));
+                    uint8x8x4_t pb = vld4_u8((const uint8_t *)(row_b + sx));
+                    uint8x8x4_t s;
+                    s.val[0] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[0], v_uy8), pb.val[0], v_wy8), 8);
+                    s.val[1] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[1], v_uy8), pb.val[1], v_wy8), 8);
+                    s.val[2] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[2], v_uy8), pb.val[2], v_wy8), 8);
+                    s.val[3] = vrshrn_n_u16(vmlal_u8(vmull_u8(pa.val[3], v_uy8), pb.val[3], v_wy8), 8);
+                    if (unmodulated) {
+                        uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
+                        uint8x8_t a = s.val[3];
+                        uint8x8_t inv = vsub_u8(v255, a);
+                        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+                        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+                        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+                        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
+                        vst4_u8(drow + (size_t)x * 4u, d);
+                    } else {
+                        neon_store_blended_8(drow + (size_t)x * 4u, neon_modulate_8(s, &ctx), &ctx, blend);
+                    }
+                }
+            } else {
+                for (; x + 8 <= ix1; x += 8) {
+                    int sx = base_sx + x;
+                    uint8x8x4_t p00 = vld4_u8((const uint8_t *)(row_a + sx));
+                    uint8x8x4_t p10 = vld4_u8((const uint8_t *)(row_a + sx + 1));
+                    uint8x8x4_t p01 = vld4_u8((const uint8_t *)(row_b + sx));
+                    uint8x8x4_t p11 = vld4_u8((const uint8_t *)(row_b + sx + 1));
+                    uint8x8x4_t s;
+                    s.val[0] = neon_bilerp_2d_u8(p00.val[0], p10.val[0], p01.val[0], p11.val[0], v_ux, v_wx, uy16, wy16);
+                    s.val[1] = neon_bilerp_2d_u8(p00.val[1], p10.val[1], p01.val[1], p11.val[1], v_ux, v_wx, uy16, wy16);
+                    s.val[2] = neon_bilerp_2d_u8(p00.val[2], p10.val[2], p01.val[2], p11.val[2], v_ux, v_wx, uy16, wy16);
+                    s.val[3] = neon_bilerp_2d_u8(p00.val[3], p10.val[3], p01.val[3], p11.val[3], v_ux, v_wx, uy16, wy16);
+                    if (unmodulated) {
+                        uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
+                        uint8x8_t a = s.val[3];
+                        uint8x8_t inv = vsub_u8(v255, a);
+                        d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
+                        d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
+                        d.val[2] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[2], a), d.val[2], inv));
+                        d.val[3] = neon_div255_round_u16(vmlal_u8(vmull_u8(a, a), d.val[3], inv));
+                        vst4_u8(drow + (size_t)x * 4u, d);
+                    } else {
+                        neon_store_blended_8(drow + (size_t)x * 4u, neon_modulate_8(s, &ctx), &ctx, blend);
+                    }
+                }
+            }
+        }
+#endif
+        for (; x < ix1; x++) {
+            int sx = base_sx + x;
+            uint8_t r, g, b, a;
+            sample_bilinear_rows(row_a, row_b, sx, sx + need_right, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+            if (unmodulated) {
+                if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+            } else {
+                uint8_t sa = luts->a[a];
+                if (sa != 0u || !allow_zero_skip)
+                    blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+            }
+        }
+
+        // Right clamped edge (typically 0-1 pixel).
+        for (int x = ix1; x < vx1; x++) {
+            int sx = base_sx + x;
+            int xa = sx < 0 ? 0 : (sx > last_x ? last_x : sx);
+            int xb = (sx + 1) < 0 ? 0 : ((sx + 1) > last_x ? last_x : (sx + 1));
+            uint8_t r, g, b, a;
+            sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+            if (unmodulated) {
+                if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+            } else {
+                uint8_t sa = luts->a[a];
+                if (sa != 0u || !allow_zero_skip)
+                    blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+            }
+        }
+    }
+}
 
 void switch_raster_blit_rgba(
     uint8_t *dst, int dst_w, int dst_h,
@@ -496,15 +1075,18 @@ void switch_raster_blit_rgba(
     int tr = (int)((tint >> 16) & 255);
     int tg = (int)((tint >> 8) & 255);
     int tb = (int)(tint & 255);
-    // GfxState.Presentation passes multiplyTint=true with tint=0xFFFFFF (identity white) on most objects.
-    int effective_mul = multiply_tint && !(tr == 255 && tg == 255 && tb == 255);
-    int identity_rgb = (strength == 0.0f && !effective_mul);
+    // multiply_tint=1 with tint=0xFFFFFF is identity RGB regardless of tint_strength.
+    int identity_rgb = multiply_tint ? (tr == 255 && tg == 255 && tb == 255) : (strength == 0.0f);
     int unmodulated = (alpha_scale == 1.0f && identity_rgb &&
                        (blend == SWITCH_BLEND_ALPHA || blend == SWITCH_BLEND_OPAQUE));
 
-    ChannelLuts luts;
-    if (!unmodulated)
-        build_channel_luts(&luts, tr, tg, tb, strength, alpha_scale, effective_mul);
+    const ChannelLuts *luts = NULL;
+    ModParams mp;
+    memset(&mp, 0, sizeof(mp));
+    if (!unmodulated) {
+        luts = get_cached_channel_luts(tr, tg, tb, strength, alpha_scale, multiply_tint);
+        mp = make_mod_params(tr, tg, tb, strength, alpha_scale, multiply_tint, identity_rgb, luts->a[255]);
+    }
 
     int tx = 0, ty = 0;
     if (try_integer_translation(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, &tx, &ty)) {
@@ -520,11 +1102,11 @@ void switch_raster_blit_rgba(
             blit_translated_unmodulated(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1);
             return;
         }
-        if (luts.identity_rgb && (blend == SWITCH_BLEND_ALPHA || blend == SWITCH_BLEND_OPAQUE)) {
-            blit_translated_opacity_only(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1, luts.a);
+        if (luts->identity_rgb && (blend == SWITCH_BLEND_ALPHA || blend == SWITCH_BLEND_OPAQUE)) {
+            blit_translated_opacity_only(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1, luts->a);
             return;
         }
-        blit_translated_lut_span(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1, &luts, blend);
+        blit_translated_lut_span(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1, luts, &mp, blend);
         return;
     }
 
@@ -536,80 +1118,248 @@ void switch_raster_blit_rgba(
     compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, dst_w, dst_h, &x0, &y0, &x1, &y1);
     if (x1 <= x0 || y1 <= y0) return;
 
+    // Fast NEON subpixel translation (smooth pans, directional blurs, camera sway).
+    if (m_xx == 1.0 && m_yy == 1.0 && m_xy == 0.0 && m_yx == 0.0 &&
+        isfinite(m_tx) && isfinite(m_ty) && fabs(m_tx) < 1e9 && fabs(m_ty) < 1e9) {
+        blit_subpixel_translated(dst, dst_w, src, src_w, src_h, src_x, src_y, width, height,
+                                 m_tx, m_ty, x0, y0, x1, y1, unmodulated, luts, &mp, blend);
+        return;
+    }
+
+    int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
+
+    // Axis-aligned scaling (zoom animations, radial blurs, flips): thread-safe stack buffer + separable NEON vertical pass.
     if (m_xy == 0.0 && m_yx == 0.0) {
         int count = x1 - x0;
+        int stack_cols[1024 * 3];
         int *heap_cols = NULL;
-        int *cols = s_axis_cols;
-        if (count > 4096) {
+        int *cols = stack_cols;
+        if (count > 1024) {
             heap_cols = (int *)malloc((size_t)count * 3u * sizeof(int));
             if (!heap_cols) return;
             cols = heap_cols;
         }
         double u = (x0 + 0.5) * ixx + (y0 + 0.5) * iyx + itx;
+        int valid_i0 = count, valid_i1 = 0;
+        int min_sx = src_w, max_sx = -1;
         for (int i = 0; i < count; i++, u += ixx) {
             int slot = i * 3;
             if (!(u >= 0.0 && u < (double)width)) {
                 cols[slot] = -1;
                 continue;
             }
-            compute_tap((double)src_x + u, src_w, &cols[slot], &cols[slot + 1], &cols[slot + 2]);
+            int xa, xb, wx;
+            compute_tap((double)src_x + u, src_w, &xa, &xb, &wx);
+            cols[slot] = xa;
+            cols[slot + 1] = xb;
+            cols[slot + 2] = wx;
+            if (i < valid_i0) valid_i0 = i;
+            valid_i1 = i + 1;
+            if (xa < min_sx) min_sx = xa;
+            if (xb < min_sx) min_sx = xb;
+            if (xa > max_sx) max_sx = xa;
+            if (xb > max_sx) max_sx = xb;
         }
+        if (valid_i0 >= valid_i1 || max_sx < min_sx) {
+            free(heap_cols);
+            return;
+        }
+
+        int src_span = max_sx - min_sx + 1;
+        uint8_t stack_vrow[1024 * 4];
+        uint8_t *heap_vrow = NULL;
+        uint8_t *vrow_buf = stack_vrow;
+        if (src_span > 1024) {
+            heap_vrow = (uint8_t *)malloc((size_t)src_span * 4u);
+            if (!heap_vrow) {
+                free(heap_cols);
+                return;
+            }
+            vrow_buf = heap_vrow;
+        }
+
         double v = (x0 + 0.5) * ixy + (y0 + 0.5) * iyy + ity;
         for (int y = y0; y < y1; y++, v += iyy) {
             if (!(v >= 0.0 && v < (double)height)) continue;
             int ya, yb, wy;
             compute_tap((double)src_y + v, src_h, &ya, &yb, &wy);
+            if (wy >= WEIGHT_ONE) {
+                ya = yb;
+                wy = 0;
+            }
             const uint32_t *row_a = (const uint32_t *)(src + (size_t)ya * (size_t)src_w * 4u);
             const uint32_t *row_b = (const uint32_t *)(src + (size_t)yb * (size_t)src_w * 4u);
             uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
+
+#if RASTER_USE_NEON
+            const uint32_t *vrow;
+            if (wy == 0 || ya == yb) {
+                vrow = row_a + min_sx;
+            } else {
+                neon_lerp_rows_u8(vrow_buf,
+                                  (const uint8_t *)(row_a + min_sx),
+                                  (const uint8_t *)(row_b + min_sx),
+                                  src_span, wy);
+                vrow = (const uint32_t *)vrow_buf;
+            }
+            uint32_t chunk32[64];
+            for (int base = valid_i0; base < valid_i1; base += 64) {
+                int len = valid_i1 - base;
+                if (len > 64) len = 64;
+                for (int k = 0; k < len; k++) {
+                    int slot = (base + k) * 3;
+                    int xa = cols[slot];
+                    if (xa < 0) {
+                        chunk32[k] = 0u;
+                        continue;
+                    }
+                    int rx0 = xa - min_sx;
+                    int wx = cols[slot + 2];
+                    if (wx == 0) {
+                        chunk32[k] = vrow[rx0];
+                    } else if (wx == WEIGHT_ONE) {
+                        chunk32[k] = vrow[cols[slot + 1] - min_sx];
+                    } else {
+                        uint32_t u0 = vrow[rx0];
+                        uint32_t u1 = vrow[cols[slot + 1] - min_sx];
+                        uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
+                        uint32_t rb = ((u0 & 0x00ff00ffu) * ux + (u1 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                        uint32_t ga = (((u0 >> 8) & 0x00ff00ffu) * ux + ((u1 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                        chunk32[k] = (rb >> 8) | ga;
+                    }
+                }
+                if (unmodulated) {
+                    neon_blend_span_alpha(drow + (size_t)base * 4u, (const uint8_t *)chunk32, len);
+                } else {
+                    neon_blend_span_mod(drow + (size_t)base * 4u, (const uint8_t *)chunk32, len, &mp, luts, blend);
+                }
+            }
+#else
+            (void)vrow_buf;
             if (unmodulated) {
-                for (int i = 0; i < count; i++) {
+                for (int i = valid_i0; i < valid_i1; i++) {
                     int slot = i * 3;
                     int xa = cols[slot];
                     if (xa < 0) continue;
                     uint8_t r, g, b, a;
-                    sample_bilinear_rows(row_a, row_b, xa, cols[slot + 1], cols[slot + 2], wy, &r, &g, &b, &a);
+                    sample_bilinear_rows(row_a, row_b, xa, cols[slot + 1], cols[slot + 2], wy, 1, &r, &g, &b, &a);
                     if (a == 0u) continue;
                     blend_pixel_u8(drow + (size_t)i * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
                 }
             } else {
-                for (int i = 0; i < count; i++) {
+                for (int i = valid_i0; i < valid_i1; i++) {
                     int slot = i * 3;
                     int xa = cols[slot];
                     if (xa < 0) continue;
                     uint8_t r, g, b, a;
-                    sample_bilinear_rows(row_a, row_b, xa, cols[slot + 1], cols[slot + 2], wy, &r, &g, &b, &a);
-                    uint8_t sa = luts.a[a];
-                    if (sa == 0u && blend != SWITCH_BLEND_COPY_ALL) continue;
-                    blend_pixel_u8(drow + (size_t)i * 4u, luts.r[r], luts.g[g], luts.b[b], sa, blend);
+                    sample_bilinear_rows(row_a, row_b, xa, cols[slot + 1], cols[slot + 2], wy, allow_zero_skip, &r, &g, &b, &a);
+                    uint8_t sa = luts->a[a];
+                    if (sa == 0u && allow_zero_skip) continue;
+                    blend_pixel_u8(drow + (size_t)i * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
                 }
             }
+#endif
         }
+        free(heap_vrow);
         free(heap_cols);
         return;
     }
 
+    // General rotated / sheared blits: analytical scanline clipping + 24-bit fixed-point UV stepping.
+    int max_k = x1 - x0 - 1;
     double base_px = (x0 + 0.5) * ixx + (y0 + 0.5) * iyx + itx;
     double base_py = (x0 + 0.5) * ixy + (y0 + 0.5) * iyy + ity;
+    int can_fp = (isfinite(ixx) && isfinite(ixy) && fabs(ixx) < 1e6 && fabs(ixy) < 1e6);
+    int64_t du_fp = can_fp ? (int64_t)llround(ixx * (double)FP_ONE) : 0;
+    int64_t dv_fp = can_fp ? (int64_t)llround(ixy * (double)FP_ONE) : 0;
+    int last_x = src_w - 1;
+    int last_y = src_h - 1;
+
     for (int y = y0; y < y1; y++, base_px += iyx, base_py += iyy) {
-        double px = base_px;
-        double py = base_py;
-        uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-        for (int x = x0; x < x1; x++, px += ixx, py += ixy) {
-            if (!(px >= 0.0 && px < (double)width && py >= 0.0 && py < (double)height))
+        int k0 = 0, k1 = max_k;
+        if (!clip_affine_span(base_px, ixx, (double)width, &k0, &k1) ||
+            !clip_affine_span(base_py, ixy, (double)height, &k0, &k1)) {
+            continue;
+        }
+        uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + k0)) * 4u;
+        int span = k1 - k0 + 1;
+        double sx_start = (double)src_x + (base_px + (double)k0 * ixx) - 0.5;
+        double sy_start = (double)src_y + (base_py + (double)k0 * ixy) - 0.5;
+        if (can_fp && isfinite(sx_start) && isfinite(sy_start) &&
+            fabs(sx_start) < 1e8 && fabs(sy_start) < 1e8) {
+            int64_t u_fp = (int64_t)llround(sx_start * (double)FP_ONE);
+            int64_t v_fp = (int64_t)llround(sy_start * (double)FP_ONE);
+            const uint32_t *src32 = (const uint32_t *)src;
+#if RASTER_USE_NEON
+            if (span >= 8) {
+                uint32_t chunk32[64];
+                for (int base = 0; base < span; base += 64) {
+                    int len = span - base;
+                    if (len > 64) len = 64;
+                    uint32_t any_alpha = 0u;
+                    for (int k = 0; k < len; k++, u_fp += du_fp, v_fp += dv_fp) {
+                        int xa, xb, wx, ya, yb, wy;
+                        tap_from_fp24(u_fp, last_x, &xa, &xb, &wx);
+                        tap_from_fp24(v_fp, last_y, &ya, &yb, &wy);
+                        const uint32_t *ra = src32 + (size_t)ya * (size_t)src_w;
+                        const uint32_t *rb = src32 + (size_t)yb * (size_t)src_w;
+                        uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                        chunk32[k] = px;
+                        any_alpha |= px;
+                    }
+                    if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
+                        continue;
+                    if (unmodulated)
+                        neon_blend_span_alpha(drow + (size_t)base * 4u, (const uint8_t *)chunk32, len);
+                    else
+                        neon_blend_span_mod(drow + (size_t)base * 4u, (const uint8_t *)chunk32, len, &mp, luts, blend);
+                }
                 continue;
-            int xa, xb, wx, ya, yb, wy;
-            compute_tap((double)src_x + px, src_w, &xa, &xb, &wx);
-            compute_tap((double)src_y + py, src_h, &ya, &yb, &wy);
-            uint8_t r, g, b, a;
-            sample_bilinear(src, src_w, xa, xb, wx, ya, yb, wy, &r, &g, &b, &a);
+            }
+#endif
             if (unmodulated) {
-                if (a == 0u) continue;
-                blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+                for (int i = 0; i < span; i++, u_fp += du_fp, v_fp += dv_fp) {
+                    int xa, xb, wx, ya, yb, wy;
+                    tap_from_fp24(u_fp, last_x, &xa, &xb, &wx);
+                    tap_from_fp24(v_fp, last_y, &ya, &yb, &wy);
+                    const uint32_t *ra = src32 + (size_t)ya * (size_t)src_w;
+                    const uint32_t *rb = src32 + (size_t)yb * (size_t)src_w;
+                    uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, 1);
+                    if ((px & 0xff000000u) == 0u) continue;
+                    blend_pixel_u8(drow + (size_t)i * 4u, (uint8_t)px, (uint8_t)(px >> 8),
+                                   (uint8_t)(px >> 16), (uint8_t)(px >> 24), SWITCH_BLEND_ALPHA);
+                }
             } else {
-                uint8_t sa = luts.a[a];
-                if (sa == 0u && blend != SWITCH_BLEND_COPY_ALL) continue;
-                blend_pixel_u8(drow + (size_t)x * 4u, luts.r[r], luts.g[g], luts.b[b], sa, blend);
+                for (int i = 0; i < span; i++, u_fp += du_fp, v_fp += dv_fp) {
+                    int xa, xb, wx, ya, yb, wy;
+                    tap_from_fp24(u_fp, last_x, &xa, &xb, &wx);
+                    tap_from_fp24(v_fp, last_y, &ya, &yb, &wy);
+                    const uint32_t *ra = src32 + (size_t)ya * (size_t)src_w;
+                    const uint32_t *rb = src32 + (size_t)yb * (size_t)src_w;
+                    uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                    uint8_t sa = luts->a[px >> 24];
+                    if (sa == 0u && allow_zero_skip) continue;
+                    blend_pixel_u8(drow + (size_t)i * 4u, luts->r[px & 0xffu],
+                                   luts->g[(px >> 8) & 0xffu], luts->b[(px >> 16) & 0xffu], sa, blend);
+                }
+            }
+        } else {
+            double px = base_px + (double)k0 * ixx;
+            double py = base_py + (double)k0 * ixy;
+            for (int i = 0; i < span; i++, px += ixx, py += ixy) {
+                int xa, xb, wx, ya, yb, wy;
+                compute_tap((double)src_x + px, src_w, &xa, &xb, &wx);
+                compute_tap((double)src_y + py, src_h, &ya, &yb, &wy);
+                uint8_t r, g, b, a;
+                sample_bilinear(src, src_w, xa, xb, wx, ya, yb, wy, allow_zero_skip, &r, &g, &b, &a);
+                if (unmodulated) {
+                    if (a == 0u) continue;
+                    blend_pixel_u8(drow + (size_t)i * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+                } else {
+                    uint8_t sa = luts->a[a];
+                    if (sa == 0u && allow_zero_skip) continue;
+                    blend_pixel_u8(drow + (size_t)i * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+                }
             }
         }
     }
@@ -625,6 +1375,51 @@ void switch_accel_blit_rgba(const SwitchBlitArgs *a)
         a->m_xx, a->m_xy, a->m_yx, a->m_yy, a->m_tx, a->m_ty,
         a->tint, a->tint_strength, a->opacity,
         a->multiply_tint, a->blend);
+}
+
+static void fill_span_rgba_alpha(uint8_t *restrict drow, int span_w, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    if (span_w <= 0) return;
+    if (a == 255u) {
+        uint32_t packed = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | 0xff000000u;
+        uint32_t *d32 = (uint32_t *)drow;
+        int x = 0;
+#if RASTER_USE_NEON
+        uint32x4_t vp = vdupq_n_u32(packed);
+        for (; x + 4 <= span_w; x += 4)
+            vst1q_u32(d32 + x, vp);
+#endif
+        for (; x < span_w; x++) d32[x] = packed;
+        return;
+    }
+    int x = 0;
+#if RASTER_USE_NEON
+    uint16x8_t ra = vdupq_n_u16((uint16_t)r * a);
+    uint16x8_t ga = vdupq_n_u16((uint16_t)g * a);
+    uint16x8_t ba = vdupq_n_u16((uint16_t)b * a);
+    uint16x8_t aa = vdupq_n_u16((uint16_t)a * a);
+    uint8x8_t inv = vdup_n_u8((uint8_t)(255u - a));
+    for (; x + 8 <= span_w; x += 8) {
+        uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
+        d.val[0] = neon_div255_round_u16(vmlal_u8(ra, d.val[0], inv));
+        d.val[1] = neon_div255_round_u16(vmlal_u8(ga, d.val[1], inv));
+        d.val[2] = neon_div255_round_u16(vmlal_u8(ba, d.val[2], inv));
+        d.val[3] = neon_div255_round_u16(vmlal_u8(aa, d.val[3], inv));
+        vst4_u8(drow + (size_t)x * 4u, d);
+    }
+#endif
+    for (; x < span_w; x++)
+        blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+}
+
+static void fill_rect_rgba_alpha(
+    uint8_t *restrict dst, int dst_w, int x0, int y0, int x1, int y1,
+    uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    int span_w = x1 - x0;
+    if (span_w <= 0 || y1 <= y0) return;
+    for (int y = y0; y < y1; y++)
+        fill_span_rgba_alpha(dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u, span_w, r, g, b, a);
 }
 
 void switch_raster_fill_rgba(
@@ -651,52 +1446,7 @@ void switch_raster_fill_rgba(
         int64_t ey = (int64_t)ty + (int64_t)height;
         int x1 = ex < (int64_t)dst_w ? (int)ex : dst_w;
         int y1 = ey < (int64_t)dst_h ? (int)ey : dst_h;
-        int span_w = x1 - x0;
-        if (span_w <= 0 || y1 <= y0) return;
-
-        if (a == 255u) {
-            uint32_t packed = (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | 0xff000000u;
-#ifdef __ARM_NEON
-            uint32x4_t vp = vdupq_n_u32(packed);
-#endif
-            for (int y = y0; y < y1; y++) {
-                uint32_t *drow = (uint32_t *)(dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u);
-                int x = 0;
-#ifdef __ARM_NEON
-                for (; x + 4 <= span_w; x += 4)
-                    vst1q_u32(drow + x, vp);
-#endif
-                for (; x < span_w; x++) drow[x] = packed;
-            }
-            return;
-        }
-#ifdef __ARM_NEON
-        uint16x8_t ra = vdupq_n_u16((uint16_t)r * a);
-        uint16x8_t ga = vdupq_n_u16((uint16_t)g * a);
-        uint16x8_t ba = vdupq_n_u16((uint16_t)b * a);
-        uint16x8_t aa = vdupq_n_u16((uint16_t)a * a);
-        uint8x8_t inv = vdup_n_u8((uint8_t)(255u - a));
-        for (int y = y0; y < y1; y++) {
-            uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
-            int x = 0;
-            for (; x + 8 <= span_w; x += 8) {
-                uint8x8x4_t d = vld4_u8(drow + (size_t)x * 4u);
-                d.val[0] = neon_div255_round_u16(vmlal_u8(ra, d.val[0], inv));
-                d.val[1] = neon_div255_round_u16(vmlal_u8(ga, d.val[1], inv));
-                d.val[2] = neon_div255_round_u16(vmlal_u8(ba, d.val[2], inv));
-                d.val[3] = neon_div255_round_u16(vmlal_u8(aa, d.val[3], inv));
-                vst4_u8(drow + (size_t)x * 4u, d);
-            }
-            for (; x < span_w; x++)
-                blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
-        }
-#else
-        for (int y = y0; y < y1; y++) {
-            uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
-            for (int x = 0; x < span_w; x++)
-                blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
-        }
-#endif
+        fill_rect_rgba_alpha(dst, dst_w, x0, y0, x1, y1, r, g, b, a);
         return;
     }
 
@@ -708,33 +1458,30 @@ void switch_raster_fill_rgba(
     compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, dst_w, dst_h, &x0, &y0, &x1, &y1);
     if (x1 <= x0 || y1 <= y0) return;
 
-    if (m_xy == 0.0 && m_yx == 0.0 && (x1 - x0) <= 4096) {
-        int count = x1 - x0;
-        uint8_t included[4096];
-        double u = (x0 + 0.5) * ixx + (y0 + 0.5) * iyx + itx;
-        for (int i = 0; i < count; i++, u += ixx)
-            included[i] = (u >= 0.0 && u < (double)width) ? 1u : 0u;
-        double v = (x0 + 0.5) * ixy + (y0 + 0.5) * iyy + ity;
-        for (int y = y0; y < y1; y++, v += iyy) {
-            if (v < 0.0 || v >= (double)height) continue;
-            uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
-            for (int i = 0; i < count; i++) {
-                if (included[i])
-                    blend_pixel_u8(drow + (size_t)i * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
-            }
+    // Axis-aligned fill: compute single contiguous [fx0, fx1) x [fy0, fy1) analytically and reuse NEON span fill!
+    if (m_xy == 0.0 && m_yx == 0.0) {
+        int kx0 = 0, kx1 = x1 - x0 - 1;
+        int ky0 = 0, ky1 = y1 - y0 - 1;
+        double u0 = (x0 + 0.5) * ixx + itx;
+        double v0 = (y0 + 0.5) * iyy + ity;
+        if (clip_affine_span(u0, ixx, (double)width, &kx0, &kx1) &&
+            clip_affine_span(v0, iyy, (double)height, &ky0, &ky1)) {
+            fill_rect_rgba_alpha(dst, dst_w, x0 + kx0, y0 + ky0, x0 + kx1 + 1, y0 + ky1 + 1, r, g, b, a);
         }
         return;
     }
 
+    int max_k = x1 - x0 - 1;
     double base_px = (x0 + 0.5) * ixx + (y0 + 0.5) * iyx + itx;
     double base_py = (x0 + 0.5) * ixy + (y0 + 0.5) * iyy + ity;
     for (int y = y0; y < y1; y++, base_px += iyx, base_py += iyy) {
-        double px = base_px, py = base_py;
-        uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-        for (int x = x0; x < x1; x++, px += ixx, py += ixy) {
-            if (px >= 0.0 && px < (double)width && py >= 0.0 && py < (double)height)
-                blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+        int k0 = 0, k1 = max_k;
+        if (!clip_affine_span(base_px, ixx, (double)width, &k0, &k1) ||
+            !clip_affine_span(base_py, ixy, (double)height, &k0, &k1)) {
+            continue;
         }
+        fill_span_rgba_alpha(dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + k0)) * 4u,
+                             k1 - k0 + 1, r, g, b, a);
     }
 }
 
@@ -750,6 +1497,16 @@ void switch_accel_fill_rgba(const SwitchFillArgs *a)
 
 // ---- Native Polygon Rasterizer (matches SoftwareAffineRasterizer.Polygons.cs) ----
 
+typedef struct {
+    int valid;
+    uint32_t last_argb;
+    float last_alpha_scale;
+    int white_rgb;
+    int unit_a;
+    ChannelLuts luts;
+    ModParams mp;
+} PolyFlatLuts;
+
 static inline int64_t poly_snap(float coord)
 {
     double scaled = rint((double)coord * (double)POLY_SUBPIXEL_ONE);
@@ -764,6 +1521,28 @@ static inline int poly_top_left(int64_t dx, int64_t dy)
     return (dy < 0) || (dy == 0 && dx > 0);
 }
 
+// Exact integer scanline clipping of edge inequality: e0 + dx * step >= min_e for dx in [*dx0, *dx1].
+static inline int poly_clip_edge_span(int64_t e0, int64_t step, int64_t min_e, int *dx0, int *dx1)
+{
+    if (step == 0)
+        return e0 >= min_e;
+    if (step > 0) {
+        int64_t need = min_e - e0;
+        if (need > 0) {
+            int64_t lo = (need - 1) / step + 1;
+            if (lo > *dx1) return 0;
+            if (lo > *dx0) *dx0 = (int)lo;
+        }
+    } else {
+        int64_t rhs = e0 - min_e;
+        if (rhs < 0) return 0;
+        int64_t hi = rhs / (-step);
+        if (hi < *dx0) return 0;
+        if (hi < *dx1) *dx1 = (int)hi;
+    }
+    return *dx0 <= *dx1;
+}
+
 static inline float poly_channel(uint32_t a, uint32_t b, uint32_t c, int shift, double wa, double wb, double wc)
 {
     double v = (double)((a >> shift) & 0xffu) * wa
@@ -775,12 +1554,13 @@ static inline float poly_channel(uint32_t a, uint32_t b, uint32_t c, int shift, 
 }
 
 static inline void poly_sample_clamped(const uint8_t *tex, int w, int h, double u, double v,
+                                       int allow_zero_skip,
                                        uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a)
 {
     int xa, xb, wx, ya, yb, wy;
     compute_tap(u * (double)w, w, &xa, &xb, &wx);
     compute_tap(v * (double)h, h, &ya, &yb, &wy);
-    sample_bilinear(tex, w, xa, xb, wx, ya, yb, wy, r, g, b, a);
+    sample_bilinear(tex, w, xa, xb, wx, ya, yb, wy, allow_zero_skip, r, g, b, a);
 }
 
 static inline void poly_blend(uint8_t *d, uint8_t r, uint8_t g, uint8_t b, uint8_t a, int blend)
@@ -801,12 +1581,122 @@ static inline void poly_blend(uint8_t *d, uint8_t r, uint8_t g, uint8_t b, uint8
     }
 }
 
+static void poly_fill_flat_span(uint8_t *restrict dspan, int span_len,
+                                uint8_t fr, uint8_t fg, uint8_t fb, uint8_t fa, int blend)
+{
+    if (span_len <= 0) return;
+    if (blend == SWITCH_POLY_BLEND_REPLACE) {
+        uint32_t packed = (uint32_t)fr | ((uint32_t)fg << 8) | ((uint32_t)fb << 16) | ((uint32_t)fa << 24);
+        uint32_t *d32 = (uint32_t *)dspan;
+        int x = 0;
+#if RASTER_USE_NEON
+        uint32x4_t vp = vdupq_n_u32(packed);
+        for (; x + 4 <= span_len; x += 4)
+            vst1q_u32(d32 + x, vp);
+#endif
+        for (; x < span_len; x++) d32[x] = packed;
+        return;
+    }
+    if (fa == 0u) return;
+    if (blend == SWITCH_POLY_BLEND_ADDITIVE) {
+        uint8_t ar = div255_round((uint32_t)fr * fa);
+        uint8_t ag = div255_round((uint32_t)fg * fa);
+        uint8_t ab = div255_round((uint32_t)fb * fa);
+        uint8_t aa = div255_round((uint32_t)fa * fa);
+        int x = 0;
+#if RASTER_USE_NEON
+        uint32_t packed = (uint32_t)ar | ((uint32_t)ag << 8) | ((uint32_t)ab << 16) | ((uint32_t)aa << 24);
+        uint8x16_t vadd = vreinterpretq_u8_u32(vdupq_n_u32(packed));
+        for (; x + 4 <= span_len; x += 4) {
+            uint8_t *p = dspan + (size_t)x * 4u;
+            vst1q_u8(p, vqaddq_u8(vld1q_u8(p), vadd));
+        }
+#endif
+        for (; x < span_len; x++) {
+            uint8_t *p = dspan + (size_t)x * 4u;
+            uint32_t r0 = (uint32_t)p[0] + ar;
+            uint32_t g0 = (uint32_t)p[1] + ag;
+            uint32_t b0 = (uint32_t)p[2] + ab;
+            uint32_t a0 = (uint32_t)p[3] + aa;
+            p[0] = (uint8_t)(r0 < 255u ? r0 : 255u);
+            p[1] = (uint8_t)(g0 < 255u ? g0 : 255u);
+            p[2] = (uint8_t)(b0 < 255u ? b0 : 255u);
+            p[3] = (uint8_t)(a0 < 255u ? a0 : 255u);
+        }
+        return;
+    }
+    if (blend == SWITCH_POLY_BLEND_SUBTRACTIVE) {
+        uint8_t sr = div255_round((uint32_t)fr * fa);
+        uint8_t sg = div255_round((uint32_t)fg * fa);
+        uint8_t sb = div255_round((uint32_t)fb * fa);
+        uint8_t sa = div255_round((uint32_t)fa * fa);
+        int x = 0;
+#if RASTER_USE_NEON
+        uint32_t packed = (uint32_t)sr | ((uint32_t)sg << 8) | ((uint32_t)sb << 16) | ((uint32_t)sa << 24);
+        uint8x16_t vsub = vreinterpretq_u8_u32(vdupq_n_u32(packed));
+        for (; x + 4 <= span_len; x += 4) {
+            uint8_t *p = dspan + (size_t)x * 4u;
+            vst1q_u8(p, vqsubq_u8(vld1q_u8(p), vsub));
+        }
+#endif
+        for (; x < span_len; x++) {
+            uint8_t *p = dspan + (size_t)x * 4u;
+            p[0] = p[0] > sr ? (uint8_t)(p[0] - sr) : 0u;
+            p[1] = p[1] > sg ? (uint8_t)(p[1] - sg) : 0u;
+            p[2] = p[2] > sb ? (uint8_t)(p[2] - sb) : 0u;
+            p[3] = p[3] > sa ? (uint8_t)(p[3] - sa) : 0u;
+        }
+        return;
+    }
+    fill_span_rgba_alpha(dspan, span_len, fr, fg, fb, fa);
+}
+
+static void poly_flat_luts_ensure(PolyFlatLuts *pl, uint32_t argb, float alpha_scale)
+{
+    if (pl->valid && pl->last_argb == argb && pl->last_alpha_scale == alpha_scale)
+        return;
+    int fr_i = (int)((argb >> 16) & 0xffu);
+    int fg_i = (int)((argb >> 8) & 0xffu);
+    int fb_i = (int)(argb & 0xffu);
+    float flat_a = (float)((argb >> 24) & 0xffu);
+    float flat_r = (float)fr_i;
+    float flat_g = (float)fg_i;
+    float flat_b = (float)fb_i;
+    pl->white_rgb = ((argb & 0x00ffffffu) == 0x00ffffffu);
+    pl->unit_a = (flat_a == 255.0f && alpha_scale == 1.0f);
+    pl->luts.identity_rgb = pl->white_rgb;
+    for (int i = 0; i < 256; i++) {
+        if (pl->white_rgb) {
+            pl->luts.r[i] = (uint8_t)i;
+            pl->luts.g[i] = (uint8_t)i;
+            pl->luts.b[i] = (uint8_t)i;
+        } else {
+            pl->luts.r[i] = fragment_unorm((float)i * flat_r / 255.0f);
+            pl->luts.g[i] = fragment_unorm((float)i * flat_g / 255.0f);
+            pl->luts.b[i] = fragment_unorm((float)i * flat_b / 255.0f);
+        }
+        pl->luts.a[i] = pl->unit_a ? (uint8_t)i : fragment_unorm(((float)i * flat_a / 255.0f) * alpha_scale);
+    }
+    pl->mp.rgb_mode = pl->white_rgb ? 0 : 1;
+    pl->mp.unit_alpha = pl->unit_a;
+    pl->mp.tr = (uint8_t)fr_i;
+    pl->mp.tg = (uint8_t)fg_i;
+    pl->mp.tb = (uint8_t)fb_i;
+    pl->mp.strength_u8 = 0u;
+    pl->mp.keep_u8 = 255u;
+    pl->mp.alpha_u8 = pl->luts.a[255];
+    pl->last_argb = argb;
+    pl->last_alpha_scale = alpha_scale;
+    pl->valid = 1;
+}
+
 static void draw_triangle(
     uint8_t *restrict dst, int dst_w, int dst_h,
     SwitchPolygonVertex a, SwitchPolygonVertex b, SwitchPolygonVertex c,
     int blend, float alpha_scale,
     const uint8_t *first, int first_w, int first_h,
-    const uint8_t *second, int second_w, int second_h)
+    const uint8_t *second, int second_w, int second_h,
+    PolyFlatLuts *flat_luts)
 {
     int64_t ax = poly_snap(a.x), ay = poly_snap(a.y);
     int64_t bx = poly_snap(b.x), by = poly_snap(b.y);
@@ -840,18 +1730,21 @@ static void draw_triangle(
     int64_t min_ca = poly_top_left(ax - cx, ay - cy) ? 0 : 1;
     double inv_area = 1.0 / (double)area;
 
-    int64_t ab_step_x = -(by - ay) << POLY_SUBPIXEL_BITS;
-    int64_t ab_step_y =  (bx - ax) << POLY_SUBPIXEL_BITS;
-    int64_t bc_step_x = -(cy - by) << POLY_SUBPIXEL_BITS;
-    int64_t bc_step_y =  (cx - bx) << POLY_SUBPIXEL_BITS;
-    int64_t ca_step_x = -(ay - cy) << POLY_SUBPIXEL_BITS;
-    int64_t ca_step_y =  (ax - cx) << POLY_SUBPIXEL_BITS;
+    int64_t ab_step_x = -(by - ay) * POLY_SUBPIXEL_ONE;
+    int64_t ab_step_y =  (bx - ax) * POLY_SUBPIXEL_ONE;
+    int64_t bc_step_x = -(cy - by) * POLY_SUBPIXEL_ONE;
+    int64_t bc_step_y =  (cx - bx) * POLY_SUBPIXEL_ONE;
+    int64_t ca_step_x = -(ay - cy) * POLY_SUBPIXEL_ONE;
+    int64_t ca_step_y =  (ax - cx) * POLY_SUBPIXEL_ONE;
 
     int64_t px0 = ((int64_t)x0 << POLY_SUBPIXEL_BITS) + POLY_SUBPIXEL_ONE / 2;
     int64_t py0 = ((int64_t)y0 << POLY_SUBPIXEL_BITS) + POLY_SUBPIXEL_ONE / 2;
     int64_t ab_row = (bx - ax) * (py0 - ay) - (by - ay) * (px0 - ax);
     int64_t bc_row = (cx - bx) * (py0 - by) - (cy - by) * (px0 - bx);
     int64_t ca_row = (ax - cx) * (py0 - cy) - (ay - cy) * (px0 - cx);
+
+    int max_dx = x1 - x0;
+    int allow_zero_skip = (blend != SWITCH_POLY_BLEND_REPLACE);
 
     uint32_t ca_col = a.argb, cb_col = b.argb, cc_col = c.argb;
     if (ca_col == cb_col && cb_col == cc_col) {
@@ -866,18 +1759,15 @@ static void draw_triangle(
             uint8_t fb = fragment_unorm(flat_b);
             uint8_t fa = fragment_unorm(flat_a * alpha_scale);
             if (fa == 0u && blend != SWITCH_POLY_BLEND_REPLACE) return;
-            for (int y = y0; y <= y1; y++) {
-                int64_t ab = ab_row, bc = bc_row, ca2 = ca_row;
-                uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-                int entered = 0;
-                for (int x = x0; x <= x1; x++) {
-                    if (ab >= min_ab && bc >= min_bc && ca2 >= min_ca) {
-                        entered = 1;
-                        poly_blend(drow + (size_t)x * 4u, fr, fg, fb, fa, blend);
-                    } else if (entered) break;
-                    ab += ab_step_x; bc += bc_step_x; ca2 += ca_step_x;
+            for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+                int dx0 = 0, dx1 = max_dx;
+                if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+                    !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+                    !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+                    continue;
                 }
-                ab_row += ab_step_y; bc_row += bc_step_y; ca_row += ca_step_y;
+                uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+                poly_fill_flat_span(dspan, dx1 - dx0 + 1, fr, fg, fb, fa, blend);
             }
             return;
         }
@@ -887,126 +1777,193 @@ static void draw_triangle(
         double dv_dx = ((double)a.v * (double)bc_step_x + (double)b.v * (double)ca_step_x + (double)c.v * (double)ab_step_x) * inv_area;
 
         if (!second) {
-            int white_rgb = ((ca_col & 0x00ffffffu) == 0x00ffffffu);
-            int unit_a = (flat_a == 255.0f && alpha_scale == 1.0f);
-            uint8_t r_lut[256], g_lut[256], b_lut[256], a_lut[256];
-            if (!white_rgb) {
-                for (int i = 0; i < 256; i++) {
-                    r_lut[i] = fragment_unorm((float)i * flat_r / 255.0f);
-                    g_lut[i] = fragment_unorm((float)i * flat_g / 255.0f);
-                    b_lut[i] = fragment_unorm((float)i * flat_b / 255.0f);
-                }
-            }
-            if (!unit_a) {
-                for (int i = 0; i < 256; i++)
-                    a_lut[i] = fragment_unorm(((float)i * flat_a / 255.0f) * alpha_scale);
-            }
+            poly_flat_luts_ensure(flat_luts, ca_col, alpha_scale);
+            int white_rgb = flat_luts->white_rgb;
+            int unit_a = flat_luts->unit_a;
             double du_w_dx = du_dx * (double)first_w;
             double dv_h_dx = dv_dx * (double)first_h;
-            for (int y = y0; y <= y1; y++) {
-                int64_t ab = ab_row, bc = bc_row, ca2 = ca_row;
-                double u_w = ((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area * (double)first_w;
-                double v_h = ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area * (double)first_h;
-                uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-                int entered = 0;
-                for (int x = x0; x <= x1; x++) {
-                    if (ab >= min_ab && bc >= min_bc && ca2 >= min_ca) {
-                        entered = 1;
+            int can_fp = (isfinite(du_w_dx) && isfinite(dv_h_dx) && fabs(du_w_dx) < 1e6 && fabs(dv_h_dx) < 1e6);
+            int64_t du_fp = can_fp ? (int64_t)llround(du_w_dx * (double)FP_ONE) : 0;
+            int64_t dv_fp = can_fp ? (int64_t)llround(dv_h_dx * (double)FP_ONE) : 0;
+            int last_w = first_w - 1;
+            int last_h = first_h - 1;
+
+            for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+                int dx0 = 0, dx1 = max_dx;
+                if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+                    !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+                    !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+                    continue;
+                }
+                int span_len = dx1 - dx0 + 1;
+                uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+                double u_w = ((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area * (double)first_w
+                           + (double)dx0 * du_w_dx;
+                double v_h = ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area * (double)first_h
+                           + (double)dx0 * dv_h_dx;
+
+                if (can_fp && isfinite(u_w) && isfinite(v_h) && fabs(u_w) < 1e8 && fabs(v_h) < 1e8) {
+                    int64_t u_fp = (int64_t)llround((u_w - 0.5) * (double)FP_ONE);
+                    int64_t v_fp = (int64_t)llround((v_h - 0.5) * (double)FP_ONE);
+                    const uint32_t *tex32 = (const uint32_t *)first;
+#if RASTER_USE_NEON
+                    if (span_len >= 8) {
+                        int blit_blend = (blend == SWITCH_POLY_BLEND_REPLACE) ? SWITCH_BLEND_COPY_ALL :
+                                         (blend == SWITCH_POLY_BLEND_ADDITIVE) ? SWITCH_BLEND_ADDITIVE :
+                                         (blend == SWITCH_POLY_BLEND_SUBTRACTIVE) ? SWITCH_BLEND_SUBTRACTIVE :
+                                         SWITCH_BLEND_ALPHA;
+                        uint32_t chunk32[64];
+                        for (int base = 0; base < span_len; base += 64) {
+                            int len = span_len - base;
+                            if (len > 64) len = 64;
+                            uint32_t any_alpha = 0u;
+                            for (int k = 0; k < len; k++, u_fp += du_fp, v_fp += dv_fp) {
+                                int xa, xb, wx, ya, yb, wy;
+                                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
+                                tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
+                                const uint32_t *ra = tex32 + (size_t)ya * (size_t)first_w;
+                                const uint32_t *rb = tex32 + (size_t)yb * (size_t)first_w;
+                                uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                                chunk32[k] = px;
+                                any_alpha |= px;
+                            }
+                            if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
+                                continue;
+                            if (white_rgb && unit_a && blit_blend == SWITCH_BLEND_ALPHA)
+                                neon_blend_span_alpha(dspan + (size_t)base * 4u, (const uint8_t *)chunk32, len);
+                            else
+                                neon_blend_span_mod(dspan + (size_t)base * 4u, (const uint8_t *)chunk32, len,
+                                                    &flat_luts->mp, &flat_luts->luts, blit_blend);
+                        }
+                        continue;
+                    }
+#endif
+                    if (white_rgb && unit_a && blend == SWITCH_POLY_BLEND_ALPHA) {
+                        for (int k = 0; k < span_len; k++, u_fp += du_fp, v_fp += dv_fp) {
+                            int xa, xb, wx, ya, yb, wy;
+                            tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
+                            tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
+                            const uint32_t *ra = tex32 + (size_t)ya * (size_t)first_w;
+                            const uint32_t *rb = tex32 + (size_t)yb * (size_t)first_w;
+                            uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, 1);
+                            if ((px & 0xff000000u) != 0u)
+                                blend_pixel_u8(dspan + (size_t)k * 4u, (uint8_t)px, (uint8_t)(px >> 8),
+                                               (uint8_t)(px >> 16), (uint8_t)(px >> 24), SWITCH_BLEND_ALPHA);
+                        }
+                    } else {
+                        for (int k = 0; k < span_len; k++, u_fp += du_fp, v_fp += dv_fp) {
+                            int xa, xb, wx, ya, yb, wy;
+                            tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
+                            tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
+                            const uint32_t *ra = tex32 + (size_t)ya * (size_t)first_w;
+                            const uint32_t *rb = tex32 + (size_t)yb * (size_t)first_w;
+                            uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+                            uint8_t fa = unit_a ? (uint8_t)(px >> 24) : flat_luts->luts.a[px >> 24];
+                            if (fa != 0u || !allow_zero_skip) {
+                                uint8_t fr = white_rgb ? (uint8_t)(px & 0xffu) : flat_luts->luts.r[px & 0xffu];
+                                uint8_t fg = white_rgb ? (uint8_t)((px >> 8) & 0xffu) : flat_luts->luts.g[(px >> 8) & 0xffu];
+                                uint8_t fb = white_rgb ? (uint8_t)((px >> 16) & 0xffu) : flat_luts->luts.b[(px >> 16) & 0xffu];
+                                poly_blend(dspan + (size_t)k * 4u, fr, fg, fb, fa, blend);
+                            }
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < span_len; k++, u_w += du_w_dx, v_h += dv_h_dx) {
                         int xa, xb, wx, ya, yb, wy;
                         compute_tap(u_w, first_w, &xa, &xb, &wx);
                         compute_tap(v_h, first_h, &ya, &yb, &wy);
                         uint8_t r0, g0, b0, a0;
-                        sample_bilinear(first, first_w, xa, xb, wx, ya, yb, wy, &r0, &g0, &b0, &a0);
-                        uint8_t fa = unit_a ? a0 : a_lut[a0];
-                        if (fa != 0u || blend == SWITCH_POLY_BLEND_REPLACE) {
-                            uint8_t fr = white_rgb ? r0 : r_lut[r0];
-                            uint8_t fg = white_rgb ? g0 : g_lut[g0];
-                            uint8_t fb = white_rgb ? b0 : b_lut[b0];
-                            poly_blend(drow + (size_t)x * 4u, fr, fg, fb, fa, blend);
+                        sample_bilinear(first, first_w, xa, xb, wx, ya, yb, wy, allow_zero_skip, &r0, &g0, &b0, &a0);
+                        uint8_t fa = unit_a ? a0 : flat_luts->luts.a[a0];
+                        if (fa != 0u || !allow_zero_skip) {
+                            uint8_t fr = white_rgb ? r0 : flat_luts->luts.r[r0];
+                            uint8_t fg = white_rgb ? g0 : flat_luts->luts.g[g0];
+                            uint8_t fb = white_rgb ? b0 : flat_luts->luts.b[b0];
+                            poly_blend(dspan + (size_t)k * 4u, fr, fg, fb, fa, blend);
                         }
-                    } else if (entered) break;
-                    ab += ab_step_x; bc += bc_step_x; ca2 += ca_step_x;
-                    u_w += du_w_dx; v_h += dv_h_dx;
+                    }
                 }
-                ab_row += ab_step_y; bc_row += bc_step_y; ca_row += ca_step_y;
             }
             return;
         }
 
-        for (int y = y0; y <= y1; y++) {
-            int64_t ab = ab_row, bc = bc_row, ca2 = ca_row;
-            double u = ((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area;
-            double v = ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area;
-            uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-            int entered = 0;
-            for (int x = x0; x <= x1; x++) {
-                if (ab >= min_ab && bc >= min_bc && ca2 >= min_ca) {
-                    entered = 1;
-                    uint8_t r0, g0, b0, a0, sr, sg, sb, sa;
-                    poly_sample_clamped(first, first_w, first_h, u, v, &r0, &g0, &b0, &a0);
-                    poly_sample_clamped(second, second_w, second_h, u, v, &sr, &sg, &sb, &sa);
-                    float over = (float)sa / 255.0f, under = 1.0f - over;
-                    float tr = (float)sr * over + (float)r0 * under;
-                    float tg = (float)sg * over + (float)g0 * under;
-                    float tb = (float)sb * over + (float)b0 * under;
-                    float ta = (float)sa * over + (float)a0 * under;
-                    poly_blend(drow + (size_t)x * 4u,
-                               fragment_unorm(tr * flat_r / 255.0f),
-                               fragment_unorm(tg * flat_g / 255.0f),
-                               fragment_unorm(tb * flat_b / 255.0f),
-                               fragment_unorm((ta * flat_a / 255.0f) * alpha_scale),
-                               blend);
-                } else if (entered) break;
-                ab += ab_step_x; bc += bc_step_x; ca2 += ca_step_x;
-                u += du_dx; v += dv_dx;
+        for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+            int dx0 = 0, dx1 = max_dx;
+            if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+                !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+                !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+                continue;
             }
-            ab_row += ab_step_y; bc_row += bc_step_y; ca_row += ca_step_y;
+            int span_len = dx1 - dx0 + 1;
+            double u = ((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area
+                     + (double)dx0 * du_dx;
+            double v = ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area
+                     + (double)dx0 * dv_dx;
+            uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+            for (int k = 0; k < span_len; k++, u += du_dx, v += dv_dx) {
+                uint8_t r0, g0, b0, a0, sr, sg, sb, sa;
+                poly_sample_clamped(first, first_w, first_h, u, v, allow_zero_skip, &r0, &g0, &b0, &a0);
+                poly_sample_clamped(second, second_w, second_h, u, v, allow_zero_skip, &sr, &sg, &sb, &sa);
+                float over = (float)sa / 255.0f, under = 1.0f - over;
+                float tr = (float)sr * over + (float)r0 * under;
+                float tg = (float)sg * over + (float)g0 * under;
+                float tb = (float)sb * over + (float)b0 * under;
+                float ta = (float)sa * over + (float)a0 * under;
+                poly_blend(dspan + (size_t)k * 4u,
+                           fragment_unorm(tr * flat_r / 255.0f),
+                           fragment_unorm(tg * flat_g / 255.0f),
+                           fragment_unorm(tb * flat_b / 255.0f),
+                           fragment_unorm((ta * flat_a / 255.0f) * alpha_scale),
+                           blend);
+            }
         }
         return;
     }
 
     double g_du_dx = first ? ((double)a.u * (double)bc_step_x + (double)b.u * (double)ca_step_x + (double)c.u * (double)ab_step_x) * inv_area : 0.0;
     double g_dv_dx = first ? ((double)a.v * (double)bc_step_x + (double)b.v * (double)ca_step_x + (double)c.v * (double)ab_step_x) * inv_area : 0.0;
-    for (int y = y0; y <= y1; y++) {
-        int64_t ab = ab_row, bc = bc_row, ca2 = ca_row;
-        double u = first ? ((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area : 0.0;
-        double v = first ? ((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area : 0.0;
-        uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
-        int entered = 0;
-        for (int x = x0; x <= x1; x++) {
-            if (ab >= min_ab && bc >= min_bc && ca2 >= min_ca) {
-                entered = 1;
-                double wa = (double)bc * inv_area, wb = (double)ca2 * inv_area, wc = (double)ab * inv_area;
-                float alpha = poly_channel(ca_col, cb_col, cc_col, 24, wa, wb, wc);
-                float red   = poly_channel(ca_col, cb_col, cc_col, 16, wa, wb, wc);
-                float green = poly_channel(ca_col, cb_col, cc_col, 8,  wa, wb, wc);
-                float blue  = poly_channel(ca_col, cb_col, cc_col, 0,  wa, wb, wc);
-                if (first) {
-                    uint8_t r0, g0, b0, a0;
-                    poly_sample_clamped(first, first_w, first_h, u, v, &r0, &g0, &b0, &a0);
-                    float tr = (float)r0, tg = (float)g0, tb = (float)b0, ta = (float)a0;
-                    if (second) {
-                        uint8_t sr, sg, sb, sa;
-                        poly_sample_clamped(second, second_w, second_h, u, v, &sr, &sg, &sb, &sa);
-                        float over = (float)sa / 255.0f, under = 1.0f - over;
-                        tr = (float)sr * over + tr * under;
-                        tg = (float)sg * over + tg * under;
-                        tb = (float)sb * over + tb * under;
-                        ta = (float)sa * over + ta * under;
-                    }
-                    red   = tr * red / 255.0f;
-                    green = tg * green / 255.0f;
-                    blue  = tb * blue / 255.0f;
-                    alpha = ta * alpha / 255.0f;
-                }
-                poly_blend(drow + (size_t)x * 4u,
-                           fragment_unorm(red), fragment_unorm(green), fragment_unorm(blue),
-                           fragment_unorm(alpha * alpha_scale), blend);
-            } else if (entered) break;
-            ab += ab_step_x; bc += bc_step_x; ca2 += ca_step_x;
-            u += g_du_dx; v += g_dv_dx;
+    for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+        int dx0 = 0, dx1 = max_dx;
+        if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+            !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+            !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+            continue;
         }
-        ab_row += ab_step_y; bc_row += bc_step_y; ca_row += ca_step_y;
+        int span_len = dx1 - dx0 + 1;
+        int64_t ab = ab_row + (int64_t)dx0 * ab_step_x;
+        int64_t bc = bc_row + (int64_t)dx0 * bc_step_x;
+        int64_t ca2 = ca_row + (int64_t)dx0 * ca_step_x;
+        double u = first ? (((double)a.u * (double)bc_row + (double)b.u * (double)ca_row + (double)c.u * (double)ab_row) * inv_area + (double)dx0 * g_du_dx) : 0.0;
+        double v = first ? (((double)a.v * (double)bc_row + (double)b.v * (double)ca_row + (double)c.v * (double)ab_row) * inv_area + (double)dx0 * g_dv_dx) : 0.0;
+        uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+        for (int k = 0; k < span_len; k++, ab += ab_step_x, bc += bc_step_x, ca2 += ca_step_x, u += g_du_dx, v += g_dv_dx) {
+            double wa = (double)bc * inv_area, wb = (double)ca2 * inv_area, wc = (double)ab * inv_area;
+            float alpha = poly_channel(ca_col, cb_col, cc_col, 24, wa, wb, wc);
+            float red   = poly_channel(ca_col, cb_col, cc_col, 16, wa, wb, wc);
+            float green = poly_channel(ca_col, cb_col, cc_col, 8,  wa, wb, wc);
+            float blue  = poly_channel(ca_col, cb_col, cc_col, 0,  wa, wb, wc);
+            if (first) {
+                uint8_t r0, g0, b0, a0;
+                poly_sample_clamped(first, first_w, first_h, u, v, allow_zero_skip, &r0, &g0, &b0, &a0);
+                float tr = (float)r0, tg = (float)g0, tb = (float)b0, ta = (float)a0;
+                if (second) {
+                    uint8_t sr, sg, sb, sa;
+                    poly_sample_clamped(second, second_w, second_h, u, v, allow_zero_skip, &sr, &sg, &sb, &sa);
+                    float over = (float)sa / 255.0f, under = 1.0f - over;
+                    tr = (float)sr * over + tr * under;
+                    tg = (float)sg * over + tg * under;
+                    tb = (float)sb * over + tb * under;
+                    ta = (float)sa * over + ta * under;
+                }
+                red   = tr * red / 255.0f;
+                green = tg * green / 255.0f;
+                blue  = tb * blue / 255.0f;
+                alpha = ta * alpha / 255.0f;
+            }
+            poly_blend(dspan + (size_t)k * 4u,
+                       fragment_unorm(red), fragment_unorm(green), fragment_unorm(blue),
+                       fragment_unorm(alpha * alpha_scale), blend);
+        }
     }
 }
 
@@ -1029,12 +1986,17 @@ void switch_accel_draw_polygon(const SwitchPolygonArgs *args)
     if (second && (second_w <= 0 || second_h <= 0)) second = NULL;
     if (first && (first_w <= 0 || first_h <= 0)) first = NULL;
 
+    // Hoist & cache flat-color channel LUTs across all triangles in the mesh!
+    PolyFlatLuts flat_luts;
+    flat_luts.valid = 0;
+
     for (int i = 0; i + 2 < args->vertex_count; i += 3) {
         draw_triangle(args->dst, args->dst_w, args->dst_h,
                       args->vertices[i], args->vertices[i + 1], args->vertices[i + 2],
                       args->blend, alpha_scale,
                       first, first_w, first_h,
-                      second, second_w, second_h);
+                      second, second_w, second_h,
+                      &flat_luts);
     }
 }
 
@@ -1049,7 +2011,7 @@ void switch_raster_bake_colorkey(uint8_t *px, int length, int64_t color_key)
     uint32_t *words = (uint32_t *)px;
     int count = length >> 2;
     int i = 0;
-#ifdef __ARM_NEON
+#if RASTER_USE_NEON
     uint32x4_t vmask = vdupq_n_u32(0x00ffffffu);
     uint32x4_t vkey = vdupq_n_u32(key_rgb);
     for (; i + 4 <= count; i += 4) {
@@ -1072,7 +2034,7 @@ void switch_raster_blend_transition(uint8_t *target, const uint8_t *source, int 
     int keep = 256 - alpha;
     int n = length & ~3;
     int i = 0;
-#ifdef __ARM_NEON
+#if RASTER_USE_NEON
     if (alpha < 256 && keep < 256) {
         uint8x8_t va = vdup_n_u8((uint8_t)alpha);
         uint8x8_t vk = vdup_n_u8((uint8_t)keep);
@@ -1096,7 +2058,7 @@ void switch_raster_blend_transition(uint8_t *target, const uint8_t *source, int 
     }
 }
 
-// ---- Direct Framebuffer Present & Lightweight 5x7 Bitmap FPS HUD ----
+// ---- Direct Framebuffer Present (Separable NEON Catmull-Rom) & Lightweight 5x7 Bitmap FPS HUD ----
 
 static inline void put_fb_pixel(uint8_t *fb, int fb_w, int fb_h, int fb_stride, int x, int y, uint32_t abgr)
 {
@@ -1187,6 +2149,222 @@ static void letterbox_mark_cleared(const uint8_t *fb)
         s_lb_cache.fb[s_lb_cache.count++] = fb;
 }
 
+// Catmull-Rom bicubic (B=0, C=0.5) 4-tap entry (16 bytes).
+typedef struct {
+    uint16_t x0, x1, x2, x3;
+    int16_t  w[4];
+} CatmullTap;
+
+// Pre-replicated 2-pixel unsigned weight bundle for contiguous horizontal NEON pass.
+typedef struct {
+    uint16_t x0a, x0b;
+    uint8_t  nw0[8];
+    uint8_t  w1[8];
+    uint8_t  w2[8];
+    uint8_t  nw3[8];
+} CatmullPair;
+
+static inline int clamp_i(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline void catmull_rom_weights_128(double t, int16_t w[4])
+{
+    double t2 = t * t;
+    double t3 = t2 * t;
+    double f0 = -0.5 * t + t2 - 0.5 * t3;
+    double f1 =  1.0 - 2.5 * t2 + 1.5 * t3;
+    double f2 =  0.5 * t + 2.0 * t2 - 1.5 * t3;
+    double f3 = -0.5 * t2 + 0.5 * t3;
+    int w0 = (int)llround(f0 * 128.0);
+    int w1 = (int)llround(f1 * 128.0);
+    int w2 = (int)llround(f2 * 128.0);
+    int w3 = (int)llround(f3 * 128.0);
+    int err = 128 - (w0 + w1 + w2 + w3);
+    if (w1 >= w2) w1 += err;
+    else          w2 += err;
+    w[0] = (int16_t)w0;
+    w[1] = (int16_t)w1;
+    w[2] = (int16_t)w2;
+    w[3] = (int16_t)w3;
+}
+
+static void build_catmull_h_taps(
+    CatmullTap *taps, CatmullPair *pairs, int src_w, int vp_w, int vp_x, int dst_x0, int span_w,
+    int *out_contig_start, int *out_contig_end)
+{
+    int last = src_w - 1;
+    int c_start = span_w, c_end = 0;
+    int prev_contig = 0;
+    double scale = (double)src_w / (double)vp_w;
+    for (int i = 0; i < span_w; i++) {
+        double pos = ((double)(dst_x0 + i - vp_x) + 0.5) * scale - 0.5;
+        double fl = floor(pos);
+        int base = (int)fl;
+        double t = pos - fl;
+        int x0 = clamp_i(base - 1, 0, last);
+        int x1 = clamp_i(base,     0, last);
+        int x2 = clamp_i(base + 1, 0, last);
+        int x3 = clamp_i(base + 2, 0, last);
+        taps[i].x0 = (uint16_t)x0;
+        taps[i].x1 = (uint16_t)x1;
+        taps[i].x2 = (uint16_t)x2;
+        taps[i].x3 = (uint16_t)x3;
+        catmull_rom_weights_128(t, taps[i].w);
+        int is_contig = (x0 + 3 <= last && x1 == x0 + 1 && x2 == x0 + 2 && x3 == x0 + 3);
+        if (is_contig) {
+            if (!prev_contig && c_start == span_w)
+                c_start = i;
+            if (c_start < span_w)
+                c_end = i + 1;
+        }
+        prev_contig = is_contig;
+    }
+    if (c_start > c_end) {
+        c_start = 0;
+        c_end = 0;
+    }
+    if (pairs) {
+        int p = 0;
+        for (int i = c_start; i + 2 <= c_end; i += 2, p++) {
+            const CatmullTap *ta = &taps[i];
+            const CatmullTap *tb = &taps[i + 1];
+            pairs[p].x0a = ta->x0;
+            pairs[p].x0b = tb->x0;
+            uint8_t a_nw0 = (uint8_t)(-ta->w[0]), b_nw0 = (uint8_t)(-tb->w[0]);
+            uint8_t a_w1  = (uint8_t)(ta->w[1]),  b_w1  = (uint8_t)(tb->w[1]);
+            uint8_t a_w2  = (uint8_t)(ta->w[2]),  b_w2  = (uint8_t)(tb->w[2]);
+            uint8_t a_nw3 = (uint8_t)(-ta->w[3]), b_nw3 = (uint8_t)(-tb->w[3]);
+            for (int c = 0; c < 4; c++) {
+                pairs[p].nw0[c] = a_nw0; pairs[p].nw0[c + 4] = b_nw0;
+                pairs[p].w1[c]  = a_w1;  pairs[p].w1[c + 4]  = b_w1;
+                pairs[p].w2[c]  = a_w2;  pairs[p].w2[c + 4]  = b_w2;
+                pairs[p].nw3[c] = a_nw3; pairs[p].nw3[c + 4] = b_nw3;
+            }
+        }
+    }
+    *out_contig_start = c_start;
+    *out_contig_end = c_end;
+}
+
+static inline uint8_t catmull_eval_scalar_ch(uint8_t p0, uint8_t p1, uint8_t p2, uint8_t p3, const int16_t w[4])
+{
+    int32_t s = (int32_t)p0 * w[0] + (int32_t)p1 * w[1] + (int32_t)p2 * w[2] + (int32_t)p3 * w[3] + 64;
+    if (s <= 0) return 0u;
+    int32_t v = s >> 7;
+    return (uint8_t)(v > 255 ? 255 : v);
+}
+
+static inline void catmull_resample_h_pixel(uint8_t *out, const uint32_t *src_row, const CatmullTap *t)
+{
+    const uint8_t *p0 = (const uint8_t *)(src_row + t->x0);
+    const uint8_t *p1 = (const uint8_t *)(src_row + t->x1);
+    const uint8_t *p2 = (const uint8_t *)(src_row + t->x2);
+    const uint8_t *p3 = (const uint8_t *)(src_row + t->x3);
+    out[0] = catmull_eval_scalar_ch(p0[0], p1[0], p2[0], p3[0], t->w);
+    out[1] = catmull_eval_scalar_ch(p0[1], p1[1], p2[1], p3[1], t->w);
+    out[2] = catmull_eval_scalar_ch(p0[2], p1[2], p2[2], p3[2], t->w);
+    out[3] = 255u;
+}
+
+static void catmull_resample_row_h(
+    uint8_t *restrict dst_row, const uint32_t *restrict src_row,
+    const CatmullTap *restrict taps, const CatmullPair *restrict pairs,
+    int span_w, int contig_start, int contig_end)
+{
+    int i = 0;
+    for (; i < contig_start; i++)
+        catmull_resample_h_pixel(dst_row + (size_t)i * 4u, src_row, &taps[i]);
+
+#if RASTER_USE_NEON
+    // Catmull-Rom always has w1,w2 >= 0 and w0,w3 <= 0, so unsigned vmull/vmlal + vqsubq_u16 + vqrshrn_n_u16
+    // never overflows uint16 (max pos = 255*144 = 36720) and is bit-for-bit identical to int32 scalar!
+    if (pairs) {
+        const uint32x2_t valpha2 = vdup_n_u32(0xff000000u);
+        int p = 0;
+        for (; i + 2 <= contig_end; i += 2, p++) {
+            const CatmullPair *pr = &pairs[p];
+            uint32x4_t ra = vld1q_u32(src_row + pr->x0a);
+            uint32x4_t rb = vld1q_u32(src_row + pr->x0b);
+            uint8x8_t p0 = vreinterpret_u8_u32(vzip1_u32(vget_low_u32(ra), vget_low_u32(rb)));
+            uint8x8_t p1 = vreinterpret_u8_u32(vzip2_u32(vget_low_u32(ra), vget_low_u32(rb)));
+            uint8x8_t p2 = vreinterpret_u8_u32(vzip1_u32(vget_high_u32(ra), vget_high_u32(rb)));
+            uint8x8_t p3 = vreinterpret_u8_u32(vzip2_u32(vget_high_u32(ra), vget_high_u32(rb)));
+            uint16x8_t pos = vmlal_u8(vmull_u8(p1, vld1_u8(pr->w1)), p2, vld1_u8(pr->w2));
+            uint16x8_t neg = vmlal_u8(vmull_u8(p0, vld1_u8(pr->nw0)), p3, vld1_u8(pr->nw3));
+            uint8x8_t out = vqrshrn_n_u16(vqsubq_u16(pos, neg), 7);
+            out = vreinterpret_u8_u32(vorr_u32(vreinterpret_u32_u8(out), valpha2));
+            vst1_u8(dst_row + (size_t)i * 4u, out);
+        }
+    }
+#else
+    (void)pairs;
+    (void)contig_end;
+#endif
+    for (; i < span_w; i++)
+        catmull_resample_h_pixel(dst_row + (size_t)i * 4u, src_row, &taps[i]);
+}
+
+static void catmull_blend_row_v(
+    uint8_t *restrict dst_span,
+    const uint8_t *restrict r0, const uint8_t *restrict r1,
+    const uint8_t *restrict r2, const uint8_t *restrict r3,
+    int span_w, const int16_t wy[4], int rows_opaque)
+{
+    if (wy[1] == 128 && wy[0] == 0 && wy[2] == 0 && wy[3] == 0) {
+        if (rows_opaque) {
+            memcpy(dst_span, r1, (size_t)span_w * 4u);
+            return;
+        }
+        int i = 0;
+        const uint32_t *s32 = (const uint32_t *)r1;
+        uint32_t *d32 = (uint32_t *)dst_span;
+#if RASTER_USE_NEON
+        uint32x4_t valpha = vdupq_n_u32(0xff000000u);
+        for (; i + 4 <= span_w; i += 4)
+            vst1q_u32(d32 + i, vorrq_u32(vld1q_u32(s32 + i), valpha));
+#endif
+        for (; i < span_w; i++)
+            d32[i] = s32[i] | 0xff000000u;
+        return;
+    }
+
+    int i = 0;
+#if RASTER_USE_NEON
+    const uint8x8_t v_nw0 = vdup_n_u8((uint8_t)(-wy[0]));
+    const uint8x8_t v_w1  = vdup_n_u8((uint8_t)(wy[1]));
+    const uint8x8_t v_w2  = vdup_n_u8((uint8_t)(wy[2]));
+    const uint8x8_t v_nw3 = vdup_n_u8((uint8_t)(-wy[3]));
+    const uint32x4_t valpha = vdupq_n_u32(0xff000000u);
+    for (; i + 4 <= span_w; i += 4) {
+        size_t off = (size_t)i * 4u;
+        uint8x16_t p0 = vld1q_u8(r0 + off);
+        uint8x16_t p1 = vld1q_u8(r1 + off);
+        uint8x16_t p2 = vld1q_u8(r2 + off);
+        uint8x16_t p3 = vld1q_u8(r3 + off);
+
+        uint16x8_t pos_lo = vmlal_u8(vmull_u8(vget_low_u8(p1), v_w1), vget_low_u8(p2), v_w2);
+        uint16x8_t pos_hi = vmlal_u8(vmull_u8(vget_high_u8(p1), v_w1), vget_high_u8(p2), v_w2);
+        uint16x8_t neg_lo = vmlal_u8(vmull_u8(vget_low_u8(p0), v_nw0), vget_low_u8(p3), v_nw3);
+        uint16x8_t neg_hi = vmlal_u8(vmull_u8(vget_high_u8(p0), v_nw0), vget_high_u8(p3), v_nw3);
+
+        uint8x8_t out_lo = vqrshrn_n_u16(vqsubq_u16(pos_lo, neg_lo), 7);
+        uint8x8_t out_hi = vqrshrn_n_u16(vqsubq_u16(pos_hi, neg_hi), 7);
+        uint8x16_t out = vcombine_u8(out_lo, out_hi);
+        out = vreinterpretq_u8_u32(vorrq_u32(vreinterpretq_u32_u8(out), valpha));
+        vst1q_u8(dst_span + off, out);
+    }
+#endif
+    for (; i < span_w; i++) {
+        size_t off = (size_t)i * 4u;
+        dst_span[off + 0] = catmull_eval_scalar_ch(r0[off + 0], r1[off + 0], r2[off + 0], r3[off + 0], wy);
+        dst_span[off + 1] = catmull_eval_scalar_ch(r0[off + 1], r1[off + 1], r2[off + 1], r3[off + 1], wy);
+        dst_span[off + 2] = catmull_eval_scalar_ch(r0[off + 2], r1[off + 2], r2[off + 2], r3[off + 2], wy);
+        dst_span[off + 3] = 255u;
+    }
+}
+
 void switch_raster_present_rgba(
     uint8_t *fb_pixels, int fb_w, int fb_h, int fb_stride,
     const uint8_t *src_pixels, int src_w, int src_h,
@@ -1197,7 +2375,7 @@ void switch_raster_present_rgba(
         src_w <= 0 || src_h <= 0 || vp_w <= 0 || vp_h <= 0)
         return;
 
-    // 1:1 native 1280x720 fast path: single memcpy per row (or whole frame if contiguous).
+    // 1:1 full-screen native fast path: single memcpy per row (or whole frame if contiguous).
     if (src_w == fb_w && src_h == fb_h && vp_x == 0 && vp_y == 0 && vp_w == fb_w && vp_h == fb_h) {
         size_t row_bytes = (size_t)fb_w * 4u;
         if ((size_t)fb_stride == row_bytes) {
@@ -1237,74 +2415,126 @@ void switch_raster_present_rgba(
 
     int span_w = dst_x1 - dst_x0;
     if (span_w > 0 && dst_y1 > dst_y0) {
-        static int s_cached_src_w = 0, s_cached_vp_x = 0, s_cached_vp_w = 0, s_cached_x0 = 0, s_cached_span = 0;
-        static uint16_t s_x_lut[1920];
-        uint16_t *x_lut = s_x_lut;
-        uint16_t *heap_lut = NULL;
-        if (span_w > 1920) {
-            heap_lut = (uint16_t *)malloc((size_t)span_w * sizeof(uint16_t));
-            if (!heap_lut) return;
-            x_lut = heap_lut;
-            for (int i = 0; i < span_w; i++) {
-                int sx = (int)(((int64_t)(dst_x0 + i - vp_x) * (int64_t)src_w) / (int64_t)vp_w);
-                if (sx < 0) sx = 0;
-                if (sx >= src_w) sx = src_w - 1;
-                x_lut[i] = (uint16_t)sx;
-            }
-        } else if (s_cached_src_w != src_w || s_cached_vp_x != vp_x || s_cached_vp_w != vp_w ||
-                   s_cached_x0 != dst_x0 || s_cached_span != span_w) {
-            for (int i = 0; i < span_w; i++) {
-                int sx = (int)(((int64_t)(dst_x0 + i - vp_x) * (int64_t)src_w) / (int64_t)vp_w);
-                if (sx < 0) sx = 0;
-                if (sx >= src_w) sx = src_w - 1;
-                x_lut[i] = (uint16_t)sx;
-            }
-            s_cached_src_w = src_w;
-            s_cached_vp_x = vp_x;
-            s_cached_vp_w = vp_w;
-            s_cached_x0 = dst_x0;
-            s_cached_span = span_w;
-        }
-
-        int last_sy = -1;
-        uint8_t *last_dst_row = NULL;
         size_t left_pad_bytes = (size_t)dst_x0 * 4u;
         size_t right_pad_bytes = (size_t)(fb_w - dst_x1) * 4u;
         size_t span_bytes = (size_t)span_w * 4u;
 
-        for (int y = dst_y0; y < dst_y1; y++) {
-            uint8_t *dst_line = fb_pixels + (size_t)y * (size_t)fb_stride;
-            if (clear_bars) {
-                if (left_pad_bytes > 0)
-                    memset(dst_line, 0, left_pad_bytes);
-                if (right_pad_bytes > 0)
-                    memset(dst_line + (size_t)dst_x1 * 4u, 0, right_pad_bytes);
-            }
-
-            int sy = (int)(((int64_t)(y - vp_y) * (int64_t)src_h) / (int64_t)vp_h);
-            if (sy < 0) sy = 0;
-            if (sy >= src_h) sy = src_h - 1;
-
-            uint8_t *dst_span = dst_line + left_pad_bytes;
-            if (sy == last_sy && last_dst_row != NULL) {
-                memcpy(dst_span, last_dst_row, span_bytes);
-            } else {
-                const uint32_t *src_row = (const uint32_t *)(src_pixels + (size_t)sy * (size_t)src_w * 4u);
-                uint32_t *dst_u32 = (uint32_t *)dst_span;
-                int i = 0;
-                for (; i + 4 <= span_w; i += 4) {
-                    dst_u32[i]     = src_row[x_lut[i]];
-                    dst_u32[i + 1] = src_row[x_lut[i + 1]];
-                    dst_u32[i + 2] = src_row[x_lut[i + 2]];
-                    dst_u32[i + 3] = src_row[x_lut[i + 3]];
+        // Generalized 1:1 fast path (centered/letterboxed/cropped exact pixel copy).
+        if (src_w == vp_w && src_h == vp_h) {
+            int sx0 = dst_x0 - vp_x;
+            for (int y = dst_y0; y < dst_y1; y++) {
+                uint8_t *dst_line = fb_pixels + (size_t)y * (size_t)fb_stride;
+                if (clear_bars) {
+                    if (left_pad_bytes > 0)
+                        memset(dst_line, 0, left_pad_bytes);
+                    if (right_pad_bytes > 0)
+                        memset(dst_line + (size_t)dst_x1 * 4u, 0, right_pad_bytes);
                 }
-                for (; i < span_w; i++)
-                    dst_u32[i] = src_row[x_lut[i]];
-                last_sy = sy;
-                last_dst_row = dst_span;
+                int sy = y - vp_y;
+                memcpy(dst_line + left_pad_bytes,
+                       src_pixels + ((size_t)sy * (size_t)src_w + (size_t)sx0) * 4u,
+                       span_bytes);
             }
+        } else {
+            // Separable 2-pass NEON Catmull-Rom Bicubic (B=0, C=0.5) scaler with 4-row ring buffer.
+            static int s_cached_src_w = 0, s_cached_vp_x = 0, s_cached_vp_w = 0;
+            static int s_cached_x0 = 0, s_cached_span = 0;
+            static int s_cached_cstart = 0, s_cached_cend = 0;
+            static CatmullTap s_h_taps[1920];
+            static CatmullPair s_h_pairs[960];
+            static uint8_t s_ring_buf[4 * 1920 * 4];
+
+            int horiz_copy = (src_w == vp_w);
+            CatmullTap *h_taps = NULL;
+            CatmullTap *heap_taps = NULL;
+            CatmullPair *h_pairs = NULL;
+            CatmullPair *heap_pairs = NULL;
+            uint8_t *ring_buf = NULL;
+            uint8_t *heap_ring = NULL;
+            int contig_start = 0, contig_end = 0;
+
+            if (!horiz_copy) {
+                if (span_w > 1920) {
+                    heap_taps = (CatmullTap *)malloc((size_t)span_w * sizeof(CatmullTap));
+                    heap_pairs = (CatmullPair *)malloc((size_t)(span_w / 2 + 1) * sizeof(CatmullPair));
+                    heap_ring = (uint8_t *)malloc((size_t)span_w * 16u);
+                    if (!heap_taps || !heap_pairs || !heap_ring) {
+                        free(heap_taps);
+                        free(heap_pairs);
+                        free(heap_ring);
+                        return;
+                    }
+                    h_taps = heap_taps;
+                    h_pairs = heap_pairs;
+                    ring_buf = heap_ring;
+                    build_catmull_h_taps(h_taps, h_pairs, src_w, vp_w, vp_x, dst_x0, span_w, &contig_start, &contig_end);
+                } else {
+                    h_taps = s_h_taps;
+                    h_pairs = s_h_pairs;
+                    ring_buf = s_ring_buf;
+                    if (s_cached_src_w != src_w || s_cached_vp_x != vp_x || s_cached_vp_w != vp_w ||
+                        s_cached_x0 != dst_x0 || s_cached_span != span_w) {
+                        build_catmull_h_taps(h_taps, h_pairs, src_w, vp_w, vp_x, dst_x0, span_w, &s_cached_cstart, &s_cached_cend);
+                        s_cached_src_w = src_w;
+                        s_cached_vp_x = vp_x;
+                        s_cached_vp_w = vp_w;
+                        s_cached_x0 = dst_x0;
+                        s_cached_span = span_w;
+                    }
+                    contig_start = s_cached_cstart;
+                    contig_end = s_cached_cend;
+                }
+            }
+
+            int ring_sy[4] = {-1, -1, -1, -1};
+            int last_y = src_h - 1;
+            int sx0_copy = dst_x0 - vp_x;
+            double scale_y = (double)src_h / (double)vp_h;
+
+            for (int y = dst_y0; y < dst_y1; y++) {
+                uint8_t *dst_line = fb_pixels + (size_t)y * (size_t)fb_stride;
+                if (clear_bars) {
+                    if (left_pad_bytes > 0)
+                        memset(dst_line, 0, left_pad_bytes);
+                    if (right_pad_bytes > 0)
+                        memset(dst_line + (size_t)dst_x1 * 4u, 0, right_pad_bytes);
+                }
+
+                double pos_y = ((double)(y - vp_y) + 0.5) * scale_y - 0.5;
+                double fl_y = floor(pos_y);
+                int base_y = (int)fl_y;
+                double ty = pos_y - fl_y;
+                int16_t wy[4];
+                catmull_rom_weights_128(ty, wy);
+
+                const uint8_t *rows[4];
+                if (horiz_copy) {
+                    for (int k = 0; k < 4; k++) {
+                        int sy = clamp_i(base_y - 1 + k, 0, last_y);
+                        rows[k] = src_pixels + ((size_t)sy * (size_t)src_w + (size_t)sx0_copy) * 4u;
+                    }
+                } else {
+                    for (int k = 0; k < 4; k++) {
+                        int sy = clamp_i(base_y - 1 + k, 0, last_y);
+                        int slot = sy & 3;
+                        uint8_t *slot_ptr = ring_buf + (size_t)slot * span_bytes;
+                        if (ring_sy[slot] != sy) {
+                            const uint32_t *src_row = (const uint32_t *)(src_pixels + (size_t)sy * (size_t)src_w * 4u);
+                            catmull_resample_row_h(slot_ptr, src_row, h_taps, h_pairs, span_w, contig_start, contig_end);
+                            ring_sy[slot] = sy;
+                        }
+                        rows[k] = slot_ptr;
+                    }
+                }
+
+                catmull_blend_row_v(dst_line + left_pad_bytes, rows[0], rows[1], rows[2], rows[3],
+                                    span_w, wy, !horiz_copy);
+            }
+
+            free(heap_taps);
+            free(heap_pairs);
+            free(heap_ring);
         }
-        free(heap_lut);
     }
     if (crosshair_outside_vp)
         switch_raster_present_invalidate_letterbox(fb_pixels);

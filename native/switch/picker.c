@@ -14,6 +14,7 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <dirent.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +121,9 @@ static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chines
 static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
 static Framebuffer framebuffer;
 static Mutex framebuffer_mutex = 0;
+static int video_fb_w = SWITCH_VIDEO_WIDTH;
+static int video_fb_h = SWITCH_VIDEO_HEIGHT;
+static atomic_int video_mode_dirty = 0;
 enum { SEARCH_CHARACTERS = 64 };
 static char query[SEARCH_CHARACTERS * 4 + 1], returned_game[NAME_MAX + 1];
 
@@ -1179,19 +1183,97 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
     SDL_RenderPresent(v->renderer);
 }
 
-SDL_Surface *eushully_switch_video_surface(void)
+static void query_target_video_size(int *out_w, int *out_h)
+{
+    if (appletGetOperationMode() == AppletOperationMode_Console) {
+        *out_w = 1920;
+        *out_h = 1080;
+    } else {
+        *out_w = SWITCH_VIDEO_WIDTH;
+        *out_h = SWITCH_VIDEO_HEIGHT;
+    }
+}
+
+static int create_framebuffer_locked(int target_w, int target_h)
+{
+    NWindow *window = nwindowGetDefault();
+    if (!window)
+        return 0;
+    if (framebuffer.has_init)
+        framebufferClose(&framebuffer);
+    switch_raster_present_reset_letterbox_cache();
+    (void)nwindowSetDimensions(window, (u32)target_w, (u32)target_h);
+    (void)nwindowSetCrop(window, 0, 0, target_w, target_h);
+    if (R_FAILED(framebufferCreate(&framebuffer, window, (u32)target_w, (u32)target_h,
+                                   PIXEL_FORMAT_RGBA_8888, 3)) ||
+        R_FAILED(framebufferMakeLinear(&framebuffer))) {
+        switch_raster_present_reset_letterbox_cache();
+        if (framebuffer.has_init)
+            framebufferClose(&framebuffer);
+        return 0;
+    }
+    video_fb_w = target_w;
+    video_fb_h = target_h;
+    return 1;
+}
+
+void eushully_switch_video_mark_mode_dirty(void)
+{
+    atomic_store_explicit(&video_mode_dirty, 1, memory_order_release);
+}
+
+void eushully_switch_video_get_size(int *out_w, int *out_h)
 {
     mutexLock(&framebuffer_mutex);
+    int w = video_fb_w;
+    int h = video_fb_h;
+    mutexUnlock(&framebuffer_mutex);
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+int eushully_switch_video_sync_mode(void)
+{
+    int dirty = atomic_exchange_explicit(&video_mode_dirty, 0, memory_order_acq_rel);
+    int target_w = SWITCH_VIDEO_WIDTH, target_h = SWITCH_VIDEO_HEIGHT;
+    query_target_video_size(&target_w, &target_h);
+    mutexLock(&framebuffer_mutex);
     if (!framebuffer.has_init) {
-        NWindow *window = nwindowGetDefault();
-        if (R_FAILED(framebufferCreate(&framebuffer, window, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
-                                       PIXEL_FORMAT_RGBA_8888, 3)) ||
-            R_FAILED(framebufferMakeLinear(&framebuffer))) {
+        mutexUnlock(&framebuffer_mutex);
+        return 0;
+    }
+    if (video_fb_w == target_w && video_fb_h == target_h) {
+        if (dirty)
             switch_raster_present_reset_letterbox_cache();
-            if (framebuffer.has_init) framebufferClose(&framebuffer);
-            mutexUnlock(&framebuffer_mutex);
-            SDL_SetError("Could not open the Switch framebuffer");
-            return NULL;
+        mutexUnlock(&framebuffer_mutex);
+        return 0;
+    }
+    int prev_w = video_fb_w, prev_h = video_fb_h;
+    if (!create_framebuffer_locked(target_w, target_h)) {
+        (void)create_framebuffer_locked(prev_w, prev_h);
+        mutexUnlock(&framebuffer_mutex);
+        return 0;
+    }
+    mutexUnlock(&framebuffer_mutex);
+    return 1;
+}
+
+SDL_Surface *eushully_switch_video_surface(void)
+{
+    int target_w = SWITCH_VIDEO_WIDTH, target_h = SWITCH_VIDEO_HEIGHT;
+    query_target_video_size(&target_w, &target_h);
+    atomic_store_explicit(&video_mode_dirty, 0, memory_order_release);
+    mutexLock(&framebuffer_mutex);
+    if (!framebuffer.has_init || video_fb_w != target_w || video_fb_h != target_h) {
+        if (!create_framebuffer_locked(target_w, target_h)) {
+            if ((target_w != SWITCH_VIDEO_WIDTH || target_h != SWITCH_VIDEO_HEIGHT) &&
+                create_framebuffer_locked(SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT)) {
+                /* Fallback to 720p framebuffer succeeded. */
+            } else {
+                mutexUnlock(&framebuffer_mutex);
+                SDL_SetError("Could not open the Switch framebuffer");
+                return NULL;
+            }
         }
     }
     mutexUnlock(&framebuffer_mutex);
@@ -1204,6 +1286,8 @@ void eushully_switch_video_close(void)
     mutexLock(&framebuffer_mutex);
     switch_raster_present_reset_letterbox_cache();
     if (framebuffer.has_init) framebufferClose(&framebuffer);
+    video_fb_w = SWITCH_VIDEO_WIDTH;
+    video_fb_h = SWITCH_VIDEO_HEIGHT;
     mutexUnlock(&framebuffer_mutex);
 }
 
@@ -1225,16 +1309,35 @@ void eushully_switch_video_present(const SDL_Surface *surface)
         mutexUnlock(&framebuffer_mutex);
         return;
     }
-    size_t row_bytes = (size_t)surface->w * sizeof(uint32_t);
-    if ((size_t)surface->pitch < row_bytes)
-        row_bytes = (size_t)surface->pitch;
-    if ((size_t)stride < row_bytes)
-        row_bytes = (size_t)stride;
-    int rows = SDL_min(surface->h, SWITCH_VIDEO_HEIGHT);
-    for (int y = 0; y < rows; y++)
-        memcpy(pixels + (size_t)y * stride,
-               (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
-               row_bytes);
+    if (video_fb_w == surface->w && video_fb_h == surface->h) {
+        size_t row_bytes = (size_t)surface->w * sizeof(uint32_t);
+        if ((size_t)surface->pitch < row_bytes)
+            row_bytes = (size_t)surface->pitch;
+        if ((size_t)stride < row_bytes)
+            row_bytes = (size_t)stride;
+        int rows = SDL_min(surface->h, video_fb_h);
+        for (int y = 0; y < rows; y++)
+            memcpy(pixels + (size_t)y * stride,
+                   (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
+                   row_bytes);
+    } else if (surface->pitch == surface->w * 4) {
+        switch_raster_present_rgba(pixels, video_fb_w, video_fb_h, (int)stride,
+                                   (const uint8_t *)surface->pixels, surface->w, surface->h,
+                                   0, 0, video_fb_w, video_fb_h, 0, 0, 0);
+    } else {
+        size_t packed_row = (size_t)surface->w * 4u;
+        uint8_t *packed = (uint8_t *)malloc(packed_row * (size_t)surface->h);
+        if (packed) {
+            for (int y = 0; y < surface->h; y++)
+                memcpy(packed + (size_t)y * packed_row,
+                       (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
+                       packed_row);
+            switch_raster_present_rgba(pixels, video_fb_w, video_fb_h, (int)stride,
+                                       packed, surface->w, surface->h,
+                                       0, 0, video_fb_w, video_fb_h, 0, 0, 0);
+            free(packed);
+        }
+    }
     framebufferEnd(&framebuffer);
     mutexUnlock(&framebuffer_mutex);
 }
@@ -1257,11 +1360,13 @@ void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, in
         mutexUnlock(&framebuffer_mutex);
         return;
     }
-    switch_raster_present_rgba(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
+    int fb_w = video_fb_w;
+    int fb_h = video_fb_h;
+    switch_raster_present_rgba(pixels, fb_w, fb_h, (int)stride,
                                src_pixels, src_w, src_h, vp_x, vp_y, vp_w, vp_h,
                                cursor_visible, pointer_x, pointer_y);
     if (hud_text && *hud_text) {
-        switch_raster_draw_hud_text(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
+        switch_raster_draw_hud_text(pixels, fb_w, fb_h, (int)stride,
                                     12, 12, hud_text);
         int hud_len = (int)strlen(hud_text);
         if (hud_len > 80) hud_len = 80;
@@ -1749,6 +1854,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     progress_ui.pad = &pad;
     int redraw = 1;
     while (eushully_switch_main_loop()) {
+        if (eushully_switch_video_sync_mode())
+            redraw = 1;
         padUpdate(&pad);
         Uint64 now_ms = SDL_GetTicks64();
         u64 pressed = padGetButtonsDown(&pad);
@@ -1837,7 +1944,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
                             hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
                             hub.screen == ONLINE_GAME ? 3 : hub.screen == MODIFIERS ? 4 :
-                            hub.screen == PRESETS ? hub.preset_count : hub.screen == USAGE ? 5 :
+                            hub.screen == PRESETS ? (size_t)(hub.preset_count > 0 ? hub.preset_count : 0) : hub.screen == USAGE ? 5 :
                             (hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) ? 2 :
                             (hub.screen == LOGS || hub.screen == LICENSES) ? hub.document_count :
                             hub.screen == SETTINGS ? SETTINGS_ACTIONS : 0;
@@ -1970,7 +2077,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
                     hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
                     hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? terms_pages(view.language) :
-                    hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? hub.preset_count :
+                    hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? (size_t)(hub.preset_count > 0 ? hub.preset_count : 0) :
                     hub.screen == USAGE ? 5 : hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE ? 2 :
                     hub.screen == LOGS || hub.screen == LICENSES ? hub.document_count :
                     hub.screen == DOCUMENT ? (hub.line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : SETTINGS_ACTIONS;

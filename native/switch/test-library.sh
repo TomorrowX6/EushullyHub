@@ -440,6 +440,14 @@ _Static_assert(sizeof(SwitchPngDecodeArgs) == 40, "SwitchPngDecodeArgs size mism
 _Static_assert(sizeof(SwitchSurfaceOpArgs) == 136, "SwitchSurfaceOpArgs size mismatch");
 _Static_assert(sizeof(SwitchNativeAccelTable) == 88, "SwitchNativeAccelTable size mismatch");
 
+// Pin SWITCH_BLEND_* enum values to match C# Ome.Engine.Devices/Model/BlendKind.cs EXACTLY!
+_Static_assert(SWITCH_BLEND_OPAQUE == 0, "SWITCH_BLEND_OPAQUE must match BlendKind.Opaque (0)");
+_Static_assert(SWITCH_BLEND_ALPHA == 1, "SWITCH_BLEND_ALPHA must match BlendKind.Alpha (1)");
+_Static_assert(SWITCH_BLEND_ADDITIVE == 2, "SWITCH_BLEND_ADDITIVE must match BlendKind.Additive (2)");
+_Static_assert(SWITCH_BLEND_SUBTRACTIVE == 3, "SWITCH_BLEND_SUBTRACTIVE must match BlendKind.Subtractive (3)");
+_Static_assert(SWITCH_BLEND_COPY == 4, "SWITCH_BLEND_COPY must match BlendKind.Copy (4)");
+_Static_assert(SWITCH_BLEND_COPY_ALL == 5, "SWITCH_BLEND_COPY_ALL must match BlendKind.CopyAll (5)");
+
 static uint8_t ref_unorm(float v) {
     return v <= 0.0f ? 0u : (v >= 255.0f ? 255u : (uint8_t)(v + 0.5f));
 }
@@ -755,6 +763,167 @@ int main(void)
     switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 0, 640, 360);
     assert(fb[(10 * W + 10) * 4 + 0] == 0);
 
+    // 10b. Verify literal C# BlendKind IDs 3 (Subtractive), 4 (Copy), 5 (CopyAll) across
+    //      integer-translated, subpixel-translated, axis-scaled, and rotated blits (save thumbnail fix!).
+    {
+        uint8_t src_b[16 * 16 * 4];
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                uint8_t *p = src_b + (y * 16 + x) * 4;
+                p[0] = 200; p[1] = 120; p[2] = 60;
+                p[3] = (x < 8) ? 0u : 255u; // left half alpha=0 with non-zero RGB, right half alpha=255
+            }
+        }
+        uint8_t rt[32 * 32 * 4];
+
+        // Integer-translated: CopyAll (5) onto zero-cleared RT copies RGB even where a==0 (and even at opacity=0!)
+        memset(rt, 0, sizeof(rt));
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 5);
+        assert(rt[(4 * 32 + 2) * 4 + 0] == 200 && rt[(4 * 32 + 2) * 4 + 1] == 120 &&
+               rt[(4 * 32 + 2) * 4 + 2] == 60  && rt[(4 * 32 + 2) * 4 + 3] == 0);
+        assert(rt[(4 * 32 + 12) * 4 + 0] == 200 && rt[(4 * 32 + 12) * 4 + 3] == 255);
+        memset(rt, 0, sizeof(rt));
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 0.0f, 0.0f, 1, 5);
+        assert(rt[(4 * 32 + 2) * 4 + 0] == 200 && rt[(4 * 32 + 2) * 4 + 3] == 0);
+
+        // Integer-translated: Copy (4) onto pre-filled RT copies a>0 and skips a==0
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 10; rt[i+1] = 20; rt[i+2] = 30; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 4);
+        assert(rt[(4 * 32 + 2) * 4 + 0] == 10 && rt[(4 * 32 + 2) * 4 + 3] == 255);
+        assert(rt[(4 * 32 + 12) * 4 + 0] == 200 && rt[(4 * 32 + 12) * 4 + 3] == 255);
+
+        // Integer-translated: Subtractive (3) subtracts from destination
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 240; rt[i+1] = 150; rt[i+2] = 50; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 3);
+        assert(rt[(4 * 32 + 2) * 4 + 0] == 240); // a==0 skipped
+        assert(rt[(4 * 32 + 12) * 4 + 0] == 40 && rt[(4 * 32 + 12) * 4 + 1] == 30 && rt[(4 * 32 + 12) * 4 + 2] == 0);
+
+        // Axis-aligned scaled: CopyAll (5) preserves RGB on a==0 texels (fixes scaled save thumbnail!)
+        memset(rt, 0, sizeof(rt));
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                2.0, 0, 0, 2.0, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 5);
+        assert(rt[(8 * 32 + 4) * 4 + 0] == 200 && rt[(8 * 32 + 4) * 4 + 1] == 120 &&
+               rt[(8 * 32 + 4) * 4 + 2] == 60  && rt[(8 * 32 + 4) * 4 + 3] == 0);
+        assert(rt[(8 * 32 + 24) * 4 + 0] == 200 && rt[(8 * 32 + 24) * 4 + 3] == 255);
+
+        // Axis-aligned scaled: Copy (4) skips a==0, copies a>0; Subtractive (3) subtracts
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 220; rt[i+1] = 180; rt[i+2] = 40; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                2.0, 0, 0, 2.0, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 4);
+        assert(rt[(8 * 32 + 4) * 4 + 0] == 220);
+        assert(rt[(8 * 32 + 24) * 4 + 0] == 200 && rt[(8 * 32 + 24) * 4 + 1] == 120);
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 220; rt[i+1] = 180; rt[i+2] = 40; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                2.0, 0, 0, 2.0, 0, 0, 0xffffff, 0.0f, 1.0f, 1, 3);
+        assert(rt[(8 * 32 + 4) * 4 + 0] == 220);
+        assert(rt[(8 * 32 + 24) * 4 + 0] == 20 && rt[(8 * 32 + 24) * 4 + 1] == 60 && rt[(8 * 32 + 24) * 4 + 2] == 0);
+
+        // Rotated (90 deg): CopyAll (5) preserves RGB on a==0, Copy (4) skips a==0, Subtractive (3) subtracts
+        memset(rt, 0, sizeof(rt));
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                0.0, 1.0, -1.0, 0.0, 24.0, 4.0, 0xffffff, 0.0f, 1.0f, 1, 5);
+        // (u=2, v=4) -> dst (x = 24 - 4 = 20, y = 4 + 2 = 6), a==0, RGB=(200,120,60)
+        assert(rt[(6 * 32 + 20) * 4 + 0] == 200 && rt[(6 * 32 + 20) * 4 + 1] == 120 && rt[(6 * 32 + 20) * 4 + 3] == 0);
+        // (u=12, v=4) -> dst (x = 20, y = 16), a==255
+        assert(rt[(16 * 32 + 20) * 4 + 0] == 200 && rt[(16 * 32 + 20) * 4 + 3] == 255);
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 220; rt[i+1] = 180; rt[i+2] = 40; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                0.0, 1.0, -1.0, 0.0, 24.0, 4.0, 0xffffff, 0.0f, 1.0f, 1, 4);
+        assert(rt[(6 * 32 + 20) * 4 + 0] == 220 && rt[(16 * 32 + 20) * 4 + 0] == 200);
+        for (int i = 0; i < 32 * 32 * 4; i += 4) { rt[i] = 220; rt[i+1] = 180; rt[i+2] = 40; rt[i+3] = 255; }
+        switch_raster_blit_rgba(rt, 32, 32, src_b, 16, 16, 0, 0, 16, 16,
+                                0.0, 1.0, -1.0, 0.0, 24.0, 4.0, 0xffffff, 0.0f, 1.0f, 1, 3);
+        assert(rt[(6 * 32 + 20) * 4 + 0] == 220 && rt[(16 * 32 + 20) * 4 + 0] == 20 && rt[(16 * 32 + 20) * 4 + 2] == 0);
+
+        // effective_mul fix: multiply_tint=1, tint=0xFFFFFF, strength=1.0f MUST NOT wash RGB toward white!
+        uint8_t em_dst1[16 * 4], em_dst2[16 * 4], em_src[16 * 4];
+        for (int i = 0; i < 16; i++) {
+            em_src[i*4] = 40; em_src[i*4+1] = 80; em_src[i*4+2] = 120; em_src[i*4+3] = 255;
+        }
+        memset(em_dst1, 0, sizeof(em_dst1));
+        memset(em_dst2, 0, sizeof(em_dst2));
+        switch_raster_blit_rgba(em_dst1, 16, 1, em_src, 16, 1, 0, 0, 16, 1,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 1.0f, 1.0f, 1, SWITCH_BLEND_ALPHA);
+        switch_raster_blit_rgba(em_dst2, 16, 1, em_src, 16, 1, 0, 0, 16, 1,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+        assert(memcmp(em_dst1, em_dst2, sizeof(em_dst1)) == 0);
+        assert(em_dst1[0] == 40 && em_dst1[1] == 80 && em_dst1[2] == 120);
+        // Same with opacity=0.5f so it exercises LUT + NEON modulated path
+        memset(em_dst1, 0, sizeof(em_dst1));
+        switch_raster_blit_rgba(em_dst1, 16, 1, em_src, 16, 1, 0, 0, 16, 1,
+                                1, 0, 0, 1, 0, 0, 0xffffff, 1.0f, 0.5f, 1, SWITCH_BLEND_COPY);
+        assert(em_dst1[0] == 40 && em_dst1[1] == 80 && em_dst1[2] == 120);
+    }
+
+    // 10c. Verify generalized 1:1 present & Catmull-Rom present across Switch handheld/docked resolutions!
+    {
+        // Centered 1:1 exact copy (800x600 at (240,60) inside 1280x720)
+        uint8_t *fb_1to1 = calloc((size_t)W * H * 4, 1);
+        assert(fb_1to1);
+        c800[(100 * 800 + 200) * 4 + 0] = 123;
+        c800[(100 * 800 + 200) * 4 + 1] = 45;
+        c800[(100 * 800 + 200) * 4 + 2] = 67;
+        switch_raster_present_reset_letterbox_cache();
+        switch_raster_present_rgba(fb_1to1, W, H, W * 4, c800, 800, 600, 240, 60, 800, 600, 0, 0, 0);
+        assert(fb_1to1[(160 * W + 440) * 4 + 0] == 123 && fb_1to1[(160 * W + 440) * 4 + 1] == 45 && fb_1to1[(160 * W + 440) * 4 + 2] == 67);
+        assert(fb_1to1[(10 * W + 10) * 4 + 3] == 0); // letterbox bar cleared
+        free(fb_1to1);
+
+        // Catmull-Rom sharp step-edge + no int16 bright-white overflow across 1024x576->1280x720,
+        // 1280x720->1920x1080, and 1280x768->1200x720 (downscale)
+        uint8_t *src_step = malloc(1024 * 576 * 4);
+        uint8_t *src_768  = malloc(1280 * 768 * 4);
+        uint8_t *fb1080   = calloc(1920 * 1080 * 4, 1);
+        assert(src_step && src_768 && fb1080);
+        for (int y = 0; y < 576; y++) {
+            for (int x = 0; x < 1024; x++) {
+                uint8_t v = (x >= 512) ? 255u : 0u;
+                uint8_t *p = src_step + (y * 1024 + x) * 4;
+                p[0] = v; p[1] = v; p[2] = v; p[3] = 255u;
+            }
+        }
+        for (int y = 0; y < 768; y++) {
+            for (int x = 0; x < 1280; x++) {
+                uint8_t v = (x >= 640) ? 255u : 0u;
+                uint8_t *p = src_768 + (y * 1280 + x) * 4;
+                p[0] = v; p[1] = v; p[2] = v; p[3] = 255u;
+            }
+        }
+        switch_raster_present_reset_letterbox_cache();
+        switch_raster_present_rgba(fb, 1280, 720, 1280 * 4, src_step, 1024, 576, 0, 0, 1280, 720, 0, 0, 0);
+        assert(fb[(360 * 1280 + 100) * 4 + 0] == 0   && fb[(360 * 1280 + 100) * 4 + 3] == 255);
+        assert(fb[(360 * 1280 + 1100) * 4 + 0] == 255 && fb[(360 * 1280 + 1100) * 4 + 3] == 255);
+        // Sharp step edge transition stays within 2 pixels of midpoint x=640!
+        assert(fb[(360 * 1280 + 637) * 4 + 0] == 0 && fb[(360 * 1280 + 643) * 4 + 0] == 255);
+
+        switch_raster_present_reset_letterbox_cache();
+        switch_raster_present_rgba(fb1080, 1920, 1080, 1920 * 4, fb, 1280, 720, 0, 0, 1920, 1080, 0, 0, 0);
+        assert(fb1080[(540 * 1920 + 100) * 4 + 0] == 0   && fb1080[(540 * 1920 + 100) * 4 + 3] == 255);
+        assert(fb1080[(540 * 1920 + 1800) * 4 + 0] == 255 && fb1080[(540 * 1920 + 1800) * 4 + 3] == 255);
+
+        switch_raster_present_reset_letterbox_cache();
+        switch_raster_present_rgba(fb, 1280, 720, 1280 * 4, src_768, 1280, 768, 40, 0, 1200, 720, 0, 0, 0);
+        assert(fb[(360 * 1280 + 10) * 4 + 3] == 0);     // left letterbox bar
+        assert(fb[(360 * 1280 + 100) * 4 + 0] == 0   && fb[(360 * 1280 + 100) * 4 + 3] == 255);
+        assert(fb[(360 * 1280 + 1100) * 4 + 0] == 255 && fb[(360 * 1280 + 1100) * 4 + 3] == 255);
+
+        // Benchmarks: (a) Catmull-Rom 1024x576->1280x720 and 1280x720->1920x1080
+        double tc0 = now_ms();
+        for (int f = 0; f < 30; f++)
+            switch_raster_present_rgba(fb, 1280, 720, 1280 * 4, src_step, 1024, 576, 0, 0, 1280, 720, 0, 0, 0);
+        printf("Switch Catmull-Rom present 1024x576 -> 1280x720: %.2f ms/frame\n", (now_ms() - tc0) / 30.0);
+        double tc1 = now_ms();
+        for (int f = 0; f < 30; f++)
+            switch_raster_present_rgba(fb1080, 1920, 1080, 1920 * 4, bg, 1280, 720, 0, 0, 1920, 1080, 0, 0, 0);
+        printf("Switch Catmull-Rom present 1280x720 -> 1920x1080: %.2f ms/frame\n", (now_ms() - tc1) / 30.0);
+
+        free(src_step); free(src_768); free(fb1080);
+    }
+
     // 11. Real sustained benchmarks (including multiply_tint=1, tint=0xFFFFFF matching AGE sprites!)
     const int FRAMES = 60;
     double t0 = now_ms();
@@ -813,7 +982,7 @@ int main(void)
     }
     printf("Switch native 50-char Mode-3 12-offset CJK dialogue box: %.2f ms\n", now_ms() - tg0);
 
-    // Benchmark 120-triangle Live2D-style textured polygon mesh
+    // Benchmark 120-triangle & 600-triangle semi-transparent Live2D textured polygon meshes
     SwitchPolygonVertex mesh[120 * 3];
     for (int t = 0; t < 120; t++) {
         float bx = (float)((t % 12) * 50 + 200), by = (float)((t / 12) * 50 + 80);
@@ -829,12 +998,385 @@ int main(void)
     for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&pmesh);
     printf("Switch native 120-tri textured Live2D mesh: %.2f ms/frame\n", (now_ms() - tp0) / 20.0);
 
+    SwitchPolygonVertex mesh600[600 * 3];
+    for (int t = 0; t < 600; t++) {
+        float bx = (float)((t % 30) * 30 + 150), by = (float)((t / 30) * 28 + 60);
+        mesh600[t*3 + 0] = (SwitchPolygonVertex){ bx, by, 0xe0ffe8d0u, 0.1f, 0.1f };
+        mesh600[t*3 + 1] = (SwitchPolygonVertex){ bx + 28.0f, by + 4.0f, 0xe0ffe8d0u, 0.9f, 0.15f };
+        mesh600[t*3 + 2] = (SwitchPolygonVertex){ bx + 3.0f, by + 26.0f, 0xe0ffe8d0u, 0.15f, 0.9f };
+    }
+    SwitchPolygonArgs pmesh600 = { .dst = canvas, .vertices = mesh600, .first = sprite,
+                                   .dst_w = W, .dst_h = H, .vertex_count = 600 * 3,
+                                   .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 0.8f,
+                                   .first_w = 600, .first_h = 680 };
+    double tp600 = now_ms();
+    for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&pmesh600);
+    printf("Switch native 600-tri semi-transparent Live2D mesh: %.2f ms/frame\n", (now_ms() - tp600) / 20.0);
+
+    // Benchmarks: (b) 1280x720 subpixel directional blur / fading additive / rotated sprite
+    SwitchBlitArgs b_sub = { .dst = canvas, .src = bg, .dst_w = W, .dst_h = H, .src_w = W, .src_h = H,
+                             .width = W, .height = H, .m_xx = 1, .m_yy = 1, .m_tx = 2.35, .m_ty = 1.65,
+                             .tint = 0xffffff, .opacity = 0.5f, .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+    double tb_sub = now_ms();
+    for (int f = 0; f < 20; f++) switch_accel_blit_rgba(&b_sub);
+    printf("Switch NEON 1280x720 subpixel directional blur: %.2f ms/frame\n", (now_ms() - tb_sub) / 20.0);
+
+    SwitchBlitArgs b_add = { .dst = canvas, .src = bg, .dst_w = W, .dst_h = H, .src_w = W, .src_h = H,
+                             .width = W, .height = H, .m_xx = 1, .m_yy = 1,
+                             .tint = 0xffaa66, .opacity = 0.7f, .multiply_tint = 1, .blend = SWITCH_BLEND_ADDITIVE };
+    double tb_add = now_ms();
+    for (int f = 0; f < 20; f++) switch_accel_blit_rgba(&b_add);
+    printf("Switch NEON 1280x720 fading additive blit: %.2f ms/frame\n", (now_ms() - tb_add) / 20.0);
+
+    double ang = 0.35;
+    SwitchBlitArgs b_rot = { .dst = canvas, .src = bg, .dst_w = W, .dst_h = H, .src_w = W, .src_h = H,
+                             .width = 640, .height = 480,
+                             .m_xx = cos(ang), .m_xy = sin(ang), .m_yx = -sin(ang), .m_yy = cos(ang),
+                             .m_tx = 320, .m_ty = 80, .tint = 0xffffff, .opacity = 0.9f,
+                             .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA };
+    double tb_rot = now_ms();
+    for (int f = 0; f < 20; f++) switch_accel_blit_rgba(&b_rot);
+    printf("Switch NEON 640x480 rotated sprite blit: %.2f ms/frame\n", (now_ms() - tb_rot) / 20.0);
+
     free(agf_src); free(agf_alpha);
     free(fb); free(bg); free(sprite); free(ui); free(canvas); free(c800);
     return 0;
 }
 EOF
 "$tmp/test_raster"
+
+# NEON vs scalar parity + ASan/UBSan + thread-safety verification for rasterizer, Catmull-Rom & codecs!
+python3 - "$tmp" <<'PY'
+import sys
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+syms = [
+    "switch_raster_blit_rgba", "switch_accel_blit_rgba",
+    "switch_raster_fill_rgba", "switch_accel_fill_rgba",
+    "switch_accel_draw_polygon", "switch_raster_bake_colorkey",
+    "switch_raster_blend_transition", "switch_raster_present_rgba",
+    "switch_raster_present_reset_letterbox_cache",
+    "switch_raster_present_invalidate_letterbox",
+    "switch_raster_draw_hud_text",
+    "switch_accel_buffer_op", "switch_accel_draw_glyph",
+    "switch_accel_lzss_decode", "switch_accel_agf_convert",
+    "switch_accel_png_decode", "switch_accel_surface_op",
+]
+for fname in ("switch_raster.c", "switch_codecs.c"):
+    src = Path(fname).read_text()
+    for sym in syms:
+        src = src.replace(sym, "ref_" + sym)
+    src = '#include "switch_raster.h"\n#include "ref_decls.h"\n' + src.replace('#include "switch_raster.h"', '', 1)
+    (tmp / ("ref_" + fname)).write_text(src)
+hdr = Path("switch_raster.h").read_text()
+for sym in syms:
+    hdr = hdr.replace(sym, "ref_" + sym)
+decls = "\n".join(line for line in hdr.splitlines() if "ref_switch_" in line and not line.strip().startswith("//"))
+(tmp / "ref_decls.h").write_text(
+    "#ifndef REF_DECLS_H\n#define REF_DECLS_H\n#include \"switch_raster.h\"\n"
+    "void ref_switch_raster_blit_rgba(uint8_t*,int,int,const uint8_t*,int,int,int,int,int,int,"
+    "double,double,double,double,double,double,int64_t,float,float,int,int);\n"
+    "void ref_switch_accel_blit_rgba(const SwitchBlitArgs*);\n"
+    "void ref_switch_raster_fill_rgba(uint8_t*,int,int,int,int,"
+    "double,double,double,double,double,double,int64_t,float);\n"
+    "void ref_switch_accel_fill_rgba(const SwitchFillArgs*);\n"
+    "void ref_switch_accel_draw_polygon(const SwitchPolygonArgs*);\n"
+    "void ref_switch_raster_bake_colorkey(uint8_t*,int,int64_t);\n"
+    "void ref_switch_raster_blend_transition(uint8_t*,const uint8_t*,int,int);\n"
+    "void ref_switch_raster_present_rgba(uint8_t*,int,int,int,const uint8_t*,int,int,int,int,int,int,int,int,int);\n"
+    "void ref_switch_raster_present_reset_letterbox_cache(void);\n"
+    "void ref_switch_raster_present_invalidate_letterbox(const uint8_t*);\n"
+    "void ref_switch_raster_draw_hud_text(uint8_t*,int,int,int,int,int,const char*);\n"
+    "int32_t ref_switch_accel_buffer_op(const SwitchBufferOpArgs*);\n"
+    "int32_t ref_switch_accel_draw_glyph(const SwitchGlyphArgs*);\n"
+    "int32_t ref_switch_accel_lzss_decode(const SwitchLzssArgs*);\n"
+    "void ref_switch_accel_agf_convert(const SwitchAgfConvertArgs*);\n"
+    "int32_t ref_switch_accel_png_decode(SwitchPngDecodeArgs*);\n"
+    "int32_t ref_switch_accel_surface_op(const SwitchSurfaceOpArgs*);\n"
+    "#endif\n"
+)
+PY
+
+PARITY_ASAN_FLAGS=""
+if "${CC:-cc}" -std=c11 -fsanitize=address,undefined -x c - -o "$tmp/asan_probe_p" <<<'int main(void){return 0;}' 2>/dev/null; then
+    PARITY_ASAN_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+fi
+
+"${CC:-cc}" -std=c11 -O2 -g $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" \
+    -DSWITCH_RASTER_FORCE_SCALAR -c "$tmp/ref_switch_raster.c" -o "$tmp/ref_raster.o"
+"${CC:-cc}" -std=c11 -O2 -g $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" $PNG_CFLAGS \
+    -DSWITCH_RASTER_FORCE_SCALAR -c "$tmp/ref_switch_codecs.c" -o "$tmp/ref_codecs.o"
+"${CC:-cc}" -std=c11 -O2 -g $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" $PNG_CFLAGS \
+    switch_raster.c switch_codecs.c "$tmp/ref_raster.o" "$tmp/ref_codecs.o" -x c - -lm -lpthread $PNG_LIBS \
+    -o "$tmp/test_raster_parity" <<'EOF'
+#include "switch_raster.h"
+#include "ref_decls.h"
+#include <assert.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void fill_pattern(uint8_t *buf, int w, int h, uint32_t seed)
+{
+    uint32_t s = seed;
+    for (int i = 0; i < w * h; i++) {
+        s = s * 1664525u + 1013904223u;
+        buf[i*4 + 0] = (uint8_t)(s >> 24);
+        s = s * 1664525u + 1013904223u;
+        buf[i*4 + 1] = (uint8_t)(s >> 24);
+        s = s * 1664525u + 1013904223u;
+        buf[i*4 + 2] = (uint8_t)(s >> 24);
+        s = s * 1664525u + 1013904223u;
+        uint8_t sel = (uint8_t)(s >> 29);
+        buf[i*4 + 3] = (sel == 0) ? 0u : (sel <= 3 ? 255u : (uint8_t)(1 + ((s >> 16) % 254)));
+    }
+}
+
+static int max_abs_diff(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    int m = 0;
+    for (size_t i = 0; i < n; i++) {
+        int d = (int)a[i] - (int)b[i];
+        if (d < 0) d = -d;
+        if (d > m) m = d;
+    }
+    return m;
+}
+
+typedef struct {
+    const uint8_t *src;
+    int tid;
+} ThreadBlitCtx;
+
+static void *thread_blit_worker(void *arg)
+{
+    ThreadBlitCtx *ctx = (ThreadBlitCtx *)arg;
+    uint8_t *dst = calloc(128 * 96 * 4, 1);
+    assert(dst);
+    for (int iter = 0; iter < 40; iter++) {
+        double sx = 0.75 + 0.02 * (iter % 15);
+        double sy = 0.8 + 0.03 * ((iter + ctx->tid) % 10);
+        int64_t tint = ctx->tid ? 0xc0a080 : 0x80c0ff;
+        float op = ctx->tid ? 0.65f : 0.85f;
+        switch_raster_blit_rgba(dst, 128, 96, ctx->src, 64, 48, 0, 0, 64, 48,
+                                sx, 0, 0, sy, 3.25, 2.75, tint, 0.4f, op, iter & 1, iter % 6);
+    }
+    free(dst);
+    return NULL;
+}
+
+int main(void)
+{
+    // 1. Catmull-Rom NEON vs scalar: MUST be 0-diff bit-exact across every resolution & edge size!
+    struct { int sw, sh, fw, fh, vx, vy, vw, vh; } pcases[] = {
+        { 128, 72, 128, 72, 0, 0, 128, 72 },       // 1:1 full
+        { 64, 48, 128, 72, 32, 12, 64, 48 },       // 1:1 letterboxed
+        { 1024, 576, 1280, 720, 0, 0, 1280, 720 }, // 1.25x handheld
+        { 800, 600, 1280, 720, 160, 0, 960, 720 }, // 4:3 letterboxed
+        { 1280, 720, 1920, 1080, 0, 0, 1920, 1080 }, // 1.5x docked 1080p
+        { 1280, 768, 1280, 720, 40, 0, 1200, 720 },  // downscale
+        { 64, 32, 64, 64, 0, 0, 64, 64 },          // vertical-only scale
+        { 1, 1, 17, 13, 0, 0, 17, 13 },            // tiny 1x1
+        { 2, 2, 19, 15, 0, 0, 19, 15 },            // tiny 2x2
+        { 3, 3, 21, 17, 0, 0, 21, 17 },            // tiny 3x3
+        { 5, 3, 23, 19, 2, 1, 19, 17 },            // small odd
+        { 1000, 4, 2000, 6, 0, 0, 2000, 6 },       // span_w > 1920 heap fallback
+    };
+    for (size_t c = 0; c < sizeof(pcases) / sizeof(*pcases); c++) {
+        int sw = pcases[c].sw, sh = pcases[c].sh, fw = pcases[c].fw, fh = pcases[c].fh;
+        uint8_t *src = malloc((size_t)sw * sh * 4);
+        uint8_t *fb_a = calloc((size_t)fw * fh * 4, 1);
+        uint8_t *fb_b = calloc((size_t)fw * fh * 4, 1);
+        assert(src && fb_a && fb_b);
+        fill_pattern(src, sw, sh, (uint32_t)(100 + c));
+        switch_raster_present_reset_letterbox_cache();
+        ref_switch_raster_present_reset_letterbox_cache();
+        switch_raster_present_rgba(fb_a, fw, fh, fw * 4, src, sw, sh,
+                                   pcases[c].vx, pcases[c].vy, pcases[c].vw, pcases[c].vh, 1, fw / 2, fh / 2);
+        ref_switch_raster_present_rgba(fb_b, fw, fh, fw * 4, src, sw, sh,
+                                       pcases[c].vx, pcases[c].vy, pcases[c].vw, pcases[c].vh, 1, fw / 2, fh / 2);
+        assert(max_abs_diff(fb_a, fb_b, (size_t)fw * fh * 4) == 0);
+        free(src); free(fb_a); free(fb_b);
+    }
+
+    // 2. Blit parity: translated, subpixel (H, V, 2D), axis-scaled (up, down, flip), rotated across ALL 6 blends!
+    const int DW = 67, DH = 53, SW = 41, SH = 33;
+    uint8_t *src = malloc((size_t)SW * SH * 4);
+    uint8_t *bg0 = malloc((size_t)DW * DH * 4);
+    uint8_t *d_neon = malloc((size_t)DW * DH * 4);
+    uint8_t *d_ref  = malloc((size_t)DW * DH * 4);
+    assert(src && bg0 && d_neon && d_ref);
+    fill_pattern(src, SW, SH, 0x12345u);
+    fill_pattern(bg0, DW, DH, 0x6789au);
+
+    struct { double xx, xy, yx, yy, tx, ty; int tol; } xforms[] = {
+        { 1.0,  0.0,  0.0,  1.0,  5.0,   4.0,  1 }, // integer translated
+        { 1.0,  0.0,  0.0,  1.0,  5.35,  4.0,  1 }, // subpixel X only
+        { 1.0,  0.0,  0.0,  1.0,  5.0,   4.65, 1 }, // subpixel Y only
+        { 1.0,  0.0,  0.0,  1.0,  5.35,  4.65, 1 }, // subpixel 2D
+        { 1.0,  0.0,  0.0,  1.0, -3.25, -2.75, 1 }, // subpixel clipped negative
+        { 1.45, 0.0,  0.0,  1.35, 3.2,   2.1,  2 }, // axis upscale
+        { 0.65, 0.0,  0.0,  0.72, 8.5,   6.5,  2 }, // axis downscale
+        {-1.2,  0.0,  0.0, -1.1, 55.0,  42.0,  2 }, // axis negative flip
+        { 0.85, 0.52,-0.52, 0.85,22.0,   5.0,  2 }, // rotated
+    };
+    struct { int64_t tint; float str, op; int mul; } mods[] = {
+        { 0xffffff, 0.0f, 1.0f, 1 }, // unmodulated white-mul
+        { 0xffffff, 1.0f, 1.0f, 1 }, // white-mul with strength=1.0 (effective_mul fix!)
+        { 0xffffff, 0.0f, 0.6f, 1 }, // opacity-only
+        { 0xc08040, 0.0f, 0.75f, 1 }, // multiply RGB + opacity
+        { 0x40a0e0, 0.45f, 0.8f, 0 }, // lerp RGB + opacity
+        { 0xffffff, 0.0f, 0.0f, 1 }, // zero opacity (tests CopyAll!)
+    };
+    for (size_t xi = 0; xi < sizeof(xforms) / sizeof(*xforms); xi++) {
+        for (size_t mi = 0; mi < sizeof(mods) / sizeof(*mods); mi++) {
+            for (int blend = 0; blend <= 5; blend++) {
+                memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                switch_raster_blit_rgba(d_neon, DW, DH, src, SW, SH, 0, 0, SW, SH,
+                                        xforms[xi].xx, xforms[xi].xy, xforms[xi].yx, xforms[xi].yy,
+                                        xforms[xi].tx, xforms[xi].ty,
+                                        mods[mi].tint, mods[mi].str, mods[mi].op, mods[mi].mul, blend);
+                ref_switch_raster_blit_rgba(d_ref, DW, DH, src, SW, SH, 0, 0, SW, SH,
+                                            xforms[xi].xx, xforms[xi].xy, xforms[xi].yx, xforms[xi].yy,
+                                            xforms[xi].tx, xforms[xi].ty,
+                                            mods[mi].tint, mods[mi].str, mods[mi].op, mods[mi].mul, blend);
+                int diff = max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4);
+                assert(diff <= xforms[xi].tol);
+            }
+        }
+    }
+
+    // 3. Fill parity (integer, axis-aligned scaled, rotated, opaque & semi-transparent): 0-diff!
+    for (size_t xi = 0; xi < sizeof(xforms) / sizeof(*xforms); xi++) {
+        float ops[2] = { 1.0f, 0.55f };
+        for (int oi = 0; oi < 2; oi++) {
+            memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+            memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+            switch_raster_fill_rgba(d_neon, DW, DH, 25, 19,
+                                    xforms[xi].xx, xforms[xi].xy, xforms[xi].yx, xforms[xi].yy,
+                                    xforms[xi].tx, xforms[xi].ty, 0x3399cc, ops[oi]);
+            ref_switch_raster_fill_rgba(d_ref, DW, DH, 25, 19,
+                                        xforms[xi].xx, xforms[xi].xy, xforms[xi].yx, xforms[xi].yy,
+                                        xforms[xi].tx, xforms[xi].ty, 0x3399cc, ops[oi]);
+            assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+        }
+    }
+
+    // 4. Polygon (draw_triangle) parity: untextured flat (all 4 blends), textured flat (all 4 blends), Gouraud
+    SwitchPolygonVertex pverts[6] = {
+        {  3.2f,  2.7f, 0xd8c09060u, 0.05f, 0.1f },
+        { 58.6f,  7.1f, 0xd8c09060u, 0.95f, 0.2f },
+        { 14.3f, 47.4f, 0xd8c09060u, 0.2f,  0.9f },
+        { 58.6f,  7.1f, 0xffffffffu, 0.95f, 0.2f },
+        { 62.1f, 49.8f, 0xffffffffu, 0.9f,  0.95f },
+        { 14.3f, 47.4f, 0xffffffffu, 0.2f,  0.9f },
+    };
+    for (int blend = 0; blend <= 3; blend++) {
+        // Untextured flat -> exact 0-diff!
+        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+        memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+        SwitchPolygonArgs pa = { .dst = d_neon, .vertices = pverts, .dst_w = DW, .dst_h = DH,
+                                 .vertex_count = 6, .blend = blend, .opacity = 0.75f };
+        switch_accel_draw_polygon(&pa);
+        pa.dst = d_ref;
+        ref_switch_accel_draw_polygon(&pa);
+        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+
+        // Textured flat (tests hoisted LUT cache + fixed-point UV + NEON span blend!)
+        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+        memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+        pa = (SwitchPolygonArgs){ .dst = d_neon, .vertices = pverts, .first = src,
+                                  .dst_w = DW, .dst_h = DH, .vertex_count = 6,
+                                  .blend = blend, .opacity = 0.75f, .first_w = SW, .first_h = SH };
+        switch_accel_draw_polygon(&pa);
+        pa.dst = d_ref;
+        ref_switch_accel_draw_polygon(&pa);
+        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 2);
+    }
+
+    // 5. Codecs surface ops parity: surf_blit_alpha_key, surf_scale_blit_alpha_key, surf_blend_over (0-diff!)
+    {
+        uint8_t *s_src = malloc((size_t)DW * DH * 4);
+        assert(s_src);
+        fill_pattern(s_src, DW, DH, 0xabcdefu);
+        // Inject explicit colorkey pixels (0x12, 0x34, 0x56)
+        for (int i = 0; i < DW * DH; i += 7) {
+            s_src[i*4] = 0x12; s_src[i*4+1] = 0x34; s_src[i*4+2] = 0x56; s_src[i*4+3] = 255;
+        }
+        int64_t keys[2] = { -1, 0x123456 };
+        for (int ki = 0; ki < 2; ki++) {
+            // surf_blit_alpha_key
+            memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+            memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+            SwitchSurfaceOpArgs a = { .dst = d_neon, .src = s_src, .op = SWITCH_SURF_BLIT_ALPHA_KEY,
+                .dst_w = DW, .dst_h = DH, .src_w = DW, .src_h = DH,
+                .sx = 1, .sy = 2, .sw = DW - 3, .sh = DH - 4, .dx = 2, .dy = 1, .color = keys[ki] };
+            assert(switch_accel_surface_op(&a) == 1);
+            a.dst = d_ref;
+            assert(ref_switch_accel_surface_op(&a) == 1);
+            assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+
+            // surf_scale_blit_alpha_key (upscale + downscale)
+            int dws[2] = { DW, 23 }, dhs[2] = { DH, 19 };
+            for (int si = 0; si < 2; si++) {
+                memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                a = (SwitchSurfaceOpArgs){ .dst = d_neon, .src = s_src, .op = SWITCH_SURF_SCALE_BLIT_ALPHA_KEY,
+                    .dst_w = DW, .dst_h = DH, .src_w = DW, .src_h = DH,
+                    .sx = 2, .sy = 1, .sw = 31, .sh = 25, .dx = 3, .dy = 2, .dw = dws[si], .dh = dhs[si],
+                    .clip_l = 1, .clip_t = 1, .clip_r = DW - 1, .clip_b = DH - 1, .color = keys[ki] };
+                assert(switch_accel_surface_op(&a) == 1);
+                a.dst = d_ref;
+                assert(ref_switch_accel_surface_op(&a) == 1);
+                assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+            }
+
+            // surf_blend_over (alpha & additive, various alpha values)
+            int alphas[4] = { 0, 8, 128, 255 };
+            int ops[2] = { SWITCH_SURF_ALPHA_BLEND_OVER, SWITCH_SURF_ADDITIVE_BLEND_OVER };
+            for (int oi = 0; oi < 2; oi++) {
+                for (int ai = 0; ai < 4; ai++) {
+                    memset(d_neon, 0, (size_t)DW * DH * 4);
+                    memset(d_ref,  0, (size_t)DW * DH * 4);
+                    a = (SwitchSurfaceOpArgs){ .dst = d_neon, .src = s_src, .bg = bg0, .op = ops[oi],
+                        .dst_w = DW, .dst_h = DH, .src_w = DW, .src_h = DH, .bg_w = DW, .bg_h = DH,
+                        .sx = 1, .sy = 1, .sw = DW - 2, .sh = DH - 2, .dx = 1, .dy = 1,
+                        .alpha = alphas[ai], .color = keys[ki] };
+                    assert(switch_accel_surface_op(&a) == 1);
+                    a.dst = d_ref;
+                    assert(ref_switch_accel_surface_op(&a) == 1);
+                    assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+                }
+            }
+        }
+        free(s_src);
+    }
+
+    // 6. Multithreaded thread-safety stress test (verifies removal of global s_axis_cols + _Thread_local LUTs!)
+    {
+        uint8_t *tsrc = malloc(64 * 48 * 4);
+        assert(tsrc);
+        fill_pattern(tsrc, 64, 48, 0x55aa55u);
+        pthread_t t0, t1;
+        ThreadBlitCtx c0 = { tsrc, 0 }, c1 = { tsrc, 1 };
+        assert(pthread_create(&t0, NULL, thread_blit_worker, &c0) == 0);
+        assert(pthread_create(&t1, NULL, thread_blit_worker, &c1) == 0);
+        pthread_join(t0, NULL);
+        pthread_join(t1, NULL);
+        free(tsrc);
+    }
+
+    free(src); free(bg0); free(d_neon); free(d_ref);
+    printf("Switch NEON vs scalar parity + ASan/UBSan + thread-safety tests passed.\n");
+    return 0;
+}
+EOF
+"$tmp/test_raster_parity"
 
 "${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -x c - \
     -o "$tmp/test_ui" <<'EOF'
@@ -1260,6 +1802,7 @@ assert "__nx_exception_stack[" in main_c
 assert "__nx_exception_stack_size" in main_c
 assert "__libnx_exception_stack" not in main_c
 assert "AppletHookType_OnResume" in main_c
+assert "AppletHookType_OnOperationMode" in main_c
 assert "AppletFocusState_Background" in main_c
 assert "mono_install_unhandled_exception_hook" in main_c
 assert "appletSetCpuBoostMode" in main_c
@@ -1285,6 +1828,11 @@ assert "switch_configure_engine_thread" in bridge_c
 picker_c = Path("picker.c").read_text()
 assert '#include "switch_ui.h"' in picker_c
 assert "eushully_switch_video_present_rgba" in picker_c
+assert "eushully_switch_video_get_size" in picker_c
+assert "eushully_switch_video_sync_mode" in picker_c
+assert "nwindowSetDimensions" in picker_c
+assert "nwindowSetCrop" in picker_c
+assert "AppletOperationMode_Console" in picker_c
 assert "PIXEL_FORMAT_RGBA_8888, 3)" in picker_c
 assert "padInitializeAny" in picker_c
 assert "hidGetTouchScreenStates" in picker_c
@@ -1311,6 +1859,13 @@ assert "eushully_switch_video_present_rgba" in main_sdl_c
 assert "padInitializeAny" in main_sdl_c
 assert "fps-overlay" in main_sdl_c
 assert "switch_menu_is_animating(" in main_sdl_c
+
+raster_h = Path("switch_raster.h").read_text()
+assert "SWITCH_BLEND_SUBTRACTIVE = 3," in raster_h
+assert "SWITCH_BLEND_COPY = 4," in raster_h
+assert "SWITCH_BLEND_COPY_ALL = 5," in raster_h
+raster_c = Path("switch_raster.c").read_text()
+assert "s_axis_cols" not in raster_c
 
 menu_c = Path("runtime_menu.c").read_text()
 assert '#include "switch_ui.h"' in menu_c

@@ -184,6 +184,10 @@ public sealed class FrameDescription
     public int Width { get; init; }
     public int Height { get; init; }
 
+    /// <summary>Graphics surface mutation version at lowering time (<c>-1</c> when unversioned/manually constructed),
+    /// used by software renderers to safely cache dynamic color-keyed surfaces and static transition scenes.</summary>
+    public long SurfaceVersion { get; set; } = -1;
+
     /// <summary>Drops all item and transition pixel references after the front end finishes submitting/drawing this
     /// frame so large decoded textures are not pinned across idle or subsequent frames.</summary>
     public void Clear()
@@ -196,6 +200,7 @@ public sealed class FrameDescription
         }
         PreserveExistingPixels = false;
         AppendLayers = false;
+        SurfaceVersion = -1;
     }
 }
 

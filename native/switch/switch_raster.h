@@ -9,9 +9,9 @@ enum {
     SWITCH_BLEND_OPAQUE = 0,
     SWITCH_BLEND_ALPHA = 1,
     SWITCH_BLEND_ADDITIVE = 2,
-    SWITCH_BLEND_COPY = 3,
-    SWITCH_BLEND_COPY_ALL = 4,
-    SWITCH_BLEND_SUBTRACTIVE = 5,
+    SWITCH_BLEND_SUBTRACTIVE = 3,
+    SWITCH_BLEND_COPY = 4,
+    SWITCH_BLEND_COPY_ALL = 5,
 };
 
 // Matches Ome.Engine.Devices.FramePolygonBlend enum values.

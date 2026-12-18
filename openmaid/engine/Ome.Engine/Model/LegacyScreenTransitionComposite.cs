@@ -47,23 +47,76 @@ public static class LegacyScreenTransitionComposite
     {
         if (target.Length != source.Length || target.Length != (long)width * height * 4)
             throw new System.ArgumentException("Source and target surfaces differ in size.", nameof(source));
-        for (int index = 0; index < rects.Count; index++)
+        CopyRevealRects(target, source, width, height, rects);
+        System.Buffer.BlockCopy(source, 0, target, 0, target.Length);
+        SetOpaque(target);
+    }
+
+    /// <summary>Non-destructive patterned reveal into <paramref name="destination"/>, keeping both
+    /// <paramref name="source"/> and <paramref name="target"/> intact for cached transition frames: copies
+    /// <paramref name="source"/> into <paramref name="destination"/> once, overlays <paramref name="target"/> inside
+    /// <paramref name="rects"/> (coalescing adjacent full-width rows), and sets alpha opaque.</summary>
+    public static void RevealTargetOverSource(byte[] destination, byte[] source, byte[] target, int width, int height,
+                                              System.Collections.Generic.IReadOnlyList<Ome.Engine.Devices.FrameRect> rects)
+    {
+        long expected = (long)width * height * 4;
+        if (destination.Length != expected || source.Length != expected || target.Length != expected)
+            throw new System.ArgumentException("Source, target, and destination surfaces differ in size.", nameof(source));
+        System.Buffer.BlockCopy(source, 0, destination, 0, destination.Length);
+        CopyRevealRects(target, destination, width, height, rects);
+        SetOpaque(destination);
+    }
+
+    private static void CopyRevealRects(byte[] target, byte[] dst, int width, int height,
+                                        System.Collections.Generic.IReadOnlyList<Ome.Engine.Devices.FrameRect> rects)
+    {
+        int stride = width * 4;
+        int count = rects.Count;
+        for (int index = 0; index < count; index++)
         {
             Ome.Engine.Devices.FrameRect rect = rects[index];
             int left = System.Math.Max(0, rect.Left), right = System.Math.Min(width, rect.Right);
             int top = System.Math.Max(0, rect.Top), bottom = System.Math.Min(height, rect.Bottom);
-            if (left >= right) continue;
-            for (int y = top; y < bottom; y++)
+            if (left >= right || top >= bottom) continue;
+            if (left == 0 && right == width)
             {
-                int offset = (y * width + left) * 4;
-                System.Buffer.BlockCopy(target, offset, source, offset, (right - left) * 4);
+                // Coalesce contiguous or overlapping full-width horizontal bands into one memcpy.
+                while (index + 1 < count)
+                {
+                    Ome.Engine.Devices.FrameRect next = rects[index + 1];
+                    int nLeft = System.Math.Max(0, next.Left), nRight = System.Math.Min(width, next.Right);
+                    int nTop = System.Math.Max(0, next.Top), nBottom = System.Math.Min(height, next.Bottom);
+                    if (nLeft >= nRight || nTop >= nBottom)
+                    {
+                        index++;
+                        continue;
+                    }
+                    if (nLeft == 0 && nRight == width && nTop <= bottom && nBottom >= top)
+                    {
+                        if (nTop < top) top = nTop;
+                        if (nBottom > bottom) bottom = nBottom;
+                        index++;
+                        continue;
+                    }
+                    break;
+                }
+                int offset = top * stride;
+                System.Buffer.BlockCopy(target, offset, dst, offset, (bottom - top) * stride);
+                continue;
             }
+            int rowBytes = (right - left) * 4;
+            int rowOffset = top * stride + left * 4;
+            for (int y = top; y < bottom; y++, rowOffset += stride)
+                System.Buffer.BlockCopy(target, rowOffset, dst, rowOffset, rowBytes);
         }
-        System.Buffer.BlockCopy(source, 0, target, 0, target.Length);
+    }
+
+    private static void SetOpaque(byte[] pixels)
+    {
         if (Ome.Engine.Hosting.NativeAcceleration.SetAlphaOpaque is { } nativeOpaque)
-            nativeOpaque(target, target.Length);
+            nativeOpaque(pixels, pixels.Length);
         else
-            for (int i = 3; i < target.Length; i += 4) target[i] = 255;
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
     }
 
     /// <summary>Native MosaicTexture (AGE 4.38D <c>0x48ee10</c>; op 0x36's transition draws through it): every pixel
