@@ -82,20 +82,25 @@ struct GamePatches {
         for payload in payloads {
             let source = try unwrap(payload)
             let files = try ManagedFiles.list(source)
-            guard files.contains(where: { Self.supportedExtensions.contains($0.pathExtension.lowercased()) }) else {
-                throw LibraryError.engine(HubLanguage.text("No compatible patch files were found."))
-            }
+            var eligibleFiles: [(file: URL, path: String, parts: [Substring])] = []
             for file in files {
                 let path = try ManagedFiles.relative(file, under: source)
                 let parts = path.lowercased().split(separator: "/")
-                if parts.first == "mai" || file.pathExtension.lowercased() == "mai" { containsMai = true }
                 guard !parts.contains("__macosx"), !parts.contains(".ds_store"),
-                      !parts.contains(Substring(LibraryStorage.patchBackupName)), !["exe", "dll"].contains(file.pathExtension.lowercased()) else {
+                      !parts.contains(Substring(LibraryStorage.patchBackupName)),
+                      !["exe", "dll"].contains(file.pathExtension.lowercased()) else {
                     continue
                 }
-                let target = try ManagedFiles.destination(path, under: root)
+                eligibleFiles.append((file: file, path: path, parts: parts))
+            }
+            guard eligibleFiles.contains(where: { Self.supportedExtensions.contains($0.file.pathExtension.lowercased()) }) else {
+                throw LibraryError.engine(HubLanguage.text("No compatible patch files were found."))
+            }
+            for entry in eligibleFiles {
+                if entry.parts.first == "mai" || entry.file.pathExtension.lowercased() == "mai" { containsMai = true }
+                let target = try ManagedFiles.destination(entry.path, under: root)
                 let relative = try ManagedFiles.relative(target, under: root)
-                plan[relative.lowercased()] = Plan(target: target, source: file)
+                plan[relative.lowercased()] = Plan(target: target, source: entry.file)
             }
         }
         guard !plan.isEmpty else { throw LibraryError.engine(HubLanguage.text("No compatible patch files were found.")) }
@@ -108,20 +113,60 @@ struct GamePatches {
             plan["cn_patch.marker"] = Plan(target: target, source: marker)
         }
         let ordered = plan.values.sorted { $0.target.path < $1.target.path }
-        var original = try originals()
-        try manager.createDirectory(at: backup, withIntermediateDirectories: true)
         for operation in ordered {
-            let relative = try ManagedFiles.relative(operation.target, under: root)
-            guard !original.keys.contains(where: { $0.caseInsensitiveCompare(relative) == .orderedSame }) else { continue }
-            let existed = manager.fileExists(atPath: operation.target.path)
-            if existed {
-                let saved = try ManagedFiles.destination(relative, under: backup)
-                try ManagedFiles.replaceFile(at: saved, with: operation.target)
+            if (try? manager.destinationOfSymbolicLink(atPath: operation.target.path)) != nil {
+                throw LibraryError.unsafeFolder
             }
-            original[relative] = existed
+            if manager.fileExists(atPath: operation.target.path) {
+                let info = try operation.target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else {
+                    throw LibraryError.unsafeFolder
+                }
+            }
         }
-        try JSONEncoder().encode(original).write(to: manifest, options: .atomic)
-        try execute(ordered)
+        var original = try originals()
+        let backupExisted = manager.fileExists(atPath: backup.path)
+        let priorManifestData: Data? = manager.fileExists(atPath: manifest.path) ? try Data(contentsOf: manifest) : nil
+        var createdBackups: [URL] = []
+        do {
+            try manager.createDirectory(at: backup, withIntermediateDirectories: true)
+            for operation in ordered {
+                let relative = try ManagedFiles.relative(operation.target, under: root)
+                guard !original.keys.contains(where: { $0.caseInsensitiveCompare(relative) == .orderedSame }) else { continue }
+                let existed = manager.fileExists(atPath: operation.target.path)
+                if existed {
+                    let saved = try ManagedFiles.destination(relative, under: backup)
+                    try ManagedFiles.replaceFile(at: saved, with: operation.target)
+                    createdBackups.append(saved)
+                }
+                original[relative] = existed
+            }
+            try JSONEncoder().encode(original).write(to: manifest, options: .atomic)
+            try execute(ordered)
+        } catch {
+            if !backupExisted {
+                try? manager.removeItem(at: backup)
+            } else {
+                let backupPath = LibraryStorage.canonicalURL(backup).path
+                let backupPrefix = backupPath.hasSuffix("/") ? backupPath : backupPath + "/"
+                for saved in createdBackups.reversed() {
+                    try? manager.removeItem(at: saved)
+                    var parent = saved.deletingLastPathComponent()
+                    while LibraryStorage.canonicalURL(parent).path.hasPrefix(backupPrefix),
+                          let contents = try? manager.contentsOfDirectory(atPath: parent.path),
+                          contents.isEmpty {
+                        try? manager.removeItem(at: parent)
+                        parent = parent.deletingLastPathComponent()
+                    }
+                }
+                if let priorManifestData {
+                    try? priorManifestData.write(to: manifest, options: .atomic)
+                } else {
+                    try? manager.removeItem(at: manifest)
+                }
+            }
+            throw error
+        }
     }
 
     private func originals() throws -> [String: Bool] {
@@ -191,6 +236,7 @@ struct GamePatches {
         for _ in 0..<3 {
             let children = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey],
                                                                        options: .skipsHiddenFiles)
+                .filter { $0.lastPathComponent.lowercased() != "__macosx" }
             guard children.count == 1, let child = children.first,
                   try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
                   !Self.payloadFolders.contains(child.lastPathComponent.lowercased()) else { break }

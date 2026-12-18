@@ -60,8 +60,10 @@ public static class MocReader
 
     private sealed class Stream(byte[] data, int version, string name)
     {
+        private const int MaxDepth = 64;
         private readonly List<object?> _table = new();
         private int _bitPosition, _bitByte;
+        private int _depth;
 
         public int Position;
         public int Version { get; } = version;
@@ -156,7 +158,7 @@ public static class MocReader
         private int[] ReadInts(int count)
         {
             if (count < 0) throw Error($"an array of {count} entries");
-            Need(checked(count * 4));
+            if (count > (data.Length - Position) / 4) throw Error("the file ends inside an object");
             var values = new int[count];
             for (int i = 0; i < count; i++) values[i] = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(Position + i * 4));
             Position += count * 4;
@@ -166,7 +168,7 @@ public static class MocReader
         private float[] ReadFloats(int count)
         {
             if (count < 0) throw Error($"an array of {count} entries");
-            Need(checked(count * 4));
+            if (count > (data.Length - Position) / 4) throw Error("the file ends inside an object");
             var values = new float[count];
             for (int i = 0; i < count; i++) values[i] = BinaryPrimitives.ReadSingleBigEndian(data.AsSpan(Position + i * 4));
             Position += count * 4;
@@ -189,45 +191,57 @@ public static class MocReader
         // live2d_BReader_readObject@0x4c7220.
         public object? ReadObject()
         {
-            _bitPosition = 0;
-            int start = Position;
-            int type = ReadNum();
-            if (type == 0x21)
+            if (_depth >= MaxDepth)
+                throw Error($"object nesting exceeds maximum depth {MaxDepth}");
+            _depth++;
+            try
             {
-                int index = ReadInt();
-                if (index < 0 || index >= _table.Count) throw Error($"a back reference to object {index} of {_table.Count}");
-                return _table[index];
+                _bitPosition = 0;
+                int start = Position;
+                int type = ReadNum();
+                if (type == 0x21)
+                {
+                    int index = ReadInt();
+                    if (index < 0 || index >= _table.Count) throw Error($"a back reference to object {index} of {_table.Count}");
+                    return _table[index];
+                }
+                object? value = type switch
+                {
+                    0 or 0x10 => null,
+                    1 => ReadString(),
+                    10 => new RawColor(ReadInt()),
+                    0xb => new RawDoubles([ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble()]),
+                    0xc => new RawFloats([ReadFloat(), ReadFloat(), ReadFloat(), ReadFloat()]),
+                    0xd => new RawDoubles([ReadDouble(), ReadDouble()]),
+                    0xe => new RawFloats([ReadFloat(), ReadFloat()]),
+                    0xf => ReadArray(),
+                    0x11 => new RawDoubles([ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble(),
+                                            ReadDouble()]),
+                    0x15 => new RawInts(ReadInts(4)),
+                    0x16 => new RawInts(ReadInts(2)),
+                    0x19 => ReadInts(ReadNum()),
+                    0x1a => ReadDoubleArray(),
+                    0x1b => ReadFloats(ReadNum()),
+                    0x32 or 0x33 or 0x3c or 0x86 => new Id(type, ReadString()),
+                    >= 0x30 => ReadClass(type, start),
+                    0x17 => throw new MocFormatException($"{Name}: an Arrays2D (type 0x17), which the runtime does not read",
+                                                         start),
+                    _ => throw new MocFormatException($"{Name}: object type 0x{type:x}, which native refuses", start),
+                };
+                _table.Add(value);
+                return value;
             }
-            object? value = type switch
+            finally
             {
-                0 or 0x10 => null,
-                1 => ReadString(),
-                10 => new RawColor(ReadInt()),
-                0xb => new RawDoubles([ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble()]),
-                0xc => new RawFloats([ReadFloat(), ReadFloat(), ReadFloat(), ReadFloat()]),
-                0xd => new RawDoubles([ReadDouble(), ReadDouble()]),
-                0xe => new RawFloats([ReadFloat(), ReadFloat()]),
-                0xf => ReadArray(),
-                0x11 => new RawDoubles([ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble(), ReadDouble(),
-                                        ReadDouble()]),
-                0x15 => new RawInts(ReadInts(4)),
-                0x16 => new RawInts(ReadInts(2)),
-                0x19 => ReadInts(ReadNum()),
-                0x1a => ReadDoubleArray(),
-                0x1b => ReadFloats(ReadNum()),
-                0x32 or 0x33 or 0x3c or 0x86 => new Id(type, ReadString()),
-                >= 0x30 => ReadClass(type, start),
-                0x17 => throw new MocFormatException($"{Name}: an Arrays2D (type 0x17), which the runtime does not read",
-                                                     start),
-                _ => throw new MocFormatException($"{Name}: object type 0x{type:x}, which native refuses", start),
-            };
-            _table.Add(value);
-            return value;
+                _depth--;
+            }
         }
 
         private object?[] ReadArray()
         {
             int count = ReadNum();
+            if (count < 0) throw Error($"an array of {count} entries");
+            Need(count);
             var items = new object?[count];
             for (int i = 0; i < count; i++) items[i] = ReadObject();
             return items;
@@ -237,6 +251,7 @@ public static class MocReader
         {
             int count = ReadNum();
             if (count < 0) throw Error($"an array of {count} entries");
+            if (count > (data.Length - Position) / 8) throw Error("the file ends inside an object");
             var values = new double[count];
             for (int i = 0; i < count; i++) values[i] = ReadDouble();
             return values;
@@ -432,8 +447,13 @@ public static class MocReader
                     MocPivots pivots = Pivots(w.Pivots, what + "'s pivots");
                     float[][] points = Array(w.Points, what + "'s points", FloatsOf);
                     CheckPivotCount(points.Length, pivots, what);
-                    int expected = checked((w.Columns + 1) * (w.Rows + 1) * 2);
-                    if (w.Columns < 1 || w.Rows < 1 || points.Any(p => p.Length != expected))
+                    if (w.Columns < 1 || w.Rows < 1)
+                        throw Error($"{what}'s grid of {w.Columns} by {w.Rows} must be at least 1 by 1");
+                    long expectedVertices = ((long)w.Columns + 1L) * ((long)w.Rows + 1L);
+                    if (expectedVertices > int.MaxValue / 2)
+                        throw Error($"{what}'s grid of {w.Columns} by {w.Rows} overflows Int32");
+                    int expected = (int)(expectedVertices * 2L);
+                    if (points.Any(p => p.Length != expected))
                         throw Error($"{what}'s grid of {w.Columns} by {w.Rows} does not have {expected} values a key");
                     if (w.Opacity is { } o) CheckPivotCount(o.Length, pivots, what + "'s opacity");
                     return new MocWarpDeformer(IdOf(w.Id, what + "'s id"), IdOf(w.Target, what + "'s target"), w.Columns,
@@ -447,11 +467,16 @@ public static class MocReader
         private MocMesh Mesh(object? value, string what)
         {
             RawMesh m = As<RawMesh>(value, what);
+            if (m.Polygons < 0 || (long)m.Polygons * 3L > int.MaxValue)
+                throw Error($"{what} has invalid triangle count {m.Polygons}");
+            if (m.Points < 0 || (long)m.Points * 2L > int.MaxValue)
+                throw Error($"{what} has invalid point count {m.Points}");
             MocPivots pivots = Pivots(m.Pivots, what + "'s pivots");
             CheckPivotCount(m.DrawOrder.Length, pivots, what + "'s draw order");
             CheckPivotCount(m.Opacity.Length, pivots, what + "'s opacity");
             int[] indices = As<int[]>(m.Indices, what + "'s indices");
-            if (indices.Length != checked(m.Polygons * 3))
+            int expectedIndices = m.Polygons * 3;
+            if (indices.Length != expectedIndices)
                 throw Error($"{what} has {indices.Length} indices for {m.Polygons} triangles");
             // Native keeps the indices as 16-bit values (live2d_BReader_readObject's flag bit 0).
             for (int i = 0; i < indices.Length; i++)
@@ -461,9 +486,10 @@ public static class MocReader
             }
             float[][] points = Array(m.PivotPoints, what + "'s points", FloatsOf);
             CheckPivotCount(points.Length, pivots, what + "'s points");
-            if (points.Any(p => p.Length != m.Points * 2)) throw Error($"{what}'s keys do not hold {m.Points} points");
+            int expectedCoords = m.Points * 2;
+            if (points.Any(p => p.Length != expectedCoords)) throw Error($"{what}'s keys do not hold {m.Points} points");
             float[] uvs = FloatsOf(m.Uvs, what + "'s texture coordinates");
-            if (uvs.Length != m.Points * 2) throw Error($"{what} has {uvs.Length / 2} texture coordinates for {m.Points} points");
+            if (uvs.Length != expectedCoords) throw Error($"{what} has {uvs.Length / 2} texture coordinates for {m.Points} points");
             return new MocMesh(IdOf(m.Id, what + "'s id"), IdOf(m.Target, what + "'s target"), pivots, m.AverageDrawOrder,
                                m.DrawOrder, m.Opacity, m.Texture, m.Points, indices, points, uvs, m.Option, m.OptionValue);
         }

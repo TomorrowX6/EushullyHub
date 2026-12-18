@@ -144,11 +144,10 @@ internal sealed unsafe class EngineSession : IDisposable
     private readonly AiCaptureTextListener _aiCaptureListener;
     private readonly NativeMessageIndex _aiMessageIndex;
     private volatile AiTranslateTextFilter? _aiTranslateFilter;
-    private int _aiInjectDesiredEnabled;
-    private int _aiInjectDesiredPreferSc;
-    private int _aiInjectAppliedEnabled;
-    private int _aiInjectAppliedPreferSc;
-    private volatile bool _aiInjectStateDirty;
+    // Packed bits: bit 0 = enabled, bit 1 = preferSc
+    private int _aiInjectDesiredState;
+    private int _aiInjectAppliedState;
+    private int _aiInjectStateDirty;
 
     private readonly Thread _engineThread;
     private readonly bool _selftest;
@@ -156,8 +155,8 @@ internal sealed unsafe class EngineSession : IDisposable
     private volatile Exception? _vmFailure;
     private volatile string _lastError = "";
     private volatile bool _disposed;
-    private volatile bool _redrawPending;
-    private volatile bool _redrawClearPending;
+    private int _redrawPending;
+    private int _redrawClearPending;
     private int _pendingTrimLevel;
     private int _consecutiveGpuResidentMisses;
     private const int MaxConsecutiveGpuResidentMisses = 2;
@@ -819,20 +818,15 @@ internal sealed unsafe class EngineSession : IDisposable
                     Interlocked.CompareExchange(ref _pendingTrimLevel, trimLevel, cur);
             }
         }
-        if (_redrawPending)
+        if (Volatile.Read(ref _redrawPending) != 0 || Volatile.Read(ref _redrawClearPending) != 0)
         {
             _waits.TryInvoke(() =>
             {
-                bool needClear = _redrawClearPending;
-                _redrawClearPending = false;
-                _redrawPending = false;
-                if (needClear)
-                    RearmBackbufferClearOnEngineThread();
-                _graphics.RequestPresentation();
+                ApplyPendingRedrawOnEngineThread();
                 return true;
             }, 10, out _);
         }
-        if (_aiInjectStateDirty)
+        if (Volatile.Read(ref _aiInjectStateDirty) != 0)
         {
             _waits.TryInvoke(() =>
             {
@@ -991,9 +985,9 @@ internal sealed unsafe class EngineSession : IDisposable
     public void SetAiInjectEnabled(bool enabled, bool preferSc)
     {
         if (_disposed) return;
-        Volatile.Write(ref _aiInjectDesiredEnabled, enabled ? 1 : 0);
-        Volatile.Write(ref _aiInjectDesiredPreferSc, preferSc ? 1 : 0);
-        _aiInjectStateDirty = true;
+        int packed = (enabled ? 1 : 0) | (preferSc ? 2 : 0);
+        Volatile.Write(ref _aiInjectDesiredState, packed);
+        Interlocked.Exchange(ref _aiInjectStateDirty, 1);
         _waits.TryInvoke(() =>
         {
             ApplyPendingAiInjectStateOnEngineThread();
@@ -1003,18 +997,14 @@ internal sealed unsafe class EngineSession : IDisposable
 
     private void ApplyPendingAiInjectStateOnEngineThread()
     {
-        if (!_aiInjectStateDirty) return;
-        bool enabled = Volatile.Read(ref _aiInjectDesiredEnabled) != 0;
-        bool preferSc = Volatile.Read(ref _aiInjectDesiredPreferSc) != 0;
-        _aiInjectStateDirty = false;
-
-        bool alreadyEnabled = _aiInjectAppliedEnabled != 0;
-        bool alreadyPreferSc = _aiInjectAppliedPreferSc != 0;
-        if (enabled == alreadyEnabled && preferSc == alreadyPreferSc)
+        if (Interlocked.Exchange(ref _aiInjectStateDirty, 0) == 0) return;
+        int desired = Volatile.Read(ref _aiInjectDesiredState);
+        if (desired == _aiInjectAppliedState)
             return;
 
-        _aiInjectAppliedEnabled = enabled ? 1 : 0;
-        _aiInjectAppliedPreferSc = preferSc ? 1 : 0;
+        _aiInjectAppliedState = desired;
+        bool enabled = (desired & 1) != 0;
+        bool preferSc = (desired & 2) != 0;
 
         _glyphRasterizer.SetPreferScOverride(enabled && preferSc);
         if (enabled && _cbs.AiTranslateSync != null)
@@ -1053,18 +1043,24 @@ internal sealed unsafe class EngineSession : IDisposable
     private void RequestRedraw(bool clearBackbuffer)
     {
         if (clearBackbuffer)
-            _redrawClearPending = true;
-        _redrawPending = true;
+            Interlocked.Exchange(ref _redrawClearPending, 1);
+        Interlocked.Exchange(ref _redrawPending, 1);
         _waits.TryInvoke(() =>
         {
-            bool needClear = _redrawClearPending;
-            _redrawClearPending = false;
-            _redrawPending = false;
-            if (needClear)
-                RearmBackbufferClearOnEngineThread();
-            _graphics.RequestPresentation();
+            ApplyPendingRedrawOnEngineThread();
             return true;
         }, 50, out _);
+    }
+
+    private void ApplyPendingRedrawOnEngineThread()
+    {
+        int pending = Interlocked.Exchange(ref _redrawPending, 0);
+        int needClear = Interlocked.Exchange(ref _redrawClearPending, 0);
+        if (pending == 0 && needClear == 0)
+            return;
+        if (needClear != 0)
+            RearmBackbufferClearOnEngineThread();
+        _graphics.RequestPresentation();
     }
 
     private void RearmBackbufferClearOnEngineThread()
@@ -1083,7 +1079,7 @@ internal sealed unsafe class EngineSession : IDisposable
         if (level >= 2)
         {
             _gpuSubmitter?.InvalidateStaticTextures();
-            _redrawPending = true;
+            Interlocked.Exchange(ref _redrawPending, 1);
         }
         int prev;
         do

@@ -247,16 +247,21 @@ public static class Moc3Reader
             {
                 if ((uint)specIdx >= (uint)warpDeformerCount)
                     throw new MocFormatException($"{name}: deformers[{d}] warp index {specIdx} is out of range", -1);
-                int rows = checked((int)warpRows[specIdx]);
-                int cols = checked((int)warpColumns[specIdx]);
+                uint rawRows = warpRows[specIdx];
+                uint rawCols = warpColumns[specIdx];
+                if (rawRows > int.MaxValue || rawCols > int.MaxValue)
+                    throw new MocFormatException($"{name}: warp[{specIdx}] dimensions {rawCols}x{rawRows} overflow", -1);
+                int rows = (int)rawRows;
+                int cols = (int)rawCols;
                 int vtxCount = warpVertexCounts[specIdx];
-                int expectedVtx;
-                try { expectedVtx = checked((rows + 1) * (cols + 1)); }
-                catch (OverflowException)
-                {
+                if (rows < 1 || cols < 1)
+                    throw new MocFormatException(
+                        $"{name}: warp[{specIdx}] grid dimensions {cols}x{rows} must be at least 1", -1);
+                long expectedVtxLong = ((long)rows + 1L) * ((long)cols + 1L);
+                if (expectedVtxLong > int.MaxValue / 2)
                     throw new MocFormatException($"{name}: warp[{specIdx}] dimensions {cols}x{rows} overflow", -1);
-                }
-                if (rows < 1 || cols < 1 || vtxCount != expectedVtx)
+                int expectedVtx = (int)expectedVtxLong;
+                if (vtxCount != expectedVtx)
                     throw new MocFormatException(
                         $"{name}: warp[{specIdx}] grid {cols}x{rows} expects {expectedVtx} vertices but has {vtxCount}", -1);
 
@@ -268,7 +273,9 @@ public static class Moc3Reader
                         $"{name}: warp[{specIdx}] has {kfCount} keyforms for {pivots.PivotCount} pivots", -1);
                 CheckSlice(kfBegin, kfCount, warpKeyformCount, $"warp[{specIdx}].keyforms", name);
 
-                int floatsPerKey = checked(vtxCount * 2);
+                if (vtxCount < 0 || vtxCount > int.MaxValue / 2)
+                    throw new MocFormatException($"{name}: warp[{specIdx}] vertex count {vtxCount} overflows Int32", -1);
+                int floatsPerKey = vtxCount * 2;
                 var pivotPoints = new float[kfCount][];
                 var opacities = new float[kfCount];
                 for (int k = 0; k < kfCount; k++)
@@ -335,8 +342,8 @@ public static class Moc3Reader
             string targetId = parentDef >= 0 ? deformerIds[parentDef] : BaseTarget;
 
             int vtxCount = artMeshVertexCounts[m];
-            if (vtxCount < 0)
-                throw new MocFormatException($"{name}: artMeshes[{m}] has negative vertexCount {vtxCount}", -1);
+            if (vtxCount < 0 || vtxCount > int.MaxValue / 2)
+                throw new MocFormatException($"{name}: artMeshes[{m}] has invalid vertexCount {vtxCount}", -1);
 
             int posIdxBegin = artMeshPosIdxBegins[m];
             int posIdxCount = artMeshPosIdxCounts[m];
@@ -351,12 +358,13 @@ public static class Moc3Reader
                 indices[k] = idx;
             }
 
-            int uvFloats = checked(vtxCount * 2);
-            var meshUvs = new float[uvFloats];
+            int uvFloats = vtxCount * 2;
+            float[] meshUvs;
             if (uvFloats > 0)
             {
                 int uvBegin = artMeshUvBegins[m];
                 CheckSlice(uvBegin, uvFloats, uvCount, $"artMeshes[{m}].uvs", name);
+                meshUvs = new float[uvFloats];
                 // Cubism 3/4 .MOC3 stores OpenGL-convention UVs (v = 0 at texture bottom), whereas
                 // PngDecoder and the GPU/software renderers use top-down textures (v = 0 at top).
                 for (int k = 0; k < uvFloats; k += 2)
@@ -364,6 +372,10 @@ public static class Moc3Reader
                     meshUvs[k] = uvs[uvBegin + k];
                     meshUvs[k + 1] = 1f - uvs[uvBegin + k + 1];
                 }
+            }
+            else
+            {
+                meshUvs = [];
             }
 
             MocPivots pivots = BuildPivots(artMeshKfbIndices[m], $"artMeshes[{m}]");
@@ -382,12 +394,17 @@ public static class Moc3Reader
                 int kf = kfBegin + k;
                 drawOrders[k] = (int)MathF.Round(artKfDrawOrders[kf]);
                 opacities[k] = artKfOpacities[kf];
-                var pts = new float[uvFloats];
+                float[] pts;
                 if (uvFloats > 0)
                 {
                     int posBegin = artKfPosBegins[kf];
                     CheckSlice(posBegin, uvFloats, keyformPositionCount, $"artMeshes[{m}].keyform[{k}].positions", name);
+                    pts = new float[uvFloats];
                     Array.Copy(keyformPositions, posBegin, pts, 0, uvFloats);
+                }
+                else
+                {
+                    pts = [];
                 }
                 pivotPoints[k] = pts;
             }
@@ -501,7 +518,7 @@ public static class Moc3Reader
     {
         if (count == 0) return;
         if (begin < 0 || count < 0 || (long)begin + count > total)
-            throw new MocFormatException($"{name}: {what} slice [{begin}..{begin + count}) is outside 0..{total}", -1);
+            throw new MocFormatException($"{name}: {what} slice [{begin}..{(long)begin + count}) is outside 0..{total}", -1);
     }
 
     private readonly ref struct BinaryReader(ReadOnlySpan<byte> data, bool bigEndian, string name)

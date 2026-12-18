@@ -273,6 +273,8 @@ void switch_raster_present_rgba(
 
 // Invalidates cached letterbox-cleared framebuffer tracking (call after full-screen SDL overlay).
 void switch_raster_present_reset_letterbox_cache(void);
+// Invalidates cached letterbox-cleared state for a single framebuffer (or all if fb == NULL).
+void switch_raster_present_invalidate_letterbox(const uint8_t *fb);
 
 // Lightweight 5x7 bitmap ASCII HUD pill rendered directly into RGBA8 framebuffer.
 void switch_raster_draw_hud_text(

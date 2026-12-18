@@ -51,7 +51,6 @@ import kotlinx.coroutines.cancel
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
 
 class SettingsActivity : ThemedActivity() {
 
@@ -83,8 +82,7 @@ class SettingsActivity : ThemedActivity() {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var clearingCache: Boolean = false
-    @Volatile private var migratingStorage: Boolean = false
-    private val migrationCheckInProgress = AtomicBoolean(false)
+    private var migrationProgressDialog: Dialog? = null
     private var skipNextResumeRefresh: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
     private var pendingPostResumeAction: (() -> Unit)? = null
@@ -288,6 +286,8 @@ class SettingsActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        try { if (migrationProgressDialog?.isShowing == true) migrationProgressDialog?.dismiss() } catch (_: Throwable) {}
+        migrationProgressDialog = null
         dismissTrackedDialogs()
         scope.cancel()
         ioExecutor.shutdownNow()
@@ -442,9 +442,9 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun maybeMigrateToPublicStorage(markSeenIfNoMigration: Boolean = false) {
-        if (migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) return
+        if (AppStorage.isMigrationInProgress() || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) return
         if (!AppSettings.prefersPublicStorage(this) || !AppStorage.hasPermission(this)) return
-        if (!migrationCheckInProgress.compareAndSet(false, true)) return
+        if (!AppStorage.tryBeginMigration()) return
         val appCtx = applicationContext
         try {
             ioExecutor.execute {
@@ -463,63 +463,71 @@ class SettingsActivity : ThemedActivity() {
                     false
                 }
                 if (!shouldMigrate) {
-                    migrationCheckInProgress.set(false)
+                    AppStorage.endMigration()
                     return@execute
                 }
                 mainHandler.post {
-                    if (isFinishing || isDestroyed || migratingStorage || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
-                        migrationCheckInProgress.set(false)
+                    if (isFinishing || isDestroyed || InstallManager.isInstalling() || GameCatalog.isGameProcessRunning(this)) {
+                        AppStorage.endMigration()
                         return@post
                     }
-                    migratingStorage = true
-                    val progress = InstallManager.showIndefiniteDialog(
-                        this,
-                        getString(R.string.storage_location),
-                        GamepadBridge.tr(
+                    val progress = trackDialog(
+                        InstallManager.showIndefiniteDialog(
                             this,
-                            "正在将游戏与存档迁移至公共目录 EushullyHub…",
-                            "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
-                            "Migrating games and saves to EushullyHub shared folder..."
-                        ),
-                        UiKit.primaryColor(this)
+                            getString(R.string.storage_location),
+                            GamepadBridge.tr(
+                                this,
+                                "正在将游戏与存档迁移至公共目录 EushullyHub…",
+                                "ゲームとセーブデータを共有フォルダ EushullyHub へ移行中…",
+                                "Migrating games and saves to EushullyHub shared folder..."
+                            ),
+                            UiKit.primaryColor(this)
+                        )
                     )
+                    migrationProgressDialog = progress
                     try {
                         ioExecutor.execute {
-                            val moved = try {
-                                AppStorage.migratePrivateToPublic(appCtx)
+                            var moved = 0
+                            try {
+                                moved = AppStorage.migratePrivateToPublic(appCtx)
+                                runCatching { ErrorReportKit.markExistingCrashesSeen(appCtx) }
+                            } catch (_: Throwable) {
                             } finally {
-                                migratingStorage = false
-                                migrationCheckInProgress.set(false)
-                            }
-                            ErrorReportKit.markExistingCrashesSeen(appCtx)
-                            mainHandler.post {
-                                try { progress.dismiss() } catch (_: Throwable) {}
-                                if (!isFinishing && !isDestroyed) {
-                                    refreshStorageLabel()
-                                    if (moved > 0) {
-                                        Toast.makeText(
-                                            this,
-                                            GamepadBridge.tr(
+                                AppStorage.endMigration()
+                                mainHandler.post {
+                                    if (migrationProgressDialog === progress) {
+                                        migrationProgressDialog = null
+                                    }
+                                    try { if (progress.isShowing) progress.dismiss() } catch (_: Throwable) {}
+                                    if (!isFinishing && !isDestroyed) {
+                                        refreshStorageLabel()
+                                        if (moved > 0) {
+                                            Toast.makeText(
                                                 this,
-                                                "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
-                                            ),
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                                GamepadBridge.tr(
+                                                    this,
+                                                    "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                                    "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
+                                                    "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                                                ),
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
                                     }
                                 }
                             }
                         }
-                    } catch (_: RejectedExecutionException) {
-                        migratingStorage = false
-                        migrationCheckInProgress.set(false)
-                        try { progress.dismiss() } catch (_: Throwable) {}
+                    } catch (_: Throwable) {
+                        AppStorage.endMigration()
+                        if (migrationProgressDialog === progress) {
+                            migrationProgressDialog = null
+                        }
+                        try { if (progress.isShowing) progress.dismiss() } catch (_: Throwable) {}
                     }
                 }
             }
-        } catch (_: RejectedExecutionException) {
-            migrationCheckInProgress.set(false)
+        } catch (_: Throwable) {
+            AppStorage.endMigration()
         }
     }
 
@@ -729,8 +737,7 @@ class SettingsActivity : ThemedActivity() {
         trackDialog(dialog, applyCustomTheme = false)
     }
 
-    private fun refreshWebDavLabel() {
-        val cfg = WebDavSaveSync.loadConfig(this)
+    private fun applyWebDavLabel(cfg: WebDavConfig) {
         val label = when {
             !cfg.isConfigured -> getString(R.string.webdav_status_off)
             !cfg.enabled -> getString(R.string.webdav_status_disabled)
@@ -738,6 +745,15 @@ class SettingsActivity : ThemedActivity() {
             else -> getString(R.string.webdav_status_manual)
         }
         findViewById<TextView>(R.id.value_settings_webdav)?.text = label
+    }
+
+    private fun refreshWebDavLabel() {
+        WebDavSaveSync.peekCachedConfig(this)?.let { applyWebDavLabel(it) }
+        WebDavSaveSync.loadConfigAsync(this) { cfg ->
+            if (!isFinishing && !isDestroyed) {
+                applyWebDavLabel(cfg)
+            }
+        }
     }
 
     private fun refreshUpdateNowLabel() {

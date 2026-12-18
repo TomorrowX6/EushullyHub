@@ -1142,6 +1142,20 @@ void switch_raster_present_reset_letterbox_cache(void)
     s_lb_cache.count = 0;
 }
 
+void switch_raster_present_invalidate_letterbox(const uint8_t *fb)
+{
+    if (!fb) {
+        s_lb_cache.count = 0;
+        return;
+    }
+    for (int i = 0; i < s_lb_cache.count; i++) {
+        if (s_lb_cache.fb[i] == fb) {
+            s_lb_cache.fb[i] = s_lb_cache.fb[--s_lb_cache.count];
+            return;
+        }
+    }
+}
+
 static int letterbox_already_cleared(const uint8_t *fb, int fb_w, int fb_h, int vp_x, int vp_y, int vp_w, int vp_h)
 {
     if (s_lb_cache.fb_w != fb_w || s_lb_cache.fb_h != fb_h ||
@@ -1165,6 +1179,10 @@ static int letterbox_already_cleared(const uint8_t *fb, int fb_w, int fb_h, int 
 
 static void letterbox_mark_cleared(const uint8_t *fb)
 {
+    for (int i = 0; i < s_lb_cache.count; i++) {
+        if (s_lb_cache.fb[i] == fb)
+            return;
+    }
     if (s_lb_cache.count < 4)
         s_lb_cache.fb[s_lb_cache.count++] = fb;
 }
@@ -1200,10 +1218,13 @@ void switch_raster_present_rgba(
     int dst_y1 = (vp_y + vp_h) < fb_h ? (vp_y + vp_h) : fb_h;
     size_t fb_row_bytes = (size_t)fb_w * 4u;
 
+    int crosshair_outside_vp = cursor_visible &&
+        (pointer_x - 7 < dst_x0 || pointer_x + 7 >= dst_x1 ||
+         pointer_y - 7 < dst_y0 || pointer_y + 7 >= dst_y1);
+
     int clear_bars = !letterbox_already_cleared(fb_pixels, fb_w, fb_h, vp_x, vp_y, vp_w, vp_h);
     // If cursor is visible near/inside letterbox bars, clear bars so crosshair never ghosts outside viewport.
-    if (cursor_visible && (pointer_x - 8 < dst_x0 || pointer_x + 8 >= dst_x1 ||
-                           pointer_y - 8 < dst_y0 || pointer_y + 8 >= dst_y1)) {
+    if (crosshair_outside_vp) {
         clear_bars = 1;
     }
 
@@ -1285,7 +1306,9 @@ void switch_raster_present_rgba(
         }
         free(heap_lut);
     }
-    if (clear_bars && !cursor_visible)
+    if (crosshair_outside_vp)
+        switch_raster_present_invalidate_letterbox(fb_pixels);
+    else if (clear_bars)
         letterbox_mark_cleared(fb_pixels);
 
     if (cursor_visible)
@@ -1395,5 +1418,10 @@ void switch_raster_draw_hud_text(
                 }
             }
         }
+    }
+    if (s_lb_cache.count > 0 &&
+        (bx0 < s_lb_cache.vp_x || bx1 > s_lb_cache.vp_x + s_lb_cache.vp_w ||
+         by0 < s_lb_cache.vp_y || by1 > s_lb_cache.vp_y + s_lb_cache.vp_h)) {
+        switch_raster_present_invalidate_letterbox(fb_pixels);
     }
 }

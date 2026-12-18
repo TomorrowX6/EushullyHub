@@ -75,6 +75,7 @@ struct LauncherView: View {
     @State private var importMenu = false
     @State private var importTypes: [UTType] = [.folder]
     @State private var passwordSource: URL?
+    @State private var passwordAccessActive = false
     @State private var requestsPassword = false
     @State private var password = ""
     @State private var onboarding = false
@@ -239,7 +240,7 @@ struct LauncherView: View {
             }
             .sheet(isPresented: $requestsPassword, onDismiss: {
                 password = ""
-                passwordSource = nil
+                releasePasswordAccess()
             }) {
                 NavigationView {
                     Form {
@@ -254,8 +255,15 @@ struct LauncherView: View {
                             Button("Import game") {
                                 guard let source = passwordSource else { return }
                                 let passphrase = password
+                                let hasAccess = passwordAccessActive
+                                passwordSource = nil
+                                passwordAccessActive = false
+                                password = ""
                                 requestsPassword = false
-                                Task { await importGame(.success(source), password: passphrase) }
+                                Task {
+                                    await importGame(.success(source), password: passphrase,
+                                                     holdingSecurityScope: hasAccess)
+                                }
                             }.disabled(password.isEmpty)
                         }
                     }
@@ -332,10 +340,16 @@ struct LauncherView: View {
         } while needsReload
     }
 
-    @MainActor private func importGame(_ result: Result<URL, Error>, password: String? = nil) async {
-        guard !working else { return }
-        working = true
-        defer { working = false }
+    private func releasePasswordAccess() {
+        if passwordAccessActive, let source = passwordSource {
+            source.stopAccessingSecurityScopedResource()
+        }
+        passwordAccessActive = false
+        passwordSource = nil
+    }
+
+    @MainActor private func importGame(_ result: Result<URL, Error>, password: String? = nil,
+                                       holdingSecurityScope: Bool = false) async {
         let source: URL
         switch result {
         case .success(let url): source = url
@@ -343,16 +357,32 @@ struct LauncherView: View {
             if (failure as NSError).code != NSUserCancelledError { error = failure.localizedDescription }
             return
         }
+        guard !working else {
+            if holdingSecurityScope { source.stopAccessingSecurityScopedResource() }
+            return
+        }
+        let access = holdingSecurityScope ? true : source.startAccessingSecurityScopedResource()
+        var keepAccess = false
+        defer {
+            if access && !keepAccess {
+                source.stopAccessingSecurityScopedResource()
+            }
+        }
+        working = true
+        defer { working = false }
         do {
             let storage = storage
             games = try await Task.detached(priority: .userInitiated) {
-                try storage.importGame(source, password: password)
+                try storage.importGame(source, password: password, manageSecurityScope: false)
                 return try storage.installed()
             }.value
             try await onlineInstall.reconcile(games, storage: storage)
         } catch LibraryError.archivePassword {
             if password == nil {
+                releasePasswordAccess()
                 passwordSource = source
+                passwordAccessActive = access
+                keepAccess = true
                 requestsPassword = true
             } else {
                 error = LibraryError.archivePassword.localizedDescription
@@ -911,6 +941,22 @@ private struct SaveFileItem: Identifiable {
     var id: URL { url }
 }
 
+private struct ExportShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+    let cleanup: Bool
+}
+
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 private struct SaveFilesView: View {
     @Environment(\.hubThemeRevision) private var themeRevision
     let root: URL
@@ -929,6 +975,8 @@ private struct SaveFilesView: View {
     @State private var busy = false
     @State private var selected: SaveFileItem?
     @State private var confirmingDelete = false
+    @State private var exportItem: ExportShareItem?
+    @State private var cleanupDirectory: URL?
     @State private var error: String?
     private var archive: SaveArchive { SaveArchive(storage: storage, game: game) }
 
@@ -1021,7 +1069,11 @@ private struct SaveFilesView: View {
                 Text("These saves have no recorded owner. Claim them only if they belong to this game.")
         }
         .confirmationDialog("Save file", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Export save file") { if let selected { export(selected.url) } }
+            Button("Export save file") {
+                if let item = selected {
+                    DispatchQueue.main.async { export(item.url) }
+                }
+            }
             Button("Delete save file", role: .destructive) {
                 guard let item = selected else { return }
                 let archive = archive
@@ -1030,6 +1082,10 @@ private struct SaveFilesView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(selected?.relativePath ?? "")
+        }
+        .sheet(item: $exportItem, onDismiss: cleanupExportedArchive) { item in
+            ActivityShareSheet(url: item.url)
+                .ignoresSafeArea()
         }
         .alert("Save folder", isPresented: $showPath) {
             Button("Copy path") { UIPasteboard.general.string = root.path }
@@ -1119,19 +1175,19 @@ private struct SaveFilesView: View {
         }
     }
 
-    private func export(_ item: URL, cleanup: Bool = false) {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let host = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController,
-              let view = host.view else { return }
-        let controller = UIActivityViewController(activityItems: [item], applicationActivities: nil)
-        if cleanup {
-            controller.completionWithItemsHandler = { _, _, _, _ in
-                try? FileManager.default.removeItem(at: item.deletingLastPathComponent())
-            }
+    private func export(_ url: URL, cleanup: Bool = false) {
+        cleanupExportedArchive()
+        let item = ExportShareItem(url: url, cleanup: cleanup)
+        if item.cleanup {
+            cleanupDirectory = item.url.deletingLastPathComponent()
         }
-        controller.popoverPresentationController?.sourceView = view
-        controller.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-        host.present(controller, animated: true)
+        exportItem = item
+    }
+
+    private func cleanupExportedArchive() {
+        guard let directory = cleanupDirectory else { return }
+        cleanupDirectory = nil
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 

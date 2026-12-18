@@ -12,10 +12,12 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.StatFs
 import android.view.ContextThemeWrapper
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class GameSortMode(val key: String) {
     CATALOG("catalog"),
@@ -763,6 +765,16 @@ open class ThemedActivity : Activity() {
 
 object AppStorage {
     private val MIGRATE_SUBDIRS = listOf("games", "saves", "save_backups", "fonts")
+    private const val MIGRATE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
+    private val migrationInProgress = AtomicBoolean(false)
+
+    fun isMigrationInProgress(): Boolean = migrationInProgress.get()
+
+    fun tryBeginMigration(): Boolean = migrationInProgress.compareAndSet(false, true)
+
+    fun endMigration() {
+        migrationInProgress.set(false)
+    }
 
     fun hasPermission(context: Context): Boolean {
         return runCatching {
@@ -914,9 +926,19 @@ object AppStorage {
     }
 
     private fun movePathSafe(src: File, dst: File): Boolean {
-        dst.parentFile?.mkdirs()
+        val dstParent = dst.parentFile ?: return false
+        dstParent.mkdirs()
         if (src.renameTo(dst)) return true
-        val tmp = File(dst.parentFile, ".migrating_${System.currentTimeMillis()}_${dst.name}")
+        val neededBytes = if (src.isDirectory) {
+            src.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } else {
+            src.length()
+        }
+        val availBytes = runCatching { StatFs(dstParent.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+        if (availBytes < neededBytes + MIGRATE_SPACE_MARGIN_BYTES) {
+            return false
+        }
+        val tmp = File(dstParent, ".migrating_${System.currentTimeMillis()}_${dst.name}")
         return try {
             if (src.isDirectory) {
                 copyDirRecursive(src, tmp)

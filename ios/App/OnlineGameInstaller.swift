@@ -321,7 +321,9 @@ struct OnlineGameInstaller {
 
     private static func fileSize(_ url: URL) throws -> Int64 {
         guard FileManager.default.fileExists(atPath: url.path) else { return 0 }
-        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        let info = try fresh.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize else { throw LibraryError.unsafeFolder }
         return Int64(size)
     }

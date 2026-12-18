@@ -66,6 +66,7 @@ final class OnlineInstallModel: ObservableObject {
     @Published private(set) var finishing = false
     @Published private var failure: (gameID: String, message: String)?
     private var operation: Task<Void, Never>?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var shouldDiscard = false
     private var counts: [Int: Int64] = [:]
     private var staleIDs = Set(UserDefaults.standard.stringArray(forKey: OnlineInstallModel.staleKey) ?? []) {
@@ -93,16 +94,20 @@ final class OnlineInstallModel: ObservableObject {
         let installer = OnlineGameInstaller(storage: storage)
         operation = Task {
             UIApplication.shared.isIdleTimerDisabled = true
-            var background = UIBackgroundTaskIdentifier.invalid
-            func endBackgroundTask() {
-                guard background != .invalid else { return }
-                UIApplication.shared.endBackgroundTask(background)
-                background = .invalid
-            }
-            background = UIApplication.shared.beginBackgroundTask(withName: "EushullyHub install") { [weak self] in
-                Task { @MainActor in
-                    self?.pause()
-                    endBackgroundTask()
+            endBackgroundTask()
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "EushullyHub install") { [weak self] in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.pause()
+                        self?.endBackgroundTask()
+                    }
+                } else {
+                    DispatchQueue.main.sync {
+                        MainActor.assumeIsolated {
+                            self?.pause()
+                            self?.endBackgroundTask()
+                        }
+                    }
                 }
             }
             defer {
@@ -132,6 +137,13 @@ final class OnlineInstallModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        let task = backgroundTask
+        backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
 
     private func advance(index: Int, bytes: Int64, total: Int64) {

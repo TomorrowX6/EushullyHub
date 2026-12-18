@@ -527,6 +527,7 @@ static inline void sw_stroke_aa(const SwCanvas *c, int x, int y, int w, int h,
     int iw = w - 2 * thickness;
     int ih = h - 2 * thickness;
     int ir = radius > thickness ? (radius - thickness) : 0;
+    int band = radius > thickness ? radius : thickness;
     uint8_t r = (uint8_t)((rgb >> 16) & 0xffu);
     uint8_t g = (uint8_t)((rgb >> 8) & 0xffu);
     uint8_t b = (uint8_t)(rgb & 0xffu);
@@ -534,7 +535,7 @@ static inline void sw_stroke_aa(const SwCanvas *c, int x, int y, int w, int h,
     for (int py = y0; py < y1; ++py) {
         int ry = py - y;
         uint8_t *row = c->pixels + (size_t)py * (size_t)c->stride;
-        if (ry >= radius && ry < h - radius && iw > 0 && ih > 0) {
+        if (ry >= band && ry < h - band && iw > 0 && ih > 0) {
             int l0 = x0;
             int l1 = (x + thickness) < x1 ? (x + thickness) : x1;
             if (l0 < l1) sw_fill_span(row, l0, l1, rgb, alpha);
@@ -773,7 +774,9 @@ static inline void sw_compose_slide_fade_rgba32(
     const uint8_t *prev, const uint8_t *curr, int src_stride,
     int w, int h, int y_start, int y_end, float progress, int dir)
 {
-    if (!dst || !curr || w <= 0 || h <= 0) return;
+    if (!dst || !curr || w <= 0 || h <= 0 ||
+        (int64_t)dst_stride < (int64_t)w * 4 || (int64_t)src_stride < (int64_t)w * 4)
+        return;
     float p = sw_ease_out_cubic(progress);
     unsigned alpha = (unsigned)(p * 255.0f + 0.5f);
     if (!prev || alpha >= 255u) {
@@ -809,9 +812,11 @@ static inline void sw_compose_slide_fade_rgba32(
     int fast_x0 = 0;
     if (prev_shift > fast_x0) fast_x0 = prev_shift;
     if (curr_shift > fast_x0) fast_x0 = curr_shift;
+    if (fast_x0 > w) fast_x0 = w;
     int fast_x1 = w;
     if (w + prev_shift < fast_x1) fast_x1 = w + prev_shift;
     if (w + curr_shift < fast_x1) fast_x1 = w + curr_shift;
+    if (fast_x1 < 0) fast_x1 = 0;
     if (fast_x0 > fast_x1) fast_x0 = fast_x1;
 
     for (int y = y_start; y < y_end; ++y) {

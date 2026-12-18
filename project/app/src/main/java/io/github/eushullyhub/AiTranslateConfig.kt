@@ -284,17 +284,31 @@ object AiTranslateConfig {
     fun isLocalOrLanHost(rawHost: String): Boolean {
         val h = rawHost.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
         if (h.isEmpty()) return false
-        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.startsWith("127.")) return true
+        if (h == "localhost" || h == "::1") return true
         if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".localhost")) return true
-        if (h.startsWith("10.") || h.startsWith("192.168.")) return true
-        if (h.startsWith("172.")) {
-            val parts = h.split('.')
-            if (parts.size == 4) {
-                val second = parts[1].toIntOrNull()
-                if (second != null && second in 16..31) return true
+        val ipv4Parts = h.split('.')
+        if (ipv4Parts.size == 4 && ipv4Parts.all { p ->
+                p.isNotEmpty() && p.all { it in '0'..'9' } && (p.toIntOrNull() ?: -1) in 0..255
+            }
+        ) {
+            val a = ipv4Parts[0].toInt()
+            val b = ipv4Parts[1].toInt()
+            if (a == 127 || a == 10) return true
+            if (a == 192 && b == 168) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 169 && b == 254) return true
+            return false
+        }
+        val ipv6 = h.substringBefore('%')
+        if (ipv6.contains(':') && ipv6.all { it in '0'..'9' || it in 'a'..'f' || it == ':' }) {
+            if (ipv6 == "::1") return true
+            val firstHextet = ipv6.substringBefore(':')
+            if (firstHextet.length == 4) {
+                if (firstHextet.startsWith("fc") || firstHextet.startsWith("fd")) return true
+                val firstVal = firstHextet.toIntOrNull(16)
+                if (firstVal != null && (firstVal and 0xFFC0) == 0xFE80) return true
             }
         }
-        if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true
         return false
     }
 

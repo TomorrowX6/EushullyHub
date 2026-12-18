@@ -19,7 +19,6 @@ import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -533,10 +532,7 @@ class EushullyActivity : SDLActivity() {
         floatingOverlay?.setCtrlLatched(false)
         gamepadView?.setCtrlToggleLatched(false)
 
-        val uiCtx = ContextThemeWrapper(
-            AppSettings.wrapThemeContext(this),
-            AppSettings.resolveThemeRes(this)
-        )
+        val uiCtx = AppSettings.wrapDialogContext(this)
         fun dp(v: Int): Int = UiKit.dpInt(uiCtx, v)
 
         val dialog = Dialog(this)
@@ -913,10 +909,7 @@ class EushullyActivity : SDLActivity() {
                 complete(null)
                 return@post
             }
-            val uiCtx = ContextThemeWrapper(
-                AppSettings.wrapThemeContext(this),
-                AppSettings.resolveThemeRes(this)
-            )
+            val uiCtx = AppSettings.wrapDialogContext(this)
             val desc = GameCatalog.descriptorFor(this, gameId)
             val resolvedTitle = title.trim().ifEmpty {
                 GamepadBridge.tr(uiCtx, "输入文本", "テキスト入力", "Enter Text")
@@ -1034,10 +1027,7 @@ class EushullyActivity : SDLActivity() {
     private fun openGamepadConfigDialog() {
         if (isFinishing || isDestroyed) return
         val desc = GameCatalog.descriptorFor(this, gameId)
-        val ctx = ContextThemeWrapper(
-            AppSettings.wrapThemeContext(this),
-            AppSettings.resolveThemeRes(this)
-        )
+        val ctx = AppSettings.wrapDialogContext(this)
         val vOn = currentGamepadProfile.virtual.enabled
         val pOn = currentGamepadProfile.physical.enabled
         val items = arrayOf(

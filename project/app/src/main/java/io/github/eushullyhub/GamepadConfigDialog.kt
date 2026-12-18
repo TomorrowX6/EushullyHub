@@ -2,6 +2,7 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -9,7 +10,6 @@ import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -26,7 +26,7 @@ import android.widget.Toast
  * Single unified entry button launches landscape [GamepadEditorActivity].
  */
 class GamepadConfigController(
-    context: Context,
+    private val context: Context,
     profileKey: String?,
     private val gameId: String? = null,
     private val gameDisplayName: String? = null,
@@ -38,10 +38,9 @@ class GamepadConfigController(
 ) {
     // Game activities use the legacy fullscreen AppTheme, whose framework
     // Switch has no Material thumb/track. Always use the Settings page theme
-    // for these views, without changing the running game's Activity theme.
-    val uiCtx: Context = ContextThemeWrapper(
-        AppSettings.wrapThemeContext(context), AppSettings.resolveThemeRes(context)
-    )
+    // for these views, without changing the running game's Activity theme or
+    // severing the Activity window token.
+    val uiCtx: Context = AppSettings.wrapDialogContext(context)
     val normalizedKey: String? = GamepadBridge.normalizeGameProfileKey(profileKey)
 
     private var perGameMode: Boolean = GamepadBridge.hasPerGameOverride(uiCtx, normalizedKey)
@@ -242,15 +241,17 @@ class GamepadConfigController(
                     if (onEnterEditor != null) {
                         onEnterEditor.invoke(saved, initialTab)
                     } else {
-                        uiCtx.startActivity(
-                            GamepadEditorActivity.createIntent(
-                                uiCtx,
-                                normalizedKey,
-                                gameDisplayName,
-                                initialTab,
-                                gameId
-                            )
+                        val intent = GamepadEditorActivity.createIntent(
+                            context,
+                            normalizedKey,
+                            gameDisplayName,
+                            initialTab,
+                            gameId
                         )
+                        if (GamepadBridge.resolveActivity(context) == null) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
                     }
                 }
             }
@@ -787,15 +788,17 @@ object GamepadConfigDialog {
                 if (onEnterEditor != null) {
                     onEnterEditor.invoke(saved, initialTab)
                 } else {
-                    context.startActivity(
-                        GamepadEditorActivity.createIntent(
-                            context,
-                            profileKey,
-                            gameDisplayName,
-                            initialTab,
-                            gameId
-                        )
+                    val intent = GamepadEditorActivity.createIntent(
+                        context,
+                        profileKey,
+                        gameDisplayName,
+                        initialTab,
+                        gameId
                     )
+                    if (GamepadBridge.resolveActivity(context) == null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
                 }
             },
             onSaved = onProfileUpdated

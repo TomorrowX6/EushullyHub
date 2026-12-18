@@ -119,6 +119,7 @@ typedef struct {
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936", "UTF-8"};
 static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
 static Framebuffer framebuffer;
+static Mutex framebuffer_mutex = 0;
 enum { SEARCH_CHARACTERS = 64 };
 static char query[SEARCH_CHARACTERS * 4 + 1], returned_game[NAME_MAX + 1];
 
@@ -628,8 +629,8 @@ static void draw_library(View *v, const Hub *hub)
 }
 
 typedef struct {
-    const char *title;
-    const char *value;
+    char title[NAME_MAX + 32];
+    char value[96];
     size_t index;
 } ListRowItem;
 
@@ -645,6 +646,7 @@ static ListUi g_list_ui;
 
 static void list_begin(size_t focus)
 {
+    memset(g_list_ui.visible, 0, sizeof(g_list_ui.visible));
     g_list_ui.visible_count = 0;
     g_list_ui.total_count = 0;
     g_list_ui.focus = focus;
@@ -662,8 +664,14 @@ static void row(View *v, size_t index, size_t focus, const char *title, const ch
         return;
     int slot = (int)(index % ROWS);
     if (slot >= 0 && slot < ROWS) {
-        g_list_ui.visible[slot].title = title;
-        g_list_ui.visible[slot].value = value;
+        if (title)
+            snprintf(g_list_ui.visible[slot].title, sizeof(g_list_ui.visible[slot].title), "%s", title);
+        else
+            g_list_ui.visible[slot].title[0] = '\0';
+        if (value)
+            snprintf(g_list_ui.visible[slot].value, sizeof(g_list_ui.visible[slot].value), "%s", value);
+        else
+            g_list_ui.visible[slot].value[0] = '\0';
         g_list_ui.visible[slot].index = index;
         if (slot + 1 > g_list_ui.visible_count)
             g_list_ui.visible_count = slot + 1;
@@ -716,7 +724,7 @@ static void list_flush(View *v)
         const char *value = g_list_ui.visible[s].value;
         int right_edge = 64 + row_w - (is_focus ? 38 : 20);
         int title_max = row_w - 60;
-        if (value && *value) {
+        if (value[0] != '\0') {
             const char *tr_val = switch_tr(v->language, value);
             int vw = measure_text_w(v->tiny, tr_val);
             int pill_w = vw + 26;
@@ -736,7 +744,7 @@ static void list_flush(View *v)
             title_max = px - 92 - 16;
             if (title_max < 160) title_max = 160;
         }
-        if (title)
+        if (title[0] != '\0')
             label(v, v->normal, title, 90, y + 12, title_max,
                   (is_focus && !light) ? 0xFFFFFFu : v->colors.ink);
         if (is_focus)
@@ -968,6 +976,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
             list_flush(v);
             label(v, v->small, "Copy a folder or ZIP to /switch/eushullyhub/imports/", 88, 321, 1100, v->colors.muted);
         } else {
+            g_list_ui.total_count = hub->import_count;
             list_flush(v);
             hint(v, "L", "Previous page", 64, 173);
             hint(v, "R", "Next page", 296, 150);
@@ -1172,37 +1181,50 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
 
 SDL_Surface *eushully_switch_video_surface(void)
 {
+    mutexLock(&framebuffer_mutex);
     if (!framebuffer.has_init) {
         NWindow *window = nwindowGetDefault();
         if (R_FAILED(framebufferCreate(&framebuffer, window, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
                                        PIXEL_FORMAT_RGBA_8888, 3)) ||
             R_FAILED(framebufferMakeLinear(&framebuffer))) {
-            eushully_switch_video_close();
+            switch_raster_present_reset_letterbox_cache();
+            if (framebuffer.has_init) framebufferClose(&framebuffer);
+            mutexUnlock(&framebuffer_mutex);
             SDL_SetError("Could not open the Switch framebuffer");
             return NULL;
         }
     }
+    mutexUnlock(&framebuffer_mutex);
     return SDL_CreateRGBSurfaceWithFormat(0, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT,
                                           32, SDL_PIXELFORMAT_RGBA32);
 }
 
 void eushully_switch_video_close(void)
 {
+    mutexLock(&framebuffer_mutex);
     switch_raster_present_reset_letterbox_cache();
     if (framebuffer.has_init) framebufferClose(&framebuffer);
+    mutexUnlock(&framebuffer_mutex);
 }
 
 void eushully_switch_video_present(const SDL_Surface *surface)
 {
-    if (!surface || !surface->pixels || !framebuffer.has_init)
+    if (!surface || !surface->pixels)
         return;
     if (surface->w <= 0 || surface->h <= 0 || surface->pitch <= 0)
         return;
+    mutexLock(&framebuffer_mutex);
+    if (!framebuffer.has_init) {
+        mutexUnlock(&framebuffer_mutex);
+        return;
+    }
     switch_raster_present_reset_letterbox_cache();
     u32 stride = 0;
     uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
-    if (!pixels)
+    if (!pixels) {
+        mutexUnlock(&framebuffer_mutex);
         return;
+    }
     size_t row_bytes = (size_t)surface->w * sizeof(uint32_t);
     if ((size_t)surface->pitch < row_bytes)
         row_bytes = (size_t)surface->pitch;
@@ -1214,6 +1236,7 @@ void eushully_switch_video_present(const SDL_Surface *surface)
                (const uint8_t *)surface->pixels + (size_t)y * (size_t)surface->pitch,
                row_bytes);
     framebufferEnd(&framebuffer);
+    mutexUnlock(&framebuffer_mutex);
 }
 
 void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, int src_h,
@@ -1221,20 +1244,36 @@ void eushully_switch_video_present_rgba(const uint8_t *src_pixels, int src_w, in
                                         int cursor_visible, int pointer_x, int pointer_y,
                                         const char *hud_text)
 {
-    if (!src_pixels || !framebuffer.has_init || src_w <= 0 || src_h <= 0)
+    if (!src_pixels || src_w <= 0 || src_h <= 0)
         return;
+    mutexLock(&framebuffer_mutex);
+    if (!framebuffer.has_init) {
+        mutexUnlock(&framebuffer_mutex);
+        return;
+    }
     u32 stride = 0;
     uint8_t *pixels = framebufferBegin(&framebuffer, &stride);
-    if (!pixels)
+    if (!pixels) {
+        mutexUnlock(&framebuffer_mutex);
         return;
+    }
     switch_raster_present_rgba(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
                                src_pixels, src_w, src_h, vp_x, vp_y, vp_w, vp_h,
                                cursor_visible, pointer_x, pointer_y);
     if (hud_text && *hud_text) {
         switch_raster_draw_hud_text(pixels, SWITCH_VIDEO_WIDTH, SWITCH_VIDEO_HEIGHT, (int)stride,
                                     12, 12, hud_text);
+        int hud_len = (int)strlen(hud_text);
+        if (hud_len > 80) hud_len = 80;
+        int hud_w = hud_len * 6 * 2 + 16;
+        int hud_h = 7 * 2 + 12;
+        if (12 < vp_x || 12 + hud_w > vp_x + vp_w ||
+            12 < vp_y || 12 + hud_h > vp_y + vp_h) {
+            switch_raster_present_invalidate_letterbox(pixels);
+        }
     }
     framebufferEnd(&framebuffer);
+    mutexUnlock(&framebuffer_mutex);
 }
 
 static int detect_translation(const char *name)
@@ -1747,6 +1786,20 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         else if (tx >= 570 && tx < 727) pressed |= HidNpadButton_Y;
                         else if (tx >= 727 && tx < 890) pressed |= HidNpadButton_X;
                         else if (tx >= 890 && tx < 1075 && (hub.online_focus || hub.count)) pressed |= HidNpadButton_A;
+                        else if (tx >= 1075) pressed |= HidNpadButton_B;
+                    } else if (hub.screen == CONTROLS) {
+                        if (tx >= 54 && tx < 340) pressed |= HidNpadButton_AnyRight;
+                        else if (tx >= 890 && tx < 1075) pressed |= HidNpadButton_A;
+                        else if (tx >= 1075) pressed |= HidNpadButton_B;
+                    } else if (hub.screen == MODIFIERS) {
+                        if (tx >= 54 && tx < 305) pressed |= HidNpadButton_AnyRight;
+                        else if (tx >= 305 && tx < 540) pressed |= HidNpadButton_X;
+                        else if (tx >= 890 && tx < 1075) pressed |= HidNpadButton_A;
+                        else if (tx >= 1075) pressed |= HidNpadButton_B;
+                    } else if (hub.screen == TERMS) {
+                        if (tx >= 54 && tx < 275) pressed |= HidNpadButton_L;
+                        else if (tx >= 285 && tx < 500) pressed |= HidNpadButton_R;
+                        else if (tx >= 845 && tx < 1075) pressed |= HidNpadButton_A;
                         else if (tx >= 1075) pressed |= HidNpadButton_B;
                     } else {
                         if (tx >= 54 && tx < 275) pressed |= HidNpadButton_L;

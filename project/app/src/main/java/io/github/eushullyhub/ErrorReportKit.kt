@@ -22,7 +22,6 @@ import android.text.TextUtils
 import android.util.Log
 import android.util.SparseArray
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -592,7 +591,7 @@ internal object ErrorReportKit {
                 }
             }
         }
-        val uiCtx = ContextThemeWrapper(AppSettings.wrapThemeContext(activity), AppSettings.resolveThemeRes(activity))
+        val uiCtx = AppSettings.wrapDialogContext(activity)
         val closeSpec = ErrorDialogButtonSpec(
             id = 0,
             label = uiCtx.getString(R.string.error_report_btn_close),
@@ -631,7 +630,7 @@ internal object ErrorReportKit {
             onDismissed()
             return null
         }
-        val uiCtx = ContextThemeWrapper(AppSettings.wrapThemeContext(activity), AppSettings.resolveThemeRes(activity))
+        val uiCtx = AppSettings.wrapDialogContext(activity)
         val specs = decisionSpecs.ifEmpty {
             listOf(
                 ErrorDialogButtonSpec(

@@ -19,6 +19,7 @@ internal sealed unsafe class CallbackGlyphRasterizer :
     private const int MaxScratchCovBytes = 1024 * 1024;
     private readonly Dictionary<string, (int FontId, OpenTypeFace? Face)> _gameFonts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, byte[]> _faceUtf8Cache = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _loggedOpenTypeFallback = new(StringComparer.OrdinalIgnoreCase);
     private byte[] _scratchCov = new byte[256 * 256];
     private Func<string, IReadOnlyList<string>?>? _languageFonts;
     private volatile bool _preferScOverride;
@@ -112,8 +113,21 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         lock (_gate)
         {
             var (mask, face, simulated) = Realize(req);
-            int glyph = face?.GlyphIndex(req.UnicodeScalar) ?? 0;
-            return GdiGlyphRealization.Measure(mask, face, req, simulated, glyph);
+            if (face != null)
+            {
+                try
+                {
+                    int glyph = face.GlyphIndex(req.UnicodeScalar);
+                    return GdiGlyphRealization.Measure(mask, face, req, simulated, glyph);
+                }
+                catch (Exception error) when (error is ArgumentOutOfRangeException or OverflowException
+                                              or InvalidDataException or IndexOutOfRangeException)
+                {
+                    if (_loggedOpenTypeFallback.Add(faceName))
+                        _log(1, $"[text] game font {faceName} OpenType measure fallback: {error.Message}");
+                }
+            }
+            return GdiGlyphRealization.Measure(mask, null, req, simulated, 0);
         }
     }
 
@@ -122,7 +136,19 @@ internal sealed unsafe class CallbackGlyphRasterizer :
         var (natural, face) = RasterizeNatural(request);
         // FreeType applies FT_GlyphSlot_Embolden for weight >= 600; only synthesize bold when no native rasterizer ran.
         bool simulated = _cbs.FontRasterize == null && request.Weight >= 700;
-        GlyphMask mask = GdiGlyphRealization.Draw(natural, face, request, simulated);
+        GlyphMask mask;
+        try
+        {
+            mask = GdiGlyphRealization.Draw(natural, face, request, simulated);
+        }
+        catch (Exception error) when (face != null && (error is ArgumentOutOfRangeException or OverflowException
+                                       or InvalidDataException or IndexOutOfRangeException))
+        {
+            if (_loggedOpenTypeFallback.Add(request.FontFace))
+                _log(1, $"[text] game font {request.FontFace} OpenType draw fallback: {error.Message}");
+            face = null;
+            mask = GdiGlyphRealization.Draw(natural, null, request, simulated);
+        }
         if (face == null && IsMonospacedFallbackFace(request.FontFace))
             mask = FitMonospacedFallbackMask(mask, request);
         return (mask, face, simulated);

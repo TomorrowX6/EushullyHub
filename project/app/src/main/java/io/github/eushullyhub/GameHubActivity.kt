@@ -556,7 +556,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             activity = this,
             saveDir = saveDir
         ) {
-            WebDavSaveSync.markGameSessionStarted(this, saveDir)
+            WebDavSaveSync.markGameSessionStartedAsync(this, saveDir)
             launchGameActivityDirect(g, root, saveDir)
         }
     }

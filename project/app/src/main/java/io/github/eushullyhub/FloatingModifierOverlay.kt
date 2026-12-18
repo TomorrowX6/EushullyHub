@@ -2,6 +2,7 @@ package io.github.eushullyhub
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -10,7 +11,6 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
-import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -98,10 +98,7 @@ class FloatingModifierOverlay(
 
     private fun gameAccent(): Int = accentColor
 
-    private fun themedContext(): ContextThemeWrapper = ContextThemeWrapper(
-        AppSettings.wrapThemeContext(activity),
-        AppSettings.resolveThemeRes(activity)
-    )
+    private fun themedContext(): Context = AppSettings.wrapDialogContext(activity)
 
     private fun dialogBuilder(): AlertDialog.Builder {
         val accent = gameAccent()
@@ -1223,7 +1220,7 @@ class FloatingModifierOverlay(
     )
 
     private fun compactButton(
-        ctx: ContextThemeWrapper,
+        ctx: Context,
         label: String,
         accent: Int,
         primary: Boolean = false,

@@ -10,6 +10,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +60,41 @@ static int is_passphrase_error(const char *msg)
     return contains_ci(msg, "passphrase") || contains_ci(msg, "password") || contains_ci(msg, "encrypted");
 }
 
+typedef struct {
+    locale_t utf8;
+    locale_t previous;
+} Utf8LocaleGuard;
+
+static Utf8LocaleGuard enter_utf8_ctype_locale(void)
+{
+    static const char *const candidates[] = { "UTF-8", "C.UTF-8", "en_US.UTF-8" };
+    Utf8LocaleGuard guard = { (locale_t)0, (locale_t)0 };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        locale_t loc = newlocale(LC_CTYPE_MASK, candidates[i], (locale_t)0);
+        if (loc != (locale_t)0) {
+            locale_t previous = uselocale(loc);
+            if (previous != (locale_t)0) {
+                guard.utf8 = loc;
+                guard.previous = previous;
+                break;
+            }
+            freelocale(loc);
+        }
+    }
+    return guard;
+}
+
+static void leave_utf8_ctype_locale(Utf8LocaleGuard *guard)
+{
+    if (!guard || guard->utf8 == (locale_t)0) return;
+    if (guard->previous != (locale_t)0) {
+        uselocale(guard->previous);
+    }
+    freelocale(guard->utf8);
+    guard->utf8 = (locale_t)0;
+    guard->previous = (locale_t)0;
+}
+
 static int extract(const char *source, const char *destination, const char *password,
                    int zip_only, uint64_t max_bytes, EushullyExtractCancelled cancelled,
                    char *error, int error_capacity)
@@ -79,6 +118,7 @@ static int extract(const char *source, const char *destination, const char *pass
     available = available > reserve ? available - reserve : 0;
     if (max_bytes > available) max_bytes = available;
 
+    Utf8LocaleGuard locale_guard = enter_utf8_ctype_locale();
     struct archive *reader = archive_read_new();
     struct archive *writer = archive_write_disk_new();
     const char *message = "Could not allocate archive reader";
@@ -199,6 +239,7 @@ done:
         snprintf(error, (size_t)error_capacity, "%s", message ? message : "Could not extract archive");
     if (writer) archive_write_free(writer);
     if (reader) archive_read_free(reader);
+    leave_utf8_ctype_locale(&locale_guard);
     return result;
 }
 
@@ -221,11 +262,19 @@ int eushully_extract_archive(const char *source, const char *destination, const 
 
 void *eushully_zip_open(const char *destination)
 {
+    Utf8LocaleGuard locale_guard = enter_utf8_ctype_locale();
     struct archive *writer = archive_write_new();
-    if (!writer) return NULL;
+    if (!writer) {
+        leave_utf8_ctype_locale(&locale_guard);
+        return NULL;
+    }
     if (archive_write_set_format_zip(writer) == ARCHIVE_OK &&
-        archive_write_open_filename(writer, destination) == ARCHIVE_OK) return writer;
+        archive_write_open_filename(writer, destination) == ARCHIVE_OK) {
+        leave_utf8_ctype_locale(&locale_guard);
+        return writer;
+    }
     archive_write_free(writer);
+    leave_utf8_ctype_locale(&locale_guard);
     return NULL;
 }
 
@@ -235,6 +284,7 @@ int eushully_zip_add(void *zip, const char *source, const char *name)
     if (!normalize_safe_path(name, normalized, sizeof(normalized))) return -1;
     int fd = open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
+    Utf8LocaleGuard locale_guard = enter_utf8_ctype_locale();
     int result = -1;
     struct archive_entry *entry = NULL;
     struct stat info;
@@ -257,13 +307,16 @@ int eushully_zip_add(void *zip, const char *source, const char *name)
     result = archive_write_finish_entry(zip) == ARCHIVE_OK ? 0 : -1;
 done:
     if (entry) archive_entry_free(entry);
+    leave_utf8_ctype_locale(&locale_guard);
     close(fd);
     return result;
 }
 
 int eushully_zip_close(void *zip)
 {
+    Utf8LocaleGuard locale_guard = enter_utf8_ctype_locale();
     int status = archive_write_close(zip);
     int freed = archive_write_free(zip);
+    leave_utf8_ctype_locale(&locale_guard);
     return status == ARCHIVE_OK && freed == ARCHIVE_OK ? 0 : -1;
 }
