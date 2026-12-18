@@ -37,11 +37,40 @@ public readonly record struct FramePolygonVertex(float X, float Y, uint Argb, fl
 /// first by the second's alpha, colour and alpha alike, and the result is multiplied by the interpolated colour.</para>
 /// <para>The reference renderer (<c>Ome.Engine.Hosting.ReferenceRenderer</c>) defines the item.</para>
 /// </remarks>
-public sealed class FramePolygonGeometry(FramePolygonVertex[] vertices, FramePolygonBlend blend)
+public sealed class FramePolygonGeometry
 {
+    private readonly FramePolygonVertex[] _vertices;
+    private readonly int _vertexCount;
+    private FramePolygonVertex[]? _exactVertices;
+
+    public FramePolygonGeometry(FramePolygonVertex[] vertices, FramePolygonBlend blend)
+        : this(vertices, vertices.Length, blend)
+    {
+    }
+
+    public FramePolygonGeometry(FramePolygonVertex[] vertices, int vertexCount, FramePolygonBlend blend)
+    {
+        _vertices = vertices;
+        _vertexCount = System.Math.Clamp(vertexCount, 0, vertices.Length);
+        Blend = blend;
+    }
+
+    /// <summary>Backing vertex storage (may exceed <see cref="VertexCount"/> when backed by a reusable frame buffer).</summary>
+    public FramePolygonVertex[] VertexBuffer => _vertices;
+
+    /// <summary>Number of active vertices in <see cref="VertexBuffer"/> (a multiple of three).</summary>
+    public int VertexCount => _vertexCount;
+
+    /// <summary>Active triangle-list vertices as a zero-allocation span.</summary>
+    public System.ReadOnlySpan<FramePolygonVertex> VertexSpan => _vertices.AsSpan(0, _vertexCount);
+
     /// <summary>The triangle list: its length is a multiple of three.</summary>
-    public FramePolygonVertex[] Vertices { get; } = vertices;
-    public FramePolygonBlend Blend { get; } = blend;
+    public FramePolygonVertex[] Vertices
+        => _vertexCount == _vertices.Length
+            ? _vertices
+            : (_exactVertices ??= _vertices.AsSpan(0, _vertexCount).ToArray());
+
+    public FramePolygonBlend Blend { get; }
 }
 
 /// <summary>A polygon item's second texture, identified as a texture item's is (<see cref="FrameItem"/>).</summary>

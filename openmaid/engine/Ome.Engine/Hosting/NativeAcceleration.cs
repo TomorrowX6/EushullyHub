@@ -1,5 +1,7 @@
 using System;
+using System.Numerics;
 using Ome.Engine.Devices;
+using Ome.Engine.Sys4;
 
 namespace Ome.Engine.Hosting;
 
@@ -66,10 +68,34 @@ public static class NativeAcceleration
 
     public delegate uint Crc32Delegate(ReadOnlySpan<byte> data);
 
+    public delegate bool RevealRectsDelegate(
+        byte[] dst, byte[] src, int width, int height, ReadOnlySpan<FrameRect> rects);
+
+    public delegate int LowerLeafDelegate(
+        XMeshVertex[] vertices,
+        int[] indices,
+        int[] triMaterials,
+        float[] materials,
+        int materialCount,
+        in Matrix4x4 rotM,
+        in Matrix4x4 clipM,
+        ReadOnlySpan<float> lights,
+        int lightCount,
+        Span<FramePolygonVertex> outVerts,
+        uint leafColorArgb,
+        float viewportW,
+        float viewportH,
+        float invScale,
+        float fade,
+        float ambR,
+        float ambG,
+        float ambB);
+
     public static Action<byte[], int, uint>? FillU32;
     public static Action<byte[], int>? SetAlphaOpaque;
     public static Func<byte[], int, bool>? HasNonOpaqueAlpha;
     public static Action<byte[], int, int, int>? Mosaic;
+    public static RevealRectsDelegate? RevealRects;
     public static Crc32Delegate? Crc32Msb;
     public static Crc32Delegate? Crc32Reflected;
     public static LzssDecodeDelegate? LzssDecode;
@@ -86,10 +112,12 @@ public static class NativeAcceleration
     public static SurfaceMaskedBlendOverDelegate? SurfaceMaskedBlendOver;
     public static MovieMaskExtractDelegate? MovieMaskExtract;
     public static MovieMaskApplyDelegate? MovieMaskApply;
+    public static LowerLeafDelegate? LowerLeaf;
     public static Action? ConfigureEngineThread;
 
     /// <summary>True when Switch native C/NEON acceleration hooks are registered (Switch Mono interpreter).</summary>
     public static bool IsAvailable =>
-        FillU32 != null || Mosaic != null || SurfaceFillRect != null || DrawGlyph != null
+        FillU32 != null || Mosaic != null || RevealRects != null || LowerLeaf != null
+        || SurfaceFillRect != null || DrawGlyph != null
         || Ome.Engine.Model.SoftwareAffineRasterizer.NativeBlit != null;
 }

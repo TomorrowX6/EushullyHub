@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Hosting;
 using Ome.Engine.Model;
@@ -134,10 +135,20 @@ public sealed partial class Graphics
             _scene.BackbufferPublicationPreservesExistingPixels && !_scene.BackbufferClearPending
             && (_presentClear & ClearBeforeFrameRender) == 0;
         _scene.BackbufferClearPending = false;
-        int write = 0;
-        for (int read = 0; read < snapshot.Count; read++)
-            if (range.Contains(snapshot[read].Handle)) snapshot[write++] = snapshot[read];
-        if (write < snapshot.Count) snapshot.RemoveRange(write, snapshot.Count - write);
+        if (range != GfxHandleRange.All || (snapshot.Count > 0 && snapshot[0].Handle < 0))
+        {
+            Span<RenderObject> span = CollectionsMarshal.AsSpan(snapshot);
+            int write = 0;
+            for (int read = 0; read < span.Length; read++)
+            {
+                if (range.Contains(span[read].Handle))
+                {
+                    if (write != read) span[write] = span[read];
+                    write++;
+                }
+            }
+            if (write < snapshot.Count) snapshot.RemoveRange(write, snapshot.Count - write);
+        }
         return ResolveBackbufferPublicationPolicy(preserveExistingPixels, range, snapshot.Count);
     }
 
@@ -213,10 +224,11 @@ public sealed partial class Graphics
         StepSceneEffects(_clock.NowMs);
 
         CommitWriteTarget(targetSlot, destination, inPlace);
+        ReadOnlySpan<RenderObject> visibleSpan = AsRenderObjectSpan(visible);
         int retainedCount = 0;
-        for (int i = 0; i < visible.Count; i++)
+        for (int i = 0; i < visibleSpan.Length; i++)
         {
-            long h = visible[i].Handle;
+            long h = visibleSpan[i].Handle;
             if (h >= firstHandle && h - firstHandle < count) retainedCount++;
         }
         RenderObject[] retained = retainedCount == 0
@@ -225,9 +237,9 @@ public sealed partial class Graphics
         if (retainedCount > 0)
         {
             int w = 0;
-            for (int i = 0; i < visible.Count; i++)
+            for (int i = 0; i < visibleSpan.Length; i++)
             {
-                RenderObject item = visible[i];
+                ref readonly RenderObject item = ref visibleSpan[i];
                 if (item.Handle >= firstHandle && item.Handle - firstHandle < count)
                     retained[w++] = item;
             }

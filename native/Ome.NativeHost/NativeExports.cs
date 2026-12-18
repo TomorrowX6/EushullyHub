@@ -421,6 +421,15 @@ public static unsafe class NativeExports
         finally { ReleaseSession(); }
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "ome_flush_saves")]
+    public static void FlushSaves()
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.FlushSaves(); } catch { }
+        finally { ReleaseSession(); }
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ome_is_waiting")]
     public static int IsWaiting()
     {
@@ -1000,6 +1009,33 @@ public static unsafe class NativeExports
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public struct SwitchLeafArgs
+    {
+        public float* Vertices;          // vertex_count * 6 floats: (px, py, pz, nx, ny, nz)
+        public int* Indices;             // triangle_count * 3 int
+        public int* TriMaterials;        // triangle_count int
+        public float* Materials;         // material_count * 7 floats: (diffR, diffG, diffB, diffA, emisR, emisG, emisB)
+        public float* RotM;              // 16 floats: row-major 4x4 rotation matrix
+        public float* ClipM;             // 16 floats: row-major 4x4 (world * viewProjection) matrix
+        public float* Lights;            // light_count * 6 floats: (toLightX, toLightY, toLightZ, diffR, diffG, diffB)
+        public Ome.Engine.Devices.FramePolygonVertex* OutVerts;
+        public int VertexCount;
+        public int TriangleCount;
+        public int MaterialCount;
+        public int LightCount;
+        public int OutCap;
+        public uint LeafColorArgb;
+        public float ViewportW;
+        public float ViewportH;
+        public float InvScale;
+        public float Fade;
+        public float AmbR;
+        public float AmbG;
+        public float AmbB;
+        public float Pad0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     public struct SwitchNativeAccelTable
     {
         public int AbiVersion;
@@ -1014,9 +1050,10 @@ public static unsafe class NativeExports
         public delegate* unmanaged[Cdecl]<SwitchPngDecodeArgs*, int> PngDecode;
         public delegate* unmanaged[Cdecl]<SwitchSurfaceOpArgs*, int> SurfaceOp;
         public delegate* unmanaged[Cdecl]<void> ConfigureEngineThread;
+        public delegate* unmanaged[Cdecl]<SwitchLeafArgs*, int> LowerLeaf;
     }
 
-    private const int SwitchNativeAccelAbiVersion = 2;
+    private const int SwitchNativeAccelAbiVersion = 3;
     private const int SwitchBufFillU32 = 0;
     private const int SwitchBufBakeColorKey = 1;
     private const int SwitchBufSetAlphaOpaque = 2;
@@ -1025,6 +1062,7 @@ public static unsafe class NativeExports
     private const int SwitchBufMosaic = 5;
     private const int SwitchBufCrc32Msb = 6;
     private const int SwitchBufCrc32Reflected = 7;
+    private const int SwitchBufRevealRects = 8;
 
     private const int SwitchSurfFillRect = 0;
     private const int SwitchSurfBlitAlphaKey = 1;
@@ -1054,8 +1092,13 @@ public static unsafe class NativeExports
         if (table == null || table->AbiVersion != SwitchNativeAccelAbiVersion)
             return -1;
 
-        // Sanity guard: BlendKind enum values must stay 1:1 with switch_raster.h SWITCH_BLEND_* constants.
-        if (!VerifySwitchBlendKindAbi())
+        // Sanity guard: BlendKind enum values and ABI v3 unmanaged struct layouts must match switch_raster.h.
+        if (!VerifySwitchBlendKindAbi()
+            || sizeof(SwitchLeafArgs) != 120
+            || sizeof(Ome.Engine.Sys4.XMeshVertex) != 24
+            || sizeof(Ome.Engine.Devices.FrameRect) != 16
+            || sizeof(Ome.Engine.Devices.FramePolygonVertex) != 20
+            || sizeof(System.Numerics.Matrix4x4) != 64)
             return -1;
 
         var blit = table->BlitRgba;
@@ -1068,6 +1111,7 @@ public static unsafe class NativeExports
         var pngDecode = table->PngDecode;
         var surfaceOp = table->SurfaceOp;
         var configureThread = table->ConfigureEngineThread;
+        var lowerLeaf = table->LowerLeaf;
 
         // Bound op 0xcf catch-up bursts so a slow load/render frame on Switch never triggers a 127-frame spiral.
         Ome.Engine.Vm.VirtualMachine.MaxQueuedCatchUpsLimit = 4;
@@ -1209,6 +1253,32 @@ public static unsafe class NativeExports
                 {
                     SwitchBufferOpArgs args = new() { Dst = p, Op = SwitchBufMosaic, Arg0 = width, Arg1 = height, Arg2 = dot };
                     bufferOp(&args);
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.RevealRects = bufferOp != null
+            ? (byte[] dst, byte[] src, int width, int height, ReadOnlySpan<Ome.Engine.Devices.FrameRect> rects) =>
+            {
+                if (width <= 0 || height <= 0) return true;
+                int safeLen = Math.Min(dst.Length, src.Length);
+                if (safeLen < (long)width * height * 4) return false;
+                if (rects.IsEmpty) return true;
+                fixed (byte* d = dst, s = src)
+                fixed (Ome.Engine.Devices.FrameRect* r = rects)
+                {
+                    SwitchBufferOpArgs args = new()
+                    {
+                        Dst = d,
+                        Src = s,
+                        Op = SwitchBufRevealRects,
+                        ByteLen = safeLen,
+                        Arg0 = width,
+                        Arg1 = height,
+                        Arg2 = rects.Length,
+                        Arg64 = unchecked((long)(nuint)r),
+                    };
+                    return bufferOp(&args) != 0;
                 }
             }
             : null;
@@ -1489,6 +1559,57 @@ public static unsafe class NativeExports
                         DstW = dstW, DstH = dstH, MaskW = maskW, MaskH = maskH, Dx = x, Dy = y,
                     };
                     return surfaceOp(&args) != 0;
+                }
+            }
+            : null;
+
+        Ome.Engine.Hosting.NativeAcceleration.LowerLeaf = lowerLeaf != null
+            ? (Ome.Engine.Sys4.XMeshVertex[] vertices, int[] indices, int[] triMaterials, float[] materials, int materialCount,
+               in System.Numerics.Matrix4x4 rotM, in System.Numerics.Matrix4x4 clipM,
+               ReadOnlySpan<float> lights, int lightCount, Span<Ome.Engine.Devices.FramePolygonVertex> outVerts,
+               uint leafColorArgb, float viewportW, float viewportH, float invScale, float fade,
+               float ambR, float ambG, float ambB) =>
+            {
+                int triCount = indices.Length / 3;
+                if (vertices.Length == 0 || triCount <= 0 || outVerts.Length < 3)
+                    return 0;
+                if (triMaterials.Length < triCount || materialCount < 0 || materials.Length < materialCount * 7)
+                    return -1;
+                if (lightCount < 0 || lights.Length < lightCount * 6)
+                    return -1;
+                System.Numerics.Matrix4x4 rotCopy = rotM;
+                System.Numerics.Matrix4x4 clipCopy = clipM;
+                fixed (Ome.Engine.Sys4.XMeshVertex* v = vertices)
+                fixed (int* idx = indices, tm = triMaterials)
+                fixed (float* mat = materials, lgt = lights)
+                fixed (Ome.Engine.Devices.FramePolygonVertex* outV = outVerts)
+                {
+                    SwitchLeafArgs args = new()
+                    {
+                        Vertices = (float*)v,
+                        Indices = idx,
+                        TriMaterials = tm,
+                        Materials = mat,
+                        RotM = &rotCopy.M11,
+                        ClipM = &clipCopy.M11,
+                        Lights = lightCount > 0 ? lgt : null,
+                        OutVerts = outV,
+                        VertexCount = vertices.Length,
+                        TriangleCount = triCount,
+                        MaterialCount = materialCount,
+                        LightCount = lightCount,
+                        OutCap = outVerts.Length,
+                        LeafColorArgb = leafColorArgb,
+                        ViewportW = viewportW,
+                        ViewportH = viewportH,
+                        InvScale = invScale,
+                        Fade = fade,
+                        AmbR = ambR,
+                        AmbG = ambG,
+                        AmbB = ambB,
+                        Pad0 = 0f,
+                    };
+                    return lowerLeaf(&args);
                 }
             }
             : null;

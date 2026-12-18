@@ -136,6 +136,48 @@ static void mosaic_rgba_buffer(uint8_t *pixels, int width, int height, int dot)
     }
 }
 
+static int32_t reveal_rects_rgba_buffer(
+    uint8_t *dst, const uint8_t *src, int32_t byte_len,
+    int32_t width, int32_t height, int32_t rect_count, const int32_t *rects)
+{
+    if (!dst || !src || width <= 0 || height <= 0 || rect_count < 0 || byte_len < 4)
+        return 0;
+    if ((uint64_t)(uint32_t)width * (uint64_t)(uint32_t)height > ((uint64_t)(uint32_t)byte_len >> 2))
+        return 0;
+    if (rect_count == 0)
+        return 1;
+    if (!rects)
+        return 0;
+    if (dst == src)
+        return 1;
+
+    size_t stride = (size_t)width * 4u;
+    for (int32_t i = 0; i < rect_count; i++) {
+        size_t base = (size_t)i * 4u;
+        int32_t l = rects[base + 0u];
+        int32_t t = rects[base + 1u];
+        int32_t r = rects[base + 2u];
+        int32_t b = rects[base + 3u];
+        if (l < 0) l = 0;
+        if (r > width) r = width;
+        if (t < 0) t = 0;
+        if (b > height) b = height;
+        if (l >= r || t >= b) continue;
+        if (l == 0 && r == width) {
+            size_t off = (size_t)t * stride;
+            memcpy(dst + off, src + off, (size_t)(b - t) * stride);
+        } else {
+            size_t x_off = (size_t)l * 4u;
+            size_t copy_bytes = (size_t)(r - l) * 4u;
+            for (int32_t y = t; y < b; y++) {
+                size_t off = (size_t)y * stride + x_off;
+                memcpy(dst + off, src + off, copy_bytes);
+            }
+        }
+    }
+    return 1;
+}
+
 int32_t switch_accel_buffer_op(const SwitchBufferOpArgs *args)
 {
     if (!args) return 0;
@@ -163,6 +205,11 @@ int32_t switch_accel_buffer_op(const SwitchBufferOpArgs *args)
     case SWITCH_BUF_CRC32_REFLECTED:
         if (!args->src || args->byte_len < 0) return 0;
         return (int32_t)crc32_ref_bytes(args->src, args->byte_len);
+    case SWITCH_BUF_REVEAL_RECTS:
+        return reveal_rects_rgba_buffer(
+            args->dst, args->src, args->byte_len,
+            args->arg0, args->arg1, args->arg2,
+            (const int32_t *)(uintptr_t)(uint64_t)args->arg64);
     default:
         return 0;
     }

@@ -208,6 +208,7 @@ public sealed partial class GfxState
         ArgumentNullException.ThrowIfNull(snapshot);
         _surfaces.Clear();
         _createdSurfaces.Clear();
+        _externalLoadedSurfaces.Clear();
         _scene.ReloadableSurfaces.Clear();
         foreach (GfxSurfacePersistenceState surface in snapshot.Surfaces)
         {

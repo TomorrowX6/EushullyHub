@@ -17,7 +17,7 @@ public static partial class SoftwareAffineRasterizer
 
     /// <summary>Optional native polygon rasterizer hook (used on Switch Mono interpreter).</summary>
     public delegate void PolygonOverride(
-        byte[] dst, int dstW, int dstH, FramePolygonVertex[] vertices,
+        byte[] dst, int dstW, int dstH, System.ReadOnlySpan<FramePolygonVertex> vertices,
         FramePolygonBlend blend, float opacity,
         byte[]? first, int firstW, int firstH,
         byte[]? second, int secondW, int secondH);
@@ -30,6 +30,13 @@ public static partial class SoftwareAffineRasterizer
     /// colour keys already applied, or null; <paramref name="opacity"/> scales the source alpha.
     /// </summary>
     public static void DrawPolygonRgba(byte[] dst, int dstW, int dstH, FramePolygonVertex[] vertices,
+                                       FramePolygonBlend blend, float opacity,
+                                       byte[]? first, int firstW, int firstH,
+                                       byte[]? second, int secondW, int secondH)
+        => DrawPolygonRgba(dst, dstW, dstH, vertices.AsSpan(), blend, opacity,
+                           first, firstW, firstH, second, secondW, secondH);
+
+    public static void DrawPolygonRgba(byte[] dst, int dstW, int dstH, System.ReadOnlySpan<FramePolygonVertex> vertices,
                                        FramePolygonBlend blend, float opacity,
                                        byte[]? first, int firstW, int firstH,
                                        byte[]? second, int secondW, int secondH)

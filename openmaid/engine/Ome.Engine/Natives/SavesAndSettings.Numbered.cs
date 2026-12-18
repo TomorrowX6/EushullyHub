@@ -89,6 +89,8 @@ public sealed partial class SavesAndSettings
                         });
                 else _store.SaveNumberedFile(slot, payload, history, timestamp, playSeconds);
                 _profile.Save(_store, timestamp, playSeconds);
+                _pendingPostSaveProfileFlush = true;
+                _lastSharedProfileFlushMs = PlayClockMilliseconds();
                 return 0;
             }
             catch (OutOfMemoryException) when (attempt == 0)
@@ -215,7 +217,9 @@ public sealed partial class SavesAndSettings
     {
         try
         {
-            return _store?.DeleteNumberedPair(slot) ?? 2;
+            int result = _store?.DeleteNumberedPair(slot) ?? 2;
+            if (_store != null) _pendingPostSaveProfileFlush = true;
+            return result;
         }
         catch (Exception error) when (error is ArgumentException or IOException
                                           or UnauthorizedAccessException or NotSupportedException)
@@ -230,7 +234,9 @@ public sealed partial class SavesAndSettings
     {
         try
         {
-            return _store?.CopyNumberedPair(sourceSlot, destinationSlot) ?? 2;
+            int result = _store?.CopyNumberedPair(sourceSlot, destinationSlot) ?? 2;
+            if (_store != null) _pendingPostSaveProfileFlush = true;
+            return result;
         }
         catch (Exception error) when (error is ArgumentException or IOException
                                           or UnauthorizedAccessException or NotSupportedException)
@@ -242,7 +248,11 @@ public sealed partial class SavesAndSettings
 
     /// <summary>Op 0x1ae (<see cref="NumberedSaveThumbnails.Write"/>).</summary>
     public int WriteThumbnail(Graphics graphics, int slot, int surface)
-        => NumberedSaveThumbnails.Write(graphics, _store, slot, surface);
+    {
+        int result = NumberedSaveThumbnails.Write(graphics, _store, slot, surface);
+        if (_store != null) _pendingPostSaveProfileFlush = true;
+        return result;
+    }
 
     /// <summary>Op 0x1af (<see cref="NumberedSaveThumbnails.Load"/>).</summary>
     public int LoadThumbnail(Graphics graphics, int slot, int surface)

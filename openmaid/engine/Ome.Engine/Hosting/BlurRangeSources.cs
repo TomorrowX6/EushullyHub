@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ome.Engine.Model;
 
 namespace Ome.Engine.Hosting;
@@ -10,15 +11,42 @@ public sealed class BlurRangeSources
 {
     private readonly List<RenderObject> _blurs = new();
 
+    public bool HasBlurs => _blurs.Count > 0;
+
+    public void Clear() => _blurs.Clear();
+
     // Rebuild for each snapshot: effect lifetime and source ranges can change between passes.
-    // Index iteration also avoids boxing List<RenderObject>'s large enumerator through IReadOnlyList.
+    // Span iteration avoids copying RenderObject structs and boxing List enumerators.
+    public void Collect(ReadOnlySpan<RenderObject> visible)
+    {
+        _blurs.Clear();
+        for (int i = 0; i < visible.Length; i++)
+        {
+            ref readonly RenderObject item = ref visible[i];
+            if (item.Extras is { } extras
+                && (extras.DirectionalBlurTransition != null || extras.RadialBlurTransition != null))
+                _blurs.Add(item);
+        }
+    }
+
     public void Collect(IReadOnlyList<RenderObject> visible)
     {
+        if (visible is List<RenderObject> list)
+        {
+            Collect(CollectionsMarshal.AsSpan(list));
+            return;
+        }
+        if (visible is RenderObject[] array)
+        {
+            Collect(array.AsSpan());
+            return;
+        }
         _blurs.Clear();
         for (int i = 0; i < visible.Count; i++)
         {
-            var item = visible[i];
-            if (item.DirectionalBlurTransition != null || item.RadialBlurTransition != null)
+            RenderObject item = visible[i];
+            if (item.Extras is { } extras
+                && (extras.DirectionalBlurTransition != null || extras.RadialBlurTransition != null))
                 _blurs.Add(item);
         }
     }
@@ -26,9 +54,16 @@ public sealed class BlurRangeSources
     /// <summary>True when one of the collected blurs draws <paramref name="handle"/>.</summary>
     public bool Contains(long handle)
     {
-        foreach (RenderObject item in _blurs)
-            if ((item.DirectionalBlurTransition is { } directional && directional.Contains(handle)) ||
-                (item.RadialBlurTransition is { } radial && radial.Contains(handle))) return true;
+        if (_blurs.Count == 0) return false;
+        ReadOnlySpan<RenderObject> blurs = CollectionsMarshal.AsSpan(_blurs);
+        for (int i = 0; i < blurs.Length; i++)
+        {
+            RenderObjectExtras? extras = blurs[i].Extras;
+            if (extras != null
+                && ((extras.DirectionalBlurTransition is { } directional && directional.Contains(handle))
+                    || (extras.RadialBlurTransition is { } radial && radial.Contains(handle))))
+                return true;
+        }
         return false;
     }
 }

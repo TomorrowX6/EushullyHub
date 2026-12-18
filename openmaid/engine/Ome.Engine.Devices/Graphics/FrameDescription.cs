@@ -49,7 +49,8 @@ public readonly record struct FrameItem(
     FramePolygonGeometry? Polygon = null,
     FramePolygonTexture? SecondTexture = null,
     int TextureWidth = 0,
-    int TextureHeight = 0)
+    int TextureHeight = 0,
+    long SurfaceContentVersion = -1)
 {
     /// <summary>Width of the texture referenced by this item (either <see cref="Pixels"/> or a GPU-resident texture).</summary>
     public int EffectiveTextureWidth => Pixels?.Width ?? TextureWidth;
@@ -66,10 +67,11 @@ public readonly record struct FrameItem(
     public static FrameItem PolygonItem(FramePolygonGeometry polygon, float opacity, RgbaImage? pixels, int assetId,
                                         bool dynamic, long dynamicKey, long colorKey,
                                         FramePolygonTexture? second = null,
-                                        int textureWidth = 0, int textureHeight = 0)
+                                        int textureWidth = 0, int textureHeight = 0,
+                                        long surfaceContentVersion = -1)
         => new(FrameItemKind.Polygon, pixels, assetId, dynamic, dynamicKey, colorKey, 0, 0, 0, 0,
                new Affine2D(1, 0, 0, 1, 0, 0), opacity, 0xffffff, 0, true, BlendKind.Alpha, polygon, second,
-               pixels?.Width ?? textureWidth, pixels?.Height ?? textureHeight);
+               pixels?.Width ?? textureWidth, pixels?.Height ?? textureHeight, surfaceContentVersion);
 
     /// <summary>A solid fill of <paramref name="width"/> × <paramref name="height"/>.</summary>
     public static FrameItem Fill(int width, int height, Affine2D matrix, long tint, float opacity)
@@ -103,11 +105,16 @@ public readonly record struct FrameItem(
     public bool TryClipToImage(out FrameItem clipped)
     {
         clipped = this;
+        if (Pixels is not { } pixels || Width <= 0 || Height <= 0)
+            return false;
+        if (SourceX >= 0 && SourceY >= 0
+            && (long)SourceX + Width <= pixels.Width
+            && (long)SourceY + Height <= pixels.Height)
+            return true;
         int sourceX = SourceX, sourceY = SourceY, width = Width, height = Height;
         Affine2D matrix = Matrix;
-        if (Pixels is not { } pixels
-            || !ClipSourceToImage(pixels.Width, pixels.Height, ref sourceX, ref sourceY, ref width, ref height,
-                                  ref matrix))
+        if (!ClipSourceToImage(pixels.Width, pixels.Height, ref sourceX, ref sourceY, ref width, ref height,
+                              ref matrix))
             return false;
         clipped = this with { SourceX = sourceX, SourceY = sourceY, Width = width, Height = height, Matrix = matrix };
         return true;
@@ -115,6 +122,7 @@ public readonly record struct FrameItem(
 }
 
 /// <summary>A rectangle of the canvas in pixels; <see cref="Right"/> and <see cref="Bottom"/> are exclusive.</summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 public readonly record struct FrameRect(int Left, int Top, int Right, int Bottom);
 
 /// <summary>A whole-screen transition between two complete frames. The source frame is drawn opaque; then, in one of

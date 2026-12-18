@@ -97,6 +97,7 @@ static _Atomic int g_touch_cancel_requested = 0;
 static _Atomic int g_sdl_events_ready = 0;
 static _Atomic int g_pending_window_mode = -1;
 static _Atomic int g_pending_trim_level = 0;
+static _Atomic int g_pending_save_flush = 0;
 static _Atomic int g_session_active = 0;
 static _Atomic int g_initial_prefer_sc = 0;
 #define ATOMIC_LOAD_ACQ(v)       atomic_load_explicit(&(v), memory_order_acquire)
@@ -111,6 +112,7 @@ static volatile int g_touch_cancel_requested = 0;
 static volatile int g_sdl_events_ready = 0;
 static volatile int g_pending_window_mode = -1;
 static volatile int g_pending_trim_level = 0;
+static volatile int g_pending_save_flush = 0;
 static volatile int g_session_active = 0;
 static volatile int g_initial_prefer_sc = 0;
 #define ATOMIC_LOAD_ACQ(v)       (v)
@@ -1103,6 +1105,7 @@ void eushully_switch_set_paused(int paused) {
     if (paused) {
         ATOMIC_STORE_REL(g_app_paused, 1);
         ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
+        ATOMIC_STORE_REL(g_pending_save_flush, 1);
         eushully_audio_set_global_paused(1);
         request_pending_trim(1);
     } else {
@@ -1122,6 +1125,7 @@ static int SDLCALL lifecycle_event_watch(void* userdata, SDL_Event* ev) {
     if (ev->type == SDL_APP_WILLENTERBACKGROUND) {
         ATOMIC_STORE_REL(g_app_paused, 1);
         ATOMIC_STORE_REL(g_touch_cancel_requested, 1);
+        ATOMIC_STORE_REL(g_pending_save_flush, 1);
         request_pending_trim(1);
 #ifdef EUSHULLY_IOS
         // Flush GL immediately while still inside UIKit's applicationDidEnterBackground: on the main thread
@@ -1229,6 +1233,9 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_APP_WILLENTERBACKGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 1);
             cancel_touch_state(touch);
+            if (ATOMIC_XCHG_ACQREL(g_pending_save_flush, 0) != 0) {
+                ome_flush_saves();
+            }
 #ifndef EUSHULLY_IOS
             if (g_use_gpu) {
                 gpu_gl_flush_before_background();
@@ -1974,6 +1981,7 @@ int main(int argc, char** argv) {
 #endif
     ATOMIC_STORE_REL(g_pending_window_mode, -1);
     ATOMIC_STORE_REL(g_pending_trim_level, 0);
+    ATOMIC_STORE_REL(g_pending_save_flush, 0);
 #if !defined(_WIN32)
     atomic_store_explicit(&g_session_active, 0, memory_order_seq_cst);
 #else
@@ -2296,6 +2304,9 @@ int main(int argc, char** argv) {
             if (appletGetFocusState() != AppletFocusState_Background) {
                 eushully_switch_set_paused(0);
             } else {
+                if (ATOMIC_XCHG_ACQREL(g_pending_save_flush, 0) != 0) {
+                    ome_flush_saves();
+                }
                 int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
                 if (pending_trim > 0) {
                     ome_trim_memory(pending_trim);
@@ -2307,6 +2318,9 @@ int main(int argc, char** argv) {
                 continue;
             }
 #else
+            if (ATOMIC_XCHG_ACQREL(g_pending_save_flush, 0) != 0) {
+                ome_flush_saves();
+            }
             int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
             if (pending_trim > 0) {
                 ome_trim_memory(pending_trim);
@@ -2330,6 +2344,9 @@ int main(int argc, char** argv) {
         }
 #endif
 
+        if (ATOMIC_XCHG_ACQREL(g_pending_save_flush, 0) != 0) {
+            ome_flush_saves();
+        }
         {
             int pending_trim = ATOMIC_XCHG_ACQREL(g_pending_trim_level, 0);
             if (pending_trim > 0) {

@@ -131,6 +131,21 @@ public sealed class Live2DRenderState(Live2DMeshRenderState[] meshes)
     public IReadOnlyList<Live2DMeshRenderState> Meshes { get; } = meshes;
 }
 
+/// <summary>Rarely-set optional fields of a <see cref="RenderObject"/> stored out-of-line so the common
+/// per-object struct stays compact (~200 B instead of ~912 B) during frame snapshots and lowering.</summary>
+public sealed record RenderObjectExtras(
+    SurfaceTransitionState? SurfaceTransition = null,
+    ColorTransitionState? ColorTransition = null,
+    Affine2D? RangeTransform = null,
+    RadialBlurRangeTransitionState? RadialBlurTransition = null,
+    DirectionalBlurRangeTransitionState? DirectionalBlurTransition = null,
+    PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
+    PolygonRenderState? Polygon = null,
+    Live2DRenderState? Live2D = null,
+    RotationCycleState Rotation = default,
+    ScaleCycleState ScaleCycle = default,
+    TranslationCycleState TranslationCycle = default);
+
 /// <summary>A renderable view of one visible gfx object — the host composites these in ascending-handle order
 /// (= the engine's z-order) each frame. Built by <see cref="GfxState.SnapshotVisibleObjects"/>; the surface
 /// resId/colorkey are resolved from the object's live source slot at snapshot time (see docs/engine-re.md,
@@ -143,24 +158,148 @@ public sealed class Live2DRenderState(Live2DMeshRenderState[] meshes)
 /// its handle, its time-varying flag and the polygon mean anything, and the rest reads as an object that draws
 /// nothing. So is one with <paramref name="Live2D"/> set, a Live2D record and its model. <paramref name="CopiesIntoAlphaTarget"/> marks an object in colour mode 2, which native draws ONE/ZERO
 /// while a kind-1 surface is the render target and with its blend elsewhere.</remarks>
-public readonly record struct RenderObject(long Handle, long SurfaceResId, long ColorKey,
-                                           int SrcX, int SrcY, int W, int H, double DstX, double DstY,
-                                           TransformState Transform, RotationCycleState Rotation,
-                                           int Alpha, long Tint, int TintStrength, BlendKind Blend,
-                                           bool MultiplyTint,
-                                           SurfaceTransitionState? SurfaceTransition = null,
-                                           ColorTransitionState? ColorTransition = null,
-                                           Affine2D? RangeTransform = null,
-                                           bool TimeVarying = false,
-                                           ScaleCycleState ScaleCycle = default,
-                                           RadialBlurRangeTransitionState? RadialBlurTransition = null,
-                                           DirectionalBlurRangeTransitionState? DirectionalBlurTransition = null,
-                                           TranslationCycleState TranslationCycle = default,
-                                           PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
-                                           PolygonRenderState? Polygon = null,
-                                           bool CopiesIntoAlphaTarget = false,
-                                           Live2DRenderState? Live2D = null,
-                                           int? SourceSlot = null);
+public readonly struct RenderObject : System.IEquatable<RenderObject>
+{
+    public long Handle { get; }
+    public long SurfaceResId { get; }
+    public long ColorKey { get; }
+    public int SrcX { get; }
+    public int SrcY { get; }
+    public int W { get; }
+    public int H { get; }
+    public double DstX { get; }
+    public double DstY { get; }
+    public TransformState Transform { get; }
+    public int Alpha { get; }
+    public long Tint { get; }
+    public int TintStrength { get; }
+    public BlendKind Blend { get; }
+    public bool MultiplyTint { get; }
+    public bool TimeVarying { get; }
+    public bool CopiesIntoAlphaTarget { get; }
+    public int? SourceSlot { get; }
+    private readonly RenderObjectExtras? _extras;
+
+    public RenderObjectExtras? Extras => _extras;
+    public RotationCycleState Rotation => _extras?.Rotation ?? default;
+    public ScaleCycleState ScaleCycle => _extras?.ScaleCycle ?? default;
+    public TranslationCycleState TranslationCycle => _extras?.TranslationCycle ?? default;
+    public SurfaceTransitionState? SurfaceTransition => _extras?.SurfaceTransition;
+    public ColorTransitionState? ColorTransition => _extras?.ColorTransition;
+    public Affine2D? RangeTransform => _extras?.RangeTransform;
+    public RadialBlurRangeTransitionState? RadialBlurTransition => _extras?.RadialBlurTransition;
+    public DirectionalBlurRangeTransitionState? DirectionalBlurTransition => _extras?.DirectionalBlurTransition;
+    public PatternedSurfaceTransitionState? PatternedSurfaceTransition => _extras?.PatternedSurfaceTransition;
+    public PolygonRenderState? Polygon => _extras?.Polygon;
+    public Live2DRenderState? Live2D => _extras?.Live2D;
+
+    public RenderObject(
+        long Handle, long SurfaceResId, long ColorKey,
+        int SrcX, int SrcY, int W, int H, double DstX, double DstY,
+        TransformState Transform, RotationCycleState Rotation,
+        int Alpha, long Tint, int TintStrength, BlendKind Blend,
+        bool MultiplyTint,
+        SurfaceTransitionState? SurfaceTransition = null,
+        ColorTransitionState? ColorTransition = null,
+        Affine2D? RangeTransform = null,
+        bool TimeVarying = false,
+        ScaleCycleState ScaleCycle = default,
+        RadialBlurRangeTransitionState? RadialBlurTransition = null,
+        DirectionalBlurRangeTransitionState? DirectionalBlurTransition = null,
+        TranslationCycleState TranslationCycle = default,
+        PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
+        PolygonRenderState? Polygon = null,
+        bool CopiesIntoAlphaTarget = false,
+        Live2DRenderState? Live2D = null,
+        int? SourceSlot = null)
+    {
+        this.Handle = Handle;
+        this.SurfaceResId = SurfaceResId;
+        this.ColorKey = ColorKey;
+        this.SrcX = SrcX;
+        this.SrcY = SrcY;
+        this.W = W;
+        this.H = H;
+        this.DstX = DstX;
+        this.DstY = DstY;
+        this.Transform = Transform;
+        this.Alpha = Alpha;
+        this.Tint = Tint;
+        this.TintStrength = TintStrength;
+        this.Blend = Blend;
+        this.MultiplyTint = MultiplyTint;
+        this.TimeVarying = TimeVarying;
+        this.CopiesIntoAlphaTarget = CopiesIntoAlphaTarget;
+        this.SourceSlot = SourceSlot;
+
+        if (SurfaceTransition != null || ColorTransition != null || RangeTransform != null
+            || RadialBlurTransition != null || DirectionalBlurTransition != null
+            || PatternedSurfaceTransition != null || Polygon != null || Live2D != null
+            || Rotation != default || ScaleCycle != default || TranslationCycle != default)
+        {
+            _extras = new RenderObjectExtras(
+                SurfaceTransition, ColorTransition, RangeTransform,
+                RadialBlurTransition, DirectionalBlurTransition,
+                PatternedSurfaceTransition, Polygon, Live2D,
+                Rotation, ScaleCycle, TranslationCycle);
+        }
+        else
+        {
+            _extras = null;
+        }
+    }
+
+    public bool Equals(RenderObject other)
+        => Handle == other.Handle
+           && SurfaceResId == other.SurfaceResId
+           && ColorKey == other.ColorKey
+           && SrcX == other.SrcX
+           && SrcY == other.SrcY
+           && W == other.W
+           && H == other.H
+           && DstX.Equals(other.DstX)
+           && DstY.Equals(other.DstY)
+           && Transform.Equals(other.Transform)
+           && Alpha == other.Alpha
+           && Tint == other.Tint
+           && TintStrength == other.TintStrength
+           && Blend == other.Blend
+           && MultiplyTint == other.MultiplyTint
+           && TimeVarying == other.TimeVarying
+           && CopiesIntoAlphaTarget == other.CopiesIntoAlphaTarget
+           && SourceSlot == other.SourceSlot
+           && Equals(_extras, other._extras);
+
+    public override bool Equals(object? obj) => obj is RenderObject other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = new System.HashCode();
+        hash.Add(Handle);
+        hash.Add(SurfaceResId);
+        hash.Add(ColorKey);
+        hash.Add(SrcX);
+        hash.Add(SrcY);
+        hash.Add(W);
+        hash.Add(H);
+        hash.Add(DstX);
+        hash.Add(DstY);
+        hash.Add(Transform);
+        hash.Add(Alpha);
+        hash.Add(Tint);
+        hash.Add(TintStrength);
+        hash.Add(Blend);
+        hash.Add(MultiplyTint);
+        hash.Add(TimeVarying);
+        hash.Add(CopiesIntoAlphaTarget);
+        hash.Add(SourceSlot);
+        hash.Add(_extras);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(RenderObject left, RenderObject right) => left.Equals(right);
+    public static bool operator !=(RenderObject left, RenderObject right) => !left.Equals(right);
+}
 
 /// <summary>The retained handle interval selected by an op-0x222 backbuffer publication.</summary>
 public readonly record struct GfxHandleRange(long First, long Count)

@@ -470,6 +470,7 @@ public sealed class SharedProfile
     private int _baseCatalogSlotCount;
     private readonly int[] _appendCatalogSlotCounts = new int[SharedProfilePayloadCodec.ExtendedSelectorCount];
     private bool _catalogUnlocksDirty;
+    private bool _cellsDirty;
     private uint _accumulatedPlaySeconds;
     private bool _readTextDirty = true;
     private long _savedReadTextVersion = -1;
@@ -479,6 +480,7 @@ public sealed class SharedProfile
 
     public IReadOnlyDictionary<int, uint> IntegerCells => _integerCells;
     public IReadOnlyDictionary<int, string> StringCells => _stringCells;
+    public bool HasDirtyCells => _cellsDirty;
     public uint AccumulatedPlaySeconds => _accumulatedPlaySeconds;
     public ReadTextDatabase ReadText { get; } = new();
     /// <summary>The engine setting manipulated by opcodes 0x1ca/0x1cb.</summary>
@@ -552,7 +554,12 @@ public sealed class SharedProfile
     public void StoreInteger(int address, long value)
     {
         ValidateAddress(address);
-        _integerCells[address] = unchecked((uint)value);
+        uint encoded = unchecked((uint)value);
+        if (!_integerCells.TryGetValue(address, out uint existing) || existing != encoded)
+        {
+            _integerCells[address] = encoded;
+            _cellsDirty = true;
+        }
     }
 
     public int LoadInteger(int address)
@@ -566,7 +573,13 @@ public sealed class SharedProfile
         ValidateAddress(address);
         ArgumentNullException.ThrowIfNull(value);
         int nul = value.IndexOf('\0');
-        _stringCells[address] = nul < 0 ? value : value[..nul];
+        string trimmed = nul < 0 ? value : value[..nul];
+        if (!_stringCells.TryGetValue(address, out string? existing)
+            || !string.Equals(existing, trimmed, StringComparison.Ordinal))
+        {
+            _stringCells[address] = trimmed;
+            _cellsDirty = true;
+        }
     }
 
     public string LoadString(int address)
@@ -683,6 +696,7 @@ public sealed class SharedProfile
             _extendedValues = snapshot.ExtendedValues.ToArray();
             _catalogUnlocksDirty = false;
         }
+        _cellsDirty = false;
         _accumulatedPlaySeconds = accumulatedPlaySeconds;
         long readTextVersion = ReadText.MutationVersion;
         if (_readTextDirty || readTextVersion != _savedReadTextVersion || !ReferenceEquals(_readTextSyncedStore, store))
@@ -735,11 +749,13 @@ public sealed class SharedProfile
         _stringCells.Clear();
         foreach (var entry in payload.StringCells) _stringCells.Add(entry.Key, entry.Value);
         _reservedTail = payload.ReservedTail.ToArray();
+        _cellsDirty = false;
     }
 
     public void Clear()
     {
         ClearSharedPayload();
+        _cellsDirty = false;
         ReadText.Clear();
         _readTextDirty = true;
         _savedReadTextVersion = -1;
@@ -763,6 +779,7 @@ public sealed class SharedProfile
         }
         _integerCells.Clear();
         _stringCells.Clear();
+        _cellsDirty = false;
         _reservedTail = new uint[SharedProfilePayloadCodec.ReservedTailDwordCount];
     }
 

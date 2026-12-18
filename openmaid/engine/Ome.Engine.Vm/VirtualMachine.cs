@@ -290,6 +290,7 @@ public sealed partial class VirtualMachine
         _hasTraceSink = _sink is not NullTraceSink;
         // Without composition there is no save store: a numbered save fails, and the shared profile starts empty.
         _saves = saves ?? new SavesAndSettings();
+        _inputWaits?.AttachSaves(_saves);
         // Without composition the shell native has no window and no dialogs, and a menu request wakes this VM's waits.
         if (shell == null)
         {

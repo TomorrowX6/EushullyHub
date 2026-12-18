@@ -778,6 +778,10 @@ public sealed partial class GfxState
         return reasons;
     }
 
+    /// <summary>True when any radial or directional blur range transition is registered in the current scene.</summary>
+    public bool HasActiveBlurs
+        => _scene.RadialBlurTransitions.Count > 0 || _scene.DirectionalBlurTransitions.Count > 0;
+
     /// <summary>Back-compat: snapshot with no animation clock (nowMs = 0) — deterministic, for headless
     /// callers and existing tests.</summary>
     public IReadOnlyList<RenderObject> SnapshotVisibleObjects() => SnapshotVisibleObjects(0);
@@ -860,6 +864,7 @@ public sealed partial class GfxState
             // Zero is an active "key black" value, so created and absent slots both default to -1.
             var (resId, ck) = _surfaces.TryGetValue(o.SourceSlot, out var s) ? s : (0L, -1L);
             bool createdSurface = _createdSurfaces.Contains(o.SourceSlot);
+            bool externalLoadedSurface = _externalLoadedSurfaces.Contains(o.SourceSlot);
 
             // ---- packed color: a static mode 0 treats alpha as tint/fill strength. Once op 0x202 has
             // armed the one-shot channel, its current/target ARGB instead supplies opacity and D3D-style
@@ -923,11 +928,13 @@ public sealed partial class GfxState
                     // at alpha 0x40 beneath the minimap so the paper chrome remains visible.
                     alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
                 }
-                else if (resId != 0)
+                else if (resId != 0 || externalLoadedSurface)
                 {
                     // Native mode 0 is the opaque textured path. RGB modulates the source and the
                     // packed alpha byte does not become tint strength; in particular 0xffffffff is
-                    // identity after the foreground-transition cleanup write.
+                    // identity after the foreground-transition cleanup write. Externally loaded images
+                    // (op 0x1af thumbnails) follow the same loaded-texture mode-0 semantics so pre-bind
+                    // 0x203(0, 0, white) renders opaque rather than invisible.
                     alpha = 255; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
                 }
                 else
@@ -1047,19 +1054,24 @@ public sealed partial class GfxState
                                                          translation.X, translation.Y, translation.Z,
                                                          o.V18.X, o.V18.Y, o.V18.Z,
                                                          rotation.X, rotation.Y, rotation.Z, rotation.Angle),
-                                      new RotationCycleState(o.RotationEnabled, o.RotationPeriodMs,
-                                                             o.RotationAxis.X, o.RotationAxis.Y,
-                                                             o.RotationAxis.Z, cycleAngle),
+                                      o.RotationEnabled
+                                          ? new RotationCycleState(true, o.RotationPeriodMs,
+                                                                   o.RotationAxis.X, o.RotationAxis.Y,
+                                                                   o.RotationAxis.Z, cycleAngle)
+                                          : default,
                                       alpha, tint, strength, blend, multiplyTint, transition,
                                       colorTransition, objectRangeTransform, timeVarying,
-                                      new ScaleCycleState(o.ScaleCycleEnabled, o.ScaleCyclePeriodMs,
-                                                          cycleScaleX, cycleScaleY, cycleScaleZ),
+                                      o.ScaleCycleEnabled
+                                          ? new ScaleCycleState(true, o.ScaleCyclePeriodMs,
+                                                                cycleScaleX, cycleScaleY, cycleScaleZ)
+                                          : default,
                                       radialBlur, directionalBlur,
-                                      new TranslationCycleState(
-                                          o.TranslationCycleEnabled,
-                                          o.TranslationCyclePeriodMs,
-                                          cycleTranslationX, cycleTranslationY,
-                                          cycleTranslationZ), patternedTransition,
+                                      o.TranslationCycleEnabled
+                                          ? new TranslationCycleState(true, o.TranslationCyclePeriodMs,
+                                                                      cycleTranslationX, cycleTranslationY,
+                                                                      cycleTranslationZ)
+                                          : default,
+                                      patternedTransition,
                                       CopiesIntoAlphaTarget: o.StaticColorMode == 2,
                                       SourceSlot: o.SourceSlot));
         }

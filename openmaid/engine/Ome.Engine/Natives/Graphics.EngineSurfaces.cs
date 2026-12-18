@@ -83,7 +83,7 @@ public sealed partial class Graphics
         ReleaseSurfacePixels(ScratchSurface);
         State.CreateSurface(ScratchSurface);
         State.ClearSurface(ScratchSurface);
-        _surfaceCoW.Version++;
+        _surfaceCoW.BumpSlotVersion(ScratchSurface);
         OpTrace?.Invoke($"create-texture slot={ScratchSurface} {width}x{height}");
         OpTrace?.Invoke($"release-surface slot={ScratchSurface}");
     }

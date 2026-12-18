@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ome.Engine.Devices;
 using Ome.Engine.Diagnostics;
 using Ome.Engine.Hosting;
@@ -98,8 +99,8 @@ public sealed partial class Graphics
                 // refuses on the first period.
                 (bool showsTarget, int dot) = transition.Periods <= 0
                     ? (false, 1) : LegacyScreenTransitionTiming.MosaicAt(transition.Periods);
-                LowerObjects(showsTarget ? transition.Target : transition.Source, screen.Source, perf, decisions,
-                             sceneEffects: showsTarget);
+                LowerObjects(AsRenderObjectSpan(showsTarget ? transition.Target : transition.Source),
+                             screen.Source, perf, decisions, sceneEffects: showsTarget, checkBlurs: true);
                 screen.Alpha = 0;
                 screen.MosaicDot = dot;
             }
@@ -108,7 +109,7 @@ public sealed partial class Graphics
                 if (transition.SourceOverlayRgb is { } sourceRgb && _screenWidth > 0 && _screenHeight > 0)
                     screen.Source.Add(FrameItem.Fill(_screenWidth, _screenHeight,
                         new Affine2D(1, 0, 0, 1, 0, 0), sourceRgb, 1f));
-                LowerObjects(transition.Source, screen.Source, perf, decisions);
+                LowerObjects(AsRenderObjectSpan(transition.Source), screen.Source, perf, decisions, checkBlurs: true);
                 if (transition.Pattern is { } pattern)
                 {
                     // Ops 0x26 to 0x28: the target shows inside the rectangles the tick has drawn so far.
@@ -126,15 +127,17 @@ public sealed partial class Graphics
                 }
                 else screen.Alpha = LegacyScreenTransitionComposite.Alpha(transition.Progress);
                 if (screen.Alpha != 0)
-                    LowerObjects(transition.Target, screen.Target, perf, decisions, sceneEffects: true);
+                    LowerObjects(AsRenderObjectSpan(transition.Target), screen.Target, perf, decisions,
+                                 sceneEffects: true, checkBlurs: true);
             }
             frame.ScreenTransition = screen;
         }
         else if (DrawMode == 0 && _frameObjects.Count == 0)
             LowerDirectDrawPrimarySurface(frame.Items);
         else
-            LowerObjects(_frameObjects, frame.Items, perf, decisions, sceneEffects: true,
-                         walkEnd: WalkEnd(_scene.BackbufferRange.First, _scene.BackbufferRange.Count));
+            LowerObjects(CollectionsMarshal.AsSpan(_frameObjects), frame.Items, perf, decisions, sceneEffects: true,
+                         walkEnd: WalkEnd(_scene.BackbufferRange.First, _scene.BackbufferRange.Count),
+                         checkBlurs: State.HasActiveBlurs);
         // Native draws the 3D effects in the walk, then steps them (display_scene_effects_step_60hz@0x44f6f0).
         StepSceneEffects(nowMs);
         perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
@@ -148,64 +151,87 @@ public sealed partial class Graphics
         }
     }
 
+    private static ReadOnlySpan<RenderObject> AsRenderObjectSpan(IReadOnlyList<RenderObject> visible)
+    {
+        if (visible is List<RenderObject> list) return CollectionsMarshal.AsSpan(list);
+        if (visible is RenderObject[] array) return array;
+        int count = visible.Count;
+        if (count == 0) return ReadOnlySpan<RenderObject>.Empty;
+        var copy = new RenderObject[count];
+        for (int i = 0; i < count; i++) copy[i] = visible[i];
+        return copy;
+    }
+
     // The objects in z-order (ascending handle). Native scale and translation channels are already sampled; an
     // object's opacity comes only from its blend and colour. The decision strings exist only for --gfx-log and the
     // timeline: DEBUGMAP visits about a thousand objects per frame, so they are formatted only when asked for.
     // A walk with sceneEffects draws the 3D effects where native's walk does (SceneEffectWalk), ending with walkEnd: a
     // range present's first handle plus its count, or every object's. A screen transition's source walk draws none
     // (docs/backlog.md, "The 3D scene's other cases are not drawn").
-    private void LowerObjects(IReadOnlyList<RenderObject> visible, List<FrameItem> items,
+    private void LowerObjects(ReadOnlySpan<RenderObject> visible, List<FrameItem> items,
                               PerformanceFrameLog? perf, Dictionary<long, string>? decisions, bool sceneEffects = false,
-                              long walkEnd = long.MaxValue)
+                              long walkEnd = long.MaxValue, bool checkBlurs = true)
     {
         var effects = new SceneEffectWalk(this, sceneEffects, _screenWidth, _screenHeight, allowGpuResident: true);
-        long started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-        long allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-        _blurSources.Collect(visible);
-        perf?.RecordGpuBlurScan(PerformanceFrameLog.Timestamp() - started,
-            PerformanceFrameLog.AllocatedBytes() - allocated);
-        int z = 0;
-        for (int index = 0; index < visible.Count; index++)
+        bool hasBlurs = false;
+        if (checkBlurs)
         {
-            RenderObject v = visible[index];
+            long blurStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
+            long blurAllocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+            _blurSources.Collect(visible);
+            hasBlurs = _blurSources.HasBlurs;
+            perf?.RecordGpuBlurScan(PerformanceFrameLog.Timestamp() - blurStarted,
+                PerformanceFrameLog.AllocatedBytes() - blurAllocated);
+        }
+        int z = 0;
+        for (int index = 0; index < visible.Length; index++)
+        {
+            ref readonly RenderObject v = ref visible[index];
             effects.At(v.Handle, items);
             perf?.RecordObject(v.TimeVarying);
-            if (v.Live2D is { } model)
+            RenderObjectExtras? extras = v.Extras;
+            if (extras != null)
             {
-                // A model in a blur's source range is drawn here, unblurred, as a polygon is (docs/backlog.md).
-                int drawn = LowerLive2D(model, 1f, items, allowGpuResident: true);
-                if (drawn == 0) perf?.RecordSkippedLayer();
-                if (decisions != null) decisions[v.Handle] = $"z{z} LIVE2D meshes={drawn}";
-                z++;
-                continue;
+                if (extras.Live2D is { } model)
+                {
+                    // A model in a blur's source range is drawn here, unblurred, as a polygon is (docs/backlog.md).
+                    int drawn = LowerLive2D(model, 1f, items, allowGpuResident: true);
+                    if (drawn == 0) perf?.RecordSkippedLayer();
+                    if (decisions != null) decisions[v.Handle] = $"z{z} LIVE2D meshes={drawn}";
+                    z++;
+                    continue;
+                }
+                if (extras.Polygon is { } polygon)
+                {
+                    // A polygon in a blur's source range is drawn here, unblurred (docs/backlog.md).
+                    bool drew = LowerPolygon(polygon, 1f, items, allowGpuResident: true);
+                    if (!drew) perf?.RecordSkippedLayer();
+                    if (decisions != null)
+                        decisions[v.Handle] = $"z{z} POLYGON triangles={polygon.Geometry.VertexCount / 3} " +
+                                              $"blend={polygon.Geometry.Blend} textures=({polygon.Texture0.Slot}," +
+                                              $"{polygon.Texture1.Slot}){(drew ? "" : " SKIP(no triangles)")}";
+                    z++;
+                    continue;
+                }
             }
-            if (v.Polygon is { } polygon)
+            if (hasBlurs)
             {
-                // A polygon in a blur's source range is drawn here, unblurred (docs/backlog.md).
-                bool drew = LowerPolygon(polygon, 1f, items, allowGpuResident: true);
-                if (!drew) perf?.RecordSkippedLayer();
-                if (decisions != null)
-                    decisions[v.Handle] = $"z{z} POLYGON triangles={polygon.Geometry.Vertices.Length / 3} " +
-                                          $"blend={polygon.Geometry.Blend} textures=({polygon.Texture0.Slot}," +
-                                          $"{polygon.Texture1.Slot}){(drew ? "" : " SKIP(no triangles)")}";
-                z++;
-                continue;
+                long blurStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
+                long blurAllocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+                bool blurSource = (extras == null || (extras.RadialBlurTransition == null && extras.DirectionalBlurTransition == null))
+                                  && _blurSources.Contains(v.Handle);
+                perf?.RecordGpuBlurScan(PerformanceFrameLog.Timestamp() - blurStarted,
+                    PerformanceFrameLog.AllocatedBytes() - blurAllocated);
+                if (blurSource)
+                {
+                    perf?.RecordSkippedLayer();
+                    if (decisions != null) decisions[v.Handle] = "SKIP(blur source range)";
+                    continue;
+                }
             }
-            started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            bool blurSource = v.RadialBlurTransition == null && v.DirectionalBlurTransition == null &&
-                              _blurSources.Contains(v.Handle);
-            perf?.RecordGpuBlurScan(PerformanceFrameLog.Timestamp() - started,
-                PerformanceFrameLog.AllocatedBytes() - allocated);
-            if (blurSource)
-            {
-                perf?.RecordSkippedLayer();
-                if (decisions != null) decisions[v.Handle] = "SKIP(blur source range)";
-                continue;
-            }
-            started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            Affine2D matrix = ObjectMatrix(v);
+            long started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
+            long allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+            Affine2D matrix = ObjectMatrix(in v);
             perf?.RecordGpuTransform(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
             float opacity = v.Alpha / 255f;           // transform Z is never opacity
@@ -225,7 +251,7 @@ public sealed partial class Graphics
             perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
             bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
             string? outcome = null;
-            if (v.DirectionalBlurTransition is { } directionalBlur)
+            if (extras?.DirectionalBlurTransition is { } directionalBlur)
             {
                 perf?.RecordTransitionLayer();
                 int layers = LowerBlurRange(visible, directionalBlur, null, items, perf);
@@ -235,7 +261,7 @@ public sealed partial class Graphics
                               $"length={directionalBlur.Length:0.0} " +
                               $"progress={directionalBlur.Progress:0.000} layers={layers}";
             }
-            else if (v.RadialBlurTransition is { } radialBlur)
+            else if (extras?.RadialBlurTransition is { } radialBlur)
             {
                 perf?.RecordTransitionLayer();
                 int layers = LowerBlurRange(visible, null, radialBlur, items, perf);
@@ -244,7 +270,7 @@ public sealed partial class Graphics
                               $"center=({radialBlur.CenterX:0.0},{radialBlur.CenterY:0.0}) " +
                               $"length={radialBlur.Length:0.0} progress={radialBlur.Progress:0.000} layers={layers}";
             }
-            else if (v.PatternedSurfaceTransition is { } patterned)
+            else if (extras?.PatternedSurfaceTransition is { } patterned)
             {
                 // The portable contract keeps the native mask mode and thickness. No renderer has the pattern masks
                 // yet, so the same timed ranges are drawn as a crossfade.
@@ -256,7 +282,7 @@ public sealed partial class Graphics
                               $"thickness={patterned.PatternThickness} progress={patterned.Progress:0.000} " +
                               $"forced={patterned.Forced} layers={layers}";
             }
-            else if (v.SurfaceTransition is { } transition)
+            else if (extras?.SurfaceTransition is { } transition)
             {
                 perf?.RecordTransitionLayer();
                 int layers = LowerTransitionRange(visible, transition, items, perf);
@@ -310,7 +336,7 @@ public sealed partial class Graphics
                 }
                 else
                 {
-                    items.Add(TextureItem(v, texture.Value, rawSlot, matrix, opacity, v.Blend));
+                    items.Add(TextureItem(in v, texture.Value, rawSlot, matrix, opacity, v.Blend));
                     if (decisions != null)
                     {
                         var t = v.Transform;
@@ -334,31 +360,40 @@ public sealed partial class Graphics
     // Native type-0 surface commands first leave range A in normal z-order, then alpha-composite range B into the
     // target surface. SC0000 binds that target to handle+2, above both source handles, so drawing range B here with
     // progress produces old*(1-progress)+new*progress without disturbing ambient channels.
-    private int LowerTransitionRange(IReadOnlyList<RenderObject> visible, SurfaceTransitionState transition,
+    private int LowerTransitionRange(ReadOnlySpan<RenderObject> visible, SurfaceTransitionState transition,
                                      List<FrameItem> items, PerformanceFrameLog? perf)
     {
         int lowered = 0;
         long end = transition.RangeBStart + transition.RangeBCount;
-        for (int index = 0; index < visible.Count; index++)
+        for (int index = 0; index < visible.Length; index++)
         {
-            RenderObject source = visible[index];
-            if (source.Handle < transition.RangeBStart || source.Handle >= end ||
-                source.SurfaceTransition != null || source.PatternedSurfaceTransition != null)
+            ref readonly RenderObject source = ref visible[index];
+            if (source.Handle < transition.RangeBStart || source.Handle >= end)
                 continue;
-            perf?.RecordObject(source.TimeVarying);
-            if (source.Polygon is { } polygon)
+            RenderObjectExtras? extras = source.Extras;
+            if (extras != null)
             {
-                // Native's pre-pass draws a range's polygons into the transition's surface with its objects.
-                if (LowerPolygon(polygon, (float)transition.Progress, items, allowGpuResident: true)) lowered++;
-                continue;
+                if (extras.SurfaceTransition != null || extras.PatternedSurfaceTransition != null)
+                    continue;
+                perf?.RecordObject(source.TimeVarying);
+                if (extras.Polygon is { } polygon)
+                {
+                    // Native's pre-pass draws a range's polygons into the transition's surface with its objects.
+                    if (LowerPolygon(polygon, (float)transition.Progress, items, allowGpuResident: true)) lowered++;
+                    continue;
+                }
+                if (extras.Live2D is { } model)
+                {
+                    // And its Live2D models, which the same walk draws (live2d design §2.1).
+                    if (LowerLive2D(model, (float)transition.Progress, items, allowGpuResident: true) > 0) lowered++;
+                    continue;
+                }
             }
-            if (source.Live2D is { } model)
+            else
             {
-                // And its Live2D models, which the same walk draws (live2d design §2.1).
-                if (LowerLive2D(model, (float)transition.Progress, items, allowGpuResident: true) > 0) lowered++;
-                continue;
+                perf?.RecordObject(source.TimeVarying);
             }
-            Affine2D matrix = ObjectMatrix(source);
+            Affine2D matrix = ObjectMatrix(in source);
             float opacity = source.Alpha / 255f * (float)transition.Progress;
             int? rawSlot = source.SourceSlot ?? (State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -392,7 +427,7 @@ public sealed partial class Graphics
                     perf?.RecordSkippedLayer();
                     continue;
                 }
-                items.Add(TextureItem(source, texture.Value, rawSlot, matrix, opacity, source.Blend));
+                items.Add(TextureItem(in source, texture.Value, rawSlot, matrix, opacity, source.Blend));
             }
             lowered++;
         }
@@ -411,7 +446,7 @@ public sealed partial class Graphics
     // SYS4433's mode-0/1 shaders consume Angle/Length or CenterU/CenterV/Length. We have no copy of those D3D9
     // effects, so a blur is six alpha-weighted translated or centre-zoomed samples of its range; length zero takes
     // the exact one-sample path native draws at the terminal frame.
-    private int LowerBlurRange(IReadOnlyList<RenderObject> visible,
+    private int LowerBlurRange(ReadOnlySpan<RenderObject> visible,
                                DirectionalBlurRangeTransitionState? directional,
                                RadialBlurRangeTransitionState? radial,
                                List<FrameItem> items, PerformanceFrameLog? perf)
@@ -419,15 +454,17 @@ public sealed partial class Graphics
         double length = directional?.Length ?? radial!.Value.Length;
         int samples = System.Math.Abs(length) < 0.5 ? 1 : (NativeAcceleration.IsAvailable ? 4 : 6);
         int lowered = 0;
-        for (int index = 0; index < visible.Count; index++)
+        for (int index = 0; index < visible.Length; index++)
         {
-            RenderObject source = visible[index];
+            ref readonly RenderObject source = ref visible[index];
             bool contains = directional?.Contains(source.Handle) ?? radial!.Value.Contains(source.Handle);
-            if (!contains || source.DirectionalBlurTransition != null || source.RadialBlurTransition != null
-                || source.Polygon != null || source.Live2D != null)
+            if (!contains) continue;
+            RenderObjectExtras? extras = source.Extras;
+            if (extras != null && (extras.DirectionalBlurTransition != null || extras.RadialBlurTransition != null
+                || extras.Polygon != null || extras.Live2D != null))
                 continue;
             perf?.RecordObject(source.TimeVarying);
-            Affine2D baseMatrix = ObjectMatrix(source);
+            Affine2D baseMatrix = ObjectMatrix(in source);
             int? rawSlot = source.SourceSlot ?? (State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             ResolvedFrameTexture? texture = rawSlot != null
@@ -456,7 +493,7 @@ public sealed partial class Graphics
 
             for (int sample = 0; sample < samples; sample++)
             {
-                items.Add(TextureItem(source, texture.Value, rawSlot,
+                items.Add(TextureItem(in source, texture.Value, rawSlot,
                     BlurSampleMatrix(baseMatrix, directional, radial, sample, samples),
                     source.Alpha / 255f / samples, BlendKind.Alpha));
                 lowered++;
@@ -499,27 +536,37 @@ public sealed partial class Graphics
     private int LowerPublishedRange(IReadOnlyList<RenderObject> visible, long firstHandle, long count,
                                     int width, int height, List<FrameItem> items, bool sceneEffects,
                                     bool copyTarget = false)
+        => LowerPublishedRange(AsRenderObjectSpan(visible), firstHandle, count, width, height, items,
+                               sceneEffects, copyTarget);
+
+    private int LowerPublishedRange(ReadOnlySpan<RenderObject> visible, long firstHandle, long count,
+                                    int width, int height, List<FrameItem> items, bool sceneEffects,
+                                    bool copyTarget = false)
     {
         if (count <= 0) return 0;
         var effects = new SceneEffectWalk(this, sceneEffects, width, height, allowGpuResident: false);
         int lowered = 0;
-        for (int index = 0; index < visible.Count; index++)
+        for (int index = 0; index < visible.Length; index++)
         {
-            RenderObject item = visible[index];
+            ref readonly RenderObject item = ref visible[index];
             if (item.Handle < firstHandle || item.Handle - firstHandle >= count) continue;
             effects.At(item.Handle, items);
-            if (item.Polygon is { } polygon)
+            RenderObjectExtras? extras = item.Extras;
+            if (extras != null)
             {
-                if (LowerPolygon(polygon, 1f, items)) lowered++;
-                continue;
+                if (extras.Polygon is { } polygon)
+                {
+                    if (LowerPolygon(polygon, 1f, items)) lowered++;
+                    continue;
+                }
+                if (extras.Live2D is { } model)
+                {
+                    // gfx_present_object_range@0x4b4460 walks the Live2D map with the objects (live2d design §2.1).
+                    if (LowerLive2D(model, 1f, items) > 0) lowered++;
+                    continue;
+                }
             }
-            if (item.Live2D is { } model)
-            {
-                // gfx_present_object_range@0x4b4460 walks the Live2D map with the objects (live2d design §2.1).
-                if (LowerLive2D(model, 1f, items) > 0) lowered++;
-                continue;
-            }
-            Affine2D matrix = ObjectMatrix(item);
+            Affine2D matrix = ObjectMatrix(in item);
             int? rawSlot = item.SourceSlot ?? (State.TryGetSourceSlot(item.Handle, out int slot) ? slot : null);
             SurfaceTexture? texture = rawSlot != null
                 ? ResolveSurfaceTexture(rawSlot.Value, item.SurfaceResId)
@@ -545,7 +592,7 @@ public sealed partial class Graphics
             BlendKind blend = copyTarget && item.CopiesIntoAlphaTarget
                 ? SpriteAlphaTest ? BlendKind.Copy : BlendKind.CopyAll
                 : item.Blend;
-            items.Add(TextureItem(item, texture.Value, rawSlot, matrix, opacity, blend));
+            items.Add(TextureItem(in item, texture.Value, rawSlot, matrix, opacity, blend));
             lowered++;
         }
         effects.End(WalkEnd(firstHandle, count), items);
@@ -577,7 +624,7 @@ public sealed partial class Graphics
     private bool LowerPolygon(PolygonRenderState polygon, float opacity, List<FrameItem> items,
                               bool allowGpuResident = false)
     {
-        if (polygon.Geometry.Vertices.Length == 0) return false;
+        if (polygon.Geometry.VertexCount == 0) return false;
         ResolvedFrameTexture? first = PolygonTexture(polygon.Texture0), second = PolygonTexture(polygon.Texture1);
         PolygonTextureState firstState = polygon.Texture0, secondState = polygon.Texture1;
         if (first == null)
@@ -596,7 +643,7 @@ public sealed partial class Graphics
             : null;
         items.Add(FrameItem.PolygonItem(polygon.Geometry, opacity, texture.Image, texture.AssetId, texture.IsDynamic,
                                         firstState.Slot, firstState.ColorKey, secondTexture,
-                                        texture.Width, texture.Height));
+                                        texture.Width, texture.Height, texture.ContentVersion));
         return true;
 
         ResolvedFrameTexture? PolygonTexture(PolygonTextureState state)
@@ -605,7 +652,8 @@ public sealed partial class Graphics
             if (allowGpuResident)
                 return ResolveDisplaySurfaceTexture(state.Slot, state.ResourceId, state.ColorKey);
             return ResolveSurfaceTexture(state.Slot, state.ResourceId) is { } cpu
-                ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic, cpu.Image.Width, cpu.Image.Height)
+                ? new ResolvedFrameTexture(cpu.Image, cpu.Name, cpu.AssetId, cpu.IsDynamic,
+                                           cpu.Image.Width, cpu.Image.Height, cpu.ContentVersion)
                 : null;
         }
     }
@@ -622,7 +670,7 @@ public sealed partial class Graphics
         {
             foreach (Live2DMeshRenderState mesh in model.Meshes)
             {
-                if (mesh.Geometry.Vertices.Length == 0) continue;
+                if (mesh.Geometry.VertexCount == 0) continue;
                 ResolvedFrameTexture? texture = null;
                 long resId = mesh.TextureResourceId;
                 if (resId >= 0)
@@ -670,9 +718,12 @@ public sealed partial class Graphics
 
     private static Affine2D ObjectMatrix(in RenderObject item)
     {
-        Affine2D matrix = Transform2DMath.Build(item.Transform, item.Rotation, item.ScaleCycle, item.TranslationCycle)
-            .FromLocalOrigin(item.DstX, item.DstY);
-        return item.RangeTransform is { } rangeTransform ? matrix.Then(rangeTransform) : matrix;
+        RenderObjectExtras? extras = item.Extras;
+        Affine2D matrix = extras == null
+            ? Transform2DMath.Build(item.Transform).FromLocalOrigin(item.DstX, item.DstY)
+            : Transform2DMath.Build(item.Transform, extras.Rotation, extras.ScaleCycle, extras.TranslationCycle)
+                .FromLocalOrigin(item.DstX, item.DstY);
+        return extras?.RangeTransform is { } rangeTransform ? matrix.Then(rangeTransform) : matrix;
     }
 
     // A dynamic surface is cached by its slot (its pixels change by replacement); an object with no slot by its handle.
@@ -680,13 +731,15 @@ public sealed partial class Graphics
                                          float opacity, BlendKind blend)
         => new(FrameItemKind.Texture, texture.Image, texture.AssetId, texture.IsDynamic, rawSlot ?? item.Handle,
                item.ColorKey, item.SrcX, item.SrcY, item.W, item.H, matrix, opacity, item.Tint, item.TintStrength,
-               item.MultiplyTint, blend, TextureWidth: texture.Image.Width, TextureHeight: texture.Image.Height);
+               item.MultiplyTint, blend, TextureWidth: texture.Image.Width, TextureHeight: texture.Image.Height,
+               SurfaceContentVersion: texture.ContentVersion);
 
     private static FrameItem TextureItem(in RenderObject item, ResolvedFrameTexture texture, int? rawSlot, Affine2D matrix,
                                          float opacity, BlendKind blend)
         => new(FrameItemKind.Texture, texture.Image, texture.AssetId, texture.IsDynamic, rawSlot ?? item.Handle,
                item.ColorKey, item.SrcX, item.SrcY, item.W, item.H, matrix, opacity, item.Tint, item.TintStrength,
-               item.MultiplyTint, blend, TextureWidth: texture.Width, TextureHeight: texture.Height);
+               item.MultiplyTint, blend, TextureWidth: texture.Width, TextureHeight: texture.Height,
+               SurfaceContentVersion: texture.ContentVersion);
 
     // SYS3 DirectDraw (DrawMode=0): present the primary composited surface (slot 0, falling back to the last written
     // DirectDraw display surface such as slot 3) as a single full-canvas opaque quad for both CPU and GLES 3.0 renderers.
@@ -712,7 +765,8 @@ public sealed partial class Graphics
             DynamicKey: displaySlot, ColorKey: -1,
             SourceX: 0, SourceY: 0, Width: img.Width, Height: img.Height,
             Matrix: new Affine2D(1, 0, 0, 1, 0, 0), Opacity: 1f,
-            Tint: 0xffffff, TintStrength: 0, MultiplyTint: false, Blend: BlendKind.Opaque));
+            Tint: 0xffffff, TintStrength: 0, MultiplyTint: false, Blend: BlendKind.Opaque,
+            SurfaceContentVersion: resolved.ContentVersion));
     }
 
     private static (int X, int Y) Projected(Affine2D matrix)

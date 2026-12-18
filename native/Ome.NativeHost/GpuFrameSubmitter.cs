@@ -471,15 +471,16 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 
     private void EmitItems(List<FrameItem> items, int coalesceFloor)
     {
-        for (int i = 0; i < items.Count; i++)
+        ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items);
+        for (int i = 0; i < span.Length; i++)
         {
-            FrameItem item = items[i];
+            ref readonly FrameItem item = ref span[i];
             if (item.Kind == FrameItemKind.Fill)
-                EmitFill(item, coalesceFloor);
+                EmitFill(in item, coalesceFloor);
             else if (item.Kind == FrameItemKind.Polygon)
-                EmitPolygon(item, coalesceFloor);
+                EmitPolygon(in item, coalesceFloor);
             else
-                EmitTexture(item, coalesceFloor);
+                EmitTexture(in item, coalesceFloor);
         }
     }
 
@@ -670,7 +671,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     private void EmitPolygon(in FrameItem item, int coalesceFloor)
     {
         FramePolygonGeometry? geom = item.Polygon;
-        if (geom == null || geom.Vertices.Length < 3) return;
+        if (geom == null || geom.VertexCount < 3) return;
 
         float opacity = Math.Clamp(item.Opacity, 0f, 1f);
         if (opacity <= 0f && geom.Blend != FramePolygonBlend.Replace) return;
@@ -697,11 +698,11 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
             tex1 = 0;
         }
 
-        int vertCount = geom.Vertices.Length - (geom.Vertices.Length % 3);
+        ReadOnlySpan<FramePolygonVertex> src = geom.VertexSpan;
+        int vertCount = src.Length - (src.Length % 3);
         uint firstVert = (uint)_polyVertCount;
         EnsurePolyCapacity(_polyVertCount + vertCount);
 
-        FramePolygonVertex[] src = geom.Vertices;
         for (int i = 0; i < vertCount; i++)
         {
             FramePolygonVertex v = src[i];
