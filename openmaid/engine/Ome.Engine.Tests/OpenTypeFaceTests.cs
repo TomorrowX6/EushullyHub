@@ -289,4 +289,97 @@ public class OpenTypeFaceTests
         Assert.Throws<InvalidDataException>(() => OpenTypeFace.ReadData("not a font at all"u8.ToArray(), "x.ttf"));
         Assert.Throws<InvalidDataException>(() => OpenTypeFace.ReadData([0, 1, 0, 0, 0, 0], "short.ttf"));
     }
+
+    [Fact]
+    public void CorruptFvarCmapAndEblcIntegerOverflowsDoNotThrowUnhandledExceptions()
+    {
+        static byte[] BuildRawSfnt(Dictionary<string, byte[]> tables)
+        {
+            var sorted = new SortedDictionary<string, byte[]>(tables, StringComparer.Ordinal);
+            var outBytes = new List<byte>();
+            void W16(ushort v) { outBytes.Add((byte)(v >> 8)); outBytes.Add((byte)v); }
+            void W32(uint v) { outBytes.Add((byte)(v >> 24)); outBytes.Add((byte)(v >> 16)); outBytes.Add((byte)(v >> 8)); outBytes.Add((byte)v); }
+            W32(0x00010000u);
+            W16((ushort)sorted.Count);
+            W16(16); W16(0); W16(0);
+            int offset = 12 + sorted.Count * 16;
+            foreach ((string tag, byte[] data) in sorted)
+            {
+                W32((uint)tag[0] << 24 | (uint)tag[1] << 16 | (uint)tag[2] << 8 | tag[3]);
+                W32(0);
+                W32((uint)offset);
+                W32((uint)data.Length);
+                offset += (data.Length + 3) & ~3;
+            }
+            foreach ((_, byte[] data) in sorted)
+            {
+                outBytes.AddRange(data);
+                while ((outBytes.Count & 3) != 0) outBytes.Add(0);
+            }
+            return outBytes.ToArray();
+        }
+
+        // Minimal head table (54 bytes, unitsPerEm = 1000)
+        byte[] head = new byte[54];
+        head[18] = 0x03; head[19] = 0xE8;
+
+        // Corrupt fvar: axisCount = 65535, axisSize = 65535 (overflows int32 when multiplied), instanceCount = 1, instanceSize = 0xFFFF
+        byte[] fvar = new byte[16];
+        fvar[4] = 0; fvar[5] = 16;         // axesOffset = 16
+        fvar[8] = 0xFF; fvar[9] = 0xFF;    // axisCount = 65535
+        fvar[10] = 0xFF; fvar[11] = 0xFF;  // axisSize = 65535
+        fvar[12] = 0; fvar[13] = 1;        // instanceCount = 1
+        fvar[14] = 0xFF; fvar[15] = 0xFF;  // instanceSize = 65535
+
+        // Corrupt cmap: first subtable has uint offset 0xFFFF0000 (would throw OverflowException on checked((int))),
+        // second subtable is a valid format 6 mapping 'A' (0x41) -> glyph 5.
+        byte[] cmap = new byte[32];
+        cmap[2] = 0; cmap[3] = 2; // numTables = 2
+        // Record 0: platform 1, enc 0, offset = 0xFFFF0000
+        cmap[4] = 0; cmap[5] = 1; cmap[6] = 0; cmap[7] = 0;
+        cmap[8] = 0xFF; cmap[9] = 0xFF; cmap[10] = 0; cmap[11] = 0;
+        // Record 1: platform 3, enc 1, offset = 20
+        cmap[12] = 0; cmap[13] = 3; cmap[14] = 0; cmap[15] = 1;
+        cmap[16] = 0; cmap[17] = 0; cmap[18] = 0; cmap[19] = 20;
+        // Format 6 at offset 20: format=6, length=12, lang=0, firstCode=0x41, entryCount=1, glyph=5
+        cmap[20] = 0; cmap[21] = 6; cmap[22] = 0; cmap[23] = 12;
+        cmap[26] = 0; cmap[27] = 0x41; cmap[28] = 0; cmap[29] = 1; cmap[30] = 0; cmap[31] = 5;
+
+        // Corrupt EBLC: strike 0 has high-bit arrayOffset (0x80000000); strike 1 has valid header + reversed format-1 offsets (20 then 10)
+        // + format-4 subtable with glyphs = 0x20000000 (would overflow (glyphs+1)*4 in int32).
+        byte[] eblc = new byte[200];
+        eblc[7] = 2; // numSizes = 2
+        // Strike 0 at offset 8 (48 bytes): arrayOffset = 0x80000000, subtableCount = 1, ppem=12, bitDepth=1
+        eblc[8] = 0x80; eblc[19] = 1; eblc[52] = 12; eblc[53] = 12; eblc[54] = 1;
+        // Strike 1 at offset 56 (48 bytes): arrayOffset = 104, subtableCount = 2, ppem=16, bitDepth=1
+        eblc[59] = 104; eblc[67] = 2; eblc[100] = 16; eblc[101] = 16; eblc[102] = 1;
+        // IndexSubTableArray at offset 104 (2 entries * 8 bytes = 16 bytes -> ends at 120):
+        // Entry 0 (offset 104): first=1, last=1, additionalOffset=16 (header at 120) -> format 1 with reversed offsets [20, 10]
+        eblc[105] = 1; eblc[107] = 1; eblc[111] = 16;
+        // Entry 1 (offset 112): first=2, last=2, additionalOffset=36 (header at 140) -> format 4 with glyphs=0x20000000
+        eblc[113] = 2; eblc[115] = 2; eblc[119] = 36;
+        // Subtable 0 at 120: indexFormat=1, imageFormat=1, imageDataOffset=0, offsets=[20, 10]
+        eblc[121] = 1; eblc[123] = 1; eblc[131] = 20; eblc[135] = 10;
+        // Subtable 1 at 140: indexFormat=4, imageFormat=1, imageDataOffset=0, numGlyphs=0x20000000
+        eblc[141] = 4; eblc[143] = 1; eblc[148] = 0x20;
+
+        byte[] ebdt = new byte[32];
+
+        byte[] sfnt = BuildRawSfnt(new Dictionary<string, byte[]>
+        {
+            ["head"] = head,
+            ["fvar"] = fvar,
+            ["cmap"] = cmap,
+            ["EBLC"] = eblc,
+            ["EBDT"] = ebdt,
+        });
+
+        OpenTypeFace face = Assert.Single(OpenTypeFace.ReadData(sfnt, "corrupt.ttf"));
+        Assert.Empty(face.NamedInstances);
+        Assert.Equal(5, face.GlyphIndex('A'));
+        Assert.True(face.HasBitmapStrike(16));
+        Assert.Null(face.BitmapGlyph(16, 1));
+        Assert.Null(face.BitmapGlyph(16, 2));
+        Assert.Null(face.BitmapGlyph(12, 1));
+    }
 }

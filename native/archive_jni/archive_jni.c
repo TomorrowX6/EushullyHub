@@ -422,7 +422,14 @@ static int archive_format_supports_hardlinks(struct archive *a)
 	return 1;
 }
 
-static int copy_link_target(const char *source, const char *destination)
+#define ARCHIVE_PROGRESS_INTERVAL_BYTES ((int64_t)(2LL * 1024LL * 1024LL))
+#define ARCHIVE_MAX_FILE_BYTES          ((int64_t)(16LL * 1024LL * 1024LL * 1024LL))
+#define ARCHIVE_MAX_TOTAL_BYTES         ((int64_t)(32LL * 1024LL * 1024LL * 1024LL))
+
+static int copy_link_target(
+	const char *source, const char *destination,
+	JNIEnv *env, jobject callback, jmethodID midOnProgress,
+	int64_t *total_written, int64_t *last_reported)
 {
 	int in_fd = open(source, O_RDONLY | O_CLOEXEC);
 	if (in_fd < 0) return -1;
@@ -435,6 +442,8 @@ static int copy_link_target(const char *source, const char *destination)
 	}
 	uint8_t buffer[131072];
 	int error = 0;
+	int jni_aborted = 0;
+	int64_t file_written = 0;
 	for (;;) {
 		ssize_t n = read(in_fd, buffer, sizeof(buffer));
 		if (n < 0 && errno == EINTR) continue;
@@ -443,19 +452,43 @@ static int copy_link_target(const char *source, const char *destination)
 			break;
 		}
 		if (n == 0) break;
+		uint64_t un = (uint64_t)n;
+		if (un > (uint64_t)(ARCHIVE_MAX_FILE_BYTES - file_written)) {
+			throw_io_exception(env, "Archive entry exceeds maximum extracted file size");
+			jni_aborted = 1;
+			break;
+		}
+		if (un > (uint64_t)(ARCHIVE_MAX_TOTAL_BYTES - *total_written)) {
+			throw_io_exception(env, "Extracted archive size exceeds maximum limit");
+			jni_aborted = 1;
+			break;
+		}
 		if (write_all_fd(out_fd, buffer, (size_t)n, &error) != 0) break;
+		file_written += (int64_t)un;
+		*total_written += (int64_t)un;
+		if (*total_written - *last_reported >= ARCHIVE_PROGRESS_INTERVAL_BYTES) {
+			*last_reported = *total_written;
+			(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)*total_written);
+			if ((*env)->ExceptionCheck(env)) {
+				jni_aborted = 1;
+				break;
+			}
+		}
 	}
 	close(in_fd);
-	if (close(out_fd) != 0 && !error) error = errno;
-	if (error) {
+	if (close(out_fd) != 0 && !error && !jni_aborted) error = errno;
+	if (error || jni_aborted) {
 		unlink(destination);
-		errno = error;
+		errno = error ? error : EIO;
 		return -1;
 	}
 	return 0;
 }
 
-static int replace_hard_link(const char *source, const char *destination)
+static int replace_hard_link(
+	const char *source, const char *destination,
+	JNIEnv *env, jobject callback, jmethodID midOnProgress,
+	int64_t *total_written, int64_t *last_reported)
 {
 	struct stat st;
 	if (lstat(destination, &st) == 0) {
@@ -490,7 +523,8 @@ static int replace_hard_link(const char *source, const char *destination)
 			if (link_error == EPERM || link_error == EACCES || link_error == EXDEV ||
 				link_error == ENOTSUP || link_error == EOPNOTSUPP ||
 				link_error == ENOSYS || link_error == EMLINK) {
-				if (copy_link_target(source, temp_path) != 0) {
+				if (copy_link_target(source, temp_path, env, callback, midOnProgress,
+				                     total_written, last_reported) != 0) {
 					error = errno;
 				}
 			} else {
@@ -744,13 +778,16 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 				throw_io_exception(env, "Archive hard link target was not previously extracted");
 				goto cleanup;
 			}
-			if (replace_hard_link(source_path, pending_path) != 0) {
-				int link_error = errno;
-				char msg[512];
-				snprintf(msg, sizeof(msg), "Cannot create archive hard link: %s%s",
-					(link_error == ENOSPC || link_error == EDQUOT) ? "ENOSPC: " : "",
-					strerror(link_error));
-				throw_io_exception(env, msg);
+			if (replace_hard_link(source_path, pending_path, env, callback, midOnProgress,
+			                      &total_written, &last_reported) != 0) {
+				if (!(*env)->ExceptionCheck(env)) {
+					int link_error = errno;
+					char msg[512];
+					snprintf(msg, sizeof(msg), "Cannot create archive hard link: %s%s",
+						(link_error == ENOSPC || link_error == EDQUOT) ? "ENOSPC: " : "",
+						strerror(link_error));
+					throw_io_exception(env, msg);
+				}
 				goto cleanup;
 			}
 			archive_read_data_skip(a);
@@ -801,6 +838,24 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 				goto cleanup;
 			}
 			if (chunk_off > cur_off) {
+				if ((int64_t)chunk_off > ARCHIVE_MAX_FILE_BYTES || (int64_t)(off_t)chunk_off != (int64_t)chunk_off) {
+					close(out_fd);
+					throw_io_exception(env, "Archive entry exceeds maximum extracted file size");
+					goto cleanup;
+				}
+				int64_t expand_delta = (int64_t)chunk_off - cur_off;
+				if (expand_delta > ARCHIVE_MAX_TOTAL_BYTES - total_written) {
+					close(out_fd);
+					throw_io_exception(env, "Extracted archive size exceeds maximum limit");
+					goto cleanup;
+				}
+				total_written += expand_delta;
+				last_reported = total_written;
+				(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)total_written);
+				if ((*env)->ExceptionCheck(env)) {
+					close(out_fd);
+					goto cleanup;
+				}
 				if (lseek(out_fd, (off_t)chunk_off, SEEK_SET) == (off_t)-1) {
 					int seek_err = errno;
 					close(out_fd);
@@ -809,12 +864,18 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 						: strerror(seek_err));
 					goto cleanup;
 				}
-				cur_off = chunk_off;
+				cur_off = (int64_t)chunk_off;
 			}
 			if (chunk && chunk_len > 0) {
-				if (chunk_len > (size_t)(INT64_MAX - cur_off)) {
+				uint64_t ulen = (uint64_t)chunk_len;
+				if (ulen > (uint64_t)(ARCHIVE_MAX_FILE_BYTES - cur_off)) {
 					close(out_fd);
-					throw_io_exception(env, "Archive entry size exceeds 64-bit offset limit");
+					throw_io_exception(env, "Archive entry exceeds maximum extracted file size");
+					goto cleanup;
+				}
+				if (ulen > (uint64_t)(ARCHIVE_MAX_TOTAL_BYTES - total_written)) {
+					close(out_fd);
+					throw_io_exception(env, "Extracted archive size exceeds maximum limit");
 					goto cleanup;
 				}
 				int write_err = 0;
@@ -830,9 +891,9 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 					throw_io_exception(env, msg);
 					goto cleanup;
 				}
-				cur_off += (int64_t)chunk_len;
-				total_written += (int64_t)chunk_len;
-				if (total_written - last_reported >= (2 * 1024 * 1024)) {
+				cur_off += (int64_t)ulen;
+				total_written += (int64_t)ulen;
+				if (total_written - last_reported >= ARCHIVE_PROGRESS_INTERVAL_BYTES) {
 					last_reported = total_written;
 					(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)total_written);
 					if ((*env)->ExceptionCheck(env)) {
@@ -844,6 +905,24 @@ Java_io_github_eushullyhub_ArchiveExtractor_nativeExtractFd(
 		}
 
 		if (entry_size > cur_off) {
+			if ((int64_t)entry_size > ARCHIVE_MAX_FILE_BYTES || (int64_t)(off_t)entry_size != (int64_t)entry_size) {
+				close(out_fd);
+				throw_io_exception(env, "Archive entry exceeds maximum extracted file size");
+				goto cleanup;
+			}
+			int64_t pad_delta = (int64_t)entry_size - cur_off;
+			if (pad_delta > ARCHIVE_MAX_TOTAL_BYTES - total_written) {
+				close(out_fd);
+				throw_io_exception(env, "Extracted archive size exceeds maximum limit");
+				goto cleanup;
+			}
+			total_written += pad_delta;
+			last_reported = total_written;
+			(*env)->CallVoidMethod(env, callback, midOnProgress, (jlong)total_written);
+			if ((*env)->ExceptionCheck(env)) {
+				close(out_fd);
+				goto cleanup;
+			}
 			int tr_ret;
 			do {
 				tr_ret = ftruncate(out_fd, (off_t)entry_size);

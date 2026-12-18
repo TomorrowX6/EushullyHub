@@ -367,6 +367,10 @@ static void utf8_copy_safe(char *dst, size_t dst_cap, const char *src)
 {
     if (!dst || dst_cap == 0)
         return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
     size_t out = 0;
     const unsigned char *p = (const unsigned char *)src;
     while (*p && out + 1 < dst_cap) {
@@ -374,9 +378,12 @@ static void utf8_copy_safe(char *dst, size_t dst_cap, const char *src)
         if ((*p & 0xE0) == 0xC0) seq = 2;
         else if ((*p & 0xF0) == 0xE0) seq = 3;
         else if ((*p & 0xF8) == 0xF0) seq = 4;
-        if (out + seq >= dst_cap)
+        size_t avail = 1;
+        while (avail < seq && p[avail])
+            ++avail;
+        if (avail < seq || out + seq >= dst_cap)
             break;
-        for (size_t k = 0; k < seq && p[k]; ++k)
+        for (size_t k = 0; k < seq; ++k)
             dst[out++] = (char)p[k];
         p += seq;
     }
@@ -440,6 +447,8 @@ static bool parse_json_int64(const char **pp, int64_t *out)
 
 static bool parse_json_string(const char **pp, char *dst, size_t dst_cap)
 {
+    if (!pp || !*pp || !dst || dst_cap == 0)
+        return false;
     const char *p = skip_ws(*pp);
     if (*p != '"')
         return false;
@@ -459,18 +468,22 @@ static bool parse_json_string(const char **pp, char *dst, size_t dst_cap)
                 ++p;
                 break;
             case 'u': {
+                if (!p[1] || !p[2] || !p[3] || !p[4])
+                    return false;
                 int h0 = hex_val(p[1]), h1 = hex_val(p[2]), h2 = hex_val(p[3]), h3 = hex_val(p[4]);
                 if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0)
                     return false;
                 uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
                 p += 5;
                 if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
-                    int l0 = hex_val(p[2]), l1 = hex_val(p[3]), l2 = hex_val(p[4]), l3 = hex_val(p[5]);
-                    if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
-                        uint32_t low = (uint32_t)((l0 << 12) | (l1 << 8) | (l2 << 4) | l3);
-                        if (low >= 0xDC00 && low <= 0xDFFF) {
-                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
-                            p += 6;
+                    if (p[2] && p[3] && p[4] && p[5]) {
+                        int l0 = hex_val(p[2]), l1 = hex_val(p[3]), l2 = hex_val(p[4]), l3 = hex_val(p[5]);
+                        if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) {
+                            uint32_t low = (uint32_t)((l0 << 12) | (l1 << 8) | (l2 << 4) | l3);
+                            if (low >= 0xDC00 && low <= 0xDFFF) {
+                                cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                                p += 6;
+                            }
                         }
                     }
                 }
@@ -675,12 +688,17 @@ static bool load_item_bank(SwitchMenu *menu, bool auto_pick_filter)
         menu->status = "Out of memory";
         return false;
     }
+    json[0] = '\0';
     int written = ome_query_items_json(
         bank->name_base, bank->name_stride, bank->name_offset,
         effective_stock_base, bank->cat_base, bank->aux_base, bank->aux2_base,
         bank->min_id, bank->max_id, json, SWITCH_ITEM_JSON_CAP
     );
-    bool ok = written >= 0 && parse_items_json(menu, bank, json);
+    bool ok = false;
+    if (written >= 0 && written < SWITCH_ITEM_JSON_CAP) {
+        json[written] = '\0';
+        ok = parse_items_json(menu, bank, json);
+    }
     free(json);
     if (!ok) {
         free_live_items(menu);

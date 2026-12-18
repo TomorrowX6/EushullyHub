@@ -15,6 +15,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
@@ -124,8 +125,18 @@ class WebDavClient(
             return if (parts.isEmpty()) "/" else "/" + parts.joinToString("/")
         }
 
-        private fun normalizeEtag(raw: String?): String? {
+        private fun containsHeaderCtl(value: String): Boolean =
+            value.any { it == '\r' || it == '\n' || it == '\u0000' }
+
+        private fun requireNoHeaderCtl(label: String, value: String) {
+            if (containsHeaderCtl(value)) {
+                throw IOException("Forbidden control character in WebDAV $label")
+            }
+        }
+
+        internal fun normalizeEtag(raw: String?): String? {
             val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (containsHeaderCtl(trimmed)) return null
             return trimmed
         }
 
@@ -133,6 +144,7 @@ class WebDavClient(
         fun isStrongEtag(etag: String?): Boolean {
             if (etag.isNullOrBlank()) return false
             val trimmed = etag.trim()
+            if (containsHeaderCtl(trimmed)) return false
             if (trimmed.startsWith("W/", ignoreCase = true)) return false
             return trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2
         }
@@ -314,8 +326,12 @@ class WebDavClient(
         if (scheme != "http" && scheme != "https") {
             throw IOException("WebDAV URL must use http:// or https://")
         }
-        if (uri.host.isNullOrBlank()) {
+        val host = uri.host
+        if (host.isNullOrBlank()) {
             throw IOException("WebDAV URL is missing host")
+        }
+        if (scheme == "http" && !AiTranslateConfig.isLocalOrLanHost(host)) {
+            throw IOException("Plaintext http:// WebDAV is only allowed for local/LAN hosts; use https://")
         }
         baseUri = uri
         val decodedBasePath = decodePath(uri.rawPath ?: "")
@@ -443,7 +459,7 @@ class WebDavClient(
             throw WebDavHttpException(resp.statusCode, "PUT $encoded failed (HTTP ${resp.statusCode})")
         }
         return Pair(
-            resp.firstHeader("etag")?.trim()?.takeIf { it.isNotEmpty() },
+            normalizeEtag(resp.firstHeader("etag")),
             resp.firstHeader("last-modified")?.trim()?.takeIf { it.isNotEmpty() }
         )
     }
@@ -454,27 +470,56 @@ class WebDavClient(
         return "Basic $token"
     }
 
-    private fun buildDigestAuthHeader(challenge: String, method: String, requestUri: String): String? {
+    internal fun buildDigestAuthHeader(challenge: String, method: String, requestUri: String): String? {
         if (!challenge.startsWith("Digest ", ignoreCase = true)) return null
+        if (containsHeaderCtl(username) || containsHeaderCtl(method) || containsHeaderCtl(requestUri)) return null
         val params = parseDigestParams(challenge.substring(7))
         val realm = params["realm"] ?: return null
         val nonce = params["nonce"] ?: return null
         val opaque = params["opaque"]
-        val algoRaw = params["algorithm"]?.uppercase(Locale.ROOT) ?: "MD5"
-        val digestAlgo = when {
-            algoRaw.startsWith("SHA-256") -> "SHA-256"
-            algoRaw.startsWith("MD5") -> "MD5"
+        if (containsHeaderCtl(realm) || containsHeaderCtl(nonce)) return null
+        if (opaque != null && containsHeaderCtl(opaque)) return null
+
+        val rawAlgoParam = params["algorithm"]
+        if (rawAlgoParam != null && containsHeaderCtl(rawAlgoParam)) return null
+        val algoUpper = rawAlgoParam?.trim()?.uppercase(Locale.ROOT) ?: "MD5"
+        val (digestAlgo, isSess, canonicalAlgo) = when (algoUpper) {
+            "MD5" -> Triple("MD5", false, "MD5")
+            "MD5-SESS" -> Triple("MD5", true, "MD5-sess")
+            "SHA-256" -> Triple("SHA-256", false, "SHA-256")
+            "SHA-256-SESS" -> Triple("SHA-256", true, "SHA-256-sess")
+            "SHA-512-256" -> Triple("SHA-512/256", false, "SHA-512-256")
+            "SHA-512-256-SESS" -> Triple("SHA-512/256", true, "SHA-512-256-sess")
             else -> return null
         }
+        val mdTemplate = try {
+            MessageDigest.getInstance(digestAlgo)
+        } catch (_: NoSuchAlgorithmException) {
+            return null
+        }
         fun hashHex(input: String): String {
-            val md = MessageDigest.getInstance(digestAlgo)
+            val md = try {
+                MessageDigest.getInstance(mdTemplate.algorithm)
+            } catch (_: NoSuchAlgorithmException) {
+                return ""
+            }
             return md.digest(input.toByteArray(StandardCharsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
         }
-        val ha1 = hashHex("$username:$realm:$password")
-        val ha2 = hashHex("$method:$requestUri")
+
         val qopOptions = params["qop"]?.split(',')?.map { it.trim() }.orEmpty()
         val useAuthQop = qopOptions.any { it.equals("auth", ignoreCase = true) }
+        val cnonce = if (useAuthQop || isSess) {
+            val cnonceBytes = ByteArray(8)
+            nonceRng.nextBytes(cnonceBytes)
+            cnonceBytes.joinToString("") { "%02x".format(it) }
+        } else {
+            ""
+        }
+        val baseHa1 = hashHex("$username:$realm:$password")
+        val ha1 = if (isSess) hashHex("$baseHa1:$nonce:$cnonce") else baseHa1
+        val ha2 = hashHex("$method:$requestUri")
+
         val sb = StringBuilder("Digest ")
         sb.append("username=\"").append(escapeQuoted(username)).append("\", ")
         sb.append("realm=\"").append(escapeQuoted(realm)).append("\", ")
@@ -482,27 +527,30 @@ class WebDavClient(
         sb.append("uri=\"").append(escapeQuoted(requestUri)).append("\", ")
         if (useAuthQop) {
             val nc = "00000001"
-            val cnonceBytes = ByteArray(8)
-            nonceRng.nextBytes(cnonceBytes)
-            val cnonce = cnonceBytes.joinToString("") { "%02x".format(it) }
             val response = hashHex("$ha1:$nonce:$nc:$cnonce:auth:$ha2")
             sb.append("qop=auth, nc=").append(nc).append(", cnonce=\"").append(cnonce).append("\", ")
             sb.append("response=\"").append(response).append("\"")
         } else {
+            if (isSess) {
+                sb.append("cnonce=\"").append(cnonce).append("\", ")
+            }
             val response = hashHex("$ha1:$nonce:$ha2")
             sb.append("response=\"").append(response).append("\"")
         }
-        if (params.containsKey("algorithm")) {
-            sb.append(", algorithm=").append(params["algorithm"])
+        if (rawAlgoParam != null) {
+            sb.append(", algorithm=").append(canonicalAlgo)
         }
         if (!opaque.isNullOrEmpty()) {
             sb.append(", opaque=\"").append(escapeQuoted(opaque)).append("\"")
         }
-        return sb.toString()
+        val header = sb.toString()
+        return if (containsHeaderCtl(header)) null else header
     }
 
-    private fun escapeQuoted(value: String): String =
-        value.replace("\\", "\\\\").replace("\"", "\\\"")
+    internal fun escapeQuoted(value: String): String {
+        requireNoHeaderCtl("quoted parameter", value)
+        return value.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
 
     private fun parseDigestParams(raw: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()
@@ -554,7 +602,8 @@ class WebDavClient(
         var authHeader = basicAuthHeader()
         var digestTried = false
 
-        for (hop in 0..MAX_REDIRECTS) {
+        var redirects = 0
+        while (true) {
             val resp = executeOnce(currentUri, method, currentPath, headers, authHeader, body, maxResponseBytes)
             if (resp.statusCode == 401 && !digestTried && (username.isNotEmpty() || password.isNotEmpty())) {
                 val wwwAuth = resp.headers["www-authenticate"]?.firstOrNull {
@@ -571,25 +620,27 @@ class WebDavClient(
             }
             if (resp.statusCode in listOf(301, 302, 307, 308)) {
                 val location = resp.firstHeader("location")?.trim()
-                if (!location.isNullOrEmpty() && hop < MAX_REDIRECTS) {
+                if (!location.isNullOrEmpty() && redirects < MAX_REDIRECTS) {
                     val target = try {
                         currentUri.resolve(location)
                     } catch (_: Throwable) {
                         null
                     }
                     if (target != null && isSameOrigin(currentUri, target)) {
+                        redirects++
                         currentUri = target
                         currentPath = target.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
                         if (!target.rawQuery.isNullOrEmpty()) {
                             currentPath = "$currentPath?${target.rawQuery}"
                         }
+                        digestTried = false
+                        authHeader = basicAuthHeader()
                         continue
                     }
                 }
             }
             return resp
         }
-        throw IOException("Too many WebDAV redirects")
     }
 
     private fun isSameOrigin(a: URI, b: URI): Boolean {
@@ -617,6 +668,8 @@ class WebDavClient(
         val defaultPort = if (isHttps) 443 else 80
         val port = if (uri.port > 0) uri.port else defaultPort
         val hostHeader = if (port == defaultPort) host else "$host:$port"
+
+        validateRequestHeaders(method, requestTarget, hostHeader, authHeader, extraHeaders)
 
         val socket = openSocket(host, port, isHttps)
         activeSocket.set(socket)
@@ -768,25 +821,53 @@ class WebDavClient(
         return out
     }
 
-    private fun readChunkedBody(input: InputStream, maxBytes: Int): ByteArray {
+    internal fun validateRequestHeaders(
+        method: String,
+        requestTarget: String,
+        hostHeader: String,
+        authHeader: String?,
+        extraHeaders: Map<String, String>
+    ) {
+        requireNoHeaderCtl("HTTP method", method)
+        if (method.isEmpty() || method.any { it.isWhitespace() }) {
+            throw IOException("Invalid HTTP method: $method")
+        }
+        requireNoHeaderCtl("request target", requestTarget)
+        if (requestTarget.any { it == ' ' || it == '\t' }) {
+            throw IOException("Invalid whitespace in WebDAV request target")
+        }
+        requireNoHeaderCtl("Host header", hostHeader)
+        if (authHeader != null) {
+            requireNoHeaderCtl("Authorization header", authHeader)
+        }
+        for ((k, v) in extraHeaders) {
+            requireNoHeaderCtl("header name", k)
+            if (k.isEmpty() || k.contains(':') || k.any { it.isWhitespace() }) {
+                throw IOException("Invalid WebDAV header name: $k")
+            }
+            requireNoHeaderCtl("header value ($k)", v)
+        }
+    }
+
+    internal fun readChunkedBody(input: InputStream, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val tmp = ByteArray(8192)
         while (true) {
             val sizeLine = readAsciiLine(input) ?: throw EOFException("Truncated chunked body")
-            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16)
+            val chunkSize = sizeLine.substringBefore(';').trim().toLongOrNull(16)
                 ?: throw IOException("Malformed chunk size: $sizeLine")
-            if (chunkSize < 0) throw IOException("Negative chunk size")
-            if (chunkSize == 0) {
+            if (chunkSize < 0L) throw IOException("Negative chunk size")
+            if (chunkSize == 0L) {
                 while (true) {
                     val trailer = readAsciiLine(input) ?: break
                     if (trailer.isEmpty()) break
                 }
                 break
             }
-            if (out.size() + chunkSize > maxBytes) {
+            if (chunkSize > maxBytes.toLong() - out.size().toLong()) {
                 throw IOException("Chunked response exceeds size limit ($maxBytes)")
             }
-            var remaining = chunkSize
+            var remaining = chunkSize.toInt()
             while (remaining > 0) {
                 val n = input.read(tmp, 0, minOf(remaining, tmp.size))
                 if (n < 0) throw EOFException("Truncated chunk data")

@@ -77,8 +77,24 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx)
 }
 #endif
 
-static int exit_requested;
+static atomic_int exit_requested;
+static atomic_int fatal_error_pending;
+static atomic_int fatal_error_claimed;
+static char fatal_error_detail[2048];
+#ifdef __SWITCH__
+static Thread *main_thread;
+static Mutex cpu_boost_mutex = 0;
+#endif
 static int cpu_boost_active;
+
+static int is_main_thread(void)
+{
+#ifdef __SWITCH__
+    return threadGetSelf() == main_thread;
+#else
+    return 1;
+#endif
+}
 
 static int is_full_application(void)
 {
@@ -92,32 +108,48 @@ static void set_cpu_boost(int enable)
     if (!is_full_application())
         return;
     int want = enable ? 1 : 0;
-    if (want == cpu_boost_active)
-        return;
-    // FastLoad unlocks 1.785 GHz CPU (+75% over default 1.02 GHz) while throttling the unused GPU.
-    if (R_SUCCEEDED(appletSetCpuBoostMode(want ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal)))
-        cpu_boost_active = want;
+    mutexLock(&cpu_boost_mutex);
+    if (want != cpu_boost_active) {
+        // FastLoad unlocks 1.785 GHz CPU (+75% over default 1.02 GHz) while throttling the unused GPU.
+        if (R_SUCCEEDED(appletSetCpuBoostMode(want ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal)))
+            cpu_boost_active = want;
+    }
+    mutexUnlock(&cpu_boost_mutex);
 #else
     (void)enable;
 #endif
+}
+
+void eushully_switch_request_fatal_error(const char *detail)
+{
+    snprintf(fatal_error_detail, sizeof(fatal_error_detail), "%s",
+             (detail && *detail) ? detail : "Unhandled managed exception (no details).");
+    atomic_store_explicit(&fatal_error_pending, 1, memory_order_release);
 }
 
 static void on_applet_event(AppletHookType event, void *userdata)
 {
     (void)userdata;
     if (event == AppletHookType_OnExitRequest) {
-        exit_requested = 1;
+        atomic_store_explicit(&exit_requested, 1, memory_order_release);
         set_cpu_boost(0);
     } else if (event == AppletHookType_OnFocusState || event == AppletHookType_OnResume) {
         int background = appletGetFocusState() == AppletFocusState_Background;
-        set_cpu_boost(!background);
+        if (atomic_load_explicit(&fatal_error_pending, memory_order_acquire))
+            set_cpu_boost(0);
+        else
+            set_cpu_boost(!background);
         eushully_switch_set_paused(background ? 1 : 0);
     }
 }
 
 int eushully_switch_main_loop(void)
 {
-    return !exit_requested && appletMainLoop() && !exit_requested;
+    return !atomic_load_explicit(&exit_requested, memory_order_acquire) &&
+           !atomic_load_explicit(&fatal_error_pending, memory_order_acquire) &&
+           appletMainLoop() &&
+           !atomic_load_explicit(&exit_requested, memory_order_acquire) &&
+           !atomic_load_explicit(&fatal_error_pending, memory_order_acquire);
 }
 
 static int make_dir(const char *path)
@@ -154,7 +186,7 @@ static void show_error(const char *title, const char *detail)
     padConfigureInput(8, HidNpadStyleSet_NpadStandard);
     padInitializeAny(&pad);
     padUpdate(&pad);
-    while (eushully_switch_main_loop()) {
+    while (!atomic_load_explicit(&exit_requested, memory_order_acquire) && appletMainLoop()) {
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) &
             (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus | HidNpadButton_Minus))
@@ -172,8 +204,15 @@ extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
 static void on_unhandled_managed_exception(MonoObject *exc, void *userdata)
 {
     (void)userdata;
-    if (atomic_exchange_explicit(&unhandled_exception_reported, 1, memory_order_acq_rel) != 0)
+    if (atomic_exchange_explicit(&unhandled_exception_reported, 1, memory_order_acq_rel) != 0) {
+        if (!is_main_thread()) {
+#ifdef __SWITCH__
+            for (;;)
+                svcSleepThread(100000000LL);
+#endif
+        }
         return;
+    }
     char *utf8 = NULL;
     if (exc) {
         void *stackdata = NULL;
@@ -188,9 +227,27 @@ static void on_unhandled_managed_exception(MonoObject *exc, void *userdata)
 #ifdef __SWITCH__
     write_crash_log_direct(detail, strlen(detail));
 #endif
-    show_error("Unhandled engine exception.", detail);
+    set_cpu_boost(0);
+    if (is_main_thread()) {
+        atomic_store_explicit(&fatal_error_claimed, 1, memory_order_release);
+        show_error("Unhandled engine exception.", detail);
+        if (utf8)
+            mono_free(utf8);
+        application_force_exit();
+        return;
+    }
+    eushully_switch_request_fatal_error(detail);
     if (utf8)
         mono_free(utf8);
+#ifdef __SWITCH__
+    for (int wait_ms = 0; wait_ms < 8000; wait_ms += 50) {
+        if (atomic_load_explicit(&fatal_error_claimed, memory_order_acquire)) {
+            for (;;)
+                svcSleepThread(100000000LL);
+        }
+        svcSleepThread(50000000LL);
+    }
+#endif
     application_force_exit();
 }
 
@@ -233,6 +290,9 @@ static int selftest(void)
 
 int main(int argc, char **argv)
 {
+#ifdef __SWITCH__
+    main_thread = threadGetSelf();
+#endif
     // Mono's Unix Path APIs need leading slashes, not the devoptab device prefix.
     if (chdir("sdmc:/") != 0 || !make_dir(EUSHULLY_SD_ROOT) ||
         !make_dir(EUSHULLY_GAMES) || !make_dir(EUSHULLY_SAVES)) {
@@ -264,6 +324,7 @@ int main(int argc, char **argv)
     mono_install_unhandled_exception_hook(on_unhandled_managed_exception, NULL);
     MonoDomain *domain = mono_jit_init("EushullyHub");
     if (!domain || !eushully_switch_bind_engine(EUSHULLY_RUNTIME "/engine/libome_engine.dll")) {
+        set_cpu_boost(0);
         show_error("Could not load the AGE engine. Reinstall the complete Switch package.", NULL);
         if (domain)
             mono_jit_cleanup(domain);
@@ -281,7 +342,9 @@ int main(int argc, char **argv)
     while (!selftest_only && eushully_switch_main_loop()) {
         int selection = eushully_switch_pick_game(name, sizeof(name), &codepage, notice);
         if (selection <= 0) {
-            if (selection < 0 && !exit_requested) {
+            if (selection < 0 &&
+                !atomic_load_explicit(&exit_requested, memory_order_acquire) &&
+                !atomic_load_explicit(&fatal_error_pending, memory_order_acquire)) {
                 char detail[256];
                 snprintf(detail, sizeof(detail), switch_tr(switch_language(EUSHULLY_SD_ROOT),
                     "Check %s or extract the complete Switch ZIP again."), EUSHULLY_FONTS);
@@ -301,6 +364,12 @@ int main(int argc, char **argv)
 
     appletUnhook(&exit_hook);
     set_cpu_boost(0);
+    if (atomic_load_explicit(&fatal_error_pending, memory_order_acquire)) {
+        atomic_store_explicit(&fatal_error_claimed, 1, memory_order_release);
+        show_error("Unhandled engine exception.",
+                   fatal_error_detail[0] ? fatal_error_detail : "Unhandled managed exception (no details).");
+        application_force_exit();
+    }
     eushully_switch_video_close();
     mono_jit_cleanup(domain);
     application_terminate();

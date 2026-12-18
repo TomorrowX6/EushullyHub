@@ -568,9 +568,9 @@ int32_t switch_accel_png_decode(SwitchPngDecodeArgs *args)
         return -2;
     }
 
-    png_bytep *rows = NULL;
+    png_bytep *volatile rows = NULL;
     if (setjmp(png_jmpbuf(png))) {
-        free(rows);
+        free((void *)rows);
         png_destroy_read_struct(&png, &info, NULL);
         return -1;
     }
@@ -601,7 +601,7 @@ int32_t switch_accel_png_decode(SwitchPngDecodeArgs *args)
         png_destroy_read_struct(&png, &info, NULL);
         return 0;
     }
-    if (!args->out_rgba || (uint64_t)args->out_cap < needed) {
+    if (!args->out_rgba || args->out_cap <= 0 || (uint64_t)args->out_cap < needed) {
         png_destroy_read_struct(&png, &info, NULL);
         return -2;
     }
@@ -627,17 +627,18 @@ int32_t switch_accel_png_decode(SwitchPngDecodeArgs *args)
         return -2;
     }
 
-    rows = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
-    if (!rows) {
+    png_bytep *row_ptrs = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
+    if (!row_ptrs) {
         png_destroy_read_struct(&png, &info, NULL);
         return -2;
     }
     for (png_uint_32 y = 0; y < h; y++)
-        rows[y] = args->out_rgba + (size_t)y * row_bytes;
-    png_read_image(png, rows);
+        row_ptrs[y] = args->out_rgba + (size_t)y * row_bytes;
+    rows = row_ptrs;
+    png_read_image(png, row_ptrs);
     png_read_end(png, NULL);
 
-    free(rows);
+    free((void *)rows);
     png_destroy_read_struct(&png, &info, NULL);
     return 0;
 }
@@ -715,7 +716,9 @@ static int32_t surf_fill_rect(const SwitchSurfaceOpArgs *a)
 
 static int32_t surf_blit_alpha_key(const SwitchSurfaceOpArgs *a)
 {
-    if (!a->dst || !a->src || a->sw <= 0 || a->sh <= 0) return 0;
+    if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->sw <= 0 || a->sh <= 0)
+        return 0;
     int64_t sx = a->sx, sy = a->sy, dx = a->dx, dy = a->dy, w = a->sw, h = a->sh;
     if (sx < 0) { int64_t n = -sx; sx = 0; dx += n; w -= n; }
     if (sy < 0) { int64_t n = -sy; sy = 0; dy += n; h -= n; }
@@ -756,7 +759,9 @@ static int32_t surf_blit_alpha_key(const SwitchSurfaceOpArgs *a)
 
 static int32_t surf_scale_blit_alpha_key(const SwitchSurfaceOpArgs *a)
 {
-    if (!a->dst || !a->src || a->sw <= 0 || a->sh <= 0 || a->dw <= 0 || a->dh <= 0) return 0;
+    if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->sw <= 0 || a->sh <= 0 || a->dw <= 0 || a->dh <= 0)
+        return 0;
     int64_t left = a->clip_l > 0 ? a->clip_l : 0;
     if (a->dx > left) left = a->dx;
     int64_t top = a->clip_t > 0 ? a->clip_t : 0;
@@ -799,7 +804,9 @@ static int32_t surf_scale_blit_alpha_key(const SwitchSurfaceOpArgs *a)
 
 static int32_t surf_scale_copy_rect(const SwitchSurfaceOpArgs *a)
 {
-    if (!a->dst || !a->src || a->sw <= 0 || a->sh <= 0 || a->dw <= 0 || a->dh <= 0) return 0;
+    if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->sw <= 0 || a->sh <= 0 || a->dw <= 0 || a->dh <= 0)
+        return 0;
     int64_t left = a->clip_l > 0 ? a->clip_l : 0;
     if (a->dx > left) left = a->dx;
     int64_t top = a->clip_t > 0 ? a->clip_t : 0;
@@ -859,7 +866,9 @@ static int32_t surf_scale_copy_rect(const SwitchSurfaceOpArgs *a)
 
 static int32_t surf_tint_rect(const SwitchSurfaceOpArgs *a)
 {
-    if (!a->dst || !a->src || a->dw <= 0 || a->dh <= 0) return 0;
+    if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->dw <= 0 || a->dh <= 0)
+        return 0;
     int64_t left = a->dx > 0 ? a->dx : 0;
     int64_t top = a->dy > 0 ? a->dy : 0;
     int64_t min_w = a->src_w < a->dst_w ? a->src_w : a->dst_w;
@@ -914,7 +923,9 @@ static int32_t surf_tint_rect(const SwitchSurfaceOpArgs *a)
 
 static int32_t surf_blend_over(const SwitchSurfaceOpArgs *a, int additive)
 {
-    if (!a->dst || !a->src || !a->bg || a->sw <= 0 || a->sh <= 0) return 0;
+    if (!a->dst || !a->src || !a->bg || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->bg_w <= 0 || a->bg_h <= 0 || a->sw <= 0 || a->sh <= 0)
+        return 0;
     int64_t sx = a->sx, sy = a->sy, dx = a->dx, dy = a->dy, w = a->sw, h = a->sh;
     if (sx < 0) { int64_t n = -sx; sx = 0; dx += n; w -= n; }
     if (sy < 0) { int64_t n = -sy; sy = 0; dy += n; h -= n; }
@@ -971,7 +982,10 @@ static int32_t surf_blend_over(const SwitchSurfaceOpArgs *a, int additive)
 
 static int32_t surf_masked_blend_over(const SwitchSurfaceOpArgs *a)
 {
-    if (!a->dst || !a->src || !a->bg || !a->mask || a->sw <= 0 || a->sh <= 0) return 0;
+    if (!a->dst || !a->src || !a->bg || !a->mask || a->dst_w <= 0 || a->dst_h <= 0 ||
+        a->src_w <= 0 || a->src_h <= 0 || a->bg_w <= 0 || a->bg_h <= 0 ||
+        a->mask_w <= 0 || a->mask_h <= 0 || a->sw <= 0 || a->sh <= 0)
+        return 0;
     int64_t sx = a->sx, sy = a->sy, dx = a->dx, dy = a->dy, w = a->sw, h = a->sh;
     if (sx < 0) { int64_t n = -sx; sx = 0; dx += n; w -= n; }
     if (sy < 0) { int64_t n = -sy; sy = 0; dy += n; h -= n; }

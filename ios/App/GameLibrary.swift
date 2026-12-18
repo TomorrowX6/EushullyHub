@@ -183,8 +183,8 @@ struct LibraryStorage {
         }
     }
 
-    func importGame(_ source: URL, password: String? = nil) throws {
-        let access = source.startAccessingSecurityScopedResource()
+    func importGame(_ source: URL, password: String? = nil, manageSecurityScope: Bool = true) throws {
+        let access = manageSecurityScope && source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         try prepare()
         let staging = games.appendingPathComponent(".import-\(UUID().uuidString)", isDirectory: true)

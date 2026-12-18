@@ -1,6 +1,7 @@
 import ctypes
 import io
 import json
+import locale
 from pathlib import Path
 import stat
 import subprocess
@@ -142,6 +143,58 @@ class ZipImportTests(unittest.TestCase):
         self.assertNotEqual(result, 0)
         self.assertIn("unsupported entry", message)
         self.assertFalse((self.stage / "link").is_symlink())
+
+    def test_cjk_utf8_extraction_and_save_backup_roundtrip_under_c_locale(self):
+        previous_locale = locale.setlocale(locale.LC_ALL)
+        locale.setlocale(locale.LC_ALL, "C")
+        self.addCleanup(locale.setlocale, locale.LC_ALL, previous_locale)
+        before_codeset = locale.nl_langinfo(locale.CODESET)
+        self.assertNotIn("UTF", before_codeset.upper())
+
+        entry_name = "戦女神/中文_セーブ.bin"
+        payload = b"cjk save payload" * 1024
+        with zipfile.ZipFile(self.archive, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("戦女神/", b"")
+            archive.writestr(entry_name, payload)
+
+        self.assertEqual(self.extract_to(self.stage), (0, ""))
+        self.assertEqual(locale.nl_langinfo(locale.CODESET), before_codeset)
+        extracted = self.stage / "戦女神" / "中文_セーブ.bin"
+        self.assertEqual(extracted.read_bytes(), payload)
+
+        tar_archive = self.base / "cjk.tar.xz"
+        tar_stage = self.base / "tar_stage"
+        tar_stage.mkdir()
+        with tarfile.open(tar_archive, "w:xz") as archive:
+            item = tarfile.TarInfo(entry_name)
+            item.size = len(payload)
+            archive.addfile(item, io.BytesIO(payload))
+        message = ctypes.create_string_buffer(512)
+        status = self.extract_archive(bytes(tar_archive), bytes(tar_stage), None, message, len(message))
+        self.assertEqual((status, message.value), (0, b""))
+        self.assertEqual(locale.nl_langinfo(locale.CODESET), before_codeset)
+        self.assertEqual((tar_stage / "戦女神" / "中文_セーブ.bin").read_bytes(), payload)
+
+        backup_zip = self.base / "backup.zip"
+        backup_name = "セーブ/中文_スロット1.bin"
+        writer = self.zip_open(bytes(backup_zip))
+        self.assertIsNotNone(writer)
+        self.assertEqual(self.zip_add(writer, bytes(extracted), backup_name.encode("utf-8")), 0)
+        self.assertEqual(self.zip_close(writer), 0)
+        self.assertEqual(locale.nl_langinfo(locale.CODESET), before_codeset)
+
+        with zipfile.ZipFile(backup_zip) as archive:
+            self.assertEqual(archive.namelist(), [backup_name])
+            info = archive.getinfo(backup_name)
+            self.assertNotEqual(info.flag_bits & 0x800, 0)
+            self.assertEqual(archive.read(backup_name), payload)
+
+        roundtrip_stage = self.base / "roundtrip"
+        roundtrip_stage.mkdir()
+        self.archive = backup_zip
+        self.assertEqual(self.extract_to(roundtrip_stage), (0, ""))
+        self.assertEqual(locale.nl_langinfo(locale.CODESET), before_codeset)
+        self.assertEqual((roundtrip_stage / "セーブ" / "中文_スロット1.bin").read_bytes(), payload)
 
 
 class BundledCatalogTests(unittest.TestCase):

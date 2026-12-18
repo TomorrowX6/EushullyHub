@@ -700,11 +700,19 @@ static int ai_copy_jbytearray_to_utf8(JNIEnv* env, jbyteArray arr, char* out_buf
         return 0;
     }
     if (raw_len > max_copy) {
-        while (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0xC0u) == 0x80u)) {
-            copy_len--;
+        jbyte next_byte = 0;
+        (*env)->GetByteArrayRegion(env, arr, (jsize)max_copy, 1, &next_byte);
+        if (jni_clear_if_exception(env)) {
+            out_buf[0] = '\0';
+            return 0;
         }
-        if (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0x80u) != 0u)) {
-            copy_len--;
+        if (((unsigned char)next_byte & 0xC0u) == 0x80u) {
+            while (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0xC0u) == 0x80u)) {
+                copy_len--;
+            }
+            if (copy_len > 0 && (((unsigned char)out_buf[copy_len - 1] & 0xC0u) == 0xC0u)) {
+                copy_len--;
+            }
         }
     }
     out_buf[copy_len] = '\0';

@@ -6,8 +6,10 @@ import android.app.Application
 import android.app.Dialog
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -35,7 +37,8 @@ internal object WebDavSettingsDialog {
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
 
-        val initial = WebDavSaveSync.loadConfig(activity)
+        val appCtx = activity.applicationContext
+        var initial = WebDavSaveSync.peekCachedConfig(appCtx) ?: WebDavConfig()
         val accent = UiKit.primaryColor(activity)
         val padH = UiKit.dpInt(activity, 20)
         val padV = UiKit.dpInt(activity, 12)
@@ -333,12 +336,49 @@ internal object WebDavSettingsDialog {
             .setView(scroll)
             .setPositiveButton(R.string.webdav_save, null)
             .setNegativeButton(R.string.cancel, null)
-        if (initial.isConfigured) {
-            builder.setNeutralButton(R.string.webdav_clear, null)
-        }
+            .setNeutralButton(R.string.webdav_clear, null)
 
         val dlg = builder.create()
+        var applyingLoadedConfig = false
+        var userInteracted = false
+        val editWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!applyingLoadedConfig) userInteracted = true
+            }
+        }
+        urlInput.addTextChangedListener(editWatcher)
+        userInput.addTextChangedListener(editWatcher)
+        passInput.addTextChangedListener(editWatcher)
+        remotePathInput.addTextChangedListener(editWatcher)
+        switchEnable.setOnCheckedChangeListener { _, _ -> if (!applyingLoadedConfig) userInteracted = true }
+        switchAuto.setOnCheckedChangeListener { _, _ -> if (!applyingLoadedConfig) userInteracted = true }
+
+        val loadJob = scope.launch {
+            val loaded = withContext(Dispatchers.IO) { WebDavSaveSync.loadConfig(appCtx) }
+            if (userInteracted || activity.isFinishing || activity.isDestroyed || !dlg.isShowing) return@launch
+            initial = loaded
+            applyingLoadedConfig = true
+            try {
+                switchEnable.isChecked = loaded.enabled || !loaded.isConfigured
+                switchAuto.isChecked = loaded.autoSync
+                syncAllGames = loaded.syncAllGames
+                selectedGames = LinkedHashSet(loaded.selectedGames)
+                refreshGamesValue()
+                urlInput.setText(loaded.serverUrl)
+                userInput.setText(loaded.username)
+                passInput.setText(loaded.password)
+                remotePathInput.setText(loaded.remotePath.ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH })
+                dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.visibility =
+                    if (loaded.isConfigured) View.VISIBLE else View.GONE
+            } finally {
+                applyingLoadedConfig = false
+            }
+        }
+
         dlg.setOnDismissListener {
+            loadJob.cancel()
             activeCancel?.cancel()
             activeCancel = null
             activeJob?.cancel()
@@ -347,6 +387,7 @@ internal object WebDavSettingsDialog {
 
         gamesRow.setOnClickListener {
             if (!gamesRow.isEnabled) return@setOnClickListener
+            userInteracted = true
             scope.launch {
                 val keys = withContext(Dispatchers.IO) {
                     WebDavSaveSync.availableGameKeys(activity.applicationContext, selectedGames)
@@ -393,6 +434,7 @@ internal object WebDavSettingsDialog {
         }
 
         btnTest.setOnClickListener {
+            userInteracted = true
             val draft = currentDraftConfig()
             if (!draft.isConfigured) {
                 showStatus(activity.getString(R.string.webdav_error_missing_url), isError = true)
@@ -420,6 +462,7 @@ internal object WebDavSettingsDialog {
         }
 
         btnSyncNow.setOnClickListener {
+            userInteracted = true
             val draft = currentDraftConfig()
             if (!draft.isConfigured) {
                 showStatus(activity.getString(R.string.webdav_error_missing_url), isError = true)
@@ -433,8 +476,6 @@ internal object WebDavSettingsDialog {
                 showStatus(activity.getString(R.string.webdav_error_game_running), isError = true)
                 return@setOnClickListener
             }
-            WebDavSaveSync.saveConfig(activity, draft)
-            onConfigChanged()
             setBusy(true)
             showStatus(activity.getString(R.string.webdav_syncing))
             val cancelHandle = WebDavCancelHandle()
@@ -442,9 +483,10 @@ internal object WebDavSettingsDialog {
             activeJob = scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     try {
+                        WebDavSaveSync.saveConfig(appCtx, draft)
                         Result.success(
                             WebDavSaveSync.syncAll(
-                                context = activity.applicationContext,
+                                context = appCtx,
                                 mode = WebDavSaveSync.Mode.TWO_WAY,
                                 configOverride = draft,
                                 cancelHandle = cancelHandle
@@ -457,11 +499,11 @@ internal object WebDavSettingsDialog {
                 if (activeCancel === cancelHandle) activeCancel = null
                 if (activity.isFinishing || activity.isDestroyed || !dlg.isShowing) return@launch
                 setBusy(false)
+                onConfigChanged()
                 result.fold(
                     onSuccess = { summary ->
                         val msg = formatSummary(activity, summary)
                         showStatus(msg)
-                        onConfigChanged()
                     },
                     onFailure = { err ->
                         showStatus(
@@ -478,15 +520,16 @@ internal object WebDavSettingsDialog {
         onTrackDialog(dlg)
 
         dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            userInteracted = true
             val draft = currentDraftConfig()
             if (draft.enabled && !draft.isConfigured) {
                 showStatus(activity.getString(R.string.webdav_error_missing_url), isError = true)
                 return@setOnClickListener
             }
             if (!draft.isConfigured) {
-                WebDavSaveSync.clearConfig(activity)
+                WebDavSaveSync.clearConfigAsync(appCtx)
             } else {
-                WebDavSaveSync.saveConfig(activity, draft)
+                WebDavSaveSync.saveConfigAsync(appCtx, draft)
             }
             onConfigChanged()
             dlg.dismiss()
@@ -494,9 +537,13 @@ internal object WebDavSettingsDialog {
 
         dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.let { clearBtn ->
             clearBtn.setTextColor(activity.getColor(R.color.tone_danger_fg))
+            clearBtn.visibility = if (initial.isConfigured) View.VISIBLE else View.GONE
             clearBtn.setOnClickListener {
+                userInteracted = true
+                activeCancel?.cancel()
+                activeCancel = null
                 activeJob?.cancel()
-                WebDavSaveSync.clearConfig(activity)
+                WebDavSaveSync.clearConfigAsync(appCtx)
                 onConfigChanged()
                 dlg.dismiss()
             }
@@ -528,7 +575,26 @@ internal object WebDavSettingsDialog {
         saveDir: File,
         onReady: () -> Unit
     ) {
-        val config = WebDavSaveSync.loadConfig(activity)
+        if (activity.isFinishing || activity.isDestroyed) {
+            return
+        }
+        val cached = WebDavSaveSync.peekCachedConfig(activity)
+        if (cached != null) {
+            syncBeforeLaunchWithConfig(activity, saveDir, cached, onReady)
+            return
+        }
+        WebDavSaveSync.loadConfigAsync(activity) { config ->
+            if (activity.isFinishing || activity.isDestroyed) return@loadConfigAsync
+            syncBeforeLaunchWithConfig(activity, saveDir, config, onReady)
+        }
+    }
+
+    private fun syncBeforeLaunchWithConfig(
+        activity: Activity,
+        saveDir: File,
+        config: WebDavConfig,
+        onReady: () -> Unit
+    ) {
         if (!config.isAutoSyncActive || !config.shouldSyncGame(saveDir.name)) {
             if (!activity.isFinishing && !activity.isDestroyed) {
                 onReady()

@@ -16,6 +16,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -65,6 +66,8 @@ object OnlineInstaller {
     const val CDN_ROOT = "https://eushully.000.moe"
     private const val USER_AGENT = "EushullyHub/1.0 (Android)"
     private const val STAGING_BASE_ONLY_MARKER = ".staging_base_only_v2"
+    private const val PHASE2_COMPLETE_MARKER = ".phase2_complete"
+    private const val STAGING_DISCARD_PREFIX = ".staging_discard_"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
     private val SAFE_GAME_ID_REGEX = Regex("^[a-z0-9_-]+$")
 
@@ -250,24 +253,9 @@ object OnlineInstaller {
         if (!staging.canonicalPath.startsWith(gamesCanonPrefix)) {
             throw IOException("Unsafe staging directory: ${staging.path}")
         }
+        cleanupStaleDiscardedStagings(gamesDir, cleanGameId)
         sanitizeLegacyStagingIfNeeded(staging, baseFiles)
-        val existingStagedBytes = if (staging.isDirectory) {
-            staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        } else 0L
-
-        val stat = StatFs(gamesDir.absolutePath)
-        val needed = (baseTotalBytes - existingStagedBytes).coerceAtLeast(0L) + 256L * 1024L * 1024L
-        if (stat.availableBytes < needed) {
-            throw IOException(
-                "存储空间不足：还需约 ${formatSize(needed)}，当前可用 ${formatSize(stat.availableBytes)}"
-            )
-        }
-
-        staging.mkdirs()
-        val stagingMarker = File(staging, STAGING_BASE_ONLY_MARKER)
-        if (!stagingMarker.isFile) {
-            stagingMarker.writeText("base_only=2\n")
-        }
+        val phase2AlreadyComplete = prepareStagingForResume(staging, baseFiles)
 
         val totalBytes = baseTotalBytes
         val fileCount = baseFiles.size
@@ -313,138 +301,187 @@ object OnlineInstaller {
             }
         }
 
-        val concurrency = AppSettings.getDownloadConcurrency(context)
-            .coerceIn(1, baseFiles.size.coerceAtLeast(1))
-        val pool = Executors.newFixedThreadPool(concurrency)
-        val failure = AtomicReference<Throwable?>(null)
-        val stopWorkers = AtomicBoolean(false)
-        val activeConnections = Collections.synchronizedSet(HashSet<HttpURLConnection>())
-        val abortDispatched = AtomicBoolean(false)
-
-        fun triggerImmediateAbort() {
-            if (abortDispatched.compareAndSet(false, true)) {
-                stopWorkers.set(true)
-                pool.shutdownNow()
-                val snapshot = synchronized(activeConnections) { activeConnections.toList() }
-                for (c in snapshot) {
-                    runCatching { c.disconnect() }
-                }
+        if (phase2AlreadyComplete) {
+            if (cancelled.get()) {
+                staging.deleteRecursively()
+                throw InstallCancelledException()
             }
-        }
+            if (paused.get()) {
+                throw InstallPausedException()
+            }
+            completedFiles.set(fileCount)
+            totalDownloadedBytes.set(totalBytes)
+            reportProgress(baseFiles.lastOrNull()?.path.orEmpty(), "extract", force = true)
+        } else {
+            val existingStagedBytes = if (staging.isDirectory) {
+                staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            } else 0L
 
-        // Phase 1: Download & SHA-256 verify all base-game entries concurrently.
-        // Zip bundles (e.g. official_patch.zip) are staged as verified archives here and extracted
-        // sequentially in manifest order in Phase 2 to prevent concurrent overwrite races.
-        // Chinese translation patches (mai_cn_patch.zip / patch_cn.zip) are excluded here and
-        // installed separately via ModManagerActivity.
-        try {
-            val futures = baseFiles.map { entry ->
-                pool.submit {
-                    try {
-                        if (stopWorkers.get()) return@submit
-                        checkAbort()
-                        var lastEntryBytes = 0L
-                        fun updateEntryBytes(nextRaw: Long) {
-                            val clamped = nextRaw.coerceIn(0L, entry.size)
-                            val diff = clamped - lastEntryBytes
-                            if (diff != 0L) {
-                                lastEntryBytes = clamped
-                                totalDownloadedBytes.addAndGet(diff)
-                            }
-                        }
-                        val alreadyDone = downloadAndVerifyEntry(
-                            cdnBase = cdnBase,
-                            staging = staging,
-                            entry = entry,
-                            checkAbort = {
-                                if (stopWorkers.get()) throw InstallCancelledException()
-                                checkAbort()
-                            },
-                            activeConnections = activeConnections,
-                            onFileProgress = { bytesInFile, delta, phase ->
-                                updateEntryBytes(bytesInFile)
-                                reportProgress(entry.path, phase, delta, force = phase != "download")
-                            }
-                        )
-                        updateEntryBytes(entry.size)
-                        if (!entry.extract || alreadyDone) {
-                            completedFiles.incrementAndGet()
-                        }
-                        reportProgress(entry.path, "download", force = true)
-                    } catch (t: Throwable) {
-                        failure.compareAndSet(null, t)
-                        stopWorkers.set(true)
+            val stat = StatFs(gamesDir.absolutePath)
+            val needed = (baseTotalBytes - existingStagedBytes).coerceAtLeast(0L) + 256L * 1024L * 1024L
+            if (stat.availableBytes < needed) {
+                throw IOException(
+                    "存储空间不足：还需约 ${formatSize(needed)}，当前可用 ${formatSize(stat.availableBytes)}"
+                )
+            }
+
+            staging.mkdirs()
+            val stagingMarker = File(staging, STAGING_BASE_ONLY_MARKER)
+            if (!stagingMarker.isFile) {
+                stagingMarker.writeText("base_only=2\n")
+            }
+
+            val concurrency = AppSettings.getDownloadConcurrency(context)
+                .coerceIn(1, baseFiles.size.coerceAtLeast(1))
+            val pool = Executors.newFixedThreadPool(concurrency)
+            val failure = AtomicReference<Throwable?>(null)
+            val stopWorkers = AtomicBoolean(false)
+            val activeConnections = Collections.synchronizedSet(HashSet<HttpURLConnection>())
+            val abortDispatched = AtomicBoolean(false)
+
+            fun triggerImmediateAbort() {
+                if (abortDispatched.compareAndSet(false, true)) {
+                    stopWorkers.set(true)
+                    pool.shutdownNow()
+                    val snapshot = synchronized(activeConnections) { activeConnections.toList() }
+                    for (c in snapshot) {
+                        runCatching { c.disconnect() }
                     }
                 }
             }
-            var idx = 0
-            while (idx < futures.size) {
+
+            fun awaitWorkersTerminated(): Boolean {
+                triggerImmediateAbort()
+                for (attempt in 0 until 10) {
+                    val snapshot = synchronized(activeConnections) { activeConnections.toList() }
+                    for (c in snapshot) {
+                        runCatching { c.disconnect() }
+                    }
+                    val terminated = try {
+                        pool.awaitTermination(300L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        pool.isTerminated
+                    }
+                    if (terminated) return true
+                }
+                return pool.isTerminated
+            }
+
+            // Phase 1: Download & SHA-256 verify all base-game entries concurrently.
+            // Zip bundles (e.g. official_patch.zip) are staged as verified archives here and extracted
+            // sequentially in manifest order in Phase 2 to prevent concurrent overwrite races.
+            // Chinese translation patches (mai_cn_patch.zip / patch_cn.zip) are excluded here and
+            // installed separately via ModManagerActivity.
+            var workersTerminated: Boolean
+            try {
+                val futures = baseFiles.map { entry ->
+                    pool.submit {
+                        try {
+                            if (stopWorkers.get()) return@submit
+                            checkAbort()
+                            var lastEntryBytes = 0L
+                            fun updateEntryBytes(nextRaw: Long) {
+                                val clamped = nextRaw.coerceIn(0L, entry.size)
+                                val diff = clamped - lastEntryBytes
+                                if (diff != 0L) {
+                                    lastEntryBytes = clamped
+                                    totalDownloadedBytes.addAndGet(diff)
+                                }
+                            }
+                            val alreadyDone = downloadAndVerifyEntry(
+                                cdnBase = cdnBase,
+                                staging = staging,
+                                entry = entry,
+                                checkAbort = {
+                                    if (stopWorkers.get()) throw InstallCancelledException()
+                                    checkAbort()
+                                },
+                                shouldCleanupPart = {
+                                    cancelled.get() || (stopWorkers.get() && !paused.get() && !staging.isDirectory)
+                                },
+                                activeConnections = activeConnections,
+                                onFileProgress = { bytesInFile, delta, phase ->
+                                    updateEntryBytes(bytesInFile)
+                                    reportProgress(entry.path, phase, delta, force = phase != "download")
+                                }
+                            )
+                            updateEntryBytes(entry.size)
+                            if (!entry.extract || alreadyDone) {
+                                completedFiles.incrementAndGet()
+                            }
+                            reportProgress(entry.path, "download", force = true)
+                        } catch (t: Throwable) {
+                            failure.compareAndSet(null, t)
+                            stopWorkers.set(true)
+                        }
+                    }
+                }
+                var idx = 0
+                while (idx < futures.size) {
+                    if (paused.get() || cancelled.get() || stopWorkers.get()) {
+                        triggerImmediateAbort()
+                        break
+                    }
+                    try {
+                        futures[idx].get(100L, TimeUnit.MILLISECONDS)
+                        idx++
+                    } catch (_: TimeoutException) {
+                        // Re-check abort flags promptly so Pause/Cancel interrupts immediately.
+                    } catch (_: Throwable) {
+                        idx++
+                    }
+                }
                 if (paused.get() || cancelled.get() || stopWorkers.get()) {
                     triggerImmediateAbort()
-                    break
                 }
-                try {
-                    futures[idx].get(100L, TimeUnit.MILLISECONDS)
-                    idx++
-                } catch (_: TimeoutException) {
-                    // Re-check abort flags promptly so Pause/Cancel interrupts immediately.
-                } catch (_: Throwable) {
-                    idx++
+                for (f in futures) {
+                    try {
+                        f.get(2000L, TimeUnit.MILLISECONDS)
+                    } catch (_: Throwable) {
+                    }
                 }
+            } finally {
+                workersTerminated = awaitWorkersTerminated()
             }
-            if (paused.get() || cancelled.get() || stopWorkers.get()) {
-                triggerImmediateAbort()
-            }
-            for (f in futures) {
-                try {
-                    f.get(2000L, TimeUnit.MILLISECONDS)
-                } catch (_: Throwable) {
-                }
-            }
-        } finally {
-            triggerImmediateAbort()
-        }
 
-        if (cancelled.get()) {
-            staging.deleteRecursively()
-            throw InstallCancelledException()
-        }
-        if (paused.get()) {
-            throw InstallPausedException()
-        }
-        failure.get()?.let { err ->
-            if (err is InstallCancelledException) {
+            if (cancelled.get()) {
+                cleanupStagingAfterCancel(staging, gamesDir, cleanGameId, pool, workersTerminated)
+                throw InstallCancelledException()
+            }
+            if (paused.get()) {
+                throw InstallPausedException()
+            }
+            failure.get()?.let { err ->
+                if (err is InstallCancelledException) {
+                    cleanupStagingAfterCancel(staging, gamesDir, cleanGameId, pool, workersTerminated)
+                    throw err
+                }
+                if (err is InstallPausedException) {
+                    throw err
+                }
+                throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
+            }
+
+            // Phase 2: Extract verified base-game zip bundles sequentially in exact manifest order.
+            // Keep .pending_<hash>.zip intact until finalize so interrupted Phase 2 resumes cleanly.
+            try {
+                executePhase2Bundles(
+                    staging = staging,
+                    baseFiles = baseFiles,
+                    checkAbort = ::checkAbort,
+                    onBeforeExtract = { entry ->
+                        reportProgress(entry.path, "extract", force = true)
+                    },
+                    onAfterExtract = { entry ->
+                        completedFiles.incrementAndGet()
+                        reportProgress(entry.path, "extract", force = true)
+                    }
+                )
+            } catch (e: InstallCancelledException) {
                 staging.deleteRecursively()
-                throw err
+                throw e
             }
-            if (err is InstallPausedException) {
-                throw err
-            }
-            throw (err as? Exception) ?: IOException(err.message ?: "Download error", err)
-        }
-
-        // Phase 2: Extract verified base-game zip bundles sequentially in exact manifest order
-        try {
-            for (entry in baseFiles) {
-                if (!entry.extract) continue
-                checkAbort()
-                val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
-                if (extractMarker.isFile) continue
-                val pendingZip = File(staging, ".pending_${entry.sha256.take(16)}.zip")
-                if (!pendingZip.isFile) {
-                    throw IOException("Missing verified archive for extraction: ${entry.path}")
-                }
-                reportProgress(entry.path, "extract", force = true)
-                extractZipSafe(pendingZip, staging, ::checkAbort)
-                pendingZip.delete()
-                extractMarker.writeText("ok\n")
-                completedFiles.incrementAndGet()
-                reportProgress(entry.path, "extract", force = true)
-            }
-            checkAbort()
-        } catch (e: InstallCancelledException) {
-            staging.deleteRecursively()
-            throw e
         }
 
         if (GameCatalog.isGameProcessRunning(context) && AppSettings.getRunningGameId(context) == cleanGameId) {
@@ -477,19 +514,117 @@ object OnlineInstaller {
             }
             throw IOException("Failed to finalize install directory: ${finalDir.absolutePath}")
         }
-        // Remove staging/resume markers only after finalDir is safely in place so a retry
-        // after an aborted finalize (e.g. game running or rename failure) preserves extracted data.
+        // Remove staging/resume markers and pending patch archives only after finalDir is safely in place
+        // so a retry after an aborted finalize (e.g. game running or rename failure) preserves patched data.
+        cleanupFinalizedMarkers(finalDir)
+        backupOld?.let { runCatching { it.deleteRecursively() } }
+        return finalDir
+    }
+
+    internal fun phase2Fingerprint(baseFiles: List<OnlineManifestEntry>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        for (e in baseFiles) {
+            md.update("${e.path}\u0000${e.sha256}\u0000${e.size}\u0000${e.extract}\n".toByteArray(Charsets.UTF_8))
+        }
+        return digestToHex(md.digest())
+    }
+
+    /**
+     * Inspects an existing staging directory before starting/resuming an install:
+     * - Returns `true` if `.phase2_complete` matches the current manifest fingerprint, allowing
+     *   the caller to skip Phase 1 and Phase 2 and proceed directly to finalize without overwriting
+     *   already-patched files with unpatched base files.
+     * - Otherwise deletes any stale `.phase2_complete` and clears any partial `.extracted_*.ok`
+     *   markers so Phase 1 verifies/restores base files + `.pending_*.zip` and Phase 2 cleanly
+     *   re-applies all patch archives in manifest order.
+     */
+    internal fun prepareStagingForResume(staging: File, baseFiles: List<OnlineManifestEntry>): Boolean {
+        if (!staging.isDirectory) return false
+        val expected = phase2Fingerprint(baseFiles)
+        val phase2Marker = File(staging, PHASE2_COMPLETE_MARKER)
+        if (phase2Marker.isFile) {
+            val actual = runCatching { phase2Marker.readText(Charsets.UTF_8).trim() }.getOrNull()
+            if (actual == expected) {
+                return true
+            }
+            phase2Marker.delete()
+        }
+        staging.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) {
+                f.delete()
+            }
+        }
+        return false
+    }
+
+    internal fun executePhase2Bundles(
+        staging: File,
+        baseFiles: List<OnlineManifestEntry>,
+        checkAbort: () -> Unit,
+        onBeforeExtract: (OnlineManifestEntry) -> Unit = {},
+        onAfterExtract: (OnlineManifestEntry) -> Unit = {}
+    ) {
+        for (entry in baseFiles) {
+            if (!entry.extract) continue
+            checkAbort()
+            val extractMarker = File(staging, ".extracted_${entry.sha256.take(16)}.ok")
+            if (extractMarker.isFile) continue
+            val pendingZip = File(staging, ".pending_${entry.sha256.take(16)}.zip")
+            if (!pendingZip.isFile) {
+                throw IOException("Missing verified archive for extraction: ${entry.path}")
+            }
+            onBeforeExtract(entry)
+            extractZipSafe(pendingZip, staging, checkAbort)
+            extractMarker.writeText("ok\n")
+            onAfterExtract(entry)
+        }
+        checkAbort()
+        File(staging, PHASE2_COMPLETE_MARKER).writeText(phase2Fingerprint(baseFiles) + "\n")
+    }
+
+    internal fun cleanupFinalizedMarkers(finalDir: File) {
         finalDir.listFiles()?.forEach { f ->
             if (f.isFile && (
                 f.name == STAGING_BASE_ONLY_MARKER ||
+                f.name == PHASE2_COMPLETE_MARKER ||
                 (f.name.startsWith(".extracted_") && f.name.endsWith(".ok")) ||
                 (f.name.startsWith(".pending_") && f.name.endsWith(".zip"))
             )) {
                 f.delete()
             }
         }
-        backupOld?.let { runCatching { it.deleteRecursively() } }
-        return finalDir
+    }
+
+    private fun cleanupStaleDiscardedStagings(gamesDir: File, cleanGameId: String) {
+        val prefix = "${STAGING_DISCARD_PREFIX}${cleanGameId}_"
+        val cutoffMs = System.currentTimeMillis() - 60_000L
+        gamesDir.listFiles()?.forEach { f ->
+            if (f.isDirectory && f.name.startsWith(prefix) && f.lastModified() < cutoffMs) {
+                runCatching { f.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun cleanupStagingAfterCancel(
+        staging: File,
+        gamesDir: File,
+        cleanGameId: String,
+        pool: ExecutorService,
+        workersTerminated: Boolean
+    ) {
+        if (workersTerminated) {
+            runCatching { staging.deleteRecursively() }
+            return
+        }
+        val discard = File(gamesDir, "${STAGING_DISCARD_PREFIX}${cleanGameId}_${System.currentTimeMillis()}")
+        val target = if (staging.exists() && staging.renameTo(discard)) discard else staging
+        Thread({
+            try {
+                pool.awaitTermination(30L, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+            }
+            runCatching { target.deleteRecursively() }
+        }, "OnlineInstaller-StagingCleanup").apply { isDaemon = true }.start()
     }
 
     /**
@@ -538,6 +673,7 @@ object OnlineInstaller {
         staging: File,
         entry: OnlineManifestEntry,
         checkAbort: () -> Unit,
+        shouldCleanupPart: () -> Boolean,
         activeConnections: MutableSet<HttpURLConnection>?,
         onFileProgress: (bytesInFile: Long, deltaBytes: Long, phase: String) -> Unit
     ): Boolean {
@@ -563,42 +699,50 @@ object OnlineInstaller {
             }
         }
 
-        val partFile = File(target.parentFile, "${target.name}.part")
-        target.parentFile?.mkdirs()
-        val encodedKey = entry.key.split("/").joinToString("/") {
-            URLEncoder.encode(it, "UTF-8").replace("+", "%20")
-        }
-        val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
-
-        val streamedSha = downloadWithResume(
-            url = fileUrl,
-            partFile = partFile,
-            expectedSize = entry.size,
-            checkAbort = checkAbort,
-            activeConnections = activeConnections
-        ) { done, delta ->
-            onFileProgress(done, delta, "download")
-        }
-
         checkAbort()
-        val actualSha = if (streamedSha != null) {
-            streamedSha
-        } else {
-            onFileProgress(entry.size, 0L, "verify")
-            sha256Hex(partFile, checkAbort)
-        }
-        if (actualSha != entry.sha256) {
-            partFile.delete()
-            throw IOException("SHA-256 mismatch for ${entry.path}")
-        }
+        val partFile = File(target.parentFile, "${target.name}.part")
+        try {
+            target.parentFile?.mkdirs()
+            val encodedKey = entry.key.split("/").joinToString("/") {
+                URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+            }
+            val fileUrl = "${cdnBase.trimEnd('/')}/files/$encodedKey"
 
-        val dest = if (entry.extract) pendingZip else target
-        if (dest.exists()) dest.delete()
-        if (!partFile.renameTo(dest)) {
-            partFile.copyTo(dest, overwrite = true, bufferSize = 256 * 1024)
-            partFile.delete()
+            val streamedSha = downloadWithResume(
+                url = fileUrl,
+                partFile = partFile,
+                expectedSize = entry.size,
+                checkAbort = checkAbort,
+                activeConnections = activeConnections
+            ) { done, delta ->
+                onFileProgress(done, delta, "download")
+            }
+
+            checkAbort()
+            val actualSha = if (streamedSha != null) {
+                streamedSha
+            } else {
+                onFileProgress(entry.size, 0L, "verify")
+                sha256Hex(partFile, checkAbort)
+            }
+            if (actualSha != entry.sha256) {
+                partFile.delete()
+                throw IOException("SHA-256 mismatch for ${entry.path}")
+            }
+
+            checkAbort()
+            val dest = if (entry.extract) pendingZip else target
+            if (dest.exists()) dest.delete()
+            if (!partFile.renameTo(dest)) {
+                partFile.copyTo(dest, overwrite = true, bufferSize = 256 * 1024)
+                partFile.delete()
+            }
+            return !entry.extract
+        } finally {
+            if (shouldCleanupPart() && partFile.exists()) {
+                runCatching { partFile.delete() }
+            }
         }
-        return !entry.extract
     }
 
     /**
@@ -681,7 +825,9 @@ object OnlineInstaller {
 
                 val digest = if (!append && written == 0L) MessageDigest.getInstance("SHA-256") else null
                 val buf = ByteArray(256 * 1024)
+                checkAbort()
                 BufferedInputStream(conn.inputStream, 256 * 1024).use { input ->
+                    checkAbort()
                     BufferedOutputStream(FileOutputStream(partFile, append), 256 * 1024).use { output ->
                         while (true) {
                             checkAbort()

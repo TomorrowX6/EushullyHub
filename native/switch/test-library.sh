@@ -320,6 +320,13 @@ static void info_dtor(void *arg)
     assert(mono_native_tls_set_value(g_key_info, NULL));
 }
 
+static int g_recycled_dtor_calls;
+static void recycled_dtor(void *arg)
+{
+    (void)arg;
+    ++g_recycled_dtor_calls;
+}
+
 int main(void)
 {
     mono_tls_init_gc_keys();
@@ -364,6 +371,30 @@ int main(void)
     assert(g_seen_early_sibling_in_dtor == &early_sibling);
     assert(g_seen_sibling_in_dtor == &sibling);
     assert(g_slot_val == NULL);
+
+    // Thread 4 (SW-05): recycled key slot must NOT return stale value or invoke new destructor on old pointer.
+    int32_t k_old = -1, k_new = -1;
+    int stale_val = 1234;
+    assert(mono_native_tls_alloc(&k_old, NULL));
+    assert(mono_native_tls_set_value(k_old, &stale_val));
+    assert(mono_native_tls_get_value(k_old) == &stale_val);
+    mono_native_tls_free(k_old);
+    assert(mono_native_tls_alloc(&k_new, (void *)recycled_dtor));
+    assert(k_new == k_old);
+    assert(mono_native_tls_get_value(k_new) == NULL);
+    simulate_thread_exit();
+    assert(g_recycled_dtor_calls == 0);
+    mono_native_tls_free(k_new);
+
+    // Same recycled-slot test when thread exits WITHOUT calling get_value first.
+    assert(mono_native_tls_alloc(&k_old, NULL));
+    assert(mono_native_tls_set_value(k_old, &stale_val));
+    mono_native_tls_free(k_old);
+    assert(mono_native_tls_alloc(&k_new, (void *)recycled_dtor));
+    assert(k_new == k_old);
+    simulate_thread_exit();
+    assert(g_recycled_dtor_calls == 0);
+    mono_native_tls_free(k_new);
 
     mono_native_tls_free(g_key_early_sibling);
     mono_native_tls_free(g_key_info);
@@ -633,7 +664,13 @@ int main(void)
     uint8_t png_out[4 * 4 * 4] = {0};
     SwitchPngDecodeArgs pda = { .png_bytes = pbuf.buf, .png_len = (int)pbuf.len, .probe_only = 1 };
     assert(switch_accel_png_decode(&pda) == 0 && pda.out_w == 4 && pda.out_h == 4);
-    pda.out_rgba = png_out; pda.out_cap = (int)sizeof(png_out); pda.probe_only = 0;
+    pda.out_rgba = png_out; pda.out_cap = -1; pda.probe_only = 0;
+    assert(switch_accel_png_decode(&pda) == -2); // SW-03: negative out_cap must not wrap to huge uint64_t
+    pda.out_cap = 0;
+    assert(switch_accel_png_decode(&pda) == -2);
+    pda.out_cap = (int)sizeof(png_out) - 1;
+    assert(switch_accel_png_decode(&pda) == -2);
+    pda.out_cap = (int)sizeof(png_out);
     assert(switch_accel_png_decode(&pda) == 0);
     assert(memcmp(png_rgba_in, png_out, sizeof(png_rgba_in)) == 0);
     // Corrupt last CRC byte -> must reject with -1!
@@ -670,6 +707,11 @@ int main(void)
     sa = (SwitchSurfaceOpArgs){ .dst = s_dst, .src = s_src, .mask = m_ext, .op = SWITCH_SURF_MOVIE_MASK_APPLY,
                                 .dst_w = 16, .dst_h = 1, .mask_w = 16, .mask_h = 1 };
     assert(switch_accel_surface_op(&sa) == 1 && s_dst[3] == (uint8_t)(((((255u<<24)|(200u<<16)|(100u<<8)|50u)>>8)*100u)>>24));
+    // SW-03: negative src dimensions must safely return 0 (no signed->unsigned wrap)
+    sa = (SwitchSurfaceOpArgs){ .dst = s_dst, .src = s_src, .op = SWITCH_SURF_SCALE_BLIT_ALPHA_KEY,
+                                .dst_w = 16, .dst_h = 1, .src_w = -1, .src_h = -1,
+                                .sw = 16, .sh = 1, .dw = 16, .dh = 1, .clip_r = 16, .clip_b = 1 };
+    assert(switch_accel_surface_op(&sa) == 0);
 
     // 10. Verify direct framebuffer present + letterbox cache reset + FPS HUD
     const int W = 1280, H = 720;
@@ -694,8 +736,24 @@ int main(void)
     assert(fb[(360 * W + 160) * 4 + 1] == 200);
     assert(fb[(360 * W + 640) * 4 + 0] == 255 && fb[(360 * W + 640) * 4 + 1] == 255);
     assert(fb[(360 * W + 1200) * 4 + 1] == 0);
+
+    // SW-09: Edge crosshair spills into left letterbox bar -> must invalidate cache so next frame clears it!
+    switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 1, 162, 360);
+    assert(fb[(360 * W + 158) * 4 + 0] == 255); // crosshair white arm in left letterbox bar
+    switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 0, 640, 360);
+    assert(fb[(360 * W + 158) * 4 + 0] == 0 && fb[(360 * W + 158) * 4 + 3] == 0); // no ghosting!
+
+    // SW-09: FPS HUD rendered in left letterbox bar -> must invalidate cache so next frame clears it!
     switch_raster_draw_hud_text(fb, W, H, W * 4, 12, 12, "60 FPS | S:4.2 P:1.1ms");
     assert(fb[(14 * W + 14) * 4 + 3] == 255);
+    switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 0, 640, 360);
+    assert(fb[(14 * W + 14) * 4 + 0] == 0 && fb[(14 * W + 14) * 4 + 3] == 0); // no HUD ghosting!
+
+    // SW-09: Explicit switch_raster_present_invalidate_letterbox(fb) forces re-clear on cached buffer.
+    fb[(10 * W + 10) * 4 + 0] = 0xAA;
+    switch_raster_present_invalidate_letterbox(fb);
+    switch_raster_present_rgba(fb, W, H, W * 4, c800, 800, 600, 160, 0, 960, 720, 0, 640, 360);
+    assert(fb[(10 * W + 10) * 4 + 0] == 0);
 
     // 11. Real sustained benchmarks (including multiply_tint=1, tint=0xFFFFFF matching AGE sprites!)
     const int FRAMES = 60;
@@ -875,6 +933,61 @@ int main(void)
     sw_compose_slide_fade_rgba32(out, SW * 4, prev, curr, SW * 4, SW, SH, 16, 80, 0.5f, -1);
     free(prev); free(curr); free(out);
 
+    /* 6b. SW-06: Narrow buffer (w < 44) slide with dir < 0 and dir > 0 + short stride guard */
+    static const int narrow_ws[] = { 1, 8, 16, 20, 43 };
+    static const float narrow_ps[] = { 0.01f, 0.05f, 0.25f, 0.5f, 0.9f };
+    for (size_t wi = 0; wi < sizeof(narrow_ws) / sizeof(*narrow_ws); ++wi) {
+        int nw = narrow_ws[wi], nh = 12;
+        uint8_t *np = malloc((size_t)nw * nh * 4);
+        uint8_t *nc = malloc((size_t)nw * nh * 4);
+        uint8_t *no = malloc((size_t)nw * nh * 4);
+        assert(np && nc && no);
+        memset(np, 0x20, (size_t)nw * nh * 4);
+        memset(nc, 0xC0, (size_t)nw * nh * 4);
+        memset(no, 0x00, (size_t)nw * nh * 4);
+        for (size_t pi = 0; pi < sizeof(narrow_ps) / sizeof(*narrow_ps); ++pi) {
+            sw_compose_slide_fade_rgba32(no, nw * 4, np, nc, nw * 4, nw, nh, 2, 10, narrow_ps[pi], -1);
+            sw_compose_slide_fade_rgba32(no, nw * 4, np, nc, nw * 4, nw, nh, 2, 10, narrow_ps[pi], +1);
+        }
+        /* Short stride must safely no-op without touching memory */
+        uint8_t guard[4] = { 0x55, 0x66, 0x77, 0x88 };
+        sw_compose_slide_fade_rgba32(guard, nw * 4 - 1, np, nc, nw * 4, nw, nh, 0, nh, 0.5f, -1);
+        sw_compose_slide_fade_rgba32(guard, nw * 4, np, nc, nw * 4 - 1, nw, nh, 0, nh, 0.5f, -1);
+        assert(guard[0] == 0x55 && guard[3] == 0x88);
+        free(np); free(nc); free(no);
+    }
+
+    /* 6c. SW-08: sw_stroke_aa must draw top & bottom borders when radius < thickness */
+    {
+        uint8_t sbuf[32 * 32 * 4];
+        memset(sbuf, 0, sizeof(sbuf));
+        SwCanvas sc = { sbuf, 32, 32, 32 * 4 };
+        sw_stroke_aa(&sc, 4, 4, 24, 20, 0, 3, 0xFF8040u, 255u);
+        /* Top border rows y=4,5,6 at x=16 */
+        for (int y = 4; y <= 6; ++y) {
+            uint8_t *p = sbuf + ((size_t)y * 32 + 16) * 4u;
+            assert(p[0] == 0xFF && p[1] == 0x80 && p[2] == 0x40);
+        }
+        /* Bottom border rows y=21,22,23 at x=16 */
+        for (int y = 21; y <= 23; ++y) {
+            uint8_t *p = sbuf + ((size_t)y * 32 + 16) * 4u;
+            assert(p[0] == 0xFF && p[1] == 0x80 && p[2] == 0x40);
+        }
+        /* Left & right borders at y=14 */
+        assert(sbuf[(14 * 32 + 4) * 4 + 0] == 0xFF && sbuf[(14 * 32 + 27) * 4 + 0] == 0xFF);
+        /* Interior must stay clear */
+        assert(sbuf[(14 * 32 + 16) * 4 + 0] == 0 && sbuf[(14 * 32 + 16) * 4 + 3] == 0);
+
+        /* Also test 0 < radius < thickness (radius=1, thickness=4) */
+        memset(sbuf, 0, sizeof(sbuf));
+        sw_stroke_aa(&sc, 4, 4, 24, 20, 1, 4, 0x20C060u, 255u);
+        assert(sbuf[(4 * 32 + 16) * 4 + 1] == 0xC0);
+        assert(sbuf[(7 * 32 + 16) * 4 + 1] == 0xC0);
+        assert(sbuf[(20 * 32 + 16) * 4 + 1] == 0xC0);
+        assert(sbuf[(23 * 32 + 16) * 4 + 1] == 0xC0);
+        assert(sbuf[(14 * 32 + 16) * 4 + 1] == 0);
+    }
+
     /* 7. Full 1280x720 primitives bounds-clipping + speed benchmark */
     const int W = 1280, H = 720;
     uint8_t *fb = calloc((size_t)W * H * 4, 1);
@@ -910,6 +1023,231 @@ int main(void)
 EOF
 "$tmp/test_ui"
 
+# Run ASan + UBSan verification for SW-06 (narrow slide), SW-08 (stroke), and SW-07 (runtime_menu JSON/UTF-8).
+ASAN_FLAGS=""
+if "${CC:-cc}" -std=c11 -fsanitize=address,undefined -x c - -o "$tmp/asan_probe" <<<'int main(void){return 0;}' 2>/dev/null; then
+    ASAN_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+fi
+
+"${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -x c - \
+    -o "$tmp/test_ui_asan" <<'EOF'
+#include "switch_ui.h"
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void)
+{
+    /* SW-06 under ASan: exact heap buffers with w < 44 and dir < 0 */
+    static const int ws[] = { 1, 5, 16, 21, 43 };
+    for (size_t i = 0; i < sizeof(ws) / sizeof(*ws); ++i) {
+        int w = ws[i], h = 10;
+        uint8_t *prev = malloc((size_t)w * h * 4);
+        uint8_t *curr = malloc((size_t)w * h * 4);
+        uint8_t *out  = malloc((size_t)w * h * 4);
+        assert(prev && curr && out);
+        memset(prev, 0x33, (size_t)w * h * 4);
+        memset(curr, 0xAA, (size_t)w * h * 4);
+        sw_compose_slide_fade_rgba32(out, w * 4, prev, curr, w * 4, w, h, 1, 9, 0.05f, -1);
+        sw_compose_slide_fade_rgba32(out, w * 4, prev, curr, w * 4, w, h, 1, 9, 0.50f, -1);
+        sw_compose_slide_fade_rgba32(out, w * 4, prev, curr, w * 4, w, h, 1, 9, 0.05f, +1);
+        free(prev); free(curr); free(out);
+    }
+    /* SW-08 under ASan */
+    uint8_t *buf = calloc(24 * 24 * 4, 1);
+    assert(buf);
+    SwCanvas c = { buf, 24, 24, 24 * 4 };
+    sw_stroke_aa(&c, 2, 2, 20, 16, 0, 3, 0x112233u, 255u);
+    assert(buf[(2 * 24 + 12) * 4 + 0] == 0x11 && buf[(17 * 24 + 12) * 4 + 2] == 0x33);
+    free(buf);
+    return 0;
+}
+EOF
+"$tmp/test_ui_asan"
+
+# SW-07 under ASan: compile runtime_menu.c directly with minimal self-contained mock headers
+mkdir -p "$tmp/mock_inc"
+cat > "$tmp/mock_inc/SDL.h" <<'EOF'
+#ifndef MOCK_SDL_H
+#define MOCK_SDL_H
+#include <stdint.h>
+typedef uint8_t Uint8;
+typedef uint32_t Uint32;
+typedef uint64_t Uint64;
+typedef struct { Uint8 r, g, b, a; } SDL_Color;
+typedef struct { int x, y, w, h; } SDL_Rect;
+typedef struct SDL_Renderer SDL_Renderer;
+typedef struct SDL_Texture SDL_Texture;
+typedef struct { int w, h, pitch; void *pixels; } SDL_Surface;
+#define SDL_clamp(x, a, b) ((x) < (a) ? (a) : ((x) > (b) ? (b) : (x)))
+static inline Uint64 SDL_GetTicks64(void) { return 0; }
+static inline void SDL_FreeSurface(SDL_Surface *s) { (void)s; }
+static inline SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *r, SDL_Surface *s) { (void)r; (void)s; return 0; }
+static inline void SDL_DestroyTexture(SDL_Texture *t) { (void)t; }
+static inline int SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *a, const SDL_Rect *b) { (void)r;(void)t;(void)a;(void)b; return 0; }
+static inline int SDL_RenderFlush(SDL_Renderer *r) { (void)r; return 0; }
+#endif
+EOF
+cat > "$tmp/mock_inc/SDL_ttf.h" <<'EOF'
+#ifndef MOCK_SDL_TTF_H
+#define MOCK_SDL_TTF_H
+#include <SDL.h>
+typedef struct _TTF_Font TTF_Font;
+static inline int TTF_Init(void) { return 0; }
+static inline void TTF_Quit(void) {}
+static inline TTF_Font *TTF_OpenFont(const char *f, int s) { (void)f; (void)s; return 0; }
+static inline void TTF_CloseFont(TTF_Font *f) { (void)f; }
+static inline int TTF_SizeUTF8(TTF_Font *f, const char *t, int *w, int *h) { (void)f;(void)t; if(w)*w=0; if(h)*h=0; return 0; }
+static inline SDL_Surface *TTF_RenderUTF8_Blended(TTF_Font *f, const char *t, SDL_Color c) { (void)f;(void)t;(void)c; return 0; }
+#endif
+EOF
+cat > "$tmp/mock_inc/switch.h" <<'EOF'
+#ifndef MOCK_SWITCH_H
+#define MOCK_SWITCH_H
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int32_t s32;
+typedef u32 Result;
+#define R_SUCCEEDED(r) ((r) == 0)
+#define R_FAILED(r) ((r) != 0)
+enum {
+    HidNpadButton_A = 1ULL << 0, HidNpadButton_B = 1ULL << 1, HidNpadButton_X = 1ULL << 2, HidNpadButton_Y = 1ULL << 3,
+    HidNpadButton_StickL = 1ULL << 4, HidNpadButton_StickR = 1ULL << 5, HidNpadButton_L = 1ULL << 6, HidNpadButton_R = 1ULL << 7,
+    HidNpadButton_ZL = 1ULL << 8, HidNpadButton_ZR = 1ULL << 9, HidNpadButton_Plus = 1ULL << 10, HidNpadButton_Minus = 1ULL << 11,
+    HidNpadButton_AnyLeft = 1ULL << 16, HidNpadButton_AnyUp = 1ULL << 17, HidNpadButton_AnyRight = 1ULL << 18, HidNpadButton_AnyDown = 1ULL << 19,
+};
+typedef struct { int dummy; } SwkbdConfig;
+enum { SwkbdType_Normal = 0, SwkbdType_NumPad = 1 };
+static inline Result swkbdCreate(SwkbdConfig *c, s32 m) { (void)c;(void)m; return 1; }
+static inline void swkbdConfigMakePresetDefault(SwkbdConfig *c) { (void)c; }
+static inline void swkbdConfigSetType(SwkbdConfig *c, s32 t) { (void)c;(void)t; }
+static inline void swkbdConfigSetHeaderText(SwkbdConfig *c, const char *t) { (void)c;(void)t; }
+static inline void swkbdConfigSetGuideText(SwkbdConfig *c, const char *t) { (void)c;(void)t; }
+static inline void swkbdConfigSetOkButtonText(SwkbdConfig *c, const char *t) { (void)c;(void)t; }
+static inline void swkbdConfigSetInitialText(SwkbdConfig *c, const char *t) { (void)c;(void)t; }
+static inline void swkbdConfigSetStringLenMax(SwkbdConfig *c, u32 l) { (void)c;(void)l; }
+static inline Result swkbdShow(SwkbdConfig *c, char *o, size_t n) { (void)c;(void)o;(void)n; return 1; }
+static inline void swkbdClose(SwkbdConfig *c) { (void)c; }
+#endif
+EOF
+
+"${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -I../eushully_sdl/src -I"$tmp" \
+    preferences.c controller_profile.c modifiers.c locale.c -x c - \
+    -o "$tmp/test_runtime_menu_asan" <<'EOF'
+#include "runtime_menu.c"
+#include <assert.h>
+
+static int g_mock_query_mode = 0;
+
+void ome_set_speed(float s) { (void)s; }
+void ome_set_ctrl_skip(int h) { (void)h; }
+void ome_request_return_to_title(void) {}
+int switch_modifier_profile(const char *p, char *o, int c) { (void)p; if (o && c > 0) o[0] = '\0'; return 0; }
+int ome_read_global_int(int a, int64_t *o) { (void)a; if (o) *o = 0; return 0; }
+int ome_write_global_int(int a, int64_t v) { (void)a; (void)v; return 0; }
+int ome_read_global_int_batch(const int *a, int n, int64_t *o) { (void)a; for (int i = 0; i < n; ++i) o[i] = 0; return 0; }
+int ome_write_global_int_batch(const int *a, const int64_t *v, int n) { (void)a; (void)v; (void)n; return 0; }
+int ome_get_saved_int_limit(void) { return 0; }
+int ome_scan_global_ints(int m, int64_t t, int mx, int *oa, int64_t *ov, int mr) { (void)m;(void)t;(void)mx;(void)oa;(void)ov;(void)mr; return 0; }
+int ome_query_items_json(int nb, int ns, int no, int sb, int cb, int ab, int a2b, int mn, int mx, char *out, int cap)
+{
+    (void)nb;(void)ns;(void)no;(void)sb;(void)cb;(void)ab;(void)a2b;(void)mn;(void)mx;
+    if (g_mock_query_mode == 1) {
+        /* Return written == cap (must be rejected without writing past buffer or reading unterminated buffer) */
+        memset(out, 'A', (size_t)cap);
+        return cap;
+    }
+    if (g_mock_query_mode == 2) {
+        /* Write valid JSON without writing trailing NUL (tail filled with non-NUL garbage) */
+        memset(out, 'Z', (size_t)cap);
+        out[0] = '[';
+        out[1] = ']';
+        return 2;
+    }
+    return -1;
+}
+
+static char *heap_bytes(const char *src, size_t n)
+{
+    char *p = malloc(n);
+    assert(p);
+    memcpy(p, src, n);
+    return p;
+}
+
+int main(void)
+{
+    char out[64];
+
+    /* SW-07a: parse_json_string on exact-sized heap buffers with truncated \u escapes (ASan catches any OOB read!) */
+    static const char *const bad_u[] = {
+        "\"\\u",
+        "\"\\u1",
+        "\"\\u12",
+        "\"\\u123",
+        "\"\\uD83D\\u",
+        "\"\\uD83D\\uD",
+        "\"\\uD83D\\uDE",
+        "\"\\uD83D\\uDE0",
+    };
+    for (size_t i = 0; i < sizeof(bad_u) / sizeof(*bad_u); ++i) {
+        size_t n = strlen(bad_u[i]) + 1;
+        char *buf = heap_bytes(bad_u[i], n);
+        const char *p = buf;
+        assert(!parse_json_string(&p, out, sizeof(out)));
+        free(buf);
+    }
+
+    /* Valid BMP \u3042 and surrogate pair \uD83D\uDE00 still decode properly */
+    {
+        const char *s = "\"\\u3042\\uD83D\\uDE00\"";
+        const char *p = s;
+        assert(parse_json_string(&p, out, sizeof(out)));
+        assert(strcmp(out, "\xE3\x81\x82\xF0\x9F\x98\x80") == 0);
+    }
+
+    /* SW-07b: utf8_copy_safe on exact-sized heap buffers with truncated 2/3/4-byte UTF-8 */
+    static const char *const trunc_utf8[] = {
+        "A\xC3",
+        "AB\xE3",
+        "AB\xE3\x81",
+        "X\xF0",
+        "X\xF0\x9F",
+        "X\xF0\x9F\x98",
+    };
+    for (size_t i = 0; i < sizeof(trunc_utf8) / sizeof(*trunc_utf8); ++i) {
+        size_t n = strlen(trunc_utf8[i]) + 1;
+        char *buf = heap_bytes(trunc_utf8[i], n);
+        utf8_copy_safe(out, sizeof(out), buf);
+        free(buf);
+    }
+    utf8_copy_safe(out, 4, "A\xE6\x88\xA6" "B");
+    assert(strcmp(out, "A") == 0);
+    utf8_copy_safe(out, 5, "A\xE6\x88\xA6" "B");
+    assert(strcmp(out, "A\xE6\x88\xA6") == 0);
+    utf8_copy_safe(out, sizeof(out), NULL);
+    assert(out[0] == '\0');
+
+    /* SW-07c: load_item_bank verifies written < SWITCH_ITEM_JSON_CAP and NUL-terminates json[written] */
+    SwitchMenu menu;
+    memset(&menu, 0, sizeof(menu));
+    menu.item_spec = switch_item_spec("bg0");
+    assert(menu.item_spec != NULL);
+    g_mock_query_mode = 1;
+    assert(!load_item_bank(&menu, false));
+    g_mock_query_mode = 2;
+    assert(load_item_bank(&menu, false));
+    assert(menu.live_item_count == 0);
+    free_live_items(&menu);
+    return 0;
+}
+EOF
+"$tmp/test_runtime_menu_asan"
+
 python3 - <<'PY'
 from pathlib import Path
 
@@ -927,6 +1265,15 @@ assert "mono_install_unhandled_exception_hook" in main_c
 assert "appletSetCpuBoostMode" in main_c
 assert "ApmCpuBoostMode_FastLoad" in main_c
 assert "svcSetThreadCoreMask" in main_c
+# SW-04: main-thread handoff & CPU boost teardown on early init errors / unhandled exceptions
+assert "threadGetSelf()" in main_c
+assert "eushully_switch_request_fatal_error" in main_c
+
+codecs_c = Path("switch_codecs.c").read_text()
+# SW-02: volatile rows across setjmp
+assert "png_bytep *volatile rows = NULL;" in codecs_c
+# SW-03: reject signed negative out_cap
+assert "args->out_cap <= 0" in codecs_c
 
 bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
@@ -942,6 +1289,11 @@ assert "PIXEL_FORMAT_RGBA_8888, 3)" in picker_c
 assert "padInitializeAny" in picker_c
 assert "hidGetTouchScreenStates" in picker_c
 assert "switch_raster_draw_hud_text" in picker_c
+assert "switch_raster_present_invalidate_letterbox" in picker_c
+assert "framebuffer_mutex" in picker_c
+assert "char value[96];" in picker_c
+assert "g_list_ui.total_count = hub->import_count;" in picker_c
+assert "hub.screen == CONTROLS" in picker_c and "hub.screen == MODIFIERS" in picker_c and "hub.screen == TERMS" in picker_c
 assert "sw_ambient_bg(" in picker_c
 assert "sw_compose_slide_fade_rgba32(" in picker_c
 assert "sw_extract_cover_accent_rgba32(" in picker_c

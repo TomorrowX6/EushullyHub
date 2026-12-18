@@ -213,7 +213,7 @@ public sealed class OpenTypeFace
         if (version is not (0x00010000 or 0x4F54544F or 0x74727565))   // 1.0, 'OTTO', 'true'
             throw new InvalidDataException($"{source}: face {index} is not a TrueType or OpenType face.");
         int tableCount = U16(directory, 4);
-        byte[] records = eager.Read(offset + 12, tableCount * 16);
+        byte[] records = eager.Read((long)offset + 12, tableCount * 16);
         var tables = new Dictionary<uint, (uint, uint)>();
         for (int table = 0; table < tableCount; table++)
             tables.TryAdd(U32(records, table * 16), (U32(records, table * 16 + 8), U32(records, table * 16 + 12)));
@@ -266,26 +266,31 @@ public sealed class OpenTypeFace
 
     private static IReadOnlyList<OpenTypeNamedInstance> ReadNamedInstances(byte[] fvar)
     {
-        int axesOffset = U16(fvar, 4), axisCount = U16(fvar, 8), axisSize = U16(fvar, 10);
-        int instanceCount = U16(fvar, 12), instanceSize = U16(fvar, 14);
-        if (axisSize < 20 || instanceSize < 4 + axisCount * 4) return [];
+        long axesOffset = U16(fvar, 4);
+        int axisCount = U16(fvar, 8);
+        long axisSize = U16(fvar, 10);
+        int instanceCount = U16(fvar, 12);
+        long instanceSize = U16(fvar, 14);
+        long minInstanceSize = 4L + (long)axisCount * 4L;
+        if (axisSize < 20 || instanceSize < minInstanceSize) return [];
         var tags = new string[axisCount];
         for (int axis = 0; axis < axisCount; axis++)
         {
-            int at = axesOffset + axis * axisSize;
-            if (at + 4 > fvar.Length) return [];
-            tags[axis] = Encoding.ASCII.GetString(fvar, at, 4);
+            long at = axesOffset + (long)axis * axisSize;
+            if (at < 0 || at + 4 > fvar.Length) return [];
+            tags[axis] = Encoding.ASCII.GetString(fvar, (int)at, 4);
         }
-        var instances = new List<OpenTypeNamedInstance>(instanceCount);
-        int first = axesOffset + axisCount * axisSize;
+        var instances = new List<OpenTypeNamedInstance>();
+        long first = axesOffset + (long)axisCount * axisSize;
+        if (first < 0 || first > fvar.Length) return instances;
         for (int instance = 0; instance < instanceCount; instance++)
         {
-            int at = first + instance * instanceSize;
-            if (at + 4 + axisCount * 4 > fvar.Length) break;
+            long at = first + (long)instance * instanceSize;
+            if (at < 0 || at + minInstanceSize > fvar.Length) break;
             var coordinates = new Dictionary<string, float>(StringComparer.Ordinal);
             for (int axis = 0; axis < axisCount; axis++)
-                coordinates[tags[axis]] = (int)U32(fvar, at + 4 + axis * 4) / 65536f;
-            instances.Add(new OpenTypeNamedInstance(U16(fvar, at), coordinates));
+                coordinates[tags[axis]] = (int)U32(fvar, (int)(at + 4L + (long)axis * 4L)) / 65536f;
+            instances.Add(new OpenTypeNamedInstance(U16(fvar, (int)at), coordinates));
         }
         return instances;
     }
@@ -343,7 +348,9 @@ public sealed class OpenTypeFace
     private byte[]? Table(FontBytes bytes, string tag)
     {
         if (!_tables.TryGetValue(Tag(tag), out var entry)) return null;
-        return bytes.Read(entry.Offset, checked((int)entry.Length));
+        if (entry.Length > int.MaxValue)
+            throw new InvalidDataException($"{Source}: table {tag} length {entry.Length} exceeds Int32.");
+        return bytes.Read(entry.Offset, (int)entry.Length);
     }
 
     private bool TryGetTable(string tag, out uint offset, out uint length)
@@ -378,7 +385,9 @@ public sealed class OpenTypeFace
             {
                 int at = 4 + record * 8;
                 if (at + 8 > cmap.Length) break;
-                subtables.Add((U16(cmap, at), U16(cmap, at + 2), checked((int)U32(cmap, at + 4))));
+                uint subtableOffset = U32(cmap, at + 4);
+                if (subtableOffset >= (uint)cmap.Length) continue;
+                subtables.Add((U16(cmap, at), U16(cmap, at + 2), (int)subtableOffset));
             }
             int Rank((ushort Platform, ushort Encoding, int Offset) subtable) => subtable switch
             {
@@ -397,7 +406,7 @@ public sealed class OpenTypeFace
 
         private static Func<int, int>? Parse(byte[] cmap, int offset, bool symbol)
         {
-            if (offset < 0 || offset + 2 > cmap.Length) return null;
+            if (offset < 0 || (long)offset + 2 > cmap.Length) return null;
             int format = U16(cmap, offset);
             Func<int, int>? lookup = format switch
             {
@@ -422,16 +431,16 @@ public sealed class OpenTypeFace
 
         private static Func<int, int>? Format0(byte[] cmap, int offset)
         {
-            if (offset + 262 > cmap.Length) return null;
+            if ((long)offset + 262 > cmap.Length) return null;
             byte[] glyphs = cmap.AsSpan(offset + 6, 256).ToArray();
             return scalar => scalar < 256 ? glyphs[scalar] : 0;
         }
 
         private static Func<int, int>? Format6(byte[] cmap, int offset)
         {
-            if (offset + 10 > cmap.Length) return null;
+            if ((long)offset + 10 > cmap.Length) return null;
             int first = U16(cmap, offset + 6), count = U16(cmap, offset + 8);
-            if (offset + 10 + count * 2 > cmap.Length) return null;
+            if ((long)offset + 10 + (long)count * 2 > cmap.Length) return null;
             ushort[] glyphs = new ushort[count];
             for (int i = 0; i < count; i++) glyphs[i] = U16(cmap, offset + 10 + i * 2);
             return scalar => scalar >= first && scalar - first < count ? glyphs[scalar - first] : 0;
@@ -439,48 +448,50 @@ public sealed class OpenTypeFace
 
         private static Func<int, int>? Format4(byte[] cmap, int offset)
         {
-            if (offset + 14 > cmap.Length) return null;
+            if ((long)offset + 14 > cmap.Length) return null;
             int length = Math.Min(U16(cmap, offset + 2), cmap.Length - offset);
             int segments = U16(cmap, offset + 6) / 2;
-            int ends = offset + 14, starts = ends + segments * 2 + 2, deltas = starts + segments * 2;
-            int rangeOffsets = deltas + segments * 2;
-            if (rangeOffsets + segments * 2 > offset + length) return null;
+            long ends = (long)offset + 14;
+            long starts = ends + (long)segments * 2 + 2;
+            long deltas = starts + (long)segments * 2;
+            long rangeOffsets = deltas + (long)segments * 2;
+            long limit = (long)offset + length;
+            if (rangeOffsets + (long)segments * 2 > limit) return null;
             var end = new ushort[segments];
             var start = new ushort[segments];
             var delta = new short[segments];
             var rangeOffset = new ushort[segments];
             for (int i = 0; i < segments; i++)
             {
-                end[i] = U16(cmap, ends + i * 2);
-                start[i] = U16(cmap, starts + i * 2);
-                delta[i] = I16(cmap, deltas + i * 2);
-                rangeOffset[i] = U16(cmap, rangeOffsets + i * 2);
+                end[i] = U16(cmap, (int)(ends + (long)i * 2));
+                start[i] = U16(cmap, (int)(starts + (long)i * 2));
+                delta[i] = I16(cmap, (int)(deltas + (long)i * 2));
+                rangeOffset[i] = U16(cmap, (int)(rangeOffsets + (long)i * 2));
             }
-            int limit = offset + length;
             return scalar =>
             {
                 if (scalar > 0xffff) return 0;
                 int low = 0, high = segments - 1;
                 while (low < high)
                 {
-                    int middle = (low + high) / 2;
+                    int middle = low + (high - low) / 2;
                     if (end[middle] < scalar) low = middle + 1;
                     else high = middle;
                 }
                 if (low >= segments || start[low] > scalar || end[low] < scalar) return 0;
                 if (rangeOffset[low] == 0) return (scalar + delta[low]) & 0xffff;
-                int at = rangeOffsets + low * 2 + rangeOffset[low] + (scalar - start[low]) * 2;
-                if (at + 2 > limit) return 0;
-                int glyph = U16(cmap, at);
+                long at = rangeOffsets + (long)low * 2 + rangeOffset[low] + (long)(scalar - start[low]) * 2;
+                if (at < 0 || at + 2 > limit) return 0;
+                int glyph = U16(cmap, (int)at);
                 return glyph == 0 ? 0 : (glyph + delta[low]) & 0xffff;
             };
         }
 
         private static Func<int, int>? Format12(byte[] cmap, int offset)
         {
-            if (offset + 16 > cmap.Length) return null;
+            if ((long)offset + 16 > cmap.Length) return null;
             long groups = U32(cmap, offset + 12);
-            if (offset + 16 + groups * 12 > cmap.Length) return null;
+            if ((long)offset + 16 + groups * 12 > cmap.Length) return null;
             var first = new uint[groups];
             var last = new uint[groups];
             var glyph = new uint[groups];
@@ -496,7 +507,7 @@ public sealed class OpenTypeFace
                 int low = 0, high = (int)groups - 1;
                 while (low <= high)
                 {
-                    int middle = (low + high) / 2;
+                    int middle = low + (high - low) / 2;
                     if (last[middle] < scalar) low = middle + 1;
                     else if (first[middle] > scalar) high = middle - 1;
                     else return (int)(glyph[middle] + (uint)scalar - first[middle]);
@@ -512,12 +523,14 @@ public sealed class OpenTypeFace
     {
         private readonly OpenTypeFace _face;
         private readonly uint _dataOffset;
+        private readonly uint _dataLength;
         private readonly Dictionary<int, Strike> _strikes;
 
-        private BitmapStrikes(OpenTypeFace face, uint dataOffset, Dictionary<int, Strike> strikes)
+        private BitmapStrikes(OpenTypeFace face, uint dataOffset, uint dataLength, Dictionary<int, Strike> strikes)
         {
             _face = face;
             _dataOffset = dataOffset;
+            _dataLength = dataLength;
             _strikes = strikes;
         }
 
@@ -534,77 +547,83 @@ public sealed class OpenTypeFace
             var strikes = new Dictionary<int, Strike>();
             string location = face._tables.ContainsKey(Tag("EBLC")) ? "EBLC" : "bloc";
             string data = location == "EBLC" ? "EBDT" : "bdat";
-            if (!face.TryGetTable(data, out uint dataOffset, out _)
+            if (!face.TryGetTable(data, out uint dataOffset, out uint dataLength)
                 || face.Table(face._bytes, location) is not { Length: >= 8 } eblc)
-                return new BitmapStrikes(face, 0, strikes);
+                return new BitmapStrikes(face, 0, 0, strikes);
             long sizes = U32(eblc, 4);
-            for (int size = 0; size < sizes; size++)
+            for (long size = 0; size < sizes; size++)
             {
-                int at = 8 + size * 48;
-                if (at + 48 > eblc.Length) break;
-                int arrayOffset = checked((int)U32(eblc, at));
-                long subtableCount = U32(eblc, at + 8);
-                byte ppemX = eblc[at + 44], ppemY = eblc[at + 45], bitDepth = eblc[at + 46];
+                long at = 8L + size * 48L;
+                if (at < 0 || at + 48 > eblc.Length) break;
+                int atInt = (int)at;
+                long arrayOffset = U32(eblc, atInt);
+                long subtableCount = U32(eblc, atInt + 8);
+                byte ppemX = eblc[atInt + 44], ppemY = eblc[atInt + 45], bitDepth = eblc[atInt + 46];
                 if (ppemX != ppemY || bitDepth is not (1 or 2 or 4 or 8)) continue;
                 var subtables = new List<IndexSubtable>();
-                for (int entry = 0; entry < subtableCount; entry++)
+                for (long entry = 0; entry < subtableCount; entry++)
                 {
-                    int element = arrayOffset + entry * 8;
-                    if (element + 8 > eblc.Length) break;
-                    int firstGlyph = U16(eblc, element), lastGlyph = U16(eblc, element + 2);
-                    int header = arrayOffset + checked((int)U32(eblc, element + 4));
+                    long element = arrayOffset + entry * 8L;
+                    if (element < 0 || element + 8 > eblc.Length) break;
+                    int elemInt = (int)element;
+                    int firstGlyph = U16(eblc, elemInt), lastGlyph = U16(eblc, elemInt + 2);
+                    long header = arrayOffset + (long)U32(eblc, elemInt + 4);
                     if (ReadSubtable(eblc, header, firstGlyph, lastGlyph) is { } subtable) subtables.Add(subtable);
                 }
                 strikes.TryAdd(ppemY, new Strike(bitDepth, subtables));
             }
-            return new BitmapStrikes(face, dataOffset, strikes);
+            return new BitmapStrikes(face, dataOffset, dataLength, strikes);
         }
 
-        private static IndexSubtable? ReadSubtable(byte[] eblc, int at, int firstGlyph, int lastGlyph)
+        private static IndexSubtable? ReadSubtable(byte[] eblc, long at, int firstGlyph, int lastGlyph)
         {
-            if (at + 8 > eblc.Length || lastGlyph < firstGlyph) return null;
-            int indexFormat = U16(eblc, at), imageFormat = U16(eblc, at + 2);
-            uint imageDataOffset = U32(eblc, at + 4);
+            if (at < 0 || at + 8 > eblc.Length || lastGlyph < firstGlyph) return null;
+            int atInt = (int)at;
+            int indexFormat = U16(eblc, atInt), imageFormat = U16(eblc, atInt + 2);
+            uint imageDataOffset = U32(eblc, atInt + 4);
             int count = lastGlyph - firstGlyph + 1;
-            int body = at + 8;
+            long body = at + 8;
             switch (indexFormat)
             {
-                case 1 when body + (count + 1) * 4 <= eblc.Length:
+                case 1 when body + ((long)count + 1) * 4 <= eblc.Length:
                 {
                     var offsets = new uint[count + 1];
-                    for (int i = 0; i <= count; i++) offsets[i] = U32(eblc, body + i * 4);
+                    for (int i = 0; i <= count; i++) offsets[i] = U32(eblc, (int)(body + (long)i * 4));
                     return new IndexSubtable(firstGlyph, lastGlyph, 1, imageFormat, imageDataOffset, offsets, null, 0, null);
                 }
                 case 2 when body + 12 <= eblc.Length:
                     return new IndexSubtable(firstGlyph, lastGlyph, 2, imageFormat, imageDataOffset, null, null,
-                                             U32(eblc, body), eblc.AsSpan(body + 4, 8).ToArray());
-                case 3 when body + (count + 1) * 2 <= eblc.Length:
+                                             U32(eblc, (int)body), eblc.AsSpan((int)body + 4, 8).ToArray());
+                case 3 when body + ((long)count + 1) * 2 <= eblc.Length:
                 {
                     var offsets = new uint[count + 1];
-                    for (int i = 0; i <= count; i++) offsets[i] = U16(eblc, body + i * 2);
+                    for (int i = 0; i <= count; i++) offsets[i] = U16(eblc, (int)(body + (long)i * 2));
                     return new IndexSubtable(firstGlyph, lastGlyph, 3, imageFormat, imageDataOffset, offsets, null, 0, null);
                 }
                 case 4 when body + 4 <= eblc.Length:
                 {
-                    int glyphs = checked((int)U32(eblc, body));
-                    if (body + 4 + (glyphs + 1) * 4 > eblc.Length) return null;
+                    long glyphsLong = U32(eblc, (int)body);
+                    if (body + 4 + (glyphsLong + 1) * 4 > eblc.Length) return null;
+                    int glyphs = (int)glyphsLong;
                     var ids = new int[glyphs + 1];
                     var offsets = new uint[glyphs + 1];
                     for (int i = 0; i <= glyphs; i++)
                     {
-                        ids[i] = U16(eblc, body + 4 + i * 4);
-                        offsets[i] = U16(eblc, body + 4 + i * 4 + 2);
+                        int entryAt = (int)(body + 4 + (long)i * 4);
+                        ids[i] = U16(eblc, entryAt);
+                        offsets[i] = U16(eblc, entryAt + 2);
                     }
                     return new IndexSubtable(firstGlyph, lastGlyph, 4, imageFormat, imageDataOffset, offsets, ids, 0, null);
                 }
                 case 5 when body + 16 <= eblc.Length:
                 {
-                    int glyphs = checked((int)U32(eblc, body + 12));
-                    if (body + 16 + glyphs * 2 > eblc.Length) return null;
+                    long glyphsLong = U32(eblc, (int)body + 12);
+                    if (body + 16 + glyphsLong * 2 > eblc.Length) return null;
+                    int glyphs = (int)glyphsLong;
                     var ids = new int[glyphs];
-                    for (int i = 0; i < glyphs; i++) ids[i] = U16(eblc, body + 16 + i * 2);
+                    for (int i = 0; i < glyphs; i++) ids[i] = U16(eblc, (int)(body + 16 + (long)i * 2));
                     return new IndexSubtable(firstGlyph, lastGlyph, 5, imageFormat, imageDataOffset, null, ids,
-                                             U32(eblc, body), eblc.AsSpan(body + 4, 8).ToArray());
+                                             U32(eblc, (int)body), eblc.AsSpan((int)body + 4, 8).ToArray());
                 }
                 default:
                     return null;
@@ -618,37 +637,41 @@ public sealed class OpenTypeFace
             {
                 if (glyph < subtable.FirstGlyph || glyph > subtable.LastGlyph) continue;
                 if (Locate(subtable, glyph) is not { } located) continue;
-                (uint start, uint length) = located;
-                if (length == 0) return null;
-                byte[] image = _face._bytes.Read(_dataOffset + subtable.ImageDataOffset + start, checked((int)length));
+                (long start, long length) = located;
+                if (start < 0 || length <= 0 || length > int.MaxValue) return null;
+                long relOffset = (long)subtable.ImageDataOffset + start;
+                if (relOffset < 0 || relOffset > _dataLength || length > _dataLength - relOffset) return null;
+                byte[] image = _face._bytes.Read((long)_dataOffset + relOffset, (int)length);
                 return Decode(subtable, image, strike.BitDepth);
             }
             return null;
         }
 
-        private static (uint Start, uint Length)? Locate(IndexSubtable subtable, int glyph)
+        private static (long Start, long Length)? Locate(IndexSubtable subtable, int glyph)
         {
             switch (subtable.IndexFormat)
             {
                 case 1 or 3:
                 {
                     int i = glyph - subtable.FirstGlyph;
-                    return (subtable.Offsets![i], subtable.Offsets[i + 1] - subtable.Offsets[i]);
+                    if (subtable.Offsets![i + 1] < subtable.Offsets[i]) return null;
+                    return (subtable.Offsets[i], (long)subtable.Offsets[i + 1] - subtable.Offsets[i]);
                 }
                 case 2:
                 {
-                    uint i = (uint)(glyph - subtable.FirstGlyph);
+                    long i = (long)glyph - subtable.FirstGlyph;
                     return (i * subtable.ImageSize, subtable.ImageSize);
                 }
                 case 4:
                 {
                     int i = Array.IndexOf(subtable.SparseGlyphs!, glyph, 0, subtable.SparseGlyphs!.Length - 1);
-                    return i < 0 ? null : (subtable.Offsets![i], subtable.Offsets[i + 1] - subtable.Offsets[i]);
+                    if (i < 0 || subtable.Offsets![i + 1] < subtable.Offsets[i]) return null;
+                    return (subtable.Offsets[i], (long)subtable.Offsets[i + 1] - subtable.Offsets[i]);
                 }
                 case 5:
                 {
                     int i = Array.BinarySearch(subtable.SparseGlyphs!, glyph);
-                    return i < 0 ? null : ((uint)i * subtable.ImageSize, subtable.ImageSize);
+                    return i < 0 ? null : ((long)i * subtable.ImageSize, subtable.ImageSize);
                 }
                 default:
                     return null;
@@ -717,11 +740,11 @@ public sealed class OpenTypeFace
                 return new OutlineInk((glyph, minimum) =>
                 {
                     int entry = longOffsets ? 4 : 2;
-                    if ((glyph + 2) * entry > loca.Length) return false;
+                    if (((long)glyph + 2) * entry > loca.Length) return false;
                     uint start = longOffsets ? U32(loca, glyph * 4) : U16(loca, glyph * 2) * 2u;
                     uint end = longOffsets ? U32(loca, glyph * 4 + 4) : U16(loca, glyph * 2 + 2) * 2u;
                     if (end <= start || end - start < 10 || end > glyfLength) return false;
-                    byte[] header = face._bytes.Read(glyfOffset + start, 10);
+                    byte[] header = face._bytes.Read((long)glyfOffset + start, 10);
                     if (I16(header, 0) == 0) return false;
                     int width = I16(header, 6) - I16(header, 2), height = I16(header, 8) - I16(header, 4);
                     return width >= minimum || height >= minimum;

@@ -17,12 +17,36 @@ struct PadAction: Codable, Hashable {
     static let skip = Self(kind: .skip)
 
     private var hasInvalidJoystickCode: Bool { kind == .joyButton && !(0...31).contains(code) }
-    var restored: Self { hasInvalidJoystickCode ? Self() : self }
+
+    var restored: Self {
+        if hasInvalidJoystickCode { return Self() }
+        var action = self
+        switch action.kind {
+        case .mouse:
+            if action.code != 1 && action.code != 2 { action.code = 1 }
+        case .wheel:
+            if action.code != 1 && action.code != -1 { action.code = 1 }
+        default:
+            break
+        }
+        return action
+    }
 
     func selecting(_ kind: Kind) -> Self {
         var action = self
         action.kind = kind
-        if action.hasInvalidJoystickCode { action.code = 0 }
+        switch kind {
+        case .key, .combination:
+            if !(0...255).contains(action.code) { action.code = 0 }
+        case .joyButton:
+            if action.hasInvalidJoystickCode { action.code = 0 }
+        case .mouse:
+            if action.code != 1 && action.code != 2 { action.code = 1 }
+        case .wheel:
+            if action.code != 1 && action.code != -1 { action.code = 1 }
+        default:
+            break
+        }
         return action
     }
 }
@@ -144,6 +168,7 @@ struct GamepadSettingsView: View {
                         if enabled {
                             GamepadProfiles.save(profile, for: gameID)
                         } else {
+                            selected = nil
                             GamepadProfiles.reset(gameID)
                             profile = GamepadProfiles.load(nil)
                         }
@@ -168,9 +193,18 @@ struct GamepadSettingsView: View {
                 Slider(value: $profile.opacity, in: 0.15...1) { Text("Opacity") }
                 Slider(value: $profile.scale, in: 0.5...1.5) { Text("Size") }
                 Menu("Layout presets") {
-                    Button("Visual novel") { profile.controls = GamepadProfile.visualNovel }
-                    Button("RPG") { profile.controls = GamepadProfile.rpg }
-                    Button("Empty layout") { profile.controls = [] }
+                    Button("Visual novel") {
+                        selected = nil
+                        profile.controls = GamepadProfile.visualNovel
+                    }
+                    Button("RPG") {
+                        selected = nil
+                        profile.controls = GamepadProfile.rpg
+                    }
+                    Button("Empty layout") {
+                        selected = nil
+                        profile.controls = []
+                    }
                 }
                 preview
                 Button("Add button") {
@@ -183,11 +217,11 @@ struct GamepadSettingsView: View {
                     profile.controls.append(button)
                     selected = button.id
                 }
-                if let id = selected, let index = profile.controls.firstIndex(where: { $0.id == id }) {
-                    controlEditor($profile.controls[index])
+                if let id = selected, let control = profile.controls.first(where: { $0.id == id }) {
+                    controlEditor(controlBinding(for: id, fallback: control))
                     Button("Remove control", role: .destructive) {
-                        profile.controls.removeAll { $0.id == id }
                         selected = nil
+                        profile.controls.removeAll { $0.id == id }
                     }
                 }
             }
@@ -226,6 +260,7 @@ struct GamepadSettingsView: View {
                     onSave?()
                 }
                 Button("Reset profile", role: .destructive) {
+                    selected = nil
                     GamepadProfiles.reset(gameID)
                     profile = GamepadProfiles.load(gameID)
                     if gameID != nil { usesOverride = false }
@@ -258,6 +293,16 @@ struct GamepadSettingsView: View {
                 }
             }.coordinateSpace(name: "layout")
         }.frame(height: 180)
+    }
+
+    private func controlBinding(for id: UUID, fallback: PadControl) -> Binding<PadControl> {
+        Binding(
+            get: { profile.controls.first(where: { $0.id == id }) ?? fallback },
+            set: { updated in
+                guard let index = profile.controls.firstIndex(where: { $0.id == id }) else { return }
+                profile.controls[index] = updated
+            }
+        )
     }
 
     @ViewBuilder private func controlEditor(_ control: Binding<PadControl>) -> some View {

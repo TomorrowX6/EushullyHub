@@ -779,10 +779,35 @@ static SwitchTextEntryReq g_switch_text_entry = {0};
 static atomic_int g_switch_text_entry_pending = 0;
 
 static void switch_text_entry_init(void) {
-    memset(&g_switch_text_entry, 0, sizeof(g_switch_text_entry));
+    // Keep mtx and cond alive for the entire process lifetime: ome_destroy() may
+    // time out while the engine thread is still unwinding out of cb_dialog_text_entry(),
+    // and Switch relaunches reuse the same synchronization primitives.
+    if (!g_switch_text_entry.mtx && !g_switch_text_entry.cond) {
+        SDL_mutex* mtx = SDL_CreateMutex();
+        SDL_cond* cond = mtx ? SDL_CreateCond() : NULL;
+        if (mtx && cond) {
+            g_switch_text_entry.mtx = mtx;
+            g_switch_text_entry.cond = cond;
+        } else {
+            if (cond) SDL_DestroyCond(cond);
+            if (mtx) SDL_DestroyMutex(mtx);
+        }
+    }
+    if (g_switch_text_entry.mtx) {
+        SDL_LockMutex(g_switch_text_entry.mtx);
+    }
     atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
-    g_switch_text_entry.mtx = SDL_CreateMutex();
-    g_switch_text_entry.cond = SDL_CreateCond();
+    g_switch_text_entry.pending = 0;
+    g_switch_text_entry.done = 0;
+    g_switch_text_entry.cancelled = 0;
+    g_switch_text_entry.result = 0;
+    g_switch_text_entry.max_chars = 0;
+    memset(g_switch_text_entry.prompt, 0, sizeof(g_switch_text_entry.prompt));
+    memset(g_switch_text_entry.initial_utf8, 0, sizeof(g_switch_text_entry.initial_utf8));
+    memset(g_switch_text_entry.out_utf8, 0, sizeof(g_switch_text_entry.out_utf8));
+    if (g_switch_text_entry.mtx) {
+        SDL_UnlockMutex(g_switch_text_entry.mtx);
+    }
 }
 
 static void switch_text_entry_cancel_all(void) {
@@ -793,6 +818,7 @@ static void switch_text_entry_cancel_all(void) {
     g_switch_text_entry.pending = 0;
     g_switch_text_entry.result = 0;
     g_switch_text_entry.done = 1;
+    atomic_store_explicit(&g_switch_text_entry_pending, 0, memory_order_release);
     if (g_switch_text_entry.cond) {
         SDL_CondBroadcast(g_switch_text_entry.cond);
     }
@@ -800,15 +826,9 @@ static void switch_text_entry_cancel_all(void) {
 }
 
 static void switch_text_entry_destroy(void) {
+    // Never destroy mtx/cond here: a timed-out engine thread may still be inside
+    // cb_dialog_text_entry() and Switch relaunches reuse these primitives.
     switch_text_entry_cancel_all();
-    if (g_switch_text_entry.cond) {
-        SDL_DestroyCond(g_switch_text_entry.cond);
-        g_switch_text_entry.cond = NULL;
-    }
-    if (g_switch_text_entry.mtx) {
-        SDL_DestroyMutex(g_switch_text_entry.mtx);
-        g_switch_text_entry.mtx = NULL;
-    }
 }
 #endif
 

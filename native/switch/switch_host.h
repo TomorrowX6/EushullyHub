@@ -52,6 +52,7 @@ typedef struct {
 
 int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPickerNotice notice);
 int eushully_switch_main_loop(void);
+void eushully_switch_request_fatal_error(const char *detail);
 void eushully_switch_set_paused(int paused);
 
 #endif

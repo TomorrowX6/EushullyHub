@@ -933,6 +933,7 @@ struct ItemModifierView: View {
     @State private var faction: Int32 = 1
     @State private var usedSlots = 0
     @State private var loading = false
+    @State private var loadGeneration = 0
     @State private var busy = false
     @State private var statusMessage: String?
     @State private var failed = false
@@ -1088,6 +1089,9 @@ struct ItemModifierView: View {
             reloadItems(autoPickFilter: true)
         }
         .onChange(of: selectedBankIndex) { _ in
+            items = []
+            usedSlots = 0
+            editingItem = nil
             searchText = ""
             statusMessage = nil
             reloadItems(autoPickFilter: true)
@@ -1125,7 +1129,7 @@ struct ItemModifierView: View {
                                 failed = true
                             }
                         }
-                        .disabled(Int64(editCountText.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+                        .disabled(busy || loading || Int64(editCountText.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
                     }
                 }
             }
@@ -1169,6 +1173,7 @@ struct ItemModifierView: View {
                         applySingleCount(item, count: item.stock > 0 ? 0 : 1)
                     }
                     .buttonStyle(.bordered)
+                    .disabled(busy || loading)
                 } else {
                     HStack(spacing: 6) {
                         Button("+\(step)") {
@@ -1185,6 +1190,7 @@ struct ItemModifierView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+                    .disabled(busy || loading)
                 }
             }
         }
@@ -1192,6 +1198,8 @@ struct ItemModifierView: View {
     }
 
     private func reloadItems(autoPickFilter: Bool) {
+        loadGeneration += 1
+        let generation = loadGeneration
         let bank = currentBank
         let currentLocale = locale
         loading = true
@@ -1199,6 +1207,7 @@ struct ItemModifierView: View {
             let loaded = await Task.detached(priority: .userInitiated) {
                 ItemModifierEngine.loadItems(bank: bank, locale: currentLocale)
             }.value
+            guard generation == loadGeneration else { return }
             loading = false
             if let loaded {
                 items = loaded.items
@@ -1220,7 +1229,8 @@ struct ItemModifierView: View {
     }
 
     private func applySingleCount(_ item: LiveItemRow, count: Int64) {
-        guard !busy else { return }
+        guard !busy, !loading else { return }
+        let generation = loadGeneration
         let bank = currentBank
         let activeFaction = faction
         let currentLocale = locale
@@ -1232,6 +1242,7 @@ struct ItemModifierView: View {
                 return (ok, refreshed)
             }.value
             busy = false
+            guard generation == loadGeneration else { return }
             if outcome.0 {
                 if let refreshed = outcome.1 {
                     items = refreshed.items
@@ -1246,7 +1257,8 @@ struct ItemModifierView: View {
     }
 
     private func runBulkMax(_ bucket: ItemBucket) {
-        guard !busy else { return }
+        guard !busy, !loading else { return }
+        let generation = loadGeneration
         let bank = currentBank
         let activeFaction = faction
         let snapshot = items
@@ -1259,6 +1271,7 @@ struct ItemModifierView: View {
                 return (res.ok, res.count, refreshed)
             }.value
             busy = false
+            guard generation == loadGeneration else { return }
             if outcome.0 {
                 if let refreshed = outcome.2 {
                     items = refreshed.items
