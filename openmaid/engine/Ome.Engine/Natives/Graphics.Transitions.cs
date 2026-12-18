@@ -275,7 +275,8 @@ public sealed partial class Graphics
             Transform: new TransformState(1, 1, 1, 0, 0, 0, 0, 0, 0),
             Rotation: default,
             Alpha: 255, Tint: 0xffffff, TintStrength: 0,
-            Blend: BlendKind.Opaque, MultiplyTint: false);
+            Blend: BlendKind.Opaque, MultiplyTint: false,
+            SourceSlot: slot);
 
     private void SyncDirectDrawPrimaryAfterTransition(int targetSurface, long fillRgbIfNegative)
     {

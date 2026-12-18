@@ -1037,9 +1037,25 @@ public static unsafe class NativeExports
     private const int SwitchSurfMovieMaskExtract = 8;
     private const int SwitchSurfMovieMaskApply = 9;
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool VerifySwitchBlendKindAbi()
+        => CheckBlendKind(Ome.Engine.Model.BlendKind.Opaque, 0)
+        && CheckBlendKind(Ome.Engine.Model.BlendKind.Alpha, 1)
+        && CheckBlendKind(Ome.Engine.Model.BlendKind.Additive, 2)
+        && CheckBlendKind(Ome.Engine.Model.BlendKind.Subtractive, 3)
+        && CheckBlendKind(Ome.Engine.Model.BlendKind.Copy, 4)
+        && CheckBlendKind(Ome.Engine.Model.BlendKind.CopyAll, 5);
+
+    private static bool CheckBlendKind(Ome.Engine.Model.BlendKind kind, int expected)
+        => (int)kind == expected;
+
     public static int SwitchRegisterNativeAccel(SwitchNativeAccelTable* table)
     {
         if (table == null || table->AbiVersion != SwitchNativeAccelAbiVersion)
+            return -1;
+
+        // Sanity guard: BlendKind enum values must stay 1:1 with switch_raster.h SWITCH_BLEND_* constants.
+        if (!VerifySwitchBlendKindAbi())
             return -1;
 
         var blit = table->BlitRgba;

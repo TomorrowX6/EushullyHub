@@ -9,6 +9,7 @@
 #include FT_TRUETYPE_TABLES_H
 #include FT_SIZES_H
 #include FT_SYNTHESIS_H
+#include FT_OUTLINE_H
 
 #include <SDL.h>
 #include <limits.h>
@@ -719,7 +720,20 @@ int eushully_font_rasterize(
 
     FT_GlyphSlot slot = face->glyph;
     if (want_embolden) {
-        FT_GlyphSlot_Embolden(slot);
+        if (slot->format == FT_GLYPH_FORMAT_OUTLINE) {
+            // Horizontal-only outline emboldening keeps 16-22px bold CJK strokes sharp without vertical bloom.
+            FT_Pos x_strength = FT_MulFix(face->units_per_EM, face->size->metrics.y_scale) / 24;
+            if (x_strength < 64) x_strength = 64;
+            if (FT_Outline_EmboldenXY(&slot->outline, x_strength, 0) == 0) {
+                if (slot->advance.x) {
+                    slot->advance.x += x_strength;
+                }
+                slot->metrics.width += x_strength;
+                slot->metrics.horiAdvance += x_strength;
+            }
+        } else {
+            FT_GlyphSlot_Embolden(slot);
+        }
         if (FT_Render_Glyph(slot, aa ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO) != 0) {
             SDL_UnlockMutex(g_font_mtx);
             return 0;

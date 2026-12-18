@@ -87,4 +87,9 @@ public static class NativeAcceleration
     public static MovieMaskExtractDelegate? MovieMaskExtract;
     public static MovieMaskApplyDelegate? MovieMaskApply;
     public static Action? ConfigureEngineThread;
+
+    /// <summary>True when Switch native C/NEON acceleration hooks are registered (Switch Mono interpreter).</summary>
+    public static bool IsAvailable =>
+        FillU32 != null || Mosaic != null || SurfaceFillRect != null || DrawGlyph != null
+        || Ome.Engine.Model.SoftwareAffineRasterizer.NativeBlit != null;
 }

@@ -159,7 +159,8 @@ public readonly record struct RenderObject(long Handle, long SurfaceResId, long 
                                            PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
                                            PolygonRenderState? Polygon = null,
                                            bool CopiesIntoAlphaTarget = false,
-                                           Live2DRenderState? Live2D = null);
+                                           Live2DRenderState? Live2D = null,
+                                           int? SourceSlot = null);
 
 /// <summary>The retained handle interval selected by an op-0x222 backbuffer publication.</summary>
 public readonly record struct GfxHandleRange(long First, long Count)

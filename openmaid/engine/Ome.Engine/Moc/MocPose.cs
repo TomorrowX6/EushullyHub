@@ -27,7 +27,9 @@ public sealed partial class MocPose
     private readonly MeshOrderComparer _orderComparer;
     private readonly List<MocMeshDraw> _draws = new();
     private float[] _lastParameters = [];
+    private long[] _paramGen = [];
     private bool _dirty = true;
+    private bool _initialized;
     private long _poseGeneration;
 
     /// <summary><c>live2d_ModelContext_init@0x4c5050</c>: the parts in file order, their deformers sorted so each comes
@@ -93,6 +95,11 @@ public sealed partial class MocPose
     /// <summary>Monotonically incremented whenever <see cref="Update"/> actually recomputes the pose.</summary>
     public long PoseGeneration => _poseGeneration;
 
+    internal int DeformerInterpolateCount { get; private set; }
+    internal int DeformerTransformCount { get; private set; }
+    internal int MeshInterpolateCount { get; private set; }
+    internal int MeshTransformCount { get; private set; }
+
     internal bool TryGetPartIndex(string id, out int index) => _partIndices.TryGetValue(id, out index);
 
     internal float GetPartOpacityByIndex(int index) => _partOpacity[index];
@@ -125,26 +132,60 @@ public sealed partial class MocPose
     public void Update()
     {
         int paramCount = Parameters.Count;
-        if (!_dirty && _lastParameters.Length == paramCount)
+        bool anyParamChanged = !_initialized || _lastParameters.Length != paramCount;
+        if (!anyParamChanged)
         {
-            bool changed = false;
             for (int i = 0; i < paramCount; i++)
             {
                 if (System.BitConverter.SingleToInt32Bits(Parameters[i])
                     != System.BitConverter.SingleToInt32Bits(_lastParameters[i]))
                 {
-                    changed = true;
+                    anyParamChanged = true;
                     break;
                 }
             }
-            if (!changed) return;
+            if (!anyParamChanged && !_dirty) return;
         }
-        if (_lastParameters.Length != paramCount)
-            _lastParameters = new float[paramCount];
-        for (int i = 0; i < paramCount; i++)
-            _lastParameters[i] = Parameters[i];
-        _dirty = false;
+
         _poseGeneration++;
+        long gen = _poseGeneration;
+        if (!_initialized)
+        {
+            _lastParameters = new float[paramCount];
+            _paramGen = new long[paramCount];
+            for (int i = 0; i < paramCount; i++)
+            {
+                _lastParameters[i] = Parameters[i];
+                _paramGen[i] = gen;
+            }
+            _initialized = true;
+        }
+        else
+        {
+            int prevCount = _lastParameters.Length;
+            if (prevCount != paramCount)
+            {
+                System.Array.Resize(ref _lastParameters, paramCount);
+                System.Array.Resize(ref _paramGen, paramCount);
+                for (int i = prevCount; i < paramCount; i++)
+                {
+                    _lastParameters[i] = Parameters[i];
+                    _paramGen[i] = gen;
+                }
+            }
+            int sharedCount = System.Math.Min(prevCount, paramCount);
+            for (int i = 0; i < sharedCount; i++)
+            {
+                float cur = Parameters[i];
+                if (System.BitConverter.SingleToInt32Bits(cur)
+                    != System.BitConverter.SingleToInt32Bits(_lastParameters[i]))
+                {
+                    _lastParameters[i] = cur;
+                    _paramGen[i] = gen;
+                }
+            }
+        }
+        _dirty = false;
 
         int partCount = _partOpacity.Length;
         if (_hasPartHierarchy)
@@ -168,10 +209,28 @@ public sealed partial class MocPose
             System.Array.Copy(_partOpacity, _effectivePartOpacity, partCount);
         }
 
-        foreach (Deformer deformer in _deformers)
+        // Propagate dirty parameters down the topologically-sorted deformer hierarchy using monotonic generations.
+        // Any deformer whose own parameters and ancestor deformers are clean keeps its cached interpolated & transformed state.
+        long[] paramGen = _paramGen;
+        for (int d = 0; d < _deformers.Length; d++)
         {
-            deformer.SetupInterpolate(this);
-            deformer.SetupTransform(this);
+            Deformer deformer = _deformers[d];
+            bool interpStale = deformer.InterpGen == 0 || ParamsNewerThan(deformer.Keys.Parameter, paramGen, deformer.InterpGen);
+            if (interpStale)
+            {
+                deformer.SetupInterpolate(this);
+                deformer.InterpGen = gen;
+                DeformerInterpolateCount++;
+            }
+            bool transformStale = deformer.TransformGen == 0
+                || deformer.InterpGen > deformer.TransformGen
+                || (deformer.Parent >= 0 && _deformers[deformer.Parent].TransformGen > deformer.TransformGen);
+            if (transformStale)
+            {
+                deformer.SetupTransform(this);
+                deformer.TransformGen = gen;
+                DeformerTransformCount++;
+            }
         }
 
         int visibleCount = 0;
@@ -180,19 +239,33 @@ public sealed partial class MocPose
             Mesh mesh = _meshes[i];
             float partOpacity = _effectivePartOpacity[mesh.Part];
             if (partOpacity <= 0f) continue;
-            if (mesh.InDeformer && mesh.Parent >= 0)
+            Deformer? parent = mesh.InDeformer && mesh.Parent >= 0 ? _deformers[mesh.Parent] : null;
+            if (parent != null && (parent.Outside || parent.TotalOpacity <= 0f)) continue;
+            if (mesh.InterpGen == 0 || ParamsNewerThan(mesh.Keys.Parameter, paramGen, mesh.InterpGen))
             {
-                Deformer parent = _deformers[mesh.Parent];
-                if (parent.Outside || parent.TotalOpacity <= 0f) continue;
+                mesh.SetupInterpolate(this);
+                mesh.InterpGen = gen;
+                MeshInterpolateCount++;
             }
-            mesh.SetupInterpolate(this);
             if (mesh.Outside || mesh.Opacity <= 0f) continue;
-            mesh.SetupTransform(this);
+            bool transformStale = mesh.TransformGen == 0
+                || mesh.InterpGen > mesh.TransformGen
+                || (parent != null && parent.TransformGen > mesh.TransformGen);
+            if (transformStale)
+            {
+                mesh.SetupTransform(this);
+                mesh.TransformGen = gen;
+                MeshTransformCount++;
+            }
             if (!mesh.Available) continue;
             // live2d_DDTexture_draw@0x4c87b0: (the deformers' × the part's) × its own; skip invisible draws.
             float opacity = mesh.BaseOpacity * partOpacity * mesh.Opacity;
             if (opacity <= 0f) continue;
-            mesh.UpdateOutputPoints(this);
+            if (mesh.OutputGen == 0 || mesh.TransformGen > mesh.OutputGen)
+            {
+                mesh.UpdateOutputPoints(this);
+                mesh.OutputGen = gen;
+            }
             mesh.EffectiveOpacity = opacity;
             _order[visibleCount++] = i;
         }
@@ -207,6 +280,17 @@ public sealed partial class MocPose
             int texture = mesh.Data.Texture < 0 ? 1 : mesh.Data.Texture;
             _draws.Add(new MocMeshDraw(mesh.Data, mesh.PointsToDraw, mesh.EffectiveOpacity, texture, mesh.Culling));
         }
+    }
+
+    private static bool ParamsNewerThan(int[] paramIndices, long[] paramGen, long sinceGen)
+    {
+        for (int i = 0; i < paramIndices.Length; i++)
+        {
+            int idx = paramIndices[i];
+            if ((uint)idx < (uint)paramGen.Length && paramGen[idx] > sinceGen)
+                return true;
+        }
+        return false;
     }
 
     private sealed class MeshOrderComparer(Mesh[] meshes) : IComparer<int>
@@ -229,6 +313,7 @@ public sealed partial class MocPose
         public readonly float[]? PivotOpacity = pivotOpacity;
         public bool Outside, Available = true;
         public float TotalScale = 1f, InterpolatedOpacity = 1f, TotalOpacity = 1f;
+        public long InterpGen, TransformGen;
 
         public abstract void SetupInterpolate(MocPose pose);
         public abstract void SetupTransform(MocPose pose);
@@ -255,6 +340,7 @@ public sealed partial class MocPose
         public int DrawOrder;
         public float Opacity, BaseOpacity = 1f, EffectiveOpacity;
         public bool Outside, Available = true;
+        public long InterpGen, TransformGen, OutputGen;
 
         public Mesh(MocMesh data, int part, Keys keys, int parent, bool inDeformer, int version, bool isCubism3)
         {

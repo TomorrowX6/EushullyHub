@@ -59,7 +59,15 @@ public sealed partial class Graphics
         {
             phase = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            policy = SnapshotBackbufferObjects(nowMs, _frameObjects);
+            State.BeginDisplayFrameLive2DPool();
+            try
+            {
+                policy = SnapshotBackbufferObjects(nowMs, _frameObjects);
+            }
+            finally
+            {
+                State.EndDisplayFrameLive2DPool();
+            }
             perf?.RecordSnapshotAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
             perf?.RecordSnapshot(PerformanceFrameLog.Timestamp() - phase);
         }
@@ -68,6 +76,7 @@ public sealed partial class Graphics
         frame.BackgroundRgb = State.DisplayBackgroundColor;
         frame.PreserveExistingPixels = policy.PreserveExistingPixels;
         frame.AppendLayers = policy.AppendGpuLayers;
+        frame.SurfaceVersion = SurfaceVersion;
         allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         if (hasScreenTransition)
         {
@@ -203,9 +212,10 @@ public sealed partial class Graphics
             float strength = v.TintStrength / 255f;   // tint-blend / fill strength
             started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             allocated = perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            int? rawSlot = State.TryGetSourceSlot(v.Handle, out int slot) ? slot
-                : v.Handle <= DirectDrawSyntheticHandleBase ? checked((int)(DirectDrawSyntheticHandleBase - v.Handle))
-                : null;
+            int? rawSlot = v.SourceSlot
+                ?? (State.TryGetSourceSlot(v.Handle, out int slot) ? slot
+                    : v.Handle <= DirectDrawSyntheticHandleBase ? checked((int)(DirectDrawSyntheticHandleBase - v.Handle))
+                    : null);
             perf?.RecordGpuObjectLookup(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -350,7 +360,7 @@ public sealed partial class Graphics
             }
             Affine2D matrix = ObjectMatrix(source);
             float opacity = source.Alpha / 255f * (float)transition.Progress;
-            int? rawSlot = State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null;
+            int? rawSlot = source.SourceSlot ?? (State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             ResolvedFrameTexture? texture = rawSlot != null
                 ? ResolveDisplaySurfaceTexture(rawSlot.Value, source.SurfaceResId, source.ColorKey)
@@ -407,7 +417,7 @@ public sealed partial class Graphics
                                List<FrameItem> items, PerformanceFrameLog? perf)
     {
         double length = directional?.Length ?? radial!.Value.Length;
-        int samples = System.Math.Abs(length) < 0.5 ? 1 : 6;
+        int samples = System.Math.Abs(length) < 0.5 ? 1 : (NativeAcceleration.IsAvailable ? 4 : 6);
         int lowered = 0;
         for (int index = 0; index < visible.Count; index++)
         {
@@ -418,7 +428,7 @@ public sealed partial class Graphics
                 continue;
             perf?.RecordObject(source.TimeVarying);
             Affine2D baseMatrix = ObjectMatrix(source);
-            int? rawSlot = State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null;
+            int? rawSlot = source.SourceSlot ?? (State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
             ResolvedFrameTexture? texture = rawSlot != null
                 ? ResolveDisplaySurfaceTexture(rawSlot.Value, source.SurfaceResId, source.ColorKey)
@@ -510,7 +520,7 @@ public sealed partial class Graphics
                 continue;
             }
             Affine2D matrix = ObjectMatrix(item);
-            int? rawSlot = State.TryGetSourceSlot(item.Handle, out int slot) ? slot : null;
+            int? rawSlot = item.SourceSlot ?? (State.TryGetSourceSlot(item.Handle, out int slot) ? slot : null);
             SurfaceTexture? texture = rawSlot != null
                 ? ResolveSurfaceTexture(rawSlot.Value, item.SurfaceResId)
                 : ResolveResIdTexture(item.SurfaceResId);
