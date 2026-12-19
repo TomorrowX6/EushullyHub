@@ -2750,8 +2750,144 @@ void *mono_object_unbox(MonoObject *o);
 EOF
 
 # Compile-check Switch C modules under -std=c11 -O2 -D__SWITCH__ -Wall -Wextra -Werror
-CURL_CFLAGS=$(pkg-config --cflags libcurl 2>/dev/null || true)
-CURL_LIBS=$(pkg-config --libs libcurl 2>/dev/null || echo "-lcurl")
+CURL_STUB_SRC=""
+if pkg-config --exists libcurl 2>/dev/null; then
+    CURL_CFLAGS=$(pkg-config --cflags libcurl)
+    CURL_LIBS=$(pkg-config --libs libcurl)
+else
+    CURL_CFLAGS=""
+    CURL_LIBS=""
+    mkdir -p "$tmp/mock_inc/curl"
+    cat > "$tmp/mock_inc/curl/curl.h" <<'EOF'
+#ifndef MOCK_CURL_H
+#define MOCK_CURL_H
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+#define LIBCURL_VERSION_NUM 0x080500
+typedef void CURL;
+typedef void CURLM;
+typedef int64_t curl_off_t;
+typedef enum {
+    CURLE_OK = 0,
+    CURLE_COULDNT_RESOLVE_HOST = 6,
+    CURLE_COULDNT_CONNECT = 7,
+    CURLE_HTTP2 = 16,
+    CURLE_PARTIAL_FILE = 18,
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_RANGE_ERROR = 33,
+    CURLE_SSL_CONNECT_ERROR = 35,
+    CURLE_ABORTED_BY_CALLBACK = 42,
+    CURLE_GOT_NOTHING = 52,
+    CURLE_SEND_ERROR = 55,
+    CURLE_RECV_ERROR = 56,
+    CURLE_HTTP2_STREAM = 92
+} CURLcode;
+typedef enum { CURLM_OK = 0 } CURLMcode;
+typedef enum { CURLMSG_NONE = 0, CURLMSG_DONE = 1 } CURLMSG;
+typedef struct CURLMsg {
+    CURLMSG msg;
+    CURL *easy_handle;
+    union { void *whatever; CURLcode result; } data;
+} CURLMsg;
+struct curl_slist { char *data; struct curl_slist *next; };
+enum {
+    CURL_GLOBAL_DEFAULT = 3,
+    CURLAUTH_BASIC = 1,
+    CURLPROTO_HTTPS = 2,
+    CURLINFO_RESPONSE_CODE = 1,
+    CURLINFO_PRIVATE = 2,
+    CURLOPT_URL = 1,
+    CURLOPT_USERAGENT = 2,
+    CURLOPT_FOLLOWLOCATION = 3,
+    CURLOPT_MAXREDIRS = 4,
+    CURLOPT_CONNECTTIMEOUT = 5,
+    CURLOPT_TIMEOUT = 6,
+    CURLOPT_LOW_SPEED_LIMIT = 7,
+    CURLOPT_LOW_SPEED_TIME = 8,
+    CURLOPT_NOSIGNAL = 9,
+    CURLOPT_NOPROGRESS = 10,
+    CURLOPT_SSL_VERIFYPEER = 11,
+    CURLOPT_SSL_VERIFYHOST = 12,
+    CURLOPT_PROTOCOLS = 13,
+    CURLOPT_PROTOCOLS_STR = 14,
+    CURLOPT_REDIR_PROTOCOLS = 15,
+    CURLOPT_REDIR_PROTOCOLS_STR = 16,
+    CURLOPT_HTTPHEADER = 17,
+    CURLOPT_WRITEFUNCTION = 18,
+    CURLOPT_WRITEDATA = 19,
+    CURLOPT_HEADERFUNCTION = 20,
+    CURLOPT_HEADERDATA = 21,
+    CURLOPT_READDATA = 22,
+    CURLOPT_XFERINFOFUNCTION = 23,
+    CURLOPT_XFERINFODATA = 24,
+    CURLOPT_RESUME_FROM_LARGE = 25,
+    CURLOPT_PRIVATE = 26,
+    CURLOPT_CUSTOMREQUEST = 27,
+    CURLOPT_HTTPGET = 28,
+    CURLOPT_UPLOAD = 29,
+    CURLOPT_INFILESIZE_LARGE = 30,
+    CURLOPT_HTTPAUTH = 31,
+    CURLOPT_USERNAME = 32,
+    CURLOPT_PASSWORD = 33
+};
+CURLcode curl_global_init(long flags);
+void curl_global_cleanup(void);
+CURL *curl_easy_init(void);
+void curl_easy_reset(CURL *c);
+void curl_easy_cleanup(CURL *c);
+CURLcode curl_easy_setopt(CURL *c, int opt, ...);
+CURLcode curl_easy_perform(CURL *c);
+CURLcode curl_easy_getinfo(CURL *c, int info, ...);
+const char *curl_easy_strerror(CURLcode code);
+char *curl_easy_escape(CURL *c, const char *str, int length);
+void curl_free(void *p);
+time_t curl_getdate(const char *p, const time_t *unused);
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *str);
+void curl_slist_free_all(struct curl_slist *list);
+CURLM *curl_multi_init(void);
+CURLMcode curl_multi_cleanup(CURLM *m);
+CURLMcode curl_multi_add_handle(CURLM *m, CURL *e);
+CURLMcode curl_multi_remove_handle(CURLM *m, CURL *e);
+CURLMcode curl_multi_perform(CURLM *m, int *running);
+CURLMcode curl_multi_poll(CURLM *m, void *fds, unsigned nfds, int timeout_ms, int *numfds);
+CURLMsg *curl_multi_info_read(CURLM *m, int *msgs);
+#endif
+EOF
+    cat > "$tmp/curl_stub.c" <<'EOF'
+#include <curl/curl.h>
+#include <stdlib.h>
+#include <string.h>
+CURLcode curl_global_init(long flags) { (void)flags; return CURLE_OK; }
+void curl_global_cleanup(void) {}
+CURL *curl_easy_init(void) { return NULL; }
+void curl_easy_reset(CURL *c) { (void)c; }
+void curl_easy_cleanup(CURL *c) { (void)c; }
+CURLcode curl_easy_setopt(CURL *c, int opt, ...) { (void)c; (void)opt; return CURLE_OK; }
+CURLcode curl_easy_perform(CURL *c) { (void)c; return CURLE_COULDNT_CONNECT; }
+CURLcode curl_easy_getinfo(CURL *c, int info, ...) { (void)c; (void)info; return CURLE_OK; }
+const char *curl_easy_strerror(CURLcode code) { (void)code; return "stub"; }
+char *curl_easy_escape(CURL *c, const char *str, int length) {
+    (void)c;
+    size_t n = (length > 0) ? (size_t)length : (str ? strlen(str) : 0);
+    char *out = malloc(n + 1);
+    if (out) { if (n) memcpy(out, str, n); out[n] = '\0'; }
+    return out;
+}
+void curl_free(void *p) { free(p); }
+time_t curl_getdate(const char *p, const time_t *unused) { (void)p; (void)unused; return (time_t)-1; }
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *str) { (void)str; return list; }
+void curl_slist_free_all(struct curl_slist *list) { (void)list; }
+CURLM *curl_multi_init(void) { return NULL; }
+CURLMcode curl_multi_cleanup(CURLM *m) { (void)m; return CURLM_OK; }
+CURLMcode curl_multi_add_handle(CURLM *m, CURL *e) { (void)m; (void)e; return CURLM_OK; }
+CURLMcode curl_multi_remove_handle(CURLM *m, CURL *e) { (void)m; (void)e; return CURLM_OK; }
+CURLMcode curl_multi_perform(CURLM *m, int *running) { (void)m; if (running) *running = 0; return CURLM_OK; }
+CURLMcode curl_multi_poll(CURLM *m, void *fds, unsigned nfds, int timeout_ms, int *numfds) { (void)m; (void)fds; (void)nfds; (void)timeout_ms; if (numfds) *numfds = 0; return CURLM_OK; }
+CURLMsg *curl_multi_info_read(CURLM *m, int *msgs) { (void)m; if (msgs) *msgs = 0; return NULL; }
+EOF
+    CURL_STUB_SRC="$tmp/curl_stub.c"
+fi
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -c rename_replace.c -o "$tmp/rename_replace_check.o"
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -DEUSHULLY_BUILD_COMMIT='"test"' -Wall -Wextra -Werror \
@@ -2768,7 +2904,7 @@ done
 # Unit-test WebDAV URL/XML/path/config/conflict helpers + Online mirror fallback JSON translation
 "${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L $CURL_CFLAGS -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -I"$tmp" -I../eushully_sdl/src \
-    webdav_sync.c online.c preferences.c -x c - $CURL_LIBS -o "$tmp/test_webdav_online" <<'EOF'
+    webdav_sync.c online.c preferences.c $CURL_STUB_SRC -x c - $CURL_LIBS -o "$tmp/test_webdav_online" <<'EOF'
 #include "webdav_sync.h"
 #include "switch_host.h"
 #include <assert.h>

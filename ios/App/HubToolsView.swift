@@ -173,7 +173,7 @@ struct HubFontsView: View {
                 }
             }.listRowBackground(HubTheme.surface)
 
-            Section("Installed fonts") {
+            Section {
                 Button {
                     HubFontManager.setSelectedFontName(nil, for: gameID)
                     selectedName = nil
@@ -207,6 +207,8 @@ struct HubFontsView: View {
                     }
                     reload()
                 }
+            } header: {
+                Text("Installed fonts")
             } footer: {
                 Text("Custom fonts take effect the next time you launch a game.")
             }.listRowBackground(HubTheme.surface)

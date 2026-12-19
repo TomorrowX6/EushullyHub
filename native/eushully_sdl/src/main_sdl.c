@@ -987,7 +987,11 @@ static const uint8_t* g_last_sw_frame = NULL;
 static int g_last_sw_w = 0;
 static int g_last_sw_h = 0;
 static char g_shot_req_path[1024] = { 0 };
-static int g_shot_req_state = 0; // 0=idle, 1=pending, 2=ok, -1=err
+#if !defined(_WIN32)
+static _Atomic int g_shot_req_state = 0; // 0=idle, 1=pending, 2=ok, -1=err
+#else
+static volatile int g_shot_req_state = 0; // 0=idle, 1=pending, 2=ok, -1=err
+#endif
 
 #ifdef EUSHULLY_HAVE_LIBPNG
 static int save_rgba_png(const char* path, const uint8_t* rgba, int w, int h) {
