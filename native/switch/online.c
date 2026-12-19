@@ -519,7 +519,7 @@ static char g_mirror_latest_sha[41];
 int switch_fetch_release(const char *url, char *data, int cap, int *length, SwitchProgress update)
 {
     static const char gh_prefix[] = "https://api.github.com/repos/TomorrowX6/EushullyHub/";
-    static const char mirror_url[] = "https://eushully.000.moe/switch/latest.json";
+    static const char mirror_url[] = "https://eushully.000.moe/store/files/switch/latest.json";
     *length = 0;
     if (!url || (strncmp(url, gh_prefix, sizeof(gh_prefix) - 1) != 0 && strcmp(url, mirror_url) != 0) ||
         cap <= 0 || !update)
@@ -532,7 +532,7 @@ int switch_fetch_release(const char *url, char *data, int cap, int *length, Swit
     if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
         status = perform_release_get(url, data, cap, length, update);
         if (status != 200 && status != -2 && strncmp(url, gh_prefix, sizeof(gh_prefix) - 1) == 0) {
-            /* GitHub API unreachable or rate-limited: fall back to https://eushully.000.moe/switch/latest.json */
+            /* GitHub API unreachable or rate-limited: fall back to https://eushully.000.moe/store/files/switch/latest.json */
             if (strstr(url, "/actions/artifacts") != NULL) {
                 enum { MIRROR_CAP = 65536 };
                 char *mirror_buf = malloc(MIRROR_CAP);

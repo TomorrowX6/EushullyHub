@@ -5,9 +5,9 @@ enum UpdateCheck {
     static let dismissedTagKey = "hub.dismissedUpdateTag"
 
     private static let apiBase = "https://api.github.com/repos/TomorrowX6/EushullyHub"
-    static let storeAltSourceURL = URL(string: "https://eushully.000.moe/altstore/source.json")!
-    static let sideStoreURL = URL(string: "sidestore://source?url=https%3A%2F%2Feushully.000.moe%2Faltstore%2Fsource.json")!
-    static let altStoreURL = URL(string: "altstore://source?url=https%3A%2F%2Feushully.000.moe%2Faltstore%2Fsource.json")!
+    static let storeAltSourceURL = URL(string: "https://eushully.000.moe/store/files/altstore/source.json")!
+    static let sideStoreURL = URL(string: "sidestore://source?url=https%3A%2F%2Feushully.000.moe%2Fstore%2Ffiles%2Faltstore%2Fsource.json")!
+    static let altStoreURL = URL(string: "altstore://source?url=https%3A%2F%2Feushully.000.moe%2Fstore%2Ffiles%2Faltstore%2Fsource.json")!
 
     struct Semver: Comparable, Sendable {
         let major: Int

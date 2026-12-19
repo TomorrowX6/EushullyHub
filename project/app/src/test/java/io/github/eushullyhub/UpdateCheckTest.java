@@ -137,7 +137,7 @@ public class UpdateCheckTest {
 
         UpdateCheck.ReleaseInfo merged = UpdateCheck.INSTANCE.mergeFdroidMirror(parsed, fdroid);
         assertEquals(2, merged.getDownloadUrls().size());
-        assertEquals("https://eushully.000.moe/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk",
+        assertEquals("https://eushully.000.moe/store/files/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk",
                 merged.getDownloadUrls().get(0));
         assertTrue(merged.getDownloadUrls().get(1).startsWith("https://github.com/"));
         assertEquals(sha, merged.getSha256());
@@ -157,7 +157,7 @@ public class UpdateCheckTest {
         assertEquals("v0.5.15", fromStore.getTag());
         assertEquals("自建源中文更新日志", fromStore.getNotes());
         assertEquals(sha, fromStore.getSha256());
-        assertEquals("https://eushully.000.moe/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk",
+        assertEquals("https://eushully.000.moe/store/files/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk",
                 fromStore.getDownloadUrls().get(0));
         assertEquals("https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.15/EushullyHub-v0.5.15-arm64-v8a.apk",
                 fromStore.getDownloadUrls().get(1));
@@ -187,17 +187,17 @@ public class UpdateCheckTest {
                 new java.net.URL("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"),
                 "github.com"));
         assertTrue(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("https://eushully.000.moe/fdroid/repo/EushullyHub-v0.5.22-arm64-v8a.apk"),
+                new java.net.URL("https://eushully.000.moe/store/files/fdroid/repo/EushullyHub-v0.5.22-arm64-v8a.apk"),
                 "eushully.000.moe"));
         // Reject userinfo credentials, plain HTTP, and untrusted hosts
         assertFalse(AppUpdater.isAllowedUpdateUrl(
                 new java.net.URL("https://user:pass@github.com/TomorrowX6/EushullyHub/releases/download/v0.5.22/a.apk"),
                 "github.com"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("https://evil@eushully.000.moe/fdroid/repo/a.apk"),
+                new java.net.URL("https://evil@eushully.000.moe/store/files/fdroid/repo/a.apk"),
                 "eushully.000.moe"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("http://eushully.000.moe/fdroid/repo/a.apk"),
+                new java.net.URL("http://eushully.000.moe/store/files/fdroid/repo/a.apk"),
                 "eushully.000.moe"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
                 new java.net.URL("https://evil.example.com/a.apk"),
@@ -289,7 +289,7 @@ public class UpdateCheckTest {
                 "EushullyHub v0.5.15",
                 "In-app update release notes",
                 UpdateCheck.INSTANCE.releaseUrl("v0.5.15"),
-                Collections.singletonList("https://eushully.000.moe/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk"),
+                Collections.singletonList("https://eushully.000.moe/store/files/fdroid/repo/EushullyHub-v0.5.15-arm64-v8a.apk"),
                 "EushullyHub-v0.5.15-arm64-v8a.apk",
                 12_345_678L,
                 null
