@@ -175,6 +175,26 @@ size_t switch_filter_library(SwitchGame *games, size_t count, const char *query)
     return matches;
 }
 
+size_t switch_filter_tab_library(SwitchGame *games, size_t count, SwitchFilterTab tab)
+{
+    if (tab == SWITCH_FILTER_ALL)
+        return count;
+    size_t matches = 0;
+    for (size_t i = 0; i < count; ++i) {
+        int keep = 0;
+        if (tab == SWITCH_FILTER_FAVORITES)
+            keep = games[i].favorite != 0;
+        else if (tab == SWITCH_FILTER_INSTALLED)
+            keep = games[i].system > 0;
+        if (keep) {
+            if (matches != i)
+                games[matches] = games[i];
+            ++matches;
+        }
+    }
+    return matches;
+}
+
 size_t switch_search_library(SwitchGame *results, SwitchGame *library, size_t count, const char *query,
                              SwitchSort sort, int (*detect_translation)(const char *))
 {

@@ -153,6 +153,7 @@ internal object UiKit {
     }
 
     fun tintAlertDialog(dialog: AlertDialog, accent: Int): AlertDialog {
+        HighRefreshRate.apply(dialog)
         val ctx = dialog.context
         val onColor = accentOnSurface(ctx, accent)
         val disabledColor = ctx.getColor(R.color.ui_text_disabled)
@@ -313,6 +314,12 @@ internal object UiKit {
         }
     }
 
+    fun engineSeriesTone(series: EngineSeries): Tone = when (series) {
+        EngineSeries.SYS5 -> Tone.SUCCESS
+        EngineSeries.SYS4 -> Tone.INFO
+        EngineSeries.SYS3 -> Tone.WARNING
+    }
+
     fun styleChip(view: TextView, tone: Tone, dot: Boolean = false) {
         val ctx = view.context
         val fg = if (tone == Tone.PRIMARY) primaryToneFgColor(ctx) else ctx.getColor(tone.fgRes)
@@ -330,6 +337,23 @@ internal object UiKit {
         } else {
             view.setCompoundDrawablesRelative(null, null, null, null)
         }
+    }
+
+    fun styleFilterChip(view: TextView, selected: Boolean) {
+        val ctx = view.context
+        val shape = GradientDrawable().apply {
+            cornerRadius = dp(ctx, 100f)
+            if (selected) {
+                setColor(primaryColor(ctx))
+            } else {
+                setColor(surfaceColor(ctx))
+                setStroke(dpInt(ctx, 1).coerceAtLeast(1), ctx.getColor(R.color.ui_outline))
+            }
+        }
+        val rippleColor = ctx.getColor(if (selected) R.color.ui_ripple_on_color else R.color.ui_ripple)
+        view.background = RippleDrawable(ColorStateList.valueOf(rippleColor), shape, null)
+        view.setTextColor(if (selected) onPrimaryColor(ctx) else ctx.getColor(R.color.ui_text_secondary))
+        view.isSelected = selected
     }
 
     fun bindChips(row: View, chips: List<Chip>) {

@@ -10,6 +10,7 @@
 #include "switch_host.h"
 #include "switch_raster.h"
 #include "switch_ui.h"
+#include "webdav_sync.h"
 
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -25,14 +26,16 @@
 
 enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 16, TEXT_CACHE = 96 };
 typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
-    PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT } Screen;
-typedef enum { PLAY, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CONTROLS, GAME_PATCHES, GAME_MODIFIERS,
-    GAME_UNINSTALL, GAME_ACTIONS } GameAction;
-typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
+    PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT, WEBDAV } Screen;
+typedef enum { PLAY, GAME_FAVORITE, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CLOUD_SYNC, GAME_CONTROLS, GAME_PATCHES,
+    GAME_MODIFIERS, GAME_UNINSTALL, GAME_ACTIONS } GameAction;
+typedef enum { RESCAN, DEFAULT_ENCODING, STORAGE, WEBDAV_SETTINGS, DIAGNOSTIC_SETTINGS, ABOUT, GLOBAL_CONTROLS, ONLINE_ACCESS,
     LANGUAGE, LIBRARY_SORT, THEME, PALETTE, UPDATE_CHECK, DOWNLOAD_CONCURRENCY, SETTINGS_ACTIONS } SettingsAction;
+typedef enum { WEBDAV_ENABLE, WEBDAV_AUTO_SYNC, WEBDAV_URL, WEBDAV_USER, WEBDAV_PASS, WEBDAV_REMOTE_DIR,
+    WEBDAV_TEST, WEBDAV_ROWS } WebDavRow;
 enum { ONLINE_GAMES = sizeof(online_games) / sizeof(*online_games), TERMS_PAGE = 12, LOG_LINES = 1024,
     DOCUMENT_PAGE = 12, DOCUMENT_WIDTH = 1138, MAX_DOCUMENTS = 128, CONFIRM_CACHE = 100, CONFIRM_UNINSTALL, CONFIRM_UPDATE,
-    CONFIRM_UNINSTALL_WITHOUT_LINK };
+    CONFIRM_UNINSTALL_WITHOUT_LINK, CONFIRM_WEBDAV_SYNC };
 typedef struct {
     SDL_Texture *texture;
     TTF_Font *font;
@@ -104,6 +107,8 @@ typedef struct {
     int online_consent, pending_online;
     bool online_focus;
     SwitchSort sort;
+    SwitchFilterTab filter_tab;
+    SwitchWebDavConfig webdav;
     int language;
     int theme, palette, download_concurrency;
     size_t catalog_selected;
@@ -119,6 +124,7 @@ typedef struct {
 
 static const char *const codepage_names[] = {"Auto", "Japanese / CP932", "Chinese / CP936", "UTF-8"};
 static const char *const sort_names[] = {"Name", "Catalog order", "Release date"};
+static const char *const filter_tab_names[SWITCH_FILTER_COUNT] = {"All", "Favorites", "Installed"};
 static Framebuffer framebuffer;
 static Mutex framebuffer_mutex = 0;
 static int video_fb_w = SWITCH_VIDEO_WIDTH;
@@ -506,13 +512,37 @@ static void draw_library(View *v, const Hub *hub)
     sw_stroke_aa(&v->canvas, bx, by + 12, bw, 34, 17, 1, pill_bdr, 185u);
     text_view_centered(v, v->tiny, browse_txt, bx, by + 12, bw, 34, pill_fg);
 
-    /* Section title + subtitle + right count pill */
-    label(v, v->large, "Your games", 64, 184, 310, v->colors.ink);
-    int title_w = measure_text_w(v->large, switch_tr(v->language, "Your games"));
-    int sub_x = 64 + title_w + 22;
-    if (sub_x < 240) sub_x = 240;
-    if (sub_x > 410) sub_x = 410;
-    text_view(v, v->small, subtitle, sub_x, 198, 1040 - sub_x, v->colors.muted);
+    /* Section title + filter tabs (All / Favorites / Installed) + right count pill */
+    label(v, v->large, "Your games", 64, 184, 240, v->colors.ink);
+    int tab_x = 310;
+    int tab_y = 192;
+    /* ZL/ZR indicator pill */
+    sw_panel_alpha(&v->canvas, tab_x, tab_y + 2, 64, 28, 14,
+                   light ? 0xE6ECF8u : 0x222A40u, 235u);
+    sw_stroke_aa(&v->canvas, tab_x, tab_y + 2, 64, 28, 14, 1, v->colors.outline, 165u);
+    text_view_centered(v, v->tiny, "ZL/ZR", tab_x, tab_y + 2, 64, 28, v->colors.muted);
+    tab_x += 74;
+    for (int t = 0; t < SWITCH_FILTER_COUNT; ++t) {
+        const char *tlabel = switch_tr(v->language, filter_tab_names[t]);
+        bool active_tab = ((int)hub->filter_tab == t);
+        int tw = measure_text_w(v->tiny, tlabel) + 26;
+        if (tw < 66) tw = 66;
+        if (active_tab) {
+            sw_gradient_panel(&v->canvas, tab_x, tab_y, tw, 32, 16,
+                              sw_lerp_rgb24(accent, 0xFFFFFFu, light ? 12u : 28u),
+                              sw_lerp_rgb24(accent, SW_UI_PRIMARY, 96u), 250u);
+            sw_stroke_aa(&v->canvas, tab_x, tab_y, tw, 32, 16, 1, 0xDCE4FFu, 175u);
+            text_view_centered(v, v->tiny, tlabel, tab_x, tab_y, tw, 32,
+                               light ? 0xFFFFFFu : SW_UI_ON_PRIMARY);
+        } else {
+            sw_panel_alpha(&v->canvas, tab_x, tab_y, tw, 32, 16, light ? 0xFFFFFFu : 0x1A2033u, 225u);
+            sw_stroke_aa(&v->canvas, tab_x, tab_y, tw, 32, 16, 1, v->colors.outline, 155u);
+            text_view_centered(v, v->tiny, tlabel, tab_x, tab_y, tw, 32, v->colors.muted);
+        }
+        tab_x += tw + 10;
+    }
+    if (tab_x + 120 < 1120)
+        text_view(v, v->tiny, subtitle, tab_x + 8, 200, 1110 - (tab_x + 8), v->colors.muted);
 
     if (!hub->count) {
         unsigned e_top = light ? 0xFFFFFFu : 0x1D2335u;
@@ -527,14 +557,17 @@ static void draw_library(View *v, const Hub *hub)
         sw_stroke_aa(&v->canvas, 598, 286, 84, 84, 24, 2, accent, 200u);
         text_view_centered(v, v->large, "E", 598, 286, 84, 84, accent);
         const char *empty_title = switch_tr(v->language, hub->read_error ? "Could not read the library." :
+                                            hub->filter_tab == SWITCH_FILTER_FAVORITES ? "No favorite games" :
                                             *query ? "No matching games" : "No games to show");
         text_view_centered(v, v->normal, empty_title, 140, 388, 1000, 38, v->colors.ink);
         char guidance[256];
         snprintf(guidance, sizeof(guidance), switch_tr(v->language, "Copy an extracted game folder to %s"), EUSHULLY_GAMES);
-        const char *guide_txt = *query ? switch_tr(v->language, "Press X to edit your search or B to clear it.") : guidance;
-        sw_panel_alpha(&v->canvas, 288, 444, 704, 48, 16, light ? 0xE6ECF8u : 0x101420u, 245u);
-        sw_stroke_aa(&v->canvas, 288, 444, 704, 48, 16, 1, v->colors.outline, 145u);
-        text_view_centered(v, v->small, guide_txt, 300, 444, 680, 48, v->colors.muted);
+        const char *guide_txt = hub->filter_tab == SWITCH_FILTER_FAVORITES
+            ? switch_tr(v->language, "Open a game and press Y to add it to Favorites, or press ZL/ZR to switch tabs.")
+            : *query ? switch_tr(v->language, "Press X to edit your search or B to clear it.") : guidance;
+        sw_panel_alpha(&v->canvas, 240, 444, 800, 48, 16, light ? 0xE6ECF8u : 0x101420u, 245u);
+        sw_stroke_aa(&v->canvas, 240, 444, 800, 48, 16, 1, v->colors.outline, 145u);
+        text_view_centered(v, v->small, guide_txt, 252, 444, 776, 48, v->colors.muted);
         return;
     }
 
@@ -594,6 +627,11 @@ static void draw_library(View *v, const Hub *hub)
         /* Crisp 1px cover rim */
         sw_stroke_aa(&v->canvas, x + 12, y + 12, 252, 200, 16, 1,
                      active ? 0xFFFFFFu : v->colors.outline, active ? (light ? 160u : 52u) : 110u);
+        if (game->favorite) {
+            sw_panel_alpha(&v->canvas, x + 226, y + 20, 30, 30, 15, 0x141824u, 215u);
+            sw_stroke_aa(&v->canvas, x + 226, y + 20, 30, 30, 15, 1, SW_UI_ACCENT_AMBER, 235u);
+            text_view_centered(v, v->tiny, "★", x + 226, y + 20, 30, 30, SW_UI_ACCENT_AMBER);
+        }
 
         text_view(v, v->normal, game->display_title ? game->display_title : game->name,
                   x + 16, y + 222, 244, (active && !light) ? 0xFFFFFFu : v->colors.ink);
@@ -788,6 +826,7 @@ static const char *screen_breadcrumb(const Hub *hub)
     case MODIFIERS: return "Modifiers";
     case PRESETS: return "Modifier presets";
     case USAGE: return "Storage and cache";
+    case WEBDAV: return "WebDAV cloud saves";
     case DIAGNOSTICS: return "Logs and diagnostics";
     case ABOUT_PAGE: return "About EushullyHub";
     case LOGS: return "Logs and diagnostics";
@@ -897,16 +936,19 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
                 game->system == 5 ? "AGE SYS5  /  LOCAL GAME" :
                 game->system == 4 ? "AGE SYS4  /  LOCAL GAME" : "AGE SYS3  /  LOCAL GAME");
         row(v, PLAY, hub->focus, "Start game", NULL);
+        row(v, GAME_FAVORITE, hub->focus, "Favorite", game->favorite ? "Favorited ★" : "Off");
         row(v, ENCODING, hub->focus, "Text encoding", encoding_name(hub->encoding));
         row(v, GAME_FOLDER, hub->focus, "Game folder", "SD card");
         row(v, GAME_SAVES, hub->focus, "Save manager", "SD card");
+        row(v, GAME_CLOUD_SYNC, hub->focus, "Cloud sync (WebDAV)", hub->webdav.enabled ? "Ready" : "Disabled");
         row(v, GAME_CONTROLS, hub->focus, "Controller profile", "Per game");
         row(v, GAME_PATCHES, hub->focus, "Patches and translations", "SD card");
         row(v, GAME_MODIFIERS, hub->focus, "Modifiers", NULL);
         row(v, GAME_UNINSTALL, hub->focus, "Delete base game", NULL);
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
-        hint(v, "A", hub->focus == PLAY ? "Start" : hub->focus == ENCODING ? "Change" : "Open", 900, 142);
+        hint(v, "Y", game->favorite ? "Unfavorite" : "Favorite", 520, 165);
+        hint(v, "A", hub->focus == PLAY ? "Start" : (hub->focus == ENCODING || hub->focus == GAME_FAVORITE) ? "Change" : "Open", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -915,6 +957,7 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
         row(v, RESCAN, hub->focus, "Rescan game folders", "SD card");
         row(v, DEFAULT_ENCODING, hub->focus, "Default text encoding", encoding_name(hub->default_encoding));
         row(v, STORAGE, hub->focus, "Storage", "SD card");
+        row(v, WEBDAV_SETTINGS, hub->focus, "WebDAV cloud saves", hub->webdav.enabled ? "Enabled" : "Disabled");
         row(v, DIAGNOSTIC_SETTINGS, hub->focus, "Logs and diagnostics", NULL);
         row(v, ABOUT, hub->focus, "About EushullyHub", NULL);
         row(v, GLOBAL_CONTROLS, hub->focus, "Controller profiles", "Global");
@@ -931,6 +974,22 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
         hint(v, "A", "Select", 900, 142);
+        hint(v, "B", "Back", 1094, 116);
+        break;
+    }
+    case WEBDAV: {
+        heading(v, "WebDAV cloud saves", "GLOBAL  /  WEBDAV.INI");
+        row(v, WEBDAV_ENABLE, hub->focus, "Enable WebDAV sync", hub->webdav.enabled ? "On" : "Off");
+        row(v, WEBDAV_AUTO_SYNC, hub->focus, "Auto-sync on launch and exit", hub->webdav.auto_sync ? "On" : "Off");
+        row(v, WEBDAV_URL, hub->focus, "Server URL", hub->webdav.url[0] ? hub->webdav.url : "Not set");
+        row(v, WEBDAV_USER, hub->focus, "Username", hub->webdav.username[0] ? hub->webdav.username : "Not set");
+        row(v, WEBDAV_PASS, hub->focus, "Password", hub->webdav.password[0] ? "Configured" : "Not set");
+        row(v, WEBDAV_REMOTE_DIR, hub->focus, "Remote folder",
+            hub->webdav.remote_dir[0] ? hub->webdav.remote_dir : "/EushullyHub/Saves");
+        row(v, WEBDAV_TEST, hub->focus, "Test connection", NULL);
+        hint(v, "L", "Previous page", 64, 173);
+        hint(v, "R", "Next page", 296, 150);
+        hint(v, "A", hub->focus == WEBDAV_TEST ? "Test" : "Edit", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -951,14 +1010,15 @@ static void draw_hub(View *v, const Hub *hub, SwitchPickerNotice notice, Uint64 
         row(v, 0, hub->focus, "Export saves to ZIP", "export.zip");
         row(v, 1, hub->focus, "Import saves from ZIP", "import.zip");
         row(v, 2, hub->focus, "Restore last backup", "backup.zip");
+        row(v, 3, hub->focus, "Cloud sync (WebDAV)", hub->webdav.enabled ? "Ready" : "Disabled");
         const char *name = hub->save_files;
         for (size_t i = 0; i < hub->save_count; ++i) {
-            row(v, i + 3, hub->focus, name, "Save file");
+            row(v, i + 4, hub->focus, name, "Save file");
             name += strlen(name) + 1;
         }
         hint(v, "L", "Previous page", 64, 173);
         hint(v, "R", "Next page", 296, 150);
-        hint(v, "A", hub->focus < 3 ? "Select" : "Delete", 900, 142);
+        hint(v, "A", hub->focus < 4 ? "Select" : "Delete", 900, 142);
         hint(v, "B", "Back", 1094, 116);
         break;
     }
@@ -1421,6 +1481,7 @@ static void refresh(Hub *hub)
         hub->library[i].display_title = hub->library[i].titles[hub->language];
     switch_mark_duplicate_titles(hub->library, hub->library_count);
     hub->count = switch_search_library(hub->games, hub->library, hub->library_count, query, hub->sort, detect_translation);
+    hub->count = switch_filter_tab_library(hub->games, hub->count, hub->filter_tab);
     hub->selected = 0;
     if (!hub->count)
         hub->online_focus = true;
@@ -1447,9 +1508,49 @@ static void rescan(Hub *hub)
             hub->read_error = -1;
         }
     }
-    for (size_t i = 0; i < hub->library_count; ++i)
+    for (size_t i = 0; i < hub->library_count; ++i) {
         identify_game(&hub->library[i]);
+        hub->library[i].favorite = switch_is_favorite(EUSHULLY_SD_ROOT, hub->library[i].name);
+    }
     refresh(hub);
+}
+
+static bool toggle_favorite(Hub *hub)
+{
+    if (!hub || hub->selected >= hub->count)
+        return false;
+    SwitchGame *game = &hub->games[hub->selected];
+    int next = game->favorite ? 0 : 1;
+    if (!switch_set_favorite(EUSHULLY_SD_ROOT, game->name, next))
+        return false;
+    game->favorite = next;
+    if (game->source_index < hub->library_count)
+        hub->library[game->source_index].favorite = next;
+    return true;
+}
+
+static bool prompt_text_input(PadState *pad, int language, const char *header,
+                              const char *initial, char *out, size_t cap)
+{
+    SwkbdConfig keyboard;
+    if (R_FAILED(swkbdCreate(&keyboard, 0)))
+        return false;
+    swkbdConfigMakePresetDefault(&keyboard);
+    swkbdConfigSetType(&keyboard, SwkbdType_Normal);
+    swkbdConfigSetHeaderText(&keyboard, switch_tr(language, header));
+    swkbdConfigSetOkButtonText(&keyboard, switch_tr(language, "Confirm"));
+    swkbdConfigSetInitialText(&keyboard, initial ? initial : "");
+    swkbdConfigSetStringLenMax(&keyboard, cap > 1 ? (u32)(cap - 1) : 1u);
+    char value[512] = {0};
+    size_t max_in = cap < sizeof(value) ? cap : sizeof(value);
+    Result result = swkbdShow(&keyboard, value, max_in);
+    swkbdClose(&keyboard);
+    padUpdate(pad);
+    if (R_SUCCEEDED(result)) {
+        snprintf(out, cap, "%s", value);
+        return true;
+    }
+    return false;
 }
 
 static void refresh_selection(Hub *hub)
@@ -1612,7 +1713,7 @@ static bool load_list(char **files, size_t *count, const char *game, char *error
 static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, int cap)
 {
     const char *game = hub->games[hub->selected].name;
-    const char *name = action == SAVE_DELETE ? list_entry(hub->save_files, hub->focus - 3) : NULL;
+    const char *name = action == SAVE_DELETE ? list_entry(hub->save_files, hub->focus - 4) : NULL;
     *detail = 0;
     if (switch_save_action(action, game, name, detail, cap) < 0)
         return (SwitchPickerNotice){"Save operation failed", detail};
@@ -1624,8 +1725,8 @@ static SwitchPickerNotice run_save_action(Hub *hub, int action, char *detail, in
         hub->focus = 0;
         return (SwitchPickerNotice){"Saved changes, but could not reload the list", detail};
     }
-    if (hub->focus >= hub->save_count + 3)
-        hub->focus = hub->save_count + 2;
+    if (hub->focus >= hub->save_count + 4)
+        hub->focus = hub->save_count + 3;
     return (SwitchPickerNotice){action == SAVE_DELETE ? "Save deleted" :
                                 action == SAVE_IMPORT ? "Saves imported" : "Backup restored",
                                 "The previous state is kept in backup.zip."};
@@ -1710,6 +1811,34 @@ static int import_progress(int phase, int percent) { return show_progress(phase,
 static int online_progress(int phase, int percent) { return show_progress(phase, percent, true, false); }
 static int update_progress(int phase, int percent) { return show_progress(phase, percent, false, true); }
 
+static SwitchPickerNotice run_webdav_sync(Hub *hub, char *detail, int cap)
+{
+    progress_ui.phase = -1;
+    *detail = 0;
+    const SwitchGame *game = &hub->games[hub->selected];
+    const char *remote_id = (game->catalog_id && *game->catalog_id) ? game->catalog_id : game->name;
+    int rc = switch_webdav_sync_game(EUSHULLY_SD_ROOT, game->name, remote_id, update_progress, detail, cap);
+    if (hub->screen == SAVES)
+        (void)load_list(&hub->save_files, &hub->save_count, game->name, detail, cap);
+    if (rc == -2)
+        return (SwitchPickerNotice){"WebDAV sync canceled", NULL};
+    if (rc != 0)
+        return (SwitchPickerNotice){"WebDAV sync failed", detail[0] ? detail : NULL};
+    return (SwitchPickerNotice){"WebDAV sync complete", detail[0] ? detail : NULL};
+}
+
+static SwitchPickerNotice run_webdav_test(const Hub *hub, char *detail, int cap)
+{
+    progress_ui.phase = -1;
+    *detail = 0;
+    int rc = switch_webdav_test_connection(&hub->webdav, update_progress, detail, cap);
+    if (rc == -2)
+        return (SwitchPickerNotice){"WebDAV test canceled", NULL};
+    if (rc != 0)
+        return (SwitchPickerNotice){"WebDAV connection failed", detail[0] ? detail : NULL};
+    return (SwitchPickerNotice){"WebDAV connection succeeded", detail[0] ? detail : NULL};
+}
+
 static SwitchPickerNotice run_update(char *detail, int cap)
 {
     progress_ui.phase = -1;
@@ -1773,6 +1902,7 @@ static int screen_depth(Screen s)
     case MODIFIERS:
     case ONLINE_GAME:
     case USAGE:
+    case WEBDAV:
     case DIAGNOSTICS:
     case ABOUT_PAGE: return 2;
     case PRESETS:
@@ -1799,6 +1929,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
     hub.theme = switch_pref_choice(EUSHULLY_SD_ROOT, "theme", SWITCH_THEMES);
     hub.palette = switch_pref_choice(EUSHULLY_SD_ROOT, "palette", SWITCH_PALETTES);
     hub.download_concurrency = switch_download_concurrency(EUSHULLY_SD_ROOT);
+    (void)switch_webdav_config_load(EUSHULLY_SD_ROOT, &hub.webdav);
     rescan(&hub);
     SDL_SetMainReady();
     if (SDL_Init(0) < 0)
@@ -1918,6 +2049,23 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     if (tx >= 64 && tx <= 1216 && ty >= 114 && ty <= 180) {
                         hub.online_focus = true;
                         pressed |= HidNpadButton_A;
+                    } else if (ty >= 186 && ty <= 228 && tx >= 384 && tx <= 820) {
+                        int tab_x = 384;
+                        for (int t = 0; t < SWITCH_FILTER_COUNT; ++t) {
+                            const char *tlabel = switch_tr(view.language, filter_tab_names[t]);
+                            int tw = measure_text_w(view.tiny, tlabel) + 26;
+                            if (tw < 66) tw = 66;
+                            if (tx >= tab_x && tx <= tab_x + tw) {
+                                if ((int)hub.filter_tab != t) {
+                                    hub.filter_tab = (SwitchFilterTab)t;
+                                    refresh(&hub);
+                                    hub.online_focus = !hub.count;
+                                    redraw = 1;
+                                }
+                                break;
+                            }
+                            tab_x += tw + 10;
+                        }
                     } else if (hub.count && ty >= 236 && ty <= 582) {
                         for (size_t col = 0; col < COLUMNS; ++col) {
                             int cx = 64 + (int)col * 292;
@@ -1941,10 +2089,11 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     int in_row = (ty - 236) % 70;
                     if (rel >= 0 && rel < ROWS && in_row <= 60) {
                         size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
-                            hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
+                            hub.screen == SAVES ? hub.save_count + 4 : hub.screen == IMPORTS ? hub.import_count :
                             hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
                             hub.screen == ONLINE_GAME ? 3 : hub.screen == MODIFIERS ? 4 :
                             hub.screen == PRESETS ? (size_t)(hub.preset_count > 0 ? hub.preset_count : 0) : hub.screen == USAGE ? 5 :
+                            hub.screen == WEBDAV ? WEBDAV_ROWS :
                             (hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) ? 2 :
                             (hub.screen == LOGS || hub.screen == LICENSES) ? hub.document_count :
                             hub.screen == SETTINGS ? SETTINGS_ACTIONS : 0;
@@ -1996,6 +2145,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         }
                     } else if (hub.pending_action == CONFIRM_UPDATE && confirm) {
                         notice = run_update(detail, sizeof(detail));
+                    } else if (hub.pending_action == CONFIRM_WEBDAV_SYNC && confirm) {
+                        notice = run_webdav_sync(&hub, detail, sizeof(detail));
                     } else if (hub.pending_action && confirm)
                         notice = hub.screen == PATCHES ? run_patch_action(&hub, hub.pending_action, detail, sizeof(detail)) :
                             run_save_action(&hub, hub.pending_action, detail, sizeof(detail));
@@ -2009,8 +2160,10 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (hub.screen == LICENSES || hub.screen == LOGS) {
                     hub.screen = hub.screen == LICENSES ? ABOUT_PAGE : DIAGNOSTICS;
                     hub.focus = 1;
-                } else if (hub.screen == USAGE || hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) {
-                    hub.focus = hub.screen == USAGE ? STORAGE : hub.screen == DIAGNOSTICS ? DIAGNOSTIC_SETTINGS : ABOUT;
+                } else if (hub.screen == USAGE || hub.screen == WEBDAV || hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE) {
+                    hub.focus = hub.screen == USAGE ? STORAGE :
+                                hub.screen == WEBDAV ? WEBDAV_SETTINGS :
+                                hub.screen == DIAGNOSTICS ? DIAGNOSTIC_SETTINGS : ABOUT;
                     hub.screen = SETTINGS;
                 } else if (hub.screen == PRESETS) {
                     hub.screen = MODIFIERS;
@@ -2055,6 +2208,18 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     hub.focus = 0;
                 } else if (pressed & HidNpadButton_X) {
                     search(&hub, &pad, view.language);
+                } else if (pressed & (HidNpadButton_ZL | HidNpadButton_ZR)) {
+                    int dir = (pressed & HidNpadButton_ZR) ? 1 : -1;
+                    hub.filter_tab = (SwitchFilterTab)(((int)hub.filter_tab + dir + SWITCH_FILTER_COUNT) % SWITCH_FILTER_COUNT);
+                    refresh(&hub);
+                    hub.online_focus = !hub.count;
+                } else if ((pressed & HidNpadButton_StickR) && !hub.online_focus && hub.count) {
+                    if (!toggle_favorite(&hub))
+                        notice = (SwitchPickerNotice){"Could not save favorite", "Check that the SD card is writable."};
+                    else if (hub.filter_tab == SWITCH_FILTER_FAVORITES) {
+                        refresh_selection(&hub);
+                        hub.online_focus = !hub.count;
+                    }
                 } else if ((pressed & HidNpadButton_A) && hub.count) {
                     hub.screen = DETAILS;
                     hub.focus = 0;
@@ -2070,15 +2235,19 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                 } else if (!hub.online_focus && (pressed & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_AnyUp | HidNpadButton_AnyDown))) {
                     move_selection(&hub.selected, hub.count, COLUMNS, pressed & (HidNpadButton_R | HidNpadButton_AnyDown));
                 }
+            } else if (hub.screen == DETAILS && (pressed & HidNpadButton_Y)) {
+                if (!toggle_favorite(&hub))
+                    notice = (SwitchPickerNotice){"Could not save favorite", "Check that the SD card is writable."};
             } else if (hub.screen == CONTROLS && (pressed & (HidNpadButton_AnyLeft | HidNpadButton_AnyRight))) {
                 hub.binding_delta = (hub.binding_delta + (pressed & HidNpadButton_AnyRight ? 1 : PAD_BUTTONS - 1)) % PAD_BUTTONS;
             } else if (pressed & (HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_L | HidNpadButton_R)) {
                 size_t count = hub.screen == DETAILS ? GAME_ACTIONS : hub.screen == CONTROLS ? PAD_ACTIONS :
-                    hub.screen == SAVES ? hub.save_count + 3 : hub.screen == IMPORTS ? hub.import_count :
+                    hub.screen == SAVES ? hub.save_count + 4 : hub.screen == IMPORTS ? hub.import_count :
                     hub.screen == PATCHES ? 2 : hub.screen == CATALOG ? ONLINE_GAMES :
                     hub.screen == ONLINE_GAME ? 3 : hub.screen == TERMS ? terms_pages(view.language) :
                     hub.screen == MODIFIERS ? 4 : hub.screen == PRESETS ? (size_t)(hub.preset_count > 0 ? hub.preset_count : 0) :
-                    hub.screen == USAGE ? 5 : hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE ? 2 :
+                    hub.screen == USAGE ? 5 : hub.screen == WEBDAV ? WEBDAV_ROWS :
+                    hub.screen == DIAGNOSTICS || hub.screen == ABOUT_PAGE ? 2 :
                     hub.screen == LOGS || hub.screen == LICENSES ? hub.document_count :
                     hub.screen == DOCUMENT ? (hub.line_count + DOCUMENT_PAGE - 1) / DOCUMENT_PAGE : SETTINGS_ACTIONS;
                 size_t step = hub.screen != TERMS && hub.screen != DOCUMENT &&
@@ -2205,6 +2374,42 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         notice = (SwitchPickerNotice){"Restore the original files?", "Files added by the patch will be removed."};
                     } else
                         notice = (SwitchPickerNotice){"No original backup is available", NULL};
+                } else if (hub.screen == WEBDAV) {
+                    if (hub.focus == WEBDAV_ENABLE) {
+                        hub.webdav.enabled = !hub.webdav.enabled;
+                        if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                            notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                    } else if (hub.focus == WEBDAV_AUTO_SYNC) {
+                        hub.webdav.auto_sync = !hub.webdav.auto_sync;
+                        if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                            notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                    } else if (hub.focus == WEBDAV_URL) {
+                        if (prompt_text_input(&pad, view.language, "WebDAV server URL", hub.webdav.url,
+                                              hub.webdav.url, sizeof(hub.webdav.url))) {
+                            if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                                notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                        }
+                    } else if (hub.focus == WEBDAV_USER) {
+                        if (prompt_text_input(&pad, view.language, "WebDAV username", hub.webdav.username,
+                                              hub.webdav.username, sizeof(hub.webdav.username))) {
+                            if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                                notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                        }
+                    } else if (hub.focus == WEBDAV_PASS) {
+                        if (prompt_text_input(&pad, view.language, "WebDAV password", hub.webdav.password,
+                                              hub.webdav.password, sizeof(hub.webdav.password))) {
+                            if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                                notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                        }
+                    } else if (hub.focus == WEBDAV_REMOTE_DIR) {
+                        if (prompt_text_input(&pad, view.language, "WebDAV remote folder", hub.webdav.remote_dir,
+                                              hub.webdav.remote_dir, sizeof(hub.webdav.remote_dir))) {
+                            if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
+                                notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
+                        }
+                    } else if (hub.focus == WEBDAV_TEST) {
+                        notice = run_webdav_test(&hub, detail, sizeof(detail));
+                    }
                 } else if (hub.screen == SAVES) {
                     if (hub.focus == 0)
                         notice = run_save_action(&hub, SAVE_EXPORT, detail, sizeof(detail));
@@ -2215,9 +2420,16 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     } else if (hub.focus == 2) {
                         hub.pending_action = SAVE_RESTORE;
                         notice = (SwitchPickerNotice){"Replace current saves with the last backup?", "The current saves will become the new backup."};
+                    } else if (hub.focus == 3) {
+                        if (!hub.webdav.enabled || !switch_webdav_validate_url(hub.webdav.url)) {
+                            notice = (SwitchPickerNotice){"WebDAV cloud saves", "Configure and enable WebDAV in Settings first."};
+                        } else {
+                            hub.pending_action = CONFIRM_WEBDAV_SYNC;
+                            notice = (SwitchPickerNotice){"Sync saves with WebDAV?", "Conflicts are kept as .conflict backup files."};
+                        }
                     } else {
                         hub.pending_action = SAVE_DELETE;
-                        notice = (SwitchPickerNotice){"Delete this save?", list_entry(hub.save_files, hub.focus - 3)};
+                        notice = (SwitchPickerNotice){"Delete this save?", list_entry(hub.save_files, hub.focus - 4)};
                     }
                 } else if (hub.screen == DETAILS) {
                     const SwitchGame *game = &hub.games[hub.selected];
@@ -2226,6 +2438,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         *codepage = hub.encoding;
                         result = 1;
                         break;
+                    } else if (hub.focus == GAME_FAVORITE) {
+                        if (!toggle_favorite(&hub))
+                            notice = (SwitchPickerNotice){"Could not save favorite", "Check that the SD card is writable."};
                     } else if (hub.focus == ENCODING) {
                         if (!change_encoding(game->name, &hub.encoding))
                             notice = (SwitchPickerNotice){"Could not save text encoding", "Check that the SD card is writable."};
@@ -2240,6 +2455,13 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                             hub.focus = 0;
                         } else
                             notice = (SwitchPickerNotice){"Could not list saves", detail};
+                    } else if (hub.focus == GAME_CLOUD_SYNC) {
+                        if (!hub.webdav.enabled || !switch_webdav_validate_url(hub.webdav.url)) {
+                            notice = (SwitchPickerNotice){"WebDAV cloud saves", "Configure and enable WebDAV in Settings first."};
+                        } else {
+                            hub.pending_action = CONFIRM_WEBDAV_SYNC;
+                            notice = (SwitchPickerNotice){"Sync saves with WebDAV?", "Conflicts are kept as .conflict backup files."};
+                        }
                     } else if (hub.focus == GAME_CONTROLS)
                         open_controls(&hub);
                     else if (hub.focus == GAME_PATCHES) {
@@ -2289,6 +2511,11 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     case STORAGE:
                         measure_usage(&hub);
                         hub.screen = USAGE;
+                        hub.focus = 0;
+                        break;
+                    case WEBDAV_SETTINGS:
+                        (void)switch_webdav_config_load(EUSHULLY_SD_ROOT, &hub.webdav);
+                        hub.screen = WEBDAV;
                         hub.focus = 0;
                         break;
                     case DIAGNOSTIC_SETTINGS:

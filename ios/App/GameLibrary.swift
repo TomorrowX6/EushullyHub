@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
-struct GameProfile: Decodable {
+struct GameProfile: Decodable, Sendable {
     let ProfileId: String
     let DisplayTitle: String
     let EngineBuild: String
@@ -11,7 +11,7 @@ struct GameProfile: Decodable {
     let SaveSubdirectory: String?
 }
 
-struct InstalledGame: Identifiable {
+struct InstalledGame: Identifiable, Sendable {
     let folder: URL
     let root: URL
     let profile: GameProfile
@@ -52,7 +52,7 @@ enum LibraryError: LocalizedError {
     }
 }
 
-struct LibraryStorage {
+struct LibraryStorage: Sendable {
     static let patchBackupName = ".eushullyhub_backup"
     private static let saveClaimName = ".eushullyhub-save-claim"
     private static let saveOwnerLock = NSLock()
@@ -61,14 +61,24 @@ struct LibraryStorage {
         let claim: UUID?
     }
     let documents: URL
-    private let files = FileManager.default
+    private var files: FileManager { FileManager.default }
 
-    static let archiveTypes: [UTType] = [
-        .zip, .archive, .gzip,
-        UTType(importedAs: "org.7-zip.7-zip-archive"),
-        UTType(importedAs: "com.rarlab.rar-archive"),
-        UTType(importedAs: "org.tukaani.xz-archive")
-    ]
+    static let archiveTypes: [UTType] = {
+        var types: [UTType] = [
+            .zip, .archive, .gzip, .diskImage,
+            UTType(importedAs: "org.7-zip.7-zip-archive"),
+            UTType(importedAs: "com.rarlab.rar-archive"),
+            UTType(importedAs: "org.tukaani.xz-archive"),
+            UTType(importedAs: "io.github.eushullyhub.disc-mdf"),
+            UTType(importedAs: "io.github.eushullyhub.disc-bin")
+        ]
+        for ext in ["iso", "mdf", "bin", "img"] {
+            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                types.append(ut)
+            }
+        }
+        return types
+    }()
 
     var games: URL { Self.canonicalURL(documents).appendingPathComponent("Games", isDirectory: true) }
     var saves: URL { Self.canonicalURL(documents).appendingPathComponent("Saves", isDirectory: true) }
@@ -198,20 +208,24 @@ struct LibraryStorage {
         } else {
             guard info.isRegularFile == true else { throw LibraryError.missingGame }
             try files.createDirectory(at: staging, withIntermediateDirectories: false)
-            var message = [CChar](repeating: 0, count: 1024)
-            let capacity = Int32(message.count)
-            let status: Int32
-            if let password = password {
-                status = password.withCString {
-                    eushully_extract_archive(source.path, staging.path, $0, &message, capacity)
-                }
+            if Iso9660Extractor.isDiscImage(source) {
+                try Iso9660Extractor.extract(source, to: staging)
             } else {
-                status = eushully_extract_archive(source.path, staging.path, nil, &message, capacity)
-            }
-            if status == -2 { throw LibraryError.archivePassword }
-            if status == -3 { throw LibraryError.archiveStorage }
-            guard status == 0 else {
-                throw LibraryError.engine(String(cString: message))
+                var message = [CChar](repeating: 0, count: 1024)
+                let capacity = Int32(message.count)
+                let status: Int32
+                if let password = password {
+                    status = password.withCString {
+                        eushully_extract_archive(source.path, staging.path, $0, &message, capacity)
+                    }
+                } else {
+                    status = eushully_extract_archive(source.path, staging.path, nil, &message, capacity)
+                }
+                if status == -2 { throw LibraryError.archivePassword }
+                if status == -3 { throw LibraryError.archiveStorage }
+                guard status == 0 else {
+                    throw LibraryError.engine(String(cString: message))
+                }
             }
             name = source.deletingPathExtension().lastPathComponent
         }

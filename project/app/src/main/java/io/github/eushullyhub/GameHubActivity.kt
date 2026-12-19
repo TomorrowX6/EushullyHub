@@ -2,7 +2,10 @@ package io.github.eushullyhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -51,6 +54,39 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     private var lastInstallingHere = false
     private var lastStyledChromeKey: String? = null
     private var deletingGame = false
+    private var gameProcessExitReceiverRegistered = false
+    private val gameProcessExitReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == GameCatalog.ACTION_GAME_PROCESS_EXITED &&
+                !isFinishing && !isDestroyed
+            ) {
+                refreshState()
+            }
+        }
+    }
+
+    private fun registerGameProcessExitReceiver() {
+        if (gameProcessExitReceiverRegistered) return
+        try {
+            val filter = IntentFilter(GameCatalog.ACTION_GAME_PROCESS_EXITED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(gameProcessExitReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(gameProcessExitReceiver, filter)
+            }
+            gameProcessExitReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterGameProcessExitReceiver() {
+        if (!gameProcessExitReceiverRegistered) return
+        gameProcessExitReceiverRegistered = false
+        try {
+            unregisterReceiver(gameProcessExitReceiver)
+        } catch (_: Throwable) {
+        }
+    }
 
     private val installListener: (InstallState) -> Unit = { st ->
         renderInstallState(st)
@@ -60,6 +96,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         if (::descriptor.isInitialized) descriptor.accentColor else null
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
+        HighRefreshRate.apply(dlg)
         if (dlg is AlertDialog && ::descriptor.isInitialized) {
             UiKit.tintAlertDialog(dlg, descriptor.accentColor)
         }
@@ -156,6 +193,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
 
     override fun onResume() {
         super.onResume()
+        registerGameProcessExitReceiver()
         InstallManager.addListener(installListener)
         if (skipNextResumeRefresh) {
             skipNextResumeRefresh = false
@@ -175,6 +213,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     override fun onPause() {
         InstallManager.removeListener(installListener)
         dismissProgressDialog()
+        unregisterGameProcessExitReceiver()
         super.onPause()
     }
 
@@ -184,6 +223,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         pendingLaunchRunnable = null
         dismissProgressDialog()
         dismissTrackedDialogs()
+        unregisterGameProcessExitReceiver()
         sizeExecutor.shutdownNow()
         ioExecutor.shutdownNow()
         super.onDestroy()
@@ -332,6 +372,18 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private fun bindEngineBadge(desc: GameDescriptor) {
+        val engineView = findViewById<TextView>(R.id.hub_engine_badge) ?: return
+        val series = desc.engineSeries()
+        if (series == null) {
+            engineView.visibility = View.GONE
+            return
+        }
+        engineView.text = series.badgeLabel
+        UiKit.styleChip(engineView, UiKit.engineSeriesTone(series), dot = false)
+        engineView.visibility = View.VISIBLE
+    }
+
     private fun bindDescriptorPreview(desc: GameDescriptor) {
         bindStaticChrome(desc, gameRoot = null, installed = false)
 
@@ -357,6 +409,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             dot = false
         )
         transView.visibility = View.VISIBLE
+        bindEngineBadge(desc)
 
         findViewById<View>(R.id.hub_linked_path_row).visibility = View.GONE
         findViewById<View>(R.id.hub_boot_entry_row).visibility = View.GONE
@@ -398,6 +451,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             dot = false
         )
         transView.visibility = View.VISIBLE
+        bindEngineBadge(desc)
 
         val linkedPathRow = findViewById<View>(R.id.hub_linked_path_row)
         val linkedPathValue = findViewById<TextView>(R.id.hub_linked_path_value)
@@ -549,7 +603,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         val resumingSameGame = GameCatalog.isGameProcessRunning(this) &&
             AppSettings.getRunningGameId(this) == g.descriptor.id
         if (resumingSameGame) {
-            launchGameActivityDirect(g, root, saveDir)
+            launchGameActivityDirect(g, root, saveDir, clearTask = false)
             return
         }
         WebDavSettingsDialog.syncBeforeLaunch(
@@ -557,21 +611,45 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             saveDir = saveDir
         ) {
             WebDavSaveSync.markGameSessionStartedAsync(this, saveDir)
-            launchGameActivityDirect(g, root, saveDir)
+            launchGameActivityDirect(g, root, saveDir, clearTask = true)
         }
     }
 
-    private fun launchGameActivityDirect(g: InstalledGame, root: File, saveDir: File) {
+    internal fun buildGameLaunchIntent(
+        g: InstalledGame,
+        root: File,
+        saveDir: File,
+        clearTask: Boolean
+    ): Intent {
         val cp = g.effectiveCodePage(this)
         val fontPath = GameFontSettings.resolveEffectiveFontPath(this, g.descriptor.id, root).orEmpty()
-        AppSettings.setRunningGameIdSync(this, g.descriptor.id)
-        startActivity(Intent(this, EushullyActivity::class.java).apply {
+        return Intent(this, EushullyActivity::class.java).apply {
+            // EushullyActivity has its own taskAffinity, so NEW_TASK puts the running game in a
+            // separate task/window. On a fresh or restarted launch, CLEAR_TASK discards any stale
+            // dead-process ActivityRecord/icicle so Android creates a fresh instance with the new
+            // game and launch settings; resuming the active session uses SINGLE_TOP to reuse it.
+            val taskFlags = if (clearTask) {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            } else {
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            addFlags(taskFlags)
             putExtra(EushullyActivity.EXTRA_GAME_ID, g.descriptor.id)
             putExtra(EushullyActivity.EXTRA_GAME_ROOT, root.absolutePath)
             putExtra(EushullyActivity.EXTRA_SAVE_DIR, saveDir.absolutePath)
             putExtra(EushullyActivity.EXTRA_CODE_PAGE, cp)
             putExtra(EushullyActivity.EXTRA_GAME_FONT, fontPath)
-        })
+        }
+    }
+
+    private fun launchGameActivityDirect(
+        g: InstalledGame,
+        root: File,
+        saveDir: File,
+        clearTask: Boolean = false
+    ) {
+        AppSettings.setRunningGameIdSync(this, g.descriptor.id)
+        startActivity(buildGameLaunchIntent(g, root, saveDir, clearTask))
     }
 
     private fun showOtherGameRunningDialog(runningGameId: String, targetGame: InstalledGame, targetRoot: File) {
@@ -593,7 +671,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 ) { _, _ ->
                     startActivity(Intent(this, EushullyActivity::class.java).apply {
                         putExtra(EushullyActivity.EXTRA_GAME_ID, runningGameId)
-                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     })
                 }
                 .setNeutralButton(
@@ -806,7 +884,8 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             getString(R.string.encoding_gbk),
             getString(R.string.encoding_utf8)
         )
-        val current = when (AppSettings.getGameCodePage(this, g.descriptor.id)) {
+        val previousCp = AppSettings.getGameCodePage(this, g.descriptor.id)
+        val current = when (previousCp) {
             932 -> 1
             936 -> 2
             65001 -> 3
@@ -822,9 +901,11 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                         3 -> 65001
                         else -> 0
                     }
+                    val changed = cp != previousCp
                     AppSettings.setGameCodePage(this, g.descriptor.id, cp)
                     dialog.dismiss()
                     refreshState()
+                    if (changed) GameRestartHint.showIfSameGameRunning(this, g.descriptor.id)
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()

@@ -36,6 +36,19 @@ object EushullyBridge {
     @JvmStatic external fun nativeInjectJoyAxis(axis: Int, value: Float)
     @JvmStatic external fun nativeInjectJoyPov(povHundredthsDeg: Int)
     @JvmStatic external fun nativeCancelTouch()
+
+    const val AUDIO_BUS_MASTER = 0
+    const val AUDIO_BUS_BGM = 1
+    const val AUDIO_BUS_SE = 2
+    const val AUDIO_BUS_VOICE = 3
+
+    @JvmStatic external fun nativeSetUserBusVolume(bus: Int, linearGain: Float)
+    @JvmStatic external fun nativeSetUserBusMuted(bus: Int, muted: Boolean)
+    @JvmStatic external fun nativeGetUserBusVolume(bus: Int): Float
+    @JvmStatic external fun nativeGetUserBusMuted(bus: Int): Boolean
+    @JvmStatic external fun nativeRequestScreenshot(path: String): Int
+    @JvmStatic external fun nativePollScreenshotResult(): Int
+
     const val OME_SCAN_RESET = 0
     const val OME_SCAN_FIRST_EXACT = 1
     const val OME_SCAN_NEXT_EXACT = 2
@@ -77,6 +90,23 @@ object EushullyBridge {
             if (loaded) {
                 nativeTrimMemory(level)
             }
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JvmStatic
+    fun applyAudioMixerSafe(config: AudioMixerConfig) {
+        try {
+            if (!ensureLoaded()) return
+            val c = config.clamped()
+            nativeSetUserBusVolume(AUDIO_BUS_MASTER, c.masterPct / 100f)
+            nativeSetUserBusMuted(AUDIO_BUS_MASTER, c.isMuted(AudioMixerDialog.MUTE_MASTER))
+            nativeSetUserBusVolume(AUDIO_BUS_BGM, c.bgmPct / 100f)
+            nativeSetUserBusMuted(AUDIO_BUS_BGM, c.isMuted(AudioMixerDialog.MUTE_BGM))
+            nativeSetUserBusVolume(AUDIO_BUS_SE, c.sePct / 100f)
+            nativeSetUserBusMuted(AUDIO_BUS_SE, c.isMuted(AudioMixerDialog.MUTE_SE))
+            nativeSetUserBusVolume(AUDIO_BUS_VOICE, c.voicePct / 100f)
+            nativeSetUserBusMuted(AUDIO_BUS_VOICE, c.isMuted(AudioMixerDialog.MUTE_VOICE))
         } catch (_: Throwable) {
         }
     }

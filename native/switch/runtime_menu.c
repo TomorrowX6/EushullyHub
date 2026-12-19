@@ -1,4 +1,5 @@
 #include "runtime_menu.h"
+#include "audio_mixer.h"
 #include "locale.h"
 #include "preferences.h"
 #include "switch_host.h"
@@ -11,8 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
-enum { RESUME, SPEED, SKIP, FPS_HUD, REMAP, RETURN_TO_TITLE, EXIT, LIVE, MENU_ROWS };
+enum { RESUME, SPEED, SKIP, AUDIO_MIXER, SCREENSHOT, FPS_HUD, REMAP, RETURN_TO_TITLE, EXIT, LIVE, MENU_ROWS };
 enum { ITEM_FILTER_MATERIALS = 0, ITEM_FILTER_CONSUMABLES = 1, ITEM_FILTER_EQUIPMENT = 2, ITEM_FILTER_ALL = 3, ITEM_FILTER_COUNT = 4 };
 enum {
     SCAN_ACT_NEXT_EXACT = 0,
@@ -43,7 +46,11 @@ struct SwitchLiveItem {
 };
 
 static const char *const options[MENU_ROWS] = {
-    "Resume", "Game speed", "Ctrl skip", "FPS overlay", "Remap controller", "Return to title", "Return to library", "Live modifiers",
+    "Resume", "Game speed", "Ctrl skip", "Audio mixer", "Take screenshot",
+    "FPS overlay", "Remap controller", "Return to title", "Return to library", "Live modifiers",
+};
+static const char *const audio_bus_names[SWITCH_AUDIO_BUSES] = {
+    "Master", "BGM", "SE", "Voice",
 };
 static const u64 masks[PAD_BUTTONS] = {
     HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y, HidNpadButton_L, HidNpadButton_R,
@@ -98,7 +105,89 @@ void switch_menu_open(SwitchMenu *menu)
 
 bool switch_menu_is_animating(const SwitchMenu *menu)
 {
-    return menu && menu->page != IN_GAME && menu->anim_active;
+    if (!menu || menu->page == IN_GAME)
+        return false;
+    if (menu->anim_active || menu->shot_pending)
+        return true;
+    return menu->toast_msg[0] && SDL_GetTicks64() < menu->toast_until_ms;
+}
+
+static void show_toast(SwitchMenu *menu, const char *msg, bool is_error)
+{
+    snprintf(menu->toast_msg, sizeof(menu->toast_msg), "%s", msg ? msg : "");
+    menu->toast_error = is_error;
+    menu->toast_until_ms = SDL_GetTicks64() + 2600u;
+    menu->anim_active = true;
+}
+
+static void poll_screenshot_toast(SwitchMenu *menu)
+{
+    if (!menu->shot_pending)
+        return;
+    int res = eushully_poll_screenshot_result();
+    if (res > 0) {
+        menu->shot_pending = false;
+        show_toast(menu, "Screenshot saved", false);
+    } else if (res < 0) {
+        menu->shot_pending = false;
+        show_toast(menu, "Could not save screenshot", true);
+    }
+}
+
+static void load_audio_mixer(SwitchMenu *menu)
+{
+    for (int bus = 0; bus < SWITCH_AUDIO_BUSES; ++bus) {
+        menu->audio_vol[bus] = switch_get_audio_volume(EUSHULLY_SD_ROOT, bus);
+        menu->audio_muted[bus] = switch_get_audio_muted(EUSHULLY_SD_ROOT, bus) != 0;
+    }
+    menu->audio_loaded = true;
+}
+
+static void trigger_screenshot(SwitchMenu *menu)
+{
+    if (menu->shot_pending)
+        return;
+    const char *shots_dir = EUSHULLY_SD_ROOT "/screenshots";
+    struct stat st;
+    if (mkdir(shots_dir, 0755) != 0 && !(errno == EEXIST && stat(shots_dir, &st) == 0 && S_ISDIR(st.st_mode))) {
+        show_toast(menu, "Could not save screenshot", true);
+        return;
+    }
+    char safe_game[64];
+    size_t slen = 0;
+    const char *src = (menu->game && *menu->game) ? menu->game : "game";
+    for (const char *p = src; *p && slen + 1 < sizeof(safe_game); ++p) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            safe_game[slen++] = '_';
+        else
+            safe_game[slen++] = (char)c;
+    }
+    safe_game[slen] = '\0';
+    if (!safe_game[0] || strcmp(safe_game, ".") == 0 || strcmp(safe_game, "..") == 0)
+        snprintf(safe_game, sizeof(safe_game), "game");
+
+    static unsigned shot_seq = 0;
+    ++shot_seq;
+    time_t now = time(NULL);
+    struct tm tm_buf;
+    struct tm *tm_ptr = gmtime_r(&now, &tm_buf);
+    char stamp[80];
+    if (tm_ptr)
+        snprintf(stamp, sizeof(stamp), "%04d%02d%02d_%02d%02d%02d_%02u",
+                 tm_ptr->tm_year + 1900, tm_ptr->tm_mon + 1, tm_ptr->tm_mday,
+                 tm_ptr->tm_hour, tm_ptr->tm_min, tm_ptr->tm_sec, shot_seq % 100u);
+    else
+        snprintf(stamp, sizeof(stamp), "%lld_%02u", (long long)now, shot_seq % 100u);
+
+    char path[PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/%s_%s.png", shots_dir, safe_game, stamp);
+    if (n <= 0 || (size_t)n >= sizeof(path) || eushully_request_screenshot(path) != 0) {
+        show_toast(menu, "Could not save screenshot", true);
+        return;
+    }
+    menu->shot_pending = true;
+    show_toast(menu, "Saving screenshot…", false);
 }
 
 static void resume(SwitchMenu *menu)
@@ -1376,6 +1465,7 @@ static void modifier_input(SwitchMenu *menu, u64 down, int delta, bool confirm, 
 
 bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
 {
+    poll_screenshot_toast(menu);
     if (menu->wait_release) {
         if (!held)
             menu->wait_release = false;
@@ -1387,11 +1477,14 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
             return false;
         }
         if (down & HidNpadButton_B) {
-            if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT || menu->page == MODIFIER_MENU) {
+            if (menu->page == REMAP_MENU || menu->page == EXIT_PROMPT ||
+                menu->page == MODIFIER_MENU || menu->page == AUDIO_MENU) {
                 if (menu->page == MODIFIER_MENU)
                     free_live_items(menu);
                 menu->binding_delta = 0;
-                menu->focus = menu->page == REMAP_MENU ? REMAP : menu->page == MODIFIER_MENU ? LIVE : EXIT;
+                menu->focus = menu->page == REMAP_MENU ? REMAP :
+                              menu->page == MODIFIER_MENU ? LIVE :
+                              menu->page == AUDIO_MENU ? AUDIO_MIXER : EXIT;
                 menu->page = GAME_MENU;
             } else
                 resume(menu);
@@ -1401,7 +1494,9 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     int delta = down & HidNpadButton_AnyRight ? 1 : down & HidNpadButton_AnyLeft ? -1 : 0;
     if (menu->page == EXIT_PROMPT)
         return (down & HidNpadButton_A) != 0;
-    int count = menu->page == REMAP_MENU ? PAD_ACTIONS : menu->page == MODIFIER_MENU ? modifier_row_count(menu) : MENU_ROWS;
+    int count = menu->page == REMAP_MENU ? PAD_ACTIONS :
+                menu->page == MODIFIER_MENU ? modifier_row_count(menu) :
+                menu->page == AUDIO_MENU ? SWITCH_AUDIO_BUSES : MENU_ROWS;
     int old_focus = menu->focus;
     if (count > 0) {
         if (down & HidNpadButton_AnyDown)
@@ -1412,6 +1507,31 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
     bool confirm = (down & HidNpadButton_A) != 0;
     if (menu->page == MODIFIER_MENU) {
         modifier_input(menu, down, delta, confirm, old_focus);
+        return false;
+    }
+    if (menu->page == AUDIO_MENU) {
+        int bus = SDL_clamp(menu->focus, 0, SWITCH_AUDIO_BUSES - 1);
+        if (!menu->audio_loaded)
+            load_audio_mixer(menu);
+        if (delta != 0) {
+            int next = SDL_clamp(menu->audio_vol[bus] + delta * 5, 0, 100);
+            menu->audio_vol[bus] = next;
+            eushully_audio_set_user_bus_volume(bus, (float)next / 100.0f);
+            menu->write_failed = !switch_set_audio_volume(EUSHULLY_SD_ROOT, bus, next);
+        } else if (confirm || (down & HidNpadButton_Y)) {
+            bool next_muted = !menu->audio_muted[bus];
+            menu->audio_muted[bus] = next_muted;
+            eushully_audio_set_user_bus_muted(bus, next_muted ? 1 : 0);
+            menu->write_failed = !switch_set_audio_muted(EUSHULLY_SD_ROOT, bus, next_muted ? 1 : 0);
+        } else if (down & HidNpadButton_X) {
+            menu->audio_vol[bus] = 100;
+            menu->audio_muted[bus] = false;
+            eushully_audio_set_user_bus_volume(bus, 1.0f);
+            eushully_audio_set_user_bus_muted(bus, 0);
+            bool ok_v = switch_set_audio_volume(EUSHULLY_SD_ROOT, bus, 100) != 0;
+            bool ok_m = switch_set_audio_muted(EUSHULLY_SD_ROOT, bus, 0) != 0;
+            menu->write_failed = !(ok_v && ok_m);
+        }
         return false;
     }
     if (menu->page == REMAP_MENU) {
@@ -1447,6 +1567,18 @@ bool switch_menu_input(SwitchMenu *menu, u64 down, u64 held)
             menu->latched_skip = !menu->latched_skip;
             ome_set_ctrl_skip(menu->latched_skip);
         }
+        break;
+    case AUDIO_MIXER:
+        if (confirm) {
+            load_audio_mixer(menu);
+            menu->focus = 0;
+            menu->page = AUDIO_MENU;
+            menu->write_failed = false;
+        }
+        break;
+    case SCREENSHOT:
+        if (confirm)
+            trigger_screenshot(menu);
         break;
     case FPS_HUD:
         if (confirm || delta) {
@@ -1947,8 +2079,11 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
     if (!surface || !surface->pixels)
         return;
 
+    poll_screenshot_toast(menu);
     /* Advance smooth entrance (140 ms) & gliding focus highlight (26 ms half-life) */
     Uint64 now_ms = SDL_GetTicks64();
+    if (menu->toast_msg[0] && !menu->shot_pending && now_ms >= menu->toast_until_ms)
+        menu->toast_msg[0] = '\0';
     Uint64 dt_ms = (menu->anim_last_ms && now_ms >= menu->anim_last_ms) ? (now_ms - menu->anim_last_ms) : 16u;
     if (dt_ms > 64u) dt_ms = 64u;
     menu->anim_last_ms = now_ms;
@@ -1979,7 +2114,9 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
         int slot = menu->focus % SWITCH_MOD_ROWS_PER_PAGE;
         target_fy = (float)(62 + 112 + slot * 50);
     } else if (menu->page == GAME_MENU) {
-        target_fy = (float)(84 + 92 + menu->focus * 46);
+        target_fy = (float)(56 + 88 + menu->focus * 45);
+    } else if (menu->page == AUDIO_MENU) {
+        target_fy = (float)(84 + 104 + menu->focus * 86);
     } else if (menu->page == REMAP_MENU) {
         target_fy = (float)(84 + 96 + menu->focus * 56);
     }
@@ -2051,8 +2188,70 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
         return;
     }
 
+    if (menu->page == AUDIO_MENU) {
+        if (!menu->audio_loaded)
+            load_audio_mixer(menu);
+        int px = 272, py = 84 + rise_y, pw = 736, ph = 552;
+        sw_shadow(&c, px, py, pw, ph, 24, 16, 10, (unsigned)(175.0f * ep));
+        sw_gradient_panel(&c, px, py, pw, ph, 24,
+                          light ? 0xFFFFFFu : 0x1A2135u,
+                          light ? 0xEEF2FCu : 0x121725u, card_a);
+        int bar_w = sw_lerp_i(180, pw - 48, ep);
+        sw_gradient_h_bar(&c, px + 24, py + 1, bar_w, 2,
+                          accent, SW_UI_PRIMARY, SW_UI_ACCENT_CYAN, card_a);
+        sw_stroke_aa(&c, px, py, pw, ph, 24, 1, menu->colors.outline, (unsigned)(225.0f * ep));
+
+        sw_panel_alpha(&c, px + 32, py + 22, 4, 14, 2, accent, card_a);
+        label_small_clipped(renderer, menu, "EUSHULLYHUB", px + 44, py + 19, 260, muted);
+        label_clipped(renderer, menu, "Audio mixer", px + 32, py + 44, 460, light ? ink : white_c);
+        if (menu->game && *menu->game)
+            draw_menu_value_pill(&c, renderer, menu, menu->game, px + pw - 32, py + 32, 30, false, light, accent);
+
+        const int row_y0 = py + 104;
+        const int row_step = 86;
+        const int row_h = 74;
+        const int row_x = px + 28;
+        const int row_w = pw - 56;
+        draw_menu_glass_rows(&c, row_x, row_y0, row_w, row_h, row_step, SWITCH_AUDIO_BUSES,
+                             menu->anim_focus_y + (float)rise_y, menu->anim_focus_valid, menu->focus,
+                             light, accent, menu->colors.outline, card_a);
+
+        for (int bus = 0; bus < SWITCH_AUDIO_BUSES; ++bus) {
+            int y = row_y0 + bus * row_step;
+            bool foc = (bus == menu->focus);
+            bool is_muted = menu->audio_muted[bus];
+            int vol = menu->audio_vol[bus];
+            label_clipped(renderer, menu, audio_bus_names[bus], row_x + 20, y + 10, 260,
+                          (foc && !light) ? white_c : ink);
+            char vbuf[24];
+            if (is_muted)
+                snprintf(vbuf, sizeof(vbuf), "%s", switch_tr(menu->language, "Muted"));
+            else
+                snprintf(vbuf, sizeof(vbuf), "%d%%", vol);
+            draw_menu_value_pill(&c, renderer, menu, vbuf, row_x + row_w - 14, y + 10, 28,
+                                 foc || is_muted, light, is_muted ? SW_UI_WARN : accent);
+            sw_progress_bar(&c, row_x + 20, y + 48, row_w - 40, 12,
+                            is_muted ? 0 : vol,
+                            light ? 0xDFE6F5u : 0x0F1320u,
+                            is_muted ? SW_UI_WARN : accent,
+                            is_muted ? SW_UI_WARN : SW_UI_ACCENT_CYAN,
+                            menu->colors.outline);
+        }
+
+        sw_spec_line(&c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
+        const char *audio_footer = menu->write_failed
+            ? "Could not save audio settings."
+            : "← / →  Volume     A / Y  Mute     X  Reset     B  Back";
+        label_font_clipped(renderer, sf, menu->language, audio_footer, px + 32, py + ph - 40, pw - 64,
+                           menu->write_failed ? rgba(SW_UI_WARN) : muted);
+        return;
+    }
+
     /* GAME_MENU & REMAP_MENU: Obsidian Frosted Glass Card */
-    int px = 272, py = 84 + rise_y, pw = 736, ph = 552;
+    int px = 272;
+    int py = (menu->page == GAME_MENU ? 56 : 84) + rise_y;
+    int pw = 736;
+    int ph = menu->page == GAME_MENU ? 608 : 552;
     sw_shadow(&c, px, py, pw, ph, 24, 16, 10, (unsigned)(175.0f * ep));
     sw_gradient_panel(&c, px, py, pw, ph, 24,
                       light ? 0xFFFFFFu : 0x1A2135u,
@@ -2071,9 +2270,9 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
         draw_menu_value_pill(&c, renderer, menu, menu->game, px + pw - 32, py + 32, 30, false, light, accent);
 
     const int count = menu->page == REMAP_MENU ? PAD_ACTIONS : MENU_ROWS;
-    const int row_y0 = py + (menu->page == GAME_MENU ? 92 : 96);
-    const int row_step = menu->page == GAME_MENU ? 46 : 56;
-    const int row_h = menu->page == GAME_MENU ? 40 : 46;
+    const int row_y0 = py + (menu->page == GAME_MENU ? 88 : 96);
+    const int row_step = menu->page == GAME_MENU ? 45 : 56;
+    const int row_h = menu->page == GAME_MENU ? 39 : 46;
     const int row_x = px + 28;
     const int row_w = pw - 56;
 
@@ -2098,11 +2297,13 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
             value = speed;
         } else if (i == SKIP) {
             value = !menu->skip_enabled ? "Disabled" : menu->latched_skip ? "On" : "Off";
+        } else if (i == SCREENSHOT) {
+            value = menu->shot_pending ? "Saving…" : "PNG";
         } else if (i == FPS_HUD) {
             value = menu->fps_overlay ? "On" : "Off";
         } else if (i == LIVE && !menu->live_enabled) {
             value = "Disabled";
-        } else if (i == REMAP || i == LIVE) {
+        } else if (i == AUDIO_MIXER || i == REMAP || i == LIVE) {
             is_submenu = true;
         }
         if (value) {
@@ -2117,15 +2318,20 @@ void switch_menu_draw(SwitchMenu *menu, SDL_Renderer *renderer, SDL_Surface *sur
         }
     }
 
-    /* Frosted footer hint strip */
+    /* Frosted footer hint strip (or screenshot status toast) */
     sw_spec_line(&c, px + 24, py + ph - 54, pw - 48, light ? menu->colors.outline : 0xFFFFFFu, light ? 120u : 28u);
-    const char *footer = menu->page == REMAP_MENU
-        ? (menu->write_failed ? "Could not save profile. Check the SD card." :
-           "Left / Right  Change     A  Confirm     B  Back")
-        : (menu->write_failed ? "Could not save default speed." :
-           "A  Select     Left / Right  Adjust     B  Resume");
-    label_font_clipped(renderer, sf, menu->language, footer, px + 32, py + ph - 40, pw - 64,
-                       menu->write_failed ? rgba(SW_UI_WARN) : muted);
+    if (menu->toast_msg[0]) {
+        label_font_clipped(renderer, sf, menu->language, menu->toast_msg, px + 32, py + ph - 40, pw - 64,
+                           menu->toast_error ? rgba(SW_UI_WARN) : rgba(SW_UI_ACCENT_GREEN));
+    } else {
+        const char *footer = menu->page == REMAP_MENU
+            ? (menu->write_failed ? "Could not save profile. Check the SD card." :
+               "Left / Right  Change     A  Confirm     B  Back")
+            : (menu->write_failed ? "Could not save default speed." :
+               "A  Select     Left / Right  Adjust     B  Resume");
+        label_font_clipped(renderer, sf, menu->language, footer, px + 32, py + ph - 40, pw - 64,
+                           menu->write_failed ? rgba(SW_UI_WARN) : muted);
+    }
 }
 
 void switch_menu_close(SwitchMenu *menu)

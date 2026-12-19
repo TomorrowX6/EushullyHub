@@ -9,9 +9,13 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
+import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
 
 /**
  * Lightweight OpenAI-compatible Chat Completions client built on [HttpURLConnection].
@@ -21,7 +25,126 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object OpenAiTranslateClient {
     private const val MAX_RESPONSE_BYTES = 512 * 1024
+    private const val MIN_RETRY_AFTER_MS = 1_000L
+    private const val MAX_RETRY_AFTER_MS = 300_000L
+    private const val MAX_EXPONENTIAL_RATE_LIMIT_MS = 30_000L
     private val thinkingHintUnsupported = Collections.synchronizedSet(HashSet<String>())
+    private val rateLimitByEndpoint = ConcurrentHashMap<String, RateLimitState>()
+
+    private class RateLimitState(
+        var streak: Int = 0,
+        var cooldownUntilMs: Long = 0L
+    )
+
+    @Volatile
+    @JvmField
+    internal var wallClockMs: () -> Long = { System.currentTimeMillis() }
+
+    private val HTTP_DATE_PATTERNS = arrayOf(
+        "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEE MMM d HH:mm:ss yyyy"
+    )
+
+    internal fun resetRateLimitStateForTests() {
+        rateLimitByEndpoint.clear()
+        wallClockMs = { System.currentTimeMillis() }
+    }
+
+    internal fun rateLimitKey(endpoint: String, model: String): String {
+        val authority = try {
+            val uri = URI(endpoint.trim())
+            (uri.rawAuthority ?: uri.host)?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Throwable) {
+            endpoint.trim().lowercase(Locale.ROOT)
+        }
+        val normModel = model.trim().lowercase(Locale.ROOT)
+        return "$authority|$normModel"
+    }
+
+    @JvmOverloads
+    internal fun parseRetryAfterMs(headerValue: String?, nowWallMs: Long = wallClockMs()): Long? {
+        val trimmed = headerValue?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        trimmed.toDoubleOrNull()?.let { seconds ->
+            if (!seconds.isFinite() || seconds <= 0.0) return null
+            val ms = ceil(seconds * 1000.0).toLong()
+            return ms.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+        }
+        for (pattern in HTTP_DATE_PATTERNS) {
+            try {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("GMT")
+                }
+                val parsed = fmt.parse(trimmed) ?: continue
+                val diffMs = parsed.time - nowWallMs
+                if (diffMs > 0L) {
+                    return diffMs.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+                }
+                return null
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    @JvmOverloads
+    internal fun checkRateLimitCooldown(
+        endpoint: String,
+        model: String,
+        nowMs: Long = wallClockMs()
+    ): Long {
+        val state = rateLimitByEndpoint[rateLimitKey(endpoint, model)] ?: return 0L
+        synchronized(state) {
+            val remaining = state.cooldownUntilMs - nowMs
+            return if (remaining > 0L) remaining else 0L
+        }
+    }
+
+    @JvmOverloads
+    internal fun recordRateLimitFailure(
+        endpoint: String,
+        model: String,
+        retryAfterHeader: String?,
+        nowMs: Long = wallClockMs()
+    ): Long {
+        val state = rateLimitByEndpoint.computeIfAbsent(rateLimitKey(endpoint, model)) { RateLimitState() }
+        synchronized(state) {
+            state.streak++
+            val parsedMs = parseRetryAfterMs(retryAfterHeader, nowMs)
+            val delayMs = if (parsedMs != null && parsedMs > 0L) {
+                parsedMs.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+            } else {
+                val expSeconds = minOf(
+                    (MAX_EXPONENTIAL_RATE_LIMIT_MS / 1_000L).toInt(),
+                    1 shl minOf(state.streak, 5)
+                )
+                expSeconds * 1_000L
+            }
+            val until = nowMs + delayMs
+            if (until > state.cooldownUntilMs) {
+                state.cooldownUntilMs = until
+            }
+            return (state.cooldownUntilMs - nowMs).coerceAtLeast(delayMs)
+        }
+    }
+
+    @JvmOverloads
+    internal fun recordRequestSuccess(
+        endpoint: String,
+        model: String,
+        nowMs: Long = wallClockMs()
+    ) {
+        val state = rateLimitByEndpoint[rateLimitKey(endpoint, model)] ?: return
+        synchronized(state) {
+            // Preserve active HTTP 429 cooldown when an older in-flight 200 completes concurrently.
+            if (nowMs >= state.cooldownUntilMs) {
+                state.streak = 0
+                state.cooldownUntilMs = 0L
+            }
+        }
+    }
 
     // Pre-compiled regexes so hot-path cache checks and batch parsing avoid per-call compilation.
     private val BRACKET_TAG_REGEX = Regex(
@@ -60,10 +183,11 @@ object OpenAiTranslateClient {
         val verifiedStateless: Boolean = false
     )
 
-    class TranslateException(
+    class TranslateException @JvmOverloads constructor(
         val httpCode: Int,
         message: String,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        val retryAfterMs: Long? = null
     ) : IOException(message, cause)
 
     class CancelHandle {
@@ -1226,6 +1350,13 @@ object OpenAiTranslateClient {
         }
         val first = choices.optJSONObject(0)
             ?: throw TranslateException(0, "API 返回的 choices[0] 无效")
+        val finishReason = first.opt("finish_reason")
+        if (finishReason is String &&
+            (finishReason.equals("length", ignoreCase = true) ||
+                finishReason.equals("content_filter", ignoreCase = true))
+        ) {
+            throw TranslateException(0, "API 响应被长度或内容策略截断 ($finishReason)")
+        }
         val msg = first.optJSONObject("message")
         val rawContent: String = when {
             msg != null -> extractMessageContent(msg)
@@ -1358,6 +1489,15 @@ object OpenAiTranslateClient {
             throw TranslateException(0, "请先填写 API Key")
         }
         val endpoint = resolveCompletionsEndpoint(config.apiBaseUrl)
+        val remainingCooldownMs = checkRateLimitCooldown(endpoint, config.model)
+        if (remainingCooldownMs > 0L) {
+            val waitSec = ((remainingCooldownMs + 999L) / 1000L).coerceAtLeast(1L)
+            throw TranslateException(
+                429,
+                formatHttpError(429, "冷却中，请 ${waitSec}s 后重试"),
+                retryAfterMs = remainingCooldownMs
+            )
+        }
 
         val startMs = System.nanoTime() / 1_000_000L
         val timeoutMs = config.timeoutSeconds * 1000
@@ -1393,8 +1533,23 @@ object OpenAiTranslateClient {
             keepAliveReusable = (code in 200..299 && body.length < MAX_RESPONSE_BYTES)
             if (code !in 200..299) {
                 val detail = extractApiErrorMessageFromBody(body)
+                if (code == 429) {
+                    val retryHeader = conn.getHeaderField("Retry-After")
+                    val backoffMs = recordRateLimitFailure(endpoint, config.model, retryHeader)
+                    val waitSec = ((backoffMs + 999L) / 1000L).coerceAtLeast(1L)
+                    val combinedDetail = listOfNotNull(
+                        detail?.takeIf { it.isNotBlank() },
+                        "${waitSec}s 后重试"
+                    ).joinToString(" · ")
+                    throw TranslateException(
+                        code,
+                        formatHttpError(code, combinedDetail),
+                        retryAfterMs = backoffMs
+                    )
+                }
                 throw TranslateException(code, formatHttpError(code, detail))
             }
+            recordRequestSuccess(endpoint, config.model)
             val elapsed = maxOf(1L, (System.nanoTime() / 1_000_000L) - startMs)
             return body to elapsed
         } catch (e: TranslateException) {

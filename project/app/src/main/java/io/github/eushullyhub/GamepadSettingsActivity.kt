@@ -40,6 +40,7 @@ class GamepadSettingsActivity : ThemedActivity(), GameAccentHost {
     override fun activeGameAccentColor(): Int? = activeGameAccent
 
     private fun trackDialog(dlg: android.app.Dialog) {
+        HighRefreshRate.apply(dlg)
         if (dlg is AlertDialog) {
             activeGameAccent?.let { UiKit.tintAlertDialog(dlg, it) }
         }

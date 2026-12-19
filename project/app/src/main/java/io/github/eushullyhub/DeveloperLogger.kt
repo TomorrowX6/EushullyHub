@@ -237,6 +237,7 @@ object DeveloperLogger {
         }
         if (killed > 0) {
             AppSettings.clearRunningGameIdSync(context)
+            GameCatalog.removeGameTasks(context)
             logIfEnabled(context, TAG, "WARN", "Killed :game process pids=$pids via Developer Settings")
         }
         return killed

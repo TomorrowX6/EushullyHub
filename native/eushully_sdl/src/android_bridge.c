@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include "ome_abi.h"
+#include "audio_mixer.h"
 
 _Static_assert(sizeof(jint) == sizeof(int), "jint must match int");
 _Static_assert(sizeof(jlong) == sizeof(int64_t), "jlong must match int64_t");
@@ -21,6 +22,8 @@ extern int  eushully_sdl_is_stopping(void);
 extern int  eushully_sdl_is_session_active(void);
 extern int  eushully_sdl_get_initial_prefer_sc(void);
 extern void eushully_font_set_prefer_sc(int prefer_sc);
+extern int  eushully_request_screenshot(const char* path);
+extern int  eushully_poll_screenshot_result(void);
 __attribute__((weak)) extern void eushully_cancel_all_touches(void);
 
 static JavaVM* g_jvm = NULL;
@@ -445,6 +448,47 @@ Java_io_github_eushullyhub_EushullyBridge_nativeCancelTouch(JNIEnv* env, jclass 
     if (eushully_cancel_all_touches) {
         eushully_cancel_all_touches();
     }
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeSetUserBusVolume(JNIEnv* env, jclass cls, jint bus, jfloat linearGain) {
+    (void)env; (void)cls;
+    eushully_audio_set_user_bus_volume((int)bus, (float)linearGain);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeSetUserBusMuted(JNIEnv* env, jclass cls, jint bus, jboolean muted) {
+    (void)env; (void)cls;
+    eushully_audio_set_user_bus_muted((int)bus, muted == JNI_TRUE ? 1 : 0);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeGetUserBusVolume(JNIEnv* env, jclass cls, jint bus) {
+    (void)env; (void)cls;
+    return (jfloat)eushully_audio_get_user_bus_volume((int)bus);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeGetUserBusMuted(JNIEnv* env, jclass cls, jint bus) {
+    (void)env; (void)cls;
+    return eushully_audio_get_user_bus_muted((int)bus) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativeRequestScreenshot(JNIEnv* env, jclass cls, jstring jPath) {
+    (void)cls;
+    if (!jPath) return -1;
+    char path[4096] = { 0 };
+    if (!copy_jstring_to_utf8(env, jPath, path, (int)sizeof(path)) || !path[0]) {
+        return -1;
+    }
+    return (jint)eushully_request_screenshot(path);
+}
+
+JNIEXPORT jint JNICALL
+Java_io_github_eushullyhub_EushullyBridge_nativePollScreenshotResult(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    return (jint)eushully_poll_screenshot_result();
 }
 
 JNIEXPORT jlong JNICALL

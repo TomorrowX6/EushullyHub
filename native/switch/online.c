@@ -1,10 +1,12 @@
 #include "switch_host.h"
 #include "preferences.h"
 
+#include <ctype.h>
 #include <curl/curl.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 
@@ -102,12 +104,13 @@ static bool is_transient_error(CURLcode code, long status)
 
 static void configure_https_redirect(CURL *curl)
 {
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
 #if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 #else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
 #endif
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -277,7 +280,7 @@ int switch_file_sha256(const char *path, const uint8_t *expected, SwitchProgress
     FILE *file = fopen(path, "rb");
     if (!file)
         return -1;
-    unsigned char buffer[32768], hash[32];
+    unsigned char buffer[32768], hash[32] = {0};
     Sha256Context ctx;
     sha256ContextCreate(&ctx);
     size_t length;
@@ -318,11 +321,208 @@ static int release_progress(void *context, curl_off_t total, curl_off_t done, cu
     return response->update(0, 0);
 }
 
+static int is_hex_sha40(const char *s, size_t n)
+{
+    if (!s || n != 40)
+        return 0;
+    for (size_t i = 0; i < 40; ++i) {
+        if (!isxdigit((unsigned char)s[i]))
+            return 0;
+    }
+    return 1;
+}
+
+static int find_json_string_field(const char *json, size_t len, const char *key, char *out, size_t cap)
+{
+    char needle[64];
+    int nlen = snprintf(needle, sizeof(needle), "\"%s\"", key);
+    if (nlen <= 0 || (size_t)nlen >= sizeof(needle))
+        return 0;
+    const char *end = json + len;
+    const char *p = json;
+    while (p < end) {
+        const char *hit = strstr(p, needle);
+        if (!hit || hit >= end)
+            return 0;
+        const char *q = hit + nlen;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+            ++q;
+        if (q < end && *q == ':') {
+            ++q;
+            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+                ++q;
+            if (q < end && *q == '"') {
+                ++q;
+                size_t out_len = 0;
+                while (q < end && *q != '"' && *q != '\\') {
+                    if (out_len + 1 < cap)
+                        out[out_len++] = *q;
+                    ++q;
+                }
+                if (q < end && *q == '"') {
+                    out[out_len] = '\0';
+                    return 1;
+                }
+            }
+        }
+        p = hit + 1;
+    }
+    return 0;
+}
+
+static int find_json_int64_field(const char *json, size_t len, const char *key, int64_t *out)
+{
+    char needle[64];
+    int nlen = snprintf(needle, sizeof(needle), "\"%s\"", key);
+    if (nlen <= 0 || (size_t)nlen >= sizeof(needle))
+        return 0;
+    const char *end = json + len;
+    const char *p = json;
+    while (p < end) {
+        const char *hit = strstr(p, needle);
+        if (!hit || hit >= end)
+            return 0;
+        const char *q = hit + nlen;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+            ++q;
+        if (q < end && *q == ':') {
+            ++q;
+            while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+                ++q;
+            if (q < end && *q >= '0' && *q <= '9') {
+                char *num_end = NULL;
+                long long v = strtoll(q, &num_end, 10);
+                if (num_end > q && v > 0) {
+                    *out = (int64_t)v;
+                    return 1;
+                }
+            }
+        }
+        p = hit + 1;
+    }
+    return 0;
+}
+
+int switch_translate_mirror_release_json(const char *mirror_json, int mirror_len,
+                                         char *out, int out_cap, char out_sha[41])
+{
+    if (!mirror_json || mirror_len <= 0 || !out || out_cap <= 0)
+        return -1;
+    if (out_sha)
+        out_sha[0] = '\0';
+
+    char *copy = malloc((size_t)mirror_len + 1);
+    if (!copy)
+        return -1;
+    memcpy(copy, mirror_json, (size_t)mirror_len);
+    copy[mirror_len] = '\0';
+
+    char sha[64] = {0};
+    static const char *const sha_keys[] = {"head_sha", "commit", "sha", "version"};
+    for (size_t i = 0; i < sizeof(sha_keys) / sizeof(*sha_keys); ++i) {
+        if (find_json_string_field(copy, (size_t)mirror_len, sha_keys[i], sha, sizeof(sha)) &&
+            is_hex_sha40(sha, strlen(sha))) {
+            break;
+        }
+        sha[0] = '\0';
+    }
+
+    if (out_sha && is_hex_sha40(sha, strlen(sha))) {
+        memcpy(out_sha, sha, 41);
+    }
+
+    /* If mirror already supplies GitHub Actions compatible artifacts JSON, pass through directly. */
+    if (strstr(copy, "\"artifacts\"") != NULL && mirror_len <= out_cap) {
+        memcpy(out, copy, (size_t)mirror_len);
+        free(copy);
+        return mirror_len;
+    }
+
+    if (!is_hex_sha40(sha, strlen(sha))) {
+        free(copy);
+        return -1;
+    }
+
+    int64_t run_id = 1;
+    static const char *const id_keys[] = {"run_id", "id", "build_id", "build"};
+    for (size_t i = 0; i < sizeof(id_keys) / sizeof(*id_keys); ++i) {
+        if (find_json_int64_field(copy, (size_t)mirror_len, id_keys[i], &run_id))
+            break;
+    }
+    free(copy);
+
+    int written = snprintf(out, (size_t)out_cap,
+        "{\"artifacts\":[{\"expired\":false,\"name\":\"EushullyHub-Switch\","
+        "\"workflow_run\":{\"head_branch\":\"main\",\"repository_id\":1,"
+        "\"head_repository_id\":1,\"head_sha\":\"%s\",\"id\":%" PRId64 "}}]}",
+        sha, run_id);
+    if (written <= 0 || written >= out_cap)
+        return -1;
+    return written;
+}
+
+int switch_synthesize_compare_json(const char *compare_url, const char *mirror_sha,
+                                   char *out, int out_cap)
+{
+    if (!compare_url || !mirror_sha || !out || out_cap <= 0 || !is_hex_sha40(mirror_sha, strlen(mirror_sha)))
+        return -1;
+    const char *cmp = strstr(compare_url, "/compare/");
+    if (!cmp)
+        return -1;
+    const char *target = cmp + 9;
+    const char *dots = strstr(target, "...");
+    if (!dots || (size_t)(dots - target) != 40 || !is_hex_sha40(target, 40))
+        return -1;
+    const char *current = dots + 3;
+    if (strlen(current) < 40 || !is_hex_sha40(current, 40))
+        return -1;
+    if (ascii_strncasecmp(target, mirror_sha, 40) != 0)
+        return -1;
+    const char *status = ascii_strncasecmp(current, mirror_sha, 40) == 0 ? "identical" : "behind";
+    int written = snprintf(out, (size_t)out_cap, "{\"status\":\"%s\"}", status);
+    if (written <= 0 || written >= out_cap)
+        return -1;
+    return written;
+}
+
+static long perform_release_get(const char *url, char *data, int cap, int *length, SwitchProgress update)
+{
+    long status = -1;
+    *length = 0;
+    CURL *curl = curl_easy_init();
+    if (!curl)
+        return -1;
+    ReleaseResponse response = {data, 0, (size_t)cap, update};
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    configure_https_redirect(curl);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "EushullyHub-Switch");
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, release_progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &response);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_release);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    CURLcode code = curl_easy_perform(curl);
+    if (code == CURLE_OK) {
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        *length = (int)response.length;
+    } else if (code == CURLE_ABORTED_BY_CALLBACK) {
+        status = -2;
+    }
+    curl_easy_cleanup(curl);
+    return status;
+}
+
+static char g_mirror_latest_sha[41];
+
 int switch_fetch_release(const char *url, char *data, int cap, int *length, SwitchProgress update)
 {
-    static const char prefix[] = "https://api.github.com/repos/TomorrowX6/EushullyHub/";
+    static const char gh_prefix[] = "https://api.github.com/repos/TomorrowX6/EushullyHub/";
+    static const char mirror_url[] = "https://eushully.000.moe/switch/latest.json";
     *length = 0;
-    if (strncmp(url, prefix, sizeof(prefix) - 1) || cap <= 0 || !update)
+    if (!url || (strncmp(url, gh_prefix, sizeof(gh_prefix) - 1) != 0 && strcmp(url, mirror_url) != 0) ||
+        cap <= 0 || !update)
         return -1;
     if (update(0, 0))
         return -2;
@@ -330,26 +530,54 @@ int switch_fetch_release(const char *url, char *data, int cap, int *length, Swit
         return -1;
     long status = -1;
     if (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
-        CURL *curl = curl_easy_init();
-        if (curl) {
-            ReleaseResponse response = {data, 0, (size_t)cap, update};
-            curl_easy_setopt(curl, CURLOPT_URL, url);
-            configure_https_redirect(curl);
-            curl_easy_setopt(curl, CURLOPT_USERAGENT, "EushullyHub-Switch");
-            curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
-            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, release_progress);
-            curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &response);
-            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_release);
-            curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-            CURLcode code = curl_easy_perform(curl);
-            if (code == CURLE_OK) {
-                curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-                *length = (int)response.length;
-            } else if (code == CURLE_ABORTED_BY_CALLBACK)
-                status = -2;
-            curl_easy_cleanup(curl);
+        status = perform_release_get(url, data, cap, length, update);
+        if (status != 200 && status != -2 && strncmp(url, gh_prefix, sizeof(gh_prefix) - 1) == 0) {
+            /* GitHub API unreachable or rate-limited: fall back to https://eushully.000.moe/switch/latest.json */
+            if (strstr(url, "/actions/artifacts") != NULL) {
+                enum { MIRROR_CAP = 65536 };
+                char *mirror_buf = malloc(MIRROR_CAP);
+                if (mirror_buf) {
+                    int mirror_len = 0;
+                    long mstatus = perform_release_get(mirror_url, mirror_buf, MIRROR_CAP, &mirror_len, update);
+                    if (mstatus == -2) {
+                        status = -2;
+                    } else if (mstatus == 200 && mirror_len > 0) {
+                        char sha[41] = {0};
+                        int out_len = switch_translate_mirror_release_json(mirror_buf, mirror_len, data, cap, sha);
+                        if (out_len > 0) {
+                            if (sha[0])
+                                memcpy(g_mirror_latest_sha, sha, sizeof(g_mirror_latest_sha));
+                            *length = out_len;
+                            status = 200;
+                        }
+                    }
+                    free(mirror_buf);
+                }
+            } else if (strstr(url, "/compare/") != NULL) {
+                if (!g_mirror_latest_sha[0]) {
+                    enum { MIRROR_CAP = 65536 };
+                    char *mirror_buf = malloc(MIRROR_CAP);
+                    if (mirror_buf) {
+                        int mirror_len = 0;
+                        long mstatus = perform_release_get(mirror_url, mirror_buf, MIRROR_CAP, &mirror_len, update);
+                        if (mstatus == -2) {
+                            status = -2;
+                        } else if (mstatus == 200 && mirror_len > 0) {
+                            char tmp[512];
+                            (void)switch_translate_mirror_release_json(mirror_buf, mirror_len,
+                                                                       tmp, (int)sizeof(tmp), g_mirror_latest_sha);
+                        }
+                        free(mirror_buf);
+                    }
+                }
+                if (status != -2 && g_mirror_latest_sha[0]) {
+                    int out_len = switch_synthesize_compare_json(url, g_mirror_latest_sha, data, cap);
+                    if (out_len > 0) {
+                        *length = out_len;
+                        status = 200;
+                    }
+                }
+            }
         }
         curl_global_cleanup();
     }

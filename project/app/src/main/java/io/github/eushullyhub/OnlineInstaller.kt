@@ -11,6 +11,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -70,6 +71,234 @@ object OnlineInstaller {
     private const val STAGING_DISCARD_PREFIX = ".staging_discard_"
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
     private val SAFE_GAME_ID_REGEX = Regex("^[a-z0-9_-]+$")
+    private const val MAX_HTTP_RETRIES = 5
+    private const val MAX_STALL_RECONNECTS = 64
+    private const val PROGRESS_RETRY_RESET_BYTES = 1024L * 1024L
+    private const val READ_SLICE_TIMEOUT_MS = 3_000
+    private const val TOTAL_READ_TIMEOUT_MS = 45_000L
+
+    const val LOW_SPEED_THRESHOLD_BPS = 16L * 1024L
+    const val LOW_SPEED_RECOVERY_BPS = 32L * 1024L
+    const val LOW_SPEED_RECOVERY_MIN_BYTES = 128L * 1024L
+    const val LOW_SPEED_RAMP_UP_GRACE_MS = 5_000L
+    const val LOW_SPEED_SAMPLE_WINDOW_MS = 1_000L
+    const val DEFAULT_STALL_RECONNECT_DELAY_MS = 400L
+
+    internal class LowSpeedStallException(message: String) : IOException(message)
+
+    class LowSpeedStallDetector(
+        private val config: Config = DEFAULT_CONFIG
+    ) {
+        class Config(
+            val lowSpeedThresholdBps: Long = LOW_SPEED_THRESHOLD_BPS,
+            val recoverySpeedBps: Long = LOW_SPEED_RECOVERY_BPS,
+            val recoveryMinBytes: Long = LOW_SPEED_RECOVERY_MIN_BYTES,
+            val rampUpGraceMs: Long = LOW_SPEED_RAMP_UP_GRACE_MS,
+            val sampleWindowMs: Long = LOW_SPEED_SAMPLE_WINDOW_MS,
+            stallWindowsMs: LongArray = longArrayOf(15_000L, 30_000L, 60_000L)
+        ) {
+            val stallWindowsMs: LongArray = stallWindowsMs.copyOf()
+        }
+
+        companion object {
+            @JvmField
+            val DEFAULT_CONFIG = Config()
+        }
+
+        var consecutiveUnrecoveredStalls: Int = 0
+            private set
+
+        var lastConnectionRecovered: Boolean = false
+            private set
+
+        private var connectionEnabled: Boolean = false
+        private var connectionStartMs: Long = 0L
+        private var connectionBytes: Long = 0L
+        private var windowStartMs: Long = 0L
+        private var windowBytes: Long = 0L
+        private var inLowSpeed: Boolean = false
+        private var lowSpeedSinceMs: Long = 0L
+        private var lowSpeedBytes: Long = 0L
+        private var consecutiveHealthyWindows: Int = 0
+        private var pendingRecovery: Boolean = false
+        private var lastSampleMs: Long = 0L
+        private var stallFiredForConnection: Boolean = false
+
+        val isEnabledForCurrentConnection: Boolean
+            get() = connectionEnabled
+
+        val currentStallWindowMs: Long
+            get() {
+                if (!connectionEnabled || consecutiveUnrecoveredStalls >= config.stallWindowsMs.size) {
+                    return Long.MAX_VALUE
+                }
+                return config.stallWindowsMs[consecutiveUnrecoveredStalls]
+            }
+
+        fun startConnection(nowMs: Long, enabled: Boolean) {
+            connectionEnabled = enabled && consecutiveUnrecoveredStalls < config.stallWindowsMs.size
+            connectionStartMs = nowMs
+            connectionBytes = 0L
+            lastConnectionRecovered = false
+            windowStartMs = nowMs
+            windowBytes = 0L
+            inLowSpeed = false
+            lowSpeedSinceMs = 0L
+            lowSpeedBytes = 0L
+            consecutiveHealthyWindows = 0
+            pendingRecovery = false
+            lastSampleMs = nowMs
+            stallFiredForConnection = false
+        }
+
+        fun recordSample(bytesRead: Long, nowMs: Long): Boolean {
+            val ts = if (nowMs - lastSampleMs < 0L) lastSampleMs else nowMs
+            lastSampleMs = ts
+            if (bytesRead > 0L) {
+                connectionBytes += bytesRead
+                windowBytes += bytesRead
+            }
+            val sampleWindow = config.sampleWindowMs.coerceAtLeast(1L)
+            val windowElapsed = ts - windowStartMs
+            if (windowElapsed < sampleWindow) {
+                return false
+            }
+
+            val windowBps = (windowBytes * 1000L) / windowElapsed
+            val windowQualifiesForRecovery = windowBps >= config.recoverySpeedBps &&
+                connectionBytes >= config.recoveryMinBytes
+            val graceEndMs = connectionStartMs + config.rampUpGraceMs
+            var triggered = false
+            if (connectionEnabled && !stallFiredForConnection && ts - graceEndMs > 0L) {
+                if (!inLowSpeed) {
+                    if (windowBps < config.lowSpeedThresholdBps) {
+                        inLowSpeed = true
+                        if (windowStartMs - graceEndMs < 0L) {
+                            lowSpeedSinceMs = graceEndMs
+                            lowSpeedBytes = (windowBytes * (ts - graceEndMs)) / windowElapsed
+                        } else {
+                            lowSpeedSinceMs = windowStartMs
+                            lowSpeedBytes = windowBytes
+                        }
+                        consecutiveHealthyWindows = 0
+                        pendingRecovery = false
+                    }
+                } else {
+                    lowSpeedBytes += windowBytes
+                    val lowDurationMs = ts - lowSpeedSinceMs
+                    val sustainedBps = if (lowDurationMs > 0L) (lowSpeedBytes * 1000L) / lowDurationMs else 0L
+                    if (windowBps >= config.lowSpeedThresholdBps) {
+                        consecutiveHealthyWindows++
+                        if (windowQualifiesForRecovery) {
+                            pendingRecovery = true
+                        }
+                    } else {
+                        consecutiveHealthyWindows = 0
+                        pendingRecovery = false
+                    }
+                    if (sustainedBps >= config.lowSpeedThresholdBps || consecutiveHealthyWindows >= 2) {
+                        inLowSpeed = false
+                        lowSpeedSinceMs = 0L
+                        lowSpeedBytes = 0L
+                        consecutiveHealthyWindows = 0
+                    }
+                }
+            }
+
+            if (!inLowSpeed) {
+                if (!lastConnectionRecovered && (pendingRecovery || windowQualifiesForRecovery)) {
+                    lastConnectionRecovered = true
+                    consecutiveUnrecoveredStalls = 0
+                }
+                pendingRecovery = false
+            }
+
+            if (connectionEnabled && !stallFiredForConnection && inLowSpeed) {
+                val idx = consecutiveUnrecoveredStalls.coerceAtMost(config.stallWindowsMs.size - 1)
+                val activeWindowMs = config.stallWindowsMs[idx]
+                if (ts - lowSpeedSinceMs >= activeWindowMs) {
+                    stallFiredForConnection = true
+                    consecutiveUnrecoveredStalls++
+                    triggered = true
+                }
+            }
+
+            windowStartMs = ts
+            windowBytes = 0L
+            return triggered
+        }
+
+        @JvmOverloads
+        fun finishConnection(nowMs: Long, finalBytes: Long = 0L) {
+            val ts = if (nowMs - lastSampleMs < 0L) lastSampleMs else nowMs
+            lastSampleMs = ts
+            if (finalBytes > 0L) {
+                connectionBytes += finalBytes
+            }
+            if (!inLowSpeed && !lastConnectionRecovered && connectionBytes >= config.recoveryMinBytes) {
+                val elapsed = (ts - connectionStartMs).coerceAtLeast(1L)
+                val avgBps = (connectionBytes * 1000L) / elapsed
+                if (avgBps >= config.recoverySpeedBps) {
+                    lastConnectionRecovered = true
+                    consecutiveUnrecoveredStalls = 0
+                }
+            }
+        }
+    }
+
+    @Volatile
+    @JvmField
+    internal var lowSpeedStallConfig: LowSpeedStallDetector.Config = LowSpeedStallDetector.DEFAULT_CONFIG
+
+    @Volatile
+    @JvmField
+    internal var stallReconnectDelayMs: Long = DEFAULT_STALL_RECONNECT_DELAY_MS
+
+    @Volatile
+    @JvmField
+    internal var readSliceTimeoutMs: Int = READ_SLICE_TIMEOUT_MS
+
+    @Volatile
+    @JvmField
+    internal var retryBackoffBaseMs: Long = 1_500L
+
+    @Volatile
+    @JvmField
+    internal var lowSpeedClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    @JvmName("resetLowSpeedStallConfigForTests")
+    internal fun resetLowSpeedStallConfigForTests() {
+        lowSpeedStallConfig = LowSpeedStallDetector.DEFAULT_CONFIG
+        stallReconnectDelayMs = DEFAULT_STALL_RECONNECT_DELAY_MS
+        readSliceTimeoutMs = READ_SLICE_TIMEOUT_MS
+        retryBackoffBaseMs = 1_500L
+        lowSpeedClockMs = { System.nanoTime() / 1_000_000L }
+    }
+
+    internal fun acceptRangesHasToken(header: String?, token: String): Boolean {
+        if (header.isNullOrBlank()) return false
+        return header.split(',').any { it.trim().equals(token, ignoreCase = true) }
+    }
+
+    private fun sleepCancellable(delayMs: Long, checkAbort: () -> Unit) {
+        if (delayMs <= 0L) {
+            checkAbort()
+            return
+        }
+        val deadline = System.nanoTime() + delayMs * 1_000_000L
+        while (true) {
+            checkAbort()
+            val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
+            try {
+                Thread.sleep(minOf(remainingMs, 50L))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                checkAbort()
+                throw InstallCancelledException()
+            }
+        }
+    }
 
     private fun isSafeManifestRelPath(p: String): Boolean {
         if (p.isEmpty() || p.startsWith("/") || p.endsWith("/") || p.contains("\\") || p.contains('\u0000')) {
@@ -751,7 +980,7 @@ object OnlineInstaller {
      * returns the hex digest to avoid a full-file re-read; returns `null` when resuming from
      * an existing partial file so the caller falls back to [sha256Hex].
      */
-    private fun downloadWithResume(
+    internal fun downloadWithResume(
         url: String,
         partFile: File,
         expectedSize: Long,
@@ -761,7 +990,13 @@ object OnlineInstaller {
     ): String? {
         var lastErr: Exception? = null
         var rangeResets = 0
-        for (attempt in 0 until 5) {
+        var attempt = 0
+        var stallReconnects = 0
+        var rangeUnsupported = false
+        var forceFreshConnection = false
+        val stallDetector = LowSpeedStallDetector(lowSpeedStallConfig)
+
+        while (attempt < MAX_HTTP_RETRIES) {
             checkAbort()
             var existing = if (partFile.isFile) partFile.length() else 0L
             if (existing > expectedSize) {
@@ -775,12 +1010,19 @@ object OnlineInstaller {
             if (existing > 0L) {
                 onBytes(existing, 0L)
             }
+            val curLenBeforeConn = existing
+            var appendForConn = false
+            var canSafelyResumeForConn = false
 
             var conn: HttpURLConnection? = null
             try {
-                conn = openConnection(url, readTimeoutMs = 30_000)
+                val sliceTimeoutMs = readSliceTimeoutMs.coerceIn(100, 30_000)
+                conn = openConnection(url, readTimeoutMs = sliceTimeoutMs)
                 activeConnections?.add(conn)
                 checkAbort()
+                if (forceFreshConnection) {
+                    conn.setRequestProperty("Connection", "close")
+                }
                 if (existing > 0L) {
                     conn.setRequestProperty("Range", "bytes=$existing-")
                 }
@@ -823,29 +1065,101 @@ object OnlineInstaller {
                     else -> throw IOException("HTTP $code for $url")
                 }
 
+                appendForConn = append
+                val acceptRanges = conn.getHeaderField("Accept-Ranges")?.trim()
+                if (code == HttpURLConnection.HTTP_PARTIAL) {
+                    rangeUnsupported = false
+                } else if (acceptRangesHasToken(acceptRanges, "none") ||
+                    (code == HttpURLConnection.HTTP_OK && existing > 0L)
+                ) {
+                    rangeUnsupported = true
+                }
+                val acceptsRanges = !rangeUnsupported && (
+                    code == HttpURLConnection.HTTP_PARTIAL ||
+                        acceptRangesHasToken(acceptRanges, "bytes") ||
+                        (acceptRanges.isNullOrEmpty() && expectedSize > 0L)
+                    )
+                val canSafelyResume = (expectedSize <= 0L || written < expectedSize) && acceptsRanges
+                canSafelyResumeForConn = canSafelyResume
+                stallDetector.startConnection(
+                    lowSpeedClockMs(),
+                    canSafelyResume && stallReconnects < MAX_STALL_RECONNECTS
+                )
+
                 val digest = if (!append && written == 0L) MessageDigest.getInstance("SHA-256") else null
                 val buf = ByteArray(256 * 1024)
                 checkAbort()
                 BufferedInputStream(conn.inputStream, 256 * 1024).use { input ->
                     checkAbort()
-                    BufferedOutputStream(FileOutputStream(partFile, append), 256 * 1024).use { output ->
-                        while (true) {
-                            checkAbort()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            digest?.update(buf, 0, n)
-                            written += n
-                            onBytes(written, n.toLong())
+                    FileOutputStream(partFile, append).use { fos ->
+                        BufferedOutputStream(fos, 256 * 1024).use { output ->
+                            try {
+                                var idleReadMs = 0L
+                                while (true) {
+                                    checkAbort()
+                                    val n = try {
+                                        input.read(buf)
+                                    } catch (ste: SocketTimeoutException) {
+                                        checkAbort()
+                                        if (stallDetector.recordSample(0L, lowSpeedClockMs())) {
+                                            throw LowSpeedStallException("Download stalled at low speed")
+                                        }
+                                        idleReadMs += sliceTimeoutMs
+                                        if (idleReadMs >= TOTAL_READ_TIMEOUT_MS) {
+                                            throw ste
+                                        }
+                                        continue
+                                    }
+                                    idleReadMs = 0L
+                                    checkAbort()
+                                    if (n < 0) break
+                                    if (n == 0) continue
+                                    output.write(buf, 0, n)
+                                    digest?.update(buf, 0, n)
+                                    written += n
+                                    onBytes(written, n.toLong())
+                                    if ((expectedSize <= 0L || written < expectedSize) &&
+                                        stallDetector.recordSample(n.toLong(), lowSpeedClockMs())
+                                    ) {
+                                        throw LowSpeedStallException("Download stalled at low speed")
+                                    }
+                                }
+                                output.flush()
+                                runCatching { fos.fd.sync() }
+                            } catch (e: LowSpeedStallException) {
+                                runCatching {
+                                    output.flush()
+                                    fos.fd.sync()
+                                }
+                                throw e
+                            }
                         }
-                        output.flush()
                     }
                 }
+                stallDetector.finishConnection(lowSpeedClockMs())
+                forceFreshConnection = false
                 if (written != expectedSize) {
                     throw IOException("Truncated download: got $written / $expectedSize bytes")
                 }
                 onBytes(written, 0L)
                 return digest?.let { digestToHex(it.digest()) }
+            } catch (e: LowSpeedStallException) {
+                checkAbort()
+                val diskLen = if (partFile.isFile) partFile.length() else 0L
+                val bytesAdvanced = if (canSafelyResumeForConn && !rangeUnsupported &&
+                    (appendForConn || existing == 0L)
+                ) {
+                    (diskLen - curLenBeforeConn).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                if (stallDetector.lastConnectionRecovered && bytesAdvanced >= PROGRESS_RETRY_RESET_BYTES) {
+                    attempt = 0
+                    stallReconnects = 0
+                }
+                stallReconnects++
+                forceFreshConnection = true
+                sleepCancellable(stallReconnectDelayMs, checkAbort)
             } catch (e: InstallPausedException) {
                 throw e
             } catch (e: InstallCancelledException) {
@@ -857,14 +1171,21 @@ object OnlineInstaller {
             } catch (e: Exception) {
                 checkAbort()
                 lastErr = e
-                if (attempt < 4) {
-                    try {
-                        Thread.sleep(1500L * (attempt + 1))
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        checkAbort()
-                        throw InstallCancelledException()
-                    }
+                val diskLen = if (partFile.isFile) partFile.length() else 0L
+                val bytesAdvanced = if (canSafelyResumeForConn && !rangeUnsupported &&
+                    (appendForConn || existing == 0L)
+                ) {
+                    (diskLen - curLenBeforeConn).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                if (bytesAdvanced >= PROGRESS_RETRY_RESET_BYTES) {
+                    attempt = 0
+                } else {
+                    attempt++
+                }
+                if (attempt < MAX_HTTP_RETRIES) {
+                    sleepCancellable(retryBackoffBaseMs * attempt.coerceAtLeast(1), checkAbort)
                 }
             } finally {
                 conn?.let { c ->

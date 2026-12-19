@@ -56,8 +56,14 @@ final class RuntimeGamepad: UIView {
         menu.addTarget(self, action: #selector(openMenu), for: .touchUpInside)
         addSubview(menu)
         rebuild()
-        NotificationCenter.default.addObserver(self, selector: #selector(releaseAllInputs),
+        NotificationCenter.default.addObserver(self, selector: #selector(handleResignActive),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleBecomeActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -88,13 +94,15 @@ final class RuntimeGamepad: UIView {
         profile = GamepadProfiles.load(game.id)
         controls.forEach { $0.removeFromSuperview() }
         controls = profile.touchEnabled ? profile.controls.filter(\.visible).map { spec in
-            let control = PadTouchControl(spec: spec, opacity: profile.opacity) { [weak self] point in
+            let effectiveTitle = profile.effectiveTitle(for: spec)
+            let effectiveAction = profile.effectiveAction(for: spec)
+            let control = PadTouchControl(spec: spec, displayTitle: effectiveTitle, opacity: profile.opacity) { [weak self] point in
                 guard let self else { return }
                 let source = spec.id.uuidString
                 if let axis = spec.axis {
                     self.setStick(source, axis, point ?? .zero, axisIndex: 0)
                 } else {
-                    self.setAction(source, spec.action, down: point != nil)
+                    self.setAction(source, effectiveAction, down: point != nil)
                 }
             }
             insertSubview(control, belowSubview: menu)
@@ -375,6 +383,15 @@ final class RuntimeGamepad: UIView {
         ome_input_joy_pov(pov)
     }
 
+    @objc private func handleResignActive() {
+        releaseAllInputs()
+        HubScreenAwake.handleBackground()
+    }
+
+    @objc private func handleBecomeActive() {
+        HubScreenAwake.handleForeground(inGame: running)
+    }
+
     @objc private func releaseAllInputs() {
         controllerNeedsNeutral = true
         stopRumble()
@@ -394,6 +411,8 @@ final class RuntimeGamepad: UIView {
 
     func finish() {
         running = false
+        NotificationCenter.default.removeObserver(self)
+        HubScreenAwake.endGame()
         releaseAllInputs()
         host?.dismiss(animated: false)
         removeFromSuperview()
@@ -492,13 +511,13 @@ private final class PadTouchControl: UIControl {
     let spec: PadControl
     private let changed: (CGPoint?) -> Void
 
-    init(spec: PadControl, opacity: Double, changed: @escaping (CGPoint?) -> Void) {
+    init(spec: PadControl, displayTitle: String, opacity: Double, changed: @escaping (CGPoint?) -> Void) {
         self.spec = spec
         self.changed = changed
         super.init(frame: .zero)
         backgroundColor = UIColor.black.withAlphaComponent(spec.opacity * opacity)
         let label = UILabel(frame: bounds)
-        label.text = spec.title
+        label.text = displayTitle
         label.font = .boldSystemFont(ofSize: 14)
         label.textColor = .white
         label.textAlignment = .center
@@ -506,7 +525,7 @@ private final class PadTouchControl: UIControl {
         label.isUserInteractionEnabled = false
         addSubview(label)
         isAccessibilityElement = true
-        accessibilityLabel = spec.title
+        accessibilityLabel = displayTitle
         accessibilityTraits = .button
     }
 

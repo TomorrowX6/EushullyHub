@@ -38,6 +38,12 @@ int switch_patch_action(int action, const char *game, char *out, int cap);
 int switch_online_action(int action, const char *id, char *out, int cap, SwitchProgress progress);
 int switch_update_check(char *out, int cap, SwitchProgress progress);
 int switch_fetch_release(const char *url, char *data, int cap, int *length, SwitchProgress progress);
+int switch_translate_mirror_release_json(const char *mirror_json, int mirror_len,
+                                         char *out, int out_cap, char out_sha[41]);
+int switch_synthesize_compare_json(const char *compare_url, const char *mirror_sha,
+                                   char *out, int out_cap);
+int eushully_request_screenshot(const char *path);
+int eushully_poll_screenshot_result(void);
 typedef struct {
     const char *url, *path;
     int64_t offset, limit;

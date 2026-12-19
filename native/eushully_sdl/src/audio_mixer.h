@@ -16,6 +16,10 @@ void eushully_audio_set_global_paused(int paused);
 void eushully_audio_set_volume(int channel, float volume_db);
 void eushully_audio_set_bus_volume(int bus, float volume_db);
 void eushully_audio_set_bus_muted(int bus, int muted);
+void eushully_audio_set_user_bus_volume(int bus, float linear_gain);
+void eushully_audio_set_user_bus_muted(int bus, int muted);
+float eushully_audio_get_user_bus_volume(int bus);
+int  eushully_audio_get_user_bus_muted(int bus);
 int  eushully_audio_poll_ended(int* out_channel, int* out_play_id);
 #ifdef EUSHULLY_IOS
 extern const OmeMovieAudioCallbacks eushully_movie_audio;

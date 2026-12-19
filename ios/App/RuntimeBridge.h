@@ -19,6 +19,13 @@ void eushully_ios_tick(void);
 void eushully_ios_pointer_moved(int x, int y);
 void eushully_ios_canvas_size(int *width, int *height);
 int eushully_ios_screenshot(const char *path);
+int eushully_request_screenshot(const char *path);
+int eushully_poll_screenshot_result(void);
+
+void eushully_audio_set_user_bus_volume(int bus, float linear_gain);
+void eushully_audio_set_user_bus_muted(int bus, int muted);
+float eushully_audio_get_user_bus_volume(int bus);
+int eushully_audio_get_user_bus_muted(int bus);
 
 struct SDL_Window;
 void eushully_ios_show_window(struct SDL_Window *window);

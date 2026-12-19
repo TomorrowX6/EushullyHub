@@ -171,9 +171,12 @@ class GamepadEditorActivity : Activity() {
         super.attachBaseContext(localeWrapped.createConfigurationContext(cfg))
     }
 
+    private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         super.onCreate(savedInstanceState)
+        highRefreshRate.apply()
         actionBar?.hide()
         applyImmersiveDarkWindow()
 
@@ -214,11 +217,37 @@ class GamepadEditorActivity : Activity() {
         traceEditor("finish.end")
     }
 
+    override fun onStart() {
+        super.onStart()
+        highRefreshRate.startListening()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        highRefreshRate.apply()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            highRefreshRate.apply()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        highRefreshRate.apply()
+    }
+
     override fun onResume() {
         traceEditor("onResume")
         super.onResume()
+        highRefreshRate.apply()
         isActivityResumed = true
         applyImmersiveDarkWindow()
+        if (::virtualLayer.isInitialized) {
+            virtualLayer.reloadAbxyLayout()
+        }
         registerControllerDeviceListener()
         refreshConnectedControllerStatus()
         updateLiveTelemetryLoop()
@@ -230,6 +259,11 @@ class GamepadEditorActivity : Activity() {
         super.onPause()
         uiHandler.removeCallbacks(livePollRunnable)
         unregisterControllerDeviceListener()
+    }
+
+    override fun onStop() {
+        highRefreshRate.stopListening()
+        super.onStop()
     }
 
     private fun registerControllerDeviceListener() {
@@ -1332,6 +1366,7 @@ class GamepadEditorActivity : Activity() {
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
 
     private fun trackDialog(dlg: android.app.Dialog) {
+        HighRefreshRate.apply(dlg)
         trackedDialogs.removeAll { !it.isShowing }
         if (!trackedDialogs.contains(dlg)) {
             trackedDialogs.add(dlg)

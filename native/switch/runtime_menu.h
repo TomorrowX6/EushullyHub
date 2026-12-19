@@ -9,7 +9,7 @@
 #include <SDL_ttf.h>
 #include <switch.h>
 
-typedef enum { IN_GAME, GAME_MENU, REMAP_MENU, EXIT_PROMPT, MODIFIER_MENU } SwitchMenuPage;
+typedef enum { IN_GAME, GAME_MENU, REMAP_MENU, EXIT_PROMPT, MODIFIER_MENU, AUDIO_MENU } SwitchMenuPage;
 typedef enum {
     MOD_MODE_PRESETS = 0,
     MOD_MODE_PARTY = 1,
@@ -70,6 +70,13 @@ typedef struct {
     bool anim_focus_valid;
     bool anim_active;
     Uint64 anim_last_ms;
+    int audio_vol[SWITCH_AUDIO_BUSES];
+    bool audio_muted[SWITCH_AUDIO_BUSES];
+    bool audio_loaded;
+    bool shot_pending;
+    char toast_msg[128];
+    bool toast_error;
+    Uint64 toast_until_ms;
 } SwitchMenu;
 
 u64 switch_bound_button(const SwitchMenu *menu, PadAction action);

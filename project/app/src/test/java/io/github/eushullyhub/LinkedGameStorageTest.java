@@ -166,8 +166,11 @@ public class LinkedGameStorageTest {
 
     @Test
     public void resolveManualPath_normalizesQuotesAndSdcardShortcut() {
+        File primaryRoot = Environment.getExternalStorageDirectory();
         assertEquals("/storage/1A2B-3C4D/Games", LinkedGameStorage.resolveManualPath("  \"/storage/1A2B-3C4D/Games\"  ").getPath());
-        assertEquals("/sdcard/Games/bg0", LinkedGameStorage.resolveManualPath("sdcard/Games/bg0").getPath());
+        assertEquals(new File(primaryRoot, "Games/bg0").getPath(), LinkedGameStorage.resolveManualPath("sdcard/Games/bg0").getPath());
+        assertEquals(new File(primaryRoot, "Games/bg0").getPath(), LinkedGameStorage.resolveManualPath("/sdcard/Games/bg0").getPath());
+        assertEquals(primaryRoot.getPath(), LinkedGameStorage.resolveManualPath("sdcard").getPath());
         assertNull(LinkedGameStorage.resolveManualPath("relative/path"));
         assertNull(LinkedGameStorage.resolveManualPath("   "));
         assertNull(LinkedGameStorage.resolveManualPath("/bad/\u0000path"));
