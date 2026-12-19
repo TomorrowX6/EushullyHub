@@ -729,14 +729,15 @@ static inline int surf_ceil_f(float edge)
     return ((float)tr == edge) ? tr : (tr + 1);
 }
 
-static inline uint8_t surf_avg_byte(float sum, float total)
+#if !CODECS_USE_NEON
+static inline uint8_t surf_round_byte(float value)
 {
-    float half = (sum / total) + 0.5f;
-    int v = (int)half;
+    int v = (int)(value + 0.5f);
     if (v < 0) return 0u;
     if (v > 255) return 255u;
     return (uint8_t)v;
 }
+#endif
 
 static int32_t surf_fill_rect(const SwitchSurfaceOpArgs *a)
 {
@@ -1017,6 +1018,187 @@ static int32_t surf_scale_blit_alpha_key(const SwitchSurfaceOpArgs *a)
     return 1;
 }
 
+typedef struct {
+    int32_t c0;       // clamped first valid source index in [0, src_dim)
+    int32_t c1;       // clamped exclusive end valid source index in [0, src_dim]
+    float w_first;    // weight of c0
+    float w_last;     // weight of c1 - 1 (when c1 > c0 + 1)
+    float inv_total;  // 1.0f / total_weight (0.0f when empty)
+} ScaleAxisSpan;
+
+static void build_scale_axis_table(
+    ScaleAxisSpan *out, int count, int dst_start, int dst_origin,
+    int dst_extent, int src_origin, int src_extent, int src_limit,
+    int *out_min_c, int *out_max_c)
+{
+    int min_c = src_limit;
+    int max_c = 0;
+    float f_dst = (float)dst_extent;
+    for (int i = 0; i < count; i++) {
+        int64_t idx = (int64_t)(dst_start + i) - (int64_t)dst_origin;
+        float s0 = (float)(idx * (int64_t)src_extent) / f_dst;
+        float s1 = (float)((idx + 1) * (int64_t)src_extent) / f_dst;
+        int first = (int)s0;
+        int last = surf_ceil_f(s1);
+        int64_t ic0 = (int64_t)src_origin + (int64_t)first;
+        int64_t ic1 = (int64_t)src_origin + (int64_t)last;
+        if (ic0 < 0) ic0 = 0;
+        if (ic1 > src_limit) ic1 = src_limit;
+        if (ic0 >= ic1) {
+            out[i] = (ScaleAxisSpan){ 0, 0, 0.0f, 0.0f, 0.0f };
+            continue;
+        }
+        int32_t c0 = (int32_t)ic0;
+        int32_t c1 = (int32_t)ic1;
+        int sc_first = (int)(ic0 - (int64_t)src_origin);
+        float hi0 = s1 < (float)(sc_first + 1) ? s1 : (float)(sc_first + 1);
+        float lo0 = s0 > (float)sc_first ? s0 : (float)sc_first;
+        float w_first = hi0 - lo0;
+        float w_last = 0.0f;
+        float total = w_first;
+        if (c1 > c0 + 1) {
+            int sc_last = (int)(ic1 - 1 - (int64_t)src_origin);
+            float hi1 = s1 < (float)(sc_last + 1) ? s1 : (float)(sc_last + 1);
+            float lo1 = s0 > (float)sc_last ? s0 : (float)sc_last;
+            w_last = hi1 - lo1;
+            total = w_first + (float)(c1 - c0 - 2) + w_last;
+        }
+        if (total <= 0.0f) {
+            out[i] = (ScaleAxisSpan){ 0, 0, 0.0f, 0.0f, 0.0f };
+            continue;
+        }
+        out[i] = (ScaleAxisSpan){ c0, c1, w_first, w_last, 1.0f / total };
+        if (c0 < min_c) min_c = c0;
+        if (c1 > max_c) max_c = c1;
+    }
+    if (out_min_c) *out_min_c = min_c;
+    if (out_max_c) *out_max_c = max_c;
+}
+
+static void scale_reduce_vrow(
+    float *restrict vrow, uint16_t *restrict mid_u16,
+    const uint8_t *restrict src, int src_w, int min_c, int src_span,
+    const ScaleAxisSpan *rs)
+{
+    int r0 = rs->c0;
+    int r1 = rs->c1;
+    int bytes = src_span * 4;
+    const uint8_t *row_top = src + ((size_t)r0 * (size_t)src_w + (size_t)min_c) * 4u;
+
+    if (r1 == r0 + 1) {
+        int i = 0;
+#if CODECS_USE_NEON
+        for (; i + 16 <= bytes; i += 16) {
+            uint8x16_t b = vld1q_u8(row_top + i);
+            uint16x8_t lo = vmovl_u8(vget_low_u8(b));
+            uint16x8_t hi = vmovl_u8(vget_high_u8(b));
+            vst1q_f32(vrow + i + 0,  vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo))));
+            vst1q_f32(vrow + i + 4,  vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo))));
+            vst1q_f32(vrow + i + 8,  vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi))));
+            vst1q_f32(vrow + i + 12, vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi))));
+        }
+#endif
+        for (; i < bytes; i++)
+            vrow[i] = (float)row_top[i];
+        return;
+    }
+
+    const uint8_t *row_bot = src + ((size_t)(r1 - 1) * (size_t)src_w + (size_t)min_c) * 4u;
+    float w0 = rs->w_first;
+    float w1 = rs->w_last;
+    float inv_y = rs->inv_total;
+    int mid_rows = r1 - r0 - 2;
+
+    if (mid_rows == 0) {
+        int i = 0;
+#if CODECS_USE_NEON
+        for (; i + 16 <= bytes; i += 16) {
+            uint8x16_t bt = vld1q_u8(row_top + i);
+            uint8x16_t bb = vld1q_u8(row_bot + i);
+            uint16x8_t t_lo = vmovl_u8(vget_low_u8(bt)),  t_hi = vmovl_u8(vget_high_u8(bt));
+            uint16x8_t b_lo = vmovl_u8(vget_low_u8(bb)),  b_hi = vmovl_u8(vget_high_u8(bb));
+            float32x4_t f0 = vmulq_n_f32(vmlaq_n_f32(vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(t_lo))),  w0), vcvtq_f32_u32(vmovl_u16(vget_low_u16(b_lo))),  w1), inv_y);
+            float32x4_t f1 = vmulq_n_f32(vmlaq_n_f32(vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(t_lo))), w0), vcvtq_f32_u32(vmovl_u16(vget_high_u16(b_lo))), w1), inv_y);
+            float32x4_t f2 = vmulq_n_f32(vmlaq_n_f32(vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(t_hi))),  w0), vcvtq_f32_u32(vmovl_u16(vget_low_u16(b_hi))),  w1), inv_y);
+            float32x4_t f3 = vmulq_n_f32(vmlaq_n_f32(vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(t_hi))), w0), vcvtq_f32_u32(vmovl_u16(vget_high_u16(b_hi))), w1), inv_y);
+            vst1q_f32(vrow + i + 0,  f0);
+            vst1q_f32(vrow + i + 4,  f1);
+            vst1q_f32(vrow + i + 8,  f2);
+            vst1q_f32(vrow + i + 12, f3);
+        }
+#endif
+        for (; i < bytes; i++)
+            vrow[i] = ((float)row_top[i] * w0 + (float)row_bot[i] * w1) * inv_y;
+        return;
+    }
+
+    if (mid_rows <= 255) {
+        // Pure uint16 NEON integer accumulation for all unit-weight middle rows (max sum = 255*255 = 65025).
+        memset(mid_u16, 0, (size_t)bytes * sizeof(uint16_t));
+        for (int r = r0 + 1; r < r1 - 1; r++) {
+            const uint8_t *rm = src + ((size_t)r * (size_t)src_w + (size_t)min_c) * 4u;
+            int i = 0;
+#if CODECS_USE_NEON
+            for (; i + 16 <= bytes; i += 16) {
+                uint8x16_t b = vld1q_u8(rm + i);
+                vst1q_u16(mid_u16 + i + 0, vaddw_u8(vld1q_u16(mid_u16 + i + 0), vget_low_u8(b)));
+                vst1q_u16(mid_u16 + i + 8, vaddw_u8(vld1q_u16(mid_u16 + i + 8), vget_high_u8(b)));
+            }
+#endif
+            for (; i < bytes; i++)
+                mid_u16[i] = (uint16_t)(mid_u16[i] + rm[i]);
+        }
+        int i = 0;
+#if CODECS_USE_NEON
+        for (; i + 16 <= bytes; i += 16) {
+            uint8x16_t bt = vld1q_u8(row_top + i);
+            uint8x16_t bb = vld1q_u8(row_bot + i);
+            uint16x8_t m_lo = vld1q_u16(mid_u16 + i + 0), m_hi = vld1q_u16(mid_u16 + i + 8);
+            uint16x8_t t_lo = vmovl_u8(vget_low_u8(bt)),  t_hi = vmovl_u8(vget_high_u8(bt));
+            uint16x8_t b_lo = vmovl_u8(vget_low_u8(bb)),  b_hi = vmovl_u8(vget_high_u8(bb));
+            float32x4_t f0 = vmulq_n_f32(vmlaq_n_f32(vmlaq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(m_lo))),  vcvtq_f32_u32(vmovl_u16(vget_low_u16(t_lo))),  w0), vcvtq_f32_u32(vmovl_u16(vget_low_u16(b_lo))),  w1), inv_y);
+            float32x4_t f1 = vmulq_n_f32(vmlaq_n_f32(vmlaq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(m_lo))), vcvtq_f32_u32(vmovl_u16(vget_high_u16(t_lo))), w0), vcvtq_f32_u32(vmovl_u16(vget_high_u16(b_lo))), w1), inv_y);
+            float32x4_t f2 = vmulq_n_f32(vmlaq_n_f32(vmlaq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(m_hi))),  vcvtq_f32_u32(vmovl_u16(vget_low_u16(t_hi))),  w0), vcvtq_f32_u32(vmovl_u16(vget_low_u16(b_hi))),  w1), inv_y);
+            float32x4_t f3 = vmulq_n_f32(vmlaq_n_f32(vmlaq_n_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(m_hi))), vcvtq_f32_u32(vmovl_u16(vget_high_u16(t_hi))), w0), vcvtq_f32_u32(vmovl_u16(vget_high_u16(b_hi))), w1), inv_y);
+            vst1q_f32(vrow + i + 0,  f0);
+            vst1q_f32(vrow + i + 4,  f1);
+            vst1q_f32(vrow + i + 8,  f2);
+            vst1q_f32(vrow + i + 12, f3);
+        }
+#endif
+        for (; i < bytes; i++)
+            vrow[i] = ((float)row_top[i] * w0 + (float)mid_u16[i] + (float)row_bot[i] * w1) * inv_y;
+        return;
+    }
+
+    // Extreme downscale (> 255 middle rows): float32 accumulation without uint16 overflow.
+    for (int i = 0; i < bytes; i++)
+        vrow[i] = (float)row_top[i] * w0 + (float)row_bot[i] * w1;
+    for (int r = r0 + 1; r < r1 - 1; r++) {
+        const uint8_t *rm = src + ((size_t)r * (size_t)src_w + (size_t)min_c) * 4u;
+        int i = 0;
+#if CODECS_USE_NEON
+        for (; i + 16 <= bytes; i += 16) {
+            uint8x16_t b = vld1q_u8(rm + i);
+            uint16x8_t lo = vmovl_u8(vget_low_u8(b)), hi = vmovl_u8(vget_high_u8(b));
+            vst1q_f32(vrow + i + 0,  vaddq_f32(vld1q_f32(vrow + i + 0),  vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo)))));
+            vst1q_f32(vrow + i + 4,  vaddq_f32(vld1q_f32(vrow + i + 4),  vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo)))));
+            vst1q_f32(vrow + i + 8,  vaddq_f32(vld1q_f32(vrow + i + 8),  vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi)))));
+            vst1q_f32(vrow + i + 12, vaddq_f32(vld1q_f32(vrow + i + 12), vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi)))));
+        }
+#endif
+        for (; i < bytes; i++)
+            vrow[i] += (float)rm[i];
+    }
+    int i = 0;
+#if CODECS_USE_NEON
+    for (; i + 4 <= bytes; i += 4)
+        vst1q_f32(vrow + i, vmulq_n_f32(vld1q_f32(vrow + i), inv_y));
+#endif
+    for (; i < bytes; i++)
+        vrow[i] *= inv_y;
+}
+
 static int32_t surf_scale_copy_rect(const SwitchSurfaceOpArgs *a)
 {
     if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
@@ -1032,50 +1214,152 @@ static int32_t surf_scale_copy_rect(const SwitchSurfaceOpArgs *a)
     if ((int64_t)a->dy + (int64_t)a->dh < bottom) bottom = (int64_t)a->dy + (int64_t)a->dh;
     if (right <= left || bottom <= top) return 0;
 
+    int x0 = (int)left, y0 = (int)top;
+    int span_w = (int)(right - left);
+    int span_h = (int)(bottom - top);
     int opaque_src = (a->flags & 1) != 0;
-    int wrote = 0;
-    for (int y = (int)top; y < (int)bottom; y++) {
-        int64_t row = (int64_t)y - (int64_t)a->dy;
-        float sy0 = (float)(row * (int64_t)a->sh) / (float)a->dh;
-        float sy1 = (float)((row + 1) * (int64_t)a->sh) / (float)a->dh;
-        int first_row = (int)sy0, last_row = surf_ceil_f(sy1);
-        for (int x = (int)left; x < (int)right; x++) {
-            int64_t col = (int64_t)x - (int64_t)a->dx;
-            float sx0 = (float)(col * (int64_t)a->sw) / (float)a->dw;
-            float sx1 = (float)((col + 1) * (int64_t)a->sw) / (float)a->dw;
-            int first_col = (int)sx0, last_col = surf_ceil_f(sx1);
 
-            float total = 0.0f, alpha = 0.0f, red = 0.0f, green = 0.0f, blue = 0.0f;
-            for (int sr = first_row; sr < last_row; sr++) {
-                int64_t img_r = (int64_t)a->sy + (int64_t)sr;
-                if (img_r < 0 || img_r >= a->src_h) continue;
-                float y_hi = sy1 < (float)(sr + 1) ? sy1 : (float)(sr + 1);
-                float y_lo = sy0 > (float)sr ? sy0 : (float)sr;
-                float yw = y_hi - y_lo;
-                const uint8_t *srow = a->src + (size_t)img_r * (size_t)a->src_w * 4u;
-                for (int sc = first_col; sc < last_col; sc++) {
-                    int64_t img_c = (int64_t)a->sx + (int64_t)sc;
-                    if (img_c < 0 || img_c >= a->src_w) continue;
-                    float x_hi = sx1 < (float)(sc + 1) ? sx1 : (float)(sc + 1);
-                    float x_lo = sx0 > (float)sc ? sx0 : (float)sc;
-                    float w = (x_hi - x_lo) * yw;
-                    const uint8_t *sp = srow + (size_t)img_c * 4u;
-                    total += w;
-                    alpha += (float)sp[3] * w;
-                    red   += (float)sp[0] * w;
-                    green += (float)sp[1] * w;
-                    blue  += (float)sp[2] * w;
-                }
+    ScaleAxisSpan stack_cols[1024];
+    ScaleAxisSpan stack_rows[1024];
+    ScaleAxisSpan *heap_cols = NULL;
+    ScaleAxisSpan *heap_rows = NULL;
+    ScaleAxisSpan *cols = stack_cols;
+    ScaleAxisSpan *rows = stack_rows;
+    if (span_w > 1024) {
+        heap_cols = (ScaleAxisSpan *)malloc((size_t)span_w * sizeof(ScaleAxisSpan));
+        if (!heap_cols) return 0;
+        cols = heap_cols;
+    }
+    if (span_h > 1024) {
+        heap_rows = (ScaleAxisSpan *)malloc((size_t)span_h * sizeof(ScaleAxisSpan));
+        if (!heap_rows) { free(heap_cols); return 0; }
+        rows = heap_rows;
+    }
+
+    int min_c = a->src_w, max_c = 0;
+    build_scale_axis_table(cols, span_w, x0, a->dx, a->dw, a->sx, a->sw, a->src_w, &min_c, &max_c);
+    int min_r = a->src_h, max_r = 0;
+    build_scale_axis_table(rows, span_h, y0, a->dy, a->dh, a->sy, a->sh, a->src_h, &min_r, &max_r);
+
+    if (min_c >= max_c || min_r >= max_r) {
+        free(heap_rows);
+        free(heap_cols);
+        return 0;
+    }
+
+    int src_span = max_c - min_c;
+    float stack_vrow[1024 * 4];
+    uint16_t stack_mid[1024 * 4];
+    float *heap_vrow = NULL;
+    uint16_t *heap_mid = NULL;
+    float *vrow = stack_vrow;
+    uint16_t *mid_u16 = stack_mid;
+    if (src_span > 1024) {
+        heap_vrow = (float *)malloc((size_t)src_span * 4u * sizeof(float));
+        heap_mid = (uint16_t *)malloc((size_t)src_span * 4u * sizeof(uint16_t));
+        if (!heap_vrow || !heap_mid) {
+            free(heap_mid);
+            free(heap_vrow);
+            free(heap_rows);
+            free(heap_cols);
+            return 0;
+        }
+        vrow = heap_vrow;
+        mid_u16 = heap_mid;
+    }
+
+    int all_cols_valid = 1;
+    for (int i = 0; i < span_w; i++) {
+        if (cols[i].c0 >= cols[i].c1) { all_cols_valid = 0; break; }
+    }
+    int same_buf = (a->dst == a->src);
+    int prev_single_r = -1;
+    const uint8_t *prev_drow = NULL;
+    int wrote = 0;
+
+#if CODECS_USE_NEON
+    const float32x4_t vhalf = vdupq_n_f32(0.5f);
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+    const float32x4_t v255f = vdupq_n_f32(255.0f);
+#endif
+
+    for (int j = 0; j < span_h; j++) {
+        const ScaleAxisSpan *rs = &rows[j];
+        if (rs->c0 >= rs->c1) continue;
+        int y = y0 + j;
+        uint8_t *drow = a->dst + ((size_t)y * (size_t)a->dst_w + (size_t)x0) * 4u;
+        if (rs->c1 == rs->c0 + 1 && rs->c0 == prev_single_r && all_cols_valid && !same_buf && prev_drow) {
+            memcpy(drow, prev_drow, (size_t)span_w * 4u);
+            wrote = 1;
+            continue;
+        }
+
+        scale_reduce_vrow(vrow, mid_u16, a->src, a->src_w, min_c, src_span, rs);
+
+        for (int i = 0; i < span_w; i++) {
+            const ScaleAxisSpan *cs = &cols[i];
+            if (cs->c0 >= cs->c1) continue;
+            int c0 = cs->c0, c1 = cs->c1;
+            const float *p0 = vrow + (size_t)(c0 - min_c) * 4u;
+            uint8_t *dp = drow + (size_t)i * 4u;
+#if CODECS_USE_NEON
+            float32x4_t acc;
+            if (c1 == c0 + 1) {
+                acc = vld1q_f32(p0);
+            } else {
+                acc = vmulq_n_f32(vld1q_f32(p0), cs->w_first);
+                for (int c = c0 + 1; c < c1 - 1; c++)
+                    acc = vaddq_f32(acc, vld1q_f32(vrow + (size_t)(c - min_c) * 4u));
+                acc = vmlaq_n_f32(acc, vld1q_f32(vrow + (size_t)(c1 - 1 - min_c) * 4u), cs->w_last);
+                acc = vmulq_n_f32(acc, cs->inv_total);
             }
-            if (total <= 0.0f) continue;
-            uint8_t *dp = a->dst + ((size_t)y * (size_t)a->dst_w + (size_t)x) * 4u;
-            dp[0] = surf_avg_byte(red, total);
-            dp[1] = surf_avg_byte(green, total);
-            dp[2] = surf_avg_byte(blue, total);
-            dp[3] = opaque_src ? 255u : surf_avg_byte(alpha, total);
+            float32x4_t half = vminq_f32(vmaxq_f32(vaddq_f32(acc, vhalf), vzero), v255f);
+            uint32x4_t u32 = vcvtq_u32_f32(half);
+            uint16x4_t u16 = vmovn_u32(u32);
+            uint8x8_t u8 = vmovn_u16(vcombine_u16(u16, u16));
+            uint32_t packed = vget_lane_u32(vreinterpret_u32_u8(u8), 0);
+            if (opaque_src)
+                packed |= 0xff000000u;
+            *(uint32_t *)dp = packed;
+#else
+            float r, g, b, al;
+            if (c1 == c0 + 1) {
+                r = p0[0]; g = p0[1]; b = p0[2]; al = p0[3];
+            } else {
+                float wf = cs->w_first;
+                r = p0[0] * wf; g = p0[1] * wf; b = p0[2] * wf; al = p0[3] * wf;
+                for (int c = c0 + 1; c < c1 - 1; c++) {
+                    const float *pm = vrow + (size_t)(c - min_c) * 4u;
+                    r += pm[0]; g += pm[1]; b += pm[2]; al += pm[3];
+                }
+                const float *pl = vrow + (size_t)(c1 - 1 - min_c) * 4u;
+                float wl = cs->w_last;
+                float inv_x = cs->inv_total;
+                r  = (r  + pl[0] * wl) * inv_x;
+                g  = (g  + pl[1] * wl) * inv_x;
+                b  = (b  + pl[2] * wl) * inv_x;
+                al = (al + pl[3] * wl) * inv_x;
+            }
+            dp[0] = surf_round_byte(r);
+            dp[1] = surf_round_byte(g);
+            dp[2] = surf_round_byte(b);
+            dp[3] = opaque_src ? 255u : surf_round_byte(al);
+#endif
             wrote = 1;
         }
+        if (rs->c1 == rs->c0 + 1 && all_cols_valid) {
+            prev_single_r = rs->c0;
+            prev_drow = drow;
+        } else {
+            prev_single_r = -1;
+            prev_drow = NULL;
+        }
     }
+
+    free(heap_mid);
+    free(heap_vrow);
+    free(heap_rows);
+    free(heap_cols);
     return wrote;
 }
 
@@ -1337,18 +1621,153 @@ static int32_t surf_movie_mask_apply(const SwitchSurfaceOpArgs *a)
     int64_t bottom = (int64_t)a->dy + (int64_t)a->mask_h; if (bottom > a->dst_h) bottom = a->dst_h;
     if (right <= left || bottom <= top) return 0;
 
+    int x_start = (int)left;
+    int x_end = (int)right;
+#if CODECS_USE_NEON
+    int same_buf = (a->dst == a->src);
+#endif
     for (int y = (int)top; y < (int)bottom; y++) {
         int my = y - a->dy;
         const uint8_t *srow = a->src + (size_t)y * (size_t)a->dst_w * 4u;
         const uint8_t *mrow = a->mask + (size_t)my * (size_t)a->mask_w;
         uint8_t *drow = a->dst + (size_t)y * (size_t)a->dst_w * 4u;
-        for (int x = (int)left; x < (int)right; x++) {
+        int x = x_start;
+#if CODECS_USE_NEON
+        // Exact bit-for-bit NEON implementation of (((a<<16)|(r<<8)|g) * m) >> 24:
+        // pg=g*m, pr=r*m+(pg>>8) (<=65279), pa=a*m+(pr>>8) (<=65279), out=pa>>8.
+        for (; x + 8 <= x_end; x += 8) {
+            uint8x8x4_t s = vld4_u8(srow + (size_t)x * 4u);
+            uint8x8_t m = vld1_u8(mrow + (size_t)(x - a->dx));
+            uint16x8_t pg = vmull_u8(s.val[1], m);
+            uint16x8_t pr = vsraq_n_u16(vmull_u8(s.val[0], m), pg, 8);
+            uint16x8_t pa = vsraq_n_u16(vmull_u8(s.val[3], m), pr, 8);
+            uint8x8x4_t d = same_buf ? s : vld4_u8(drow + (size_t)x * 4u);
+            d.val[3] = vshrn_n_u16(pa, 8);
+            vst4_u8(drow + (size_t)x * 4u, d);
+        }
+#endif
+        for (; x < x_end; x++) {
             const uint8_t *sp = srow + (size_t)x * 4u;
             uint32_t argb = ((uint32_t)sp[3] << 24) | ((uint32_t)sp[0] << 16) | ((uint32_t)sp[1] << 8) | (uint32_t)sp[2];
             uint32_t product = (argb >> 8) * (uint32_t)mrow[x - a->dx];
             drow[(size_t)x * 4u + 3u] = (uint8_t)(product >> 24);
         }
     }
+    return 1;
+}
+
+static int32_t surf_mosaic_rect(const SwitchSurfaceOpArgs *a)
+{
+    if (!a->dst || a->dst_w <= 0 || a->dst_h <= 0 || a->dw <= 0 || a->dh <= 0)
+        return 0;
+    int dot = a->alpha;
+    if (dot <= 0)
+        return 0;
+    if (a->dx < 0 || a->dy < 0 ||
+        (int64_t)a->dx + (int64_t)a->dw > a->dst_w ||
+        (int64_t)a->dy + (int64_t)a->dh > a->dst_h)
+        return 0;
+
+    const uint8_t *src;
+    int src_w, src_h, sx, sy;
+    if (a->src) {
+        if (a->src_w <= 0 || a->src_h <= 0 || a->sx < 0 || a->sy < 0)
+            return 0;
+        src = a->src;
+        src_w = a->src_w;
+        src_h = a->src_h;
+        sx = a->sx;
+        sy = a->sy;
+    } else {
+        src = a->dst;
+        src_w = a->dst_w;
+        src_h = a->dst_h;
+        sx = a->dx;
+        sy = a->dy;
+    }
+
+    int dw = a->dw, dh = a->dh;
+    int dx = a->dx, dy = a->dy;
+    int64_t last_sx = (int64_t)sx + ((int64_t)(dw - 1) / (int64_t)dot) * (int64_t)dot;
+    int64_t last_sy = (int64_t)sy + ((int64_t)(dh - 1) / (int64_t)dot) * (int64_t)dot;
+    if (last_sx >= src_w || last_sy >= src_h)
+        return 0;
+
+    int max_dim = dw > dh ? dw : dh;
+    int eff_dot = dot > max_dim ? max_dim : dot;
+    int opaque = (a->flags != 0);
+    int in_place_exact = (src == a->dst && sx == dx && sy == dy && src_w == a->dst_w);
+
+    // Guard against arbitrary overlapping distinct sub-rects within the same buffer.
+    uint8_t *snap = NULL;
+    if (src == a->dst && !in_place_exact) {
+        size_t total_bytes = (size_t)src_w * (size_t)src_h * 4u;
+        snap = (uint8_t *)malloc(total_bytes);
+        if (!snap) return 0;
+        memcpy(snap, src, total_bytes);
+        src = snap;
+    }
+
+    const uint32_t *src32 = (const uint32_t *)src;
+    uint32_t *dst32 = (uint32_t *)a->dst;
+
+    if (eff_dot == 1) {
+        if (in_place_exact && !opaque) {
+            free(snap);
+            return 1;
+        }
+#if CODECS_USE_NEON
+        uint32x4_t v_opaque = vdupq_n_u32(0xff000000u);
+#endif
+        for (int y = 0; y < dh; y++) {
+            const uint32_t *srow = src32 + (size_t)(sy + y) * (size_t)src_w + (size_t)sx;
+            uint32_t *drow = dst32 + (size_t)(dy + y) * (size_t)a->dst_w + (size_t)dx;
+            if (!opaque) {
+                memcpy(drow, srow, (size_t)dw * 4u);
+            } else {
+                int x = 0;
+#if CODECS_USE_NEON
+                for (; x + 4 <= dw; x += 4)
+                    vst1q_u32(drow + x, vorrq_u32(vld1q_u32(srow + x), v_opaque));
+#endif
+                for (; x < dw; x++)
+                    drow[x] = srow[x] | 0xff000000u;
+            }
+        }
+        free(snap);
+        return 1;
+    }
+
+    size_t row_bytes = (size_t)dw * 4u;
+    for (int by = 0; by < dh; by += eff_dot) {
+        const uint32_t *srow = src32 + (size_t)(sy + by) * (size_t)src_w + (size_t)sx;
+        uint32_t *drow0 = dst32 + (size_t)(dy + by) * (size_t)a->dst_w + (size_t)dx;
+        for (int bx = 0; bx < dw; bx += eff_dot) {
+            uint32_t sample = srow[bx];
+            if (opaque)
+                sample |= 0xff000000u;
+            int end_x = bx + eff_dot;
+            if (end_x > dw) end_x = dw;
+            int x = bx;
+#if CODECS_USE_NEON
+            if (end_x - x >= 4) {
+                uint32x4_t vs = vdupq_n_u32(sample);
+                for (; x + 4 <= end_x; x += 4)
+                    vst1q_u32(drow0 + x, vs);
+            }
+#endif
+            for (; x < end_x; x++)
+                drow0[x] = sample;
+        }
+        int end_y = by + eff_dot;
+        if (end_y > dh) end_y = dh;
+        for (int ry = by + 1; ry < end_y; ry++) {
+            uint32_t *drow = dst32 + (size_t)(dy + ry) * (size_t)a->dst_w + (size_t)dx;
+            memcpy(drow, drow0, row_bytes);
+        }
+    }
+
+    free(snap);
     return 1;
 }
 
@@ -1366,6 +1785,7 @@ int32_t switch_accel_surface_op(const SwitchSurfaceOpArgs *args)
     case SWITCH_SURF_MASKED_BLEND_OVER:  return surf_masked_blend_over(args);
     case SWITCH_SURF_MOVIE_MASK_EXTRACT: return surf_movie_mask_extract(args);
     case SWITCH_SURF_MOVIE_MASK_APPLY:   return surf_movie_mask_apply(args);
+    case SWITCH_SURF_MOSAIC_RECT:        return surf_mosaic_rect(args);
     default: return 0;
     }
 }

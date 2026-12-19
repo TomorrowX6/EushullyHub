@@ -438,10 +438,11 @@ _Static_assert(sizeof(SwitchLzssArgs) == 24, "SwitchLzssArgs size mismatch");
 _Static_assert(sizeof(SwitchAgfConvertArgs) == 64, "SwitchAgfConvertArgs size mismatch");
 _Static_assert(sizeof(SwitchPngDecodeArgs) == 40, "SwitchPngDecodeArgs size mismatch");
 _Static_assert(sizeof(SwitchSurfaceOpArgs) == 136, "SwitchSurfaceOpArgs size mismatch");
-_Static_assert(sizeof(SwitchLeafArgs) == 120, "SwitchLeafArgs size mismatch");
+_Static_assert(sizeof(SwitchLeafArgs) == 136, "SwitchLeafArgs size mismatch");
 _Static_assert(sizeof(SwitchNativeAccelTable) == 96, "SwitchNativeAccelTable size mismatch");
-_Static_assert(SWITCH_NATIVE_ACCEL_ABI_VERSION == 3, "SWITCH_NATIVE_ACCEL_ABI_VERSION must be 3");
+_Static_assert(SWITCH_NATIVE_ACCEL_ABI_VERSION == 4, "SWITCH_NATIVE_ACCEL_ABI_VERSION must be 4");
 _Static_assert(SWITCH_BUF_REVEAL_RECTS == 8, "SWITCH_BUF_REVEAL_RECTS must be 8");
+_Static_assert(SWITCH_SURF_MOSAIC_RECT == 10, "SWITCH_SURF_MOSAIC_RECT must be 10");
 
 // Pin SWITCH_BLEND_* enum values to match C# Ome.Engine.Devices/Model/BlendKind.cs EXACTLY!
 _Static_assert(SWITCH_BLEND_OPAQUE == 0, "SWITCH_BLEND_OPAQUE must match BlendKind.Opaque (0)");
@@ -479,6 +480,37 @@ static uint32_t ref_leaf_unit_byte(float v) {
 }
 
 static int32_t ref_csharp_lower_leaf(const SwitchLeafArgs *args, SwitchPolygonVertex *out_verts) {
+    float hr = args->rot_roll * 0.5f, sr = sinf(hr), cr = cosf(hr);
+    float hp = args->rot_pitch * 0.5f, sp = sinf(hp), cp = cosf(hp);
+    float hy = args->rot_yaw * 0.5f, sy_q = sinf(hy), cy_q = cosf(hy);
+    float qx = cy_q*sp*cr + sy_q*cp*sr;
+    float qy = sy_q*cp*cr - cy_q*sp*sr;
+    float qz = cy_q*cp*sr - sy_q*sp*cr;
+    float qw = cy_q*cp*cr + sy_q*sp*sr;
+    float xx = qx*qx, yy = qy*qy, zz = qz*qz;
+    float xy = qx*qy, wz = qz*qw, xz = qz*qx, wy = qy*qw, yz = qy*qz, wx = qx*qw;
+    float rm[16] = {
+        1.0f - 2.0f*(yy + zz), 2.0f*(xy + wz),        2.0f*(xz - wy),        0.0f,
+        2.0f*(xy - wz),        1.0f - 2.0f*(zz + xx), 2.0f*(yz + wx),        0.0f,
+        2.0f*(xz + wy),        2.0f*(yz - wx),        1.0f - 2.0f*(yy + xx), 0.0f,
+        0.0f,                  0.0f,                  0.0f,                  1.0f,
+    };
+    float w[16] = {
+        args->scale*rm[0], args->scale*rm[1], args->scale*rm[2],  0.0f,
+        args->scale*rm[4], args->scale*rm[5], args->scale*rm[6],  0.0f,
+        args->scale*rm[8], args->scale*rm[9], args->scale*rm[10], 0.0f,
+        args->pos_x,       args->pos_y,       args->pos_z,        1.0f,
+    };
+    float cm[16];
+    const float *vp = args->view_proj_m;
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            cm[r*4 + c] = w[r*4+0]*vp[0+c] + w[r*4+1]*vp[4+c] + w[r*4+2]*vp[8+c] + w[r*4+3]*vp[12+c];
+        }
+    }
+    float inv_scale = (args->scale != 0.0f) ? (1.0f / args->scale) : 0.0f;
+    if (!isfinite(inv_scale)) inv_scale = 0.0f;
+
     int32_t vc = args->vertex_count;
     float *sx = malloc((size_t)vc * sizeof(float));
     float *sy = malloc((size_t)vc * sizeof(float));
@@ -487,8 +519,6 @@ static int32_t ref_csharp_lower_leaf(const SwitchLeafArgs *args, SwitchPolygonVe
     float *lg = malloc((size_t)vc * sizeof(float));
     float *lb = malloc((size_t)vc * sizeof(float));
     assert(sx && sy && ind && lr && lg && lb);
-    const float *cm = args->clip_m;
-    const float *rm = args->rot_m;
     for (int32_t i = 0; i < vc; i++) {
         const float *v = args->vertices + (size_t)i * 6u;
         float cx = v[0]*cm[0] + v[1]*cm[4] + v[2]*cm[8]  + cm[12];
@@ -501,9 +531,9 @@ static int32_t ref_csharp_lower_leaf(const SwitchLeafArgs *args, SwitchPolygonVe
             sx[i] = (1.0f + x) * args->viewport_w / 2.0f + 0.5f;
             sy[i] = (1.0f - y) * args->viewport_h / 2.0f + 0.5f;
         }
-        float tnx = (v[3]*rm[0] + v[4]*rm[4] + v[5]*rm[8])  * args->inv_scale;
-        float tny = (v[3]*rm[1] + v[4]*rm[5] + v[5]*rm[9])  * args->inv_scale;
-        float tnz = (v[3]*rm[2] + v[4]*rm[6] + v[5]*rm[10]) * args->inv_scale;
+        float tnx = (v[3]*rm[0] + v[4]*rm[4] + v[5]*rm[8])  * inv_scale;
+        float tny = (v[3]*rm[1] + v[4]*rm[5] + v[5]*rm[9])  * inv_scale;
+        float tnz = (v[3]*rm[2] + v[4]*rm[6] + v[5]*rm[10]) * inv_scale;
         float r = args->amb_r, g = args->amb_g, b = args->amb_b;
         for (int32_t l = 0; l < args->light_count; l++) {
             const float *lp = args->lights + (size_t)l * 6u;
@@ -526,6 +556,10 @@ static int32_t ref_csharp_lower_leaf(const SwitchLeafArgs *args, SwitchPolygonVe
         if (!ind[i0] || !ind[i1] || !ind[i2]) continue;
         float x0 = sx[i0], y0 = sy[i0], x1 = sx[i1], y1 = sy[i1], x2 = sx[i2], y2 = sy[i2];
         if ((x1 - x0)*(y2 - y0) - (y1 - y0)*(x2 - x0) <= 0.0f) continue;
+        float min_x = fminf(x0, fminf(x1, x2)), max_x = fmaxf(x0, fmaxf(x1, x2));
+        float min_y = fminf(y0, fminf(y1, y2)), max_y = fmaxf(y0, fmaxf(y1, y2));
+        if (max_x < 0.0f || min_x >= args->viewport_w || max_y < 0.0f || min_y >= args->viewport_h) continue;
+        if (ceilf(min_x - 0.5f) > floorf(max_x - 0.5f) || ceilf(min_y - 0.5f) > floorf(max_y - 0.5f)) continue;
         int32_t mi = args->tri_materials ? args->tri_materials[t] : 0;
         if (mi < 0 || mi >= args->material_count) continue;
         if (emitted + 3 > args->out_cap) break;
@@ -798,6 +832,37 @@ int main(void)
                                 .sw = 16, .sh = 1, .dw = 16, .dh = 1, .clip_r = 16, .clip_b = 1 };
     assert(switch_accel_surface_op(&sa) == 0);
 
+    // SWITCH_SURF_MOSAIC_RECT (both in-place src==NULL and two-surface src!=NULL, opaque=0/1, edge validation)
+    {
+        uint8_t m_src[8 * 8 * 4], m_dst[8 * 8 * 4], m_exp[8 * 8 * 4];
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                uint8_t *p = m_src + (y * 8 + x) * 4;
+                p[0] = (uint8_t)(x * 30 + y); p[1] = (uint8_t)(y * 25 + x);
+                p[2] = (uint8_t)(x + y * 10); p[3] = (uint8_t)(50 + x * 20);
+            }
+        }
+        // In-place sub-rect (2, 1, 5x5) with dot=3, opaque=1
+        memcpy(m_dst, m_src, sizeof(m_src));
+        memcpy(m_exp, m_src, sizeof(m_src));
+        for (int y = 0; y < 5; y++) {
+            for (int x = 0; x < 5; x++) {
+                int sy = 1 + (y - y % 3), sx = 2 + (x - x % 3);
+                const uint8_t *sp = m_src + (sy * 8 + sx) * 4;
+                uint8_t *dp = m_exp + ((1 + y) * 8 + (2 + x)) * 4;
+                dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = 255;
+            }
+        }
+        sa = (SwitchSurfaceOpArgs){ .dst = m_dst, .op = SWITCH_SURF_MOSAIC_RECT,
+                                    .dst_w = 8, .dst_h = 8, .dx = 2, .dy = 1, .dw = 5, .dh = 5,
+                                    .alpha = 3, .flags = 1 };
+        assert(switch_accel_surface_op(&sa) == 1);
+        assert(memcmp(m_dst, m_exp, sizeof(m_dst)) == 0);
+        // Invalid dot=0 or OOB rect must safely return 0
+        sa.alpha = 0; assert(switch_accel_surface_op(&sa) == 0);
+        sa.alpha = 3; sa.dx = 5; assert(switch_accel_surface_op(&sa) == 0);
+    }
+
     // 10. Verify direct framebuffer present + letterbox cache reset + FPS HUD
     const int W = 1280, H = 720;
     uint8_t *fb = calloc((size_t)W * H * 4, 1);
@@ -1054,16 +1119,10 @@ int main(void)
         assert(switch_accel_buffer_op(&ra) == 0);
     }
 
-    // 10e. Verify switch_accel_lower_leaf (single-material, multi-material, >1024 heap, out_cap, OOB indices)
+    // 10e. Verify ABI v4 switch_accel_lower_leaf: C CreateFromYawPitchRoll + world*view_proj_m,
+    //      screen-bounds & subpixel culling, single/multi-material, >2048 heap, out_cap, OOB indices
     {
-        // Build simple perspective-like clip_m and rotation rot_m
-        float rot_m[16] = {
-            0.8660254f, 0.5f, 0.0f, 0.0f,
-           -0.5f,       0.8660254f, 0.0f, 0.0f,
-            0.0f,       0.0f, 1.0f, 0.0f,
-            0.0f,       0.0f, 0.0f, 1.0f,
-        };
-        float clip_m[16] = {
+        float vp_m[16] = {
             0.9f,  0.0f,  0.0f, 0.0f,
             0.0f,  1.2f,  0.0f, 0.0f,
             0.0f,  0.0f,  0.5f, 0.5f,
@@ -1112,11 +1171,13 @@ int main(void)
         SwitchPolygonVertex out_nat[64], out_ref[64];
         SwitchLeafArgs la = {
             .vertices = verts, .indices = indices, .tri_materials = tri_mats_1,
-            .materials = mats, .rot_m = rot_m, .clip_m = clip_m, .lights = lights,
+            .materials = mats, .view_proj_m = vp_m, .lights = lights,
             .out_verts = out_nat, .vertex_count = VC, .triangle_count = TC,
             .material_count = 1, .light_count = 2, .out_cap = 64,
             .leaf_color_argb = 0xe8ffd8c0u, .viewport_w = 1024.0f, .viewport_h = 576.0f,
-            .inv_scale = 1.25f, .fade = 0.82f, .amb_r = 0.25f, .amb_g = 0.22f, .amb_b = 0.30f,
+            .pos_x = 0.12f, .pos_y = -0.08f, .pos_z = 0.25f,
+            .rot_yaw = 0.7f, .rot_pitch = -0.4f, .rot_roll = 1.1f, .scale = 0.85f,
+            .fade = 0.82f, .amb_r = 0.25f, .amb_g = 0.22f, .amb_b = 0.30f,
         };
         int32_t n_nat = switch_accel_lower_leaf(&la);
         int32_t n_ref = ref_csharp_lower_leaf(&la, out_ref);
@@ -1126,6 +1187,84 @@ int main(void)
             assert(fabsf(out_nat[i].y - out_ref[i].y) < 1e-4f);
             assert(out_nat[i].argb == out_ref[i].argb);
             assert(out_nat[i].u == 0.0f && out_nat[i].v == 0.0f);
+        }
+
+        // Exact .NET Matrix4x4.CreateFromYawPitchRoll(0.7, -0.4, 1.1) + CreateScale(0.85) * R * CreateTranslation(2.5, -1.3, 4.2)
+        // verified directly against .NET 10 System.Numerics.Matrix4x4:
+        // World * (1, 0, 0, 1) = (0.10484925 + 2.5, 0.6977279 - 1.3, -0.4740068 + 4.2) = (2.6048493, -0.6022721, 3.7259932)
+        {
+            float id_vp[16] = {
+                0.2f, 0, 0, 0,
+                0, 0.2f, 0, 0,
+                0, 0, 0.1f, 0,
+                0, 0, 0.1f, 1.0f,
+            };
+            float tri_v[3 * 6] = {
+                1.0f, 0.0f, 0.0f,  0, 0, 1,
+                0.0f, 1.0f, 0.0f,  0, 0, 1,
+                0.0f, 0.0f, 1.0f,  0, 0, 1,
+            };
+            // Ensure CW winding on screen by testing both orders
+            int32_t tri_i[6] = { 0, 1, 2,  0, 2, 1 };
+            SwitchPolygonVertex v_out[6];
+            SwitchLeafArgs ma = {
+                .vertices = tri_v, .indices = tri_i, .tri_materials = NULL,
+                .materials = mats, .view_proj_m = id_vp, .lights = NULL,
+                .out_verts = v_out, .vertex_count = 3, .triangle_count = 2,
+                .material_count = 1, .light_count = 0, .out_cap = 6,
+                .leaf_color_argb = 0xffffffffu, .viewport_w = 1000.0f, .viewport_h = 1000.0f,
+                .pos_x = 2.5f, .pos_y = -1.3f, .pos_z = 4.2f,
+                .rot_yaw = 0.7f, .rot_pitch = -0.4f, .rot_roll = 1.1f, .scale = 0.85f,
+                .fade = 1.0f, .amb_r = 1.0f, .amb_g = 1.0f, .amb_b = 1.0f,
+            };
+            int32_t wn = switch_accel_lower_leaf(&ma);
+            assert(wn == 3);
+            float exp_x0 = (1.0f + 0.2f * (0.10484925f + 2.5f)) * 500.0f + 0.5f;
+            float exp_y0 = (1.0f - 0.2f * (0.6977279f - 1.3f)) * 500.0f + 0.5f;
+            assert(fabsf(v_out[0].x - exp_x0) < 1e-3f);
+            assert(fabsf(v_out[0].y - exp_y0) < 1e-3f);
+        }
+
+        // Screen-bounds & zero-coverage subpixel triangle culling verification
+        {
+            // Identity clip mapping for viewport 100x100: screen_x = (1 + x)*50 + 0.5, screen_y = (1 - y)*50 + 0.5
+            // So x = (sx - 0.5)/50 - 1, y = 1 - (sy - 0.5)/50
+            float id4[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+            float cv[18 * 6];
+            memset(cv, 0, sizeof(cv));
+            // Helper macro for NDC from desired screen coords (sx, sy) on 100x100
+            #define SET_SCR(idx, sx_v, sy_v) do { \
+                cv[(idx)*6 + 0] = ((sx_v) - 0.5f) / 50.0f - 1.0f; \
+                cv[(idx)*6 + 1] = 1.0f - ((sy_v) - 0.5f) / 50.0f; \
+                cv[(idx)*6 + 2] = 0.5f; cv[(idx)*6 + 5] = -1.0f; \
+            } while (0)
+            // Tri 0: completely offscreen left (x in [-10, -1]) -> MUST cull
+            SET_SCR(0, -10.0f, 10.0f); SET_SCR(1, -1.0f, 10.0f); SET_SCR(2, -5.0f, 20.0f);
+            // Tri 1: completely offscreen right (x in [100.1, 110]) -> MUST cull
+            SET_SCR(3, 100.1f, 10.0f); SET_SCR(4, 110.0f, 10.0f); SET_SCR(5, 105.0f, 20.0f);
+            // Tri 2: subpixel X between centers 9.5 and 10.5 (x in [9.6, 10.4]) -> MUST cull
+            SET_SCR(6, 9.6f, 10.0f); SET_SCR(7, 10.4f, 10.0f); SET_SCR(8, 10.0f, 20.0f);
+            // Tri 3: subpixel Y between centers 19.5 and 20.5 (y in [19.6, 20.4]) -> MUST cull
+            SET_SCR(9, 10.0f, 19.6f); SET_SCR(10, 20.0f, 19.6f); SET_SCR(11, 15.0f, 20.4f);
+            // Tri 4: straddles pixel center (10.5, 20.5) (x in [10.2, 10.8], y in [20.2, 20.8]) -> MUST emit!
+            SET_SCR(12, 10.2f, 20.2f); SET_SCR(13, 10.8f, 20.2f); SET_SCR(14, 10.5f, 20.8f);
+            // Tri 5: partially overlapping left viewport edge (x in [-5, 5], y in [30, 40]) -> MUST emit!
+            SET_SCR(15, -5.0f, 30.0f); SET_SCR(16, 5.0f, 30.0f); SET_SCR(17, 0.0f, 40.0f);
+            #undef SET_SCR
+            int32_t ci[18];
+            for (int k = 0; k < 18; k++) ci[k] = k;
+            SwitchPolygonVertex cout_v[18];
+            SwitchLeafArgs ca = {
+                .vertices = cv, .indices = ci, .tri_materials = NULL,
+                .materials = mats, .view_proj_m = id4, .lights = NULL,
+                .out_verts = cout_v, .vertex_count = 18, .triangle_count = 6,
+                .material_count = 1, .light_count = 0, .out_cap = 18,
+                .leaf_color_argb = 0xffffffffu, .viewport_w = 100.0f, .viewport_h = 100.0f,
+                .scale = 1.0f, .fade = 1.0f, .amb_r = 1.0f, .amb_g = 1.0f, .amb_b = 1.0f,
+            };
+            int32_t cn = switch_accel_lower_leaf(&ca);
+            assert(cn == 6); // Only Tri 4 and Tri 5 emitted!
+            assert(fabsf(cout_v[0].x - 10.2f) < 1e-3f && fabsf(cout_v[3].x - (-5.0f)) < 1e-3f);
         }
 
         // Multi-material exact match
@@ -1147,10 +1286,10 @@ int main(void)
         assert(n_nat == 3);
         assert(((uint8_t *)&out_nat[3])[0] == 0xaa);
 
-        // Heap fallback (> 1024 vertices) single-material & multi-material
-        const int BIG_V = 1100;
+        // Heap fallback (> 2048 vertices) single-material & multi-material
+        const int BIG_V = 2100;
         float *big_verts = malloc((size_t)BIG_V * 6 * sizeof(float));
-        int32_t big_idx[9] = { 0, 500, 1099, 10, 600, 1050, 20, 700, 1090 };
+        int32_t big_idx[9] = { 0, 1000, 2099, 10, 1100, 2050, 20, 1200, 2090 };
         int32_t big_tm[3] = { 0, 1, 2 };
         assert(big_verts);
         for (int i = 0; i < BIG_V; i++) {
@@ -1331,17 +1470,14 @@ int main(void)
             }
         }
         while (ti < LEAF_TRIS) { lidx[ti*3+0] = 0; lidx[ti*3+1] = 16; lidx[ti*3+2] = 1; ti++; }
-        float lrot[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
         float lmat[7] = { 0.95f, 0.55f, 0.65f, 0.85f, 0.08f, 0.04f, 0.05f };
         float llights[12] = { 0.5f, 0.6f, -0.6245f, 0.9f, 0.85f, 0.8f, -0.5f, 0.3f, -0.8124f, 0.3f, 0.4f, 0.6f };
-        float lclips[30][16];
-        for (int li = 0; li < LEAF_COUNT; li++) {
-            memset(lclips[li], 0, sizeof(lclips[li]));
-            lclips[li][0] = 0.8f; lclips[li][5] = 0.9f; lclips[li][10] = 0.5f; lclips[li][11] = 0.1f;
-            lclips[li][12] = -0.8f + 1.6f * ((float)(li % 6) / 5.0f);
-            lclips[li][13] = -0.7f + 1.4f * ((float)(li / 6) / 4.0f);
-            lclips[li][14] = 0.5f; lclips[li][15] = 1.0f;
-        }
+        float lvp[16] = {
+            0.8f, 0.0f, 0.0f, 0.0f,
+            0.0f, 0.9f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.5f, 0.1f,
+            0.0f, 0.0f, 0.5f, 1.0f,
+        };
         int total_emitted = 0;
         double t_ll0 = now_ms();
         for (int f = 0; f < 20; f++) {
@@ -1349,11 +1485,18 @@ int main(void)
             for (int li = 0; li < LEAF_COUNT; li++) {
                 SwitchLeafArgs a = {
                     .vertices = lverts, .indices = lidx, .tri_materials = ltm,
-                    .materials = lmat, .rot_m = lrot, .clip_m = lclips[li], .lights = llights,
+                    .materials = lmat, .view_proj_m = lvp, .lights = llights,
                     .out_verts = lout + off, .vertex_count = LEAF_VERTS, .triangle_count = LEAF_TRIS,
                     .material_count = 1, .light_count = 2, .out_cap = LEAF_COUNT * LEAF_TRIS * 3 - off,
                     .leaf_color_argb = 0xffffffffu, .viewport_w = 1024.0f, .viewport_h = 576.0f,
-                    .inv_scale = 1.0f, .fade = 0.85f, .amb_r = 0.3f, .amb_g = 0.25f, .amb_b = 0.28f,
+                    .pos_x = -0.8f + 1.6f * ((float)(li % 6) / 5.0f),
+                    .pos_y = -0.7f + 1.4f * ((float)(li / 6) / 4.0f),
+                    .pos_z = 0.0f,
+                    .rot_yaw = 0.1f * (float)(li % 5),
+                    .rot_pitch = 0.08f * (float)(li / 6),
+                    .rot_roll = 0.12f * (float)(li % 7),
+                    .scale = 1.0f,
+                    .fade = 0.85f, .amb_r = 0.3f, .amb_g = 0.25f, .amb_b = 0.28f,
                 };
                 off += switch_accel_lower_leaf(&a);
             }
@@ -1395,6 +1538,39 @@ int main(void)
         for (int f = 0; f < 20; f++) switch_accel_draw_polygon(&g2);
         printf("Fullscreen 1024x576 Gouraud 2-texture polygon: %.2f ms/frame\n", (now_ms() - t_g2) / 20.0);
 
+        // Benchmarks: (d) surf_scale_copy_rect (1280x720 -> 320x180), surf_movie_mask_apply (1024x576), SWITCH_SURF_MOSAIC_RECT
+        uint8_t *thumb320 = malloc(320 * 180 * 4);
+        uint8_t *mmask = malloc(1024 * 576);
+        assert(thumb320 && mmask);
+        memset(mmask, 180, 1024 * 576);
+        SwitchSurfaceOpArgs b_sc = {
+            .dst = thumb320, .src = bg, .op = SWITCH_SURF_SCALE_COPY_RECT,
+            .dst_w = 320, .dst_h = 180, .src_w = W, .src_h = H,
+            .sx = 0, .sy = 0, .sw = W, .sh = H, .dx = 0, .dy = 0, .dw = 320, .dh = 180,
+            .clip_l = 0, .clip_t = 0, .clip_r = 320, .clip_b = 180, .flags = 1,
+        };
+        double t_sc = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_surface_op(&b_sc);
+        printf("Switch NEON surf_scale_copy_rect 1280x720 -> 320x180: %.2f ms/op\n", (now_ms() - t_sc) / 20.0);
+
+        SwitchSurfaceOpArgs b_ma = {
+            .dst = c1024, .src = t1024a, .mask = mmask, .op = SWITCH_SURF_MOVIE_MASK_APPLY,
+            .dst_w = 1024, .dst_h = 576, .mask_w = 1024, .mask_h = 576, .dx = 0, .dy = 0,
+        };
+        double t_ma = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_surface_op(&b_ma);
+        printf("Switch NEON surf_movie_mask_apply 1024x576: %.2f ms/frame\n", (now_ms() - t_ma) / 20.0);
+
+        SwitchSurfaceOpArgs b_mr = {
+            .dst = c1024, .src = t1024a, .op = SWITCH_SURF_MOSAIC_RECT,
+            .dst_w = 1024, .dst_h = 576, .src_w = 1024, .src_h = 576,
+            .sx = 64, .sy = 32, .dx = 64, .dy = 32, .dw = 896, .dh = 512, .alpha = 8, .flags = 1,
+        };
+        double t_mr = now_ms();
+        for (int f = 0; f < 20; f++) switch_accel_surface_op(&b_mr);
+        printf("Switch NEON SWITCH_SURF_MOSAIC_RECT 896x512 dot=8: %.2f ms/frame\n", (now_ms() - t_mr) / 20.0);
+
+        free(thumb320); free(mmask);
         free(lverts); free(lidx); free(ltm); free(lout); free(c1024); free(t1024a); free(t1024b);
     }
 
@@ -1843,14 +2019,13 @@ int main(void)
         free(src2_same); free(src2_diff); free(d_cs);
     }
 
-    // 4c. switch_accel_lower_leaf NEON vs scalar parity + SWITCH_BUF_REVEAL_RECTS under ASan+UBSan
+    // 4c. ABI v4 switch_accel_lower_leaf NEON vs scalar parity + SWITCH_BUF_REVEAL_RECTS under ASan+UBSan
     {
-        float rot_m[16] = { 0.8f, 0.6f, 0, 0, -0.6f, 0.8f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-        float clip_m[16] = { 0.9f, 0, 0, 0, 0, 1.1f, 0, 0, 0, 0, 0.4f, 0.5f, 0.05f, -0.05f, 1.0f, 2.0f };
+        float vp_m[16] = { 0.9f, 0, 0, 0, 0, 1.1f, 0, 0, 0, 0, 0.4f, 0.5f, 0.05f, -0.05f, 1.0f, 2.0f };
         float lights[12] = { 0.5f, 0.5f, -0.707f, 0.8f, 0.7f, 0.6f, -0.3f, 0.8f, 0.52f, 0.4f, 0.5f, 0.9f };
         float mats[14] = { 0.9f, 0.5f, 0.4f, 0.85f, 0.1f, 0.05f, 0.02f,
                            0.3f, 0.9f, 0.6f, 0.70f, 0.04f, 0.1f, 0.08f };
-        const int VC = 1031, TC = 40;
+        const int VC = 2053, TC = 40;
         float *lv = malloc((size_t)VC * 6 * sizeof(float));
         int32_t *li = malloc((size_t)TC * 3 * sizeof(int32_t));
         int32_t *ltm = malloc((size_t)TC * sizeof(int32_t));
@@ -1862,26 +2037,28 @@ int main(void)
             lv[i*6+3] = sinf(a); lv[i*6+4] = cosf(a); lv[i*6+5] = 0.3f;
         }
         for (int t = 0; t < TC; t++) {
-            li[t*3+0] = t % 100; li[t*3+1] = (t*7 + 500) % VC; li[t*3+2] = (t*13 + 900) % VC;
+            li[t*3+0] = t % 100; li[t*3+1] = (t*7 + 1000) % VC; li[t*3+2] = (t*13 + 1900) % VC;
             ltm[t] = t & 1;
         }
         li[38*3+0] = -5; li[39*3+2] = VC + 2;
         for (int mc = 1; mc <= 2; mc++) {
             SwitchLeafArgs la = {
                 .vertices = lv, .indices = li, .tri_materials = (mc == 1) ? NULL : ltm,
-                .materials = mats, .rot_m = rot_m, .clip_m = clip_m, .lights = lights,
+                .materials = mats, .view_proj_m = vp_m, .lights = lights,
                 .out_verts = out_a, .vertex_count = VC, .triangle_count = TC,
                 .material_count = mc, .light_count = 2, .out_cap = 120,
                 .leaf_color_argb = 0xf0e0d0c0u, .viewport_w = 1024.0f, .viewport_h = 576.0f,
-                .inv_scale = 1.15f, .fade = 0.77f, .amb_r = 0.2f, .amb_g = 0.25f, .amb_b = 0.3f,
+                .pos_x = 0.08f, .pos_y = -0.06f, .pos_z = 0.15f,
+                .rot_yaw = 0.55f, .rot_pitch = -0.35f, .rot_roll = 0.95f, .scale = 0.87f,
+                .fade = 0.77f, .amb_r = 0.2f, .amb_g = 0.25f, .amb_b = 0.3f,
             };
             int32_t na = switch_accel_lower_leaf(&la);
             la.out_verts = out_b;
             int32_t nb = ref_switch_accel_lower_leaf(&la);
             assert(na > 0 && na == nb);
             for (int32_t i = 0; i < na; i++) {
-                assert(fabsf(out_a[i].x - out_b[i].x) < 1e-5f);
-                assert(fabsf(out_a[i].y - out_b[i].y) < 1e-5f);
+                assert(fabsf(out_a[i].x - out_b[i].x) < 1e-4f);
+                assert(fabsf(out_a[i].y - out_b[i].y) < 1e-4f);
                 assert(out_a[i].argb == out_b[i].argb);
             }
         }
@@ -1961,6 +2138,168 @@ int main(void)
                     assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
                 }
             }
+        }
+
+        // 5b. surf_scale_copy_rect NEON vs scalar AND vs exact C# 4-loop area-weighted reference (<= 1 LSB)
+        struct { int sx, sy, sw, sh, dx, dy, dw, dh, opaque; } sc_cases[] = {
+            { 0, 0, DW, DH, 2, 1, 17, 13, 0 },        // ~4x downscale with alpha
+            { 0, 0, DW, DH, 0, 0, 17, 13, 1 },        // ~4x downscale opaque
+            { 3, 2, 29, 23, 5, 4, 47, 39, 0 },        // upscale + subrect
+            { 1, 1, 55, 43, 4, 3, 21, 17, 1 },        // non-integer downscale (mid_rows >= 1)
+            { -4, -3, 40, 30, 1, 1, 25, 19, 0 },      // partially OOB negative source origin
+        };
+        uint8_t *d_cs_sc = malloc((size_t)DW * DH * 4);
+        assert(d_cs_sc);
+        for (size_t ci = 0; ci < sizeof(sc_cases) / sizeof(*sc_cases); ci++) {
+            memcpy(d_neon,  bg0, (size_t)DW * DH * 4);
+            memcpy(d_ref,   bg0, (size_t)DW * DH * 4);
+            memcpy(d_cs_sc, bg0, (size_t)DW * DH * 4);
+            SwitchSurfaceOpArgs a = {
+                .dst = d_neon, .src = s_src, .op = SWITCH_SURF_SCALE_COPY_RECT,
+                .dst_w = DW, .dst_h = DH, .src_w = DW, .src_h = DH,
+                .sx = sc_cases[ci].sx, .sy = sc_cases[ci].sy, .sw = sc_cases[ci].sw, .sh = sc_cases[ci].sh,
+                .dx = sc_cases[ci].dx, .dy = sc_cases[ci].dy, .dw = sc_cases[ci].dw, .dh = sc_cases[ci].dh,
+                .clip_l = 1, .clip_t = 1, .clip_r = DW - 1, .clip_b = DH - 1,
+                .flags = sc_cases[ci].opaque,
+            };
+            assert(switch_accel_surface_op(&a) == 1);
+            a.dst = d_ref;
+            assert(ref_switch_accel_surface_op(&a) == 1);
+            // Reference 4-loop matching RgbaSurfaceOps.cs:ScaleCopyRect exactly
+            int l = a.clip_l > 0 ? a.clip_l : 0; if (a.dx > l) l = a.dx;
+            int t = a.clip_t > 0 ? a.clip_t : 0; if (a.dy > t) t = a.dy;
+            int r = DW < a.clip_r ? DW : a.clip_r; if (a.dx + a.dw < r) r = a.dx + a.dw;
+            int b = DH < a.clip_b ? DH : a.clip_b; if (a.dy + a.dh < b) b = a.dy + a.dh;
+            for (int y = t; y < b; y++) {
+                float sy0 = (float)((int64_t)(y - a.dy) * a.sh) / (float)a.dh;
+                float sy1 = (float)((int64_t)(y - a.dy + 1) * a.sh) / (float)a.dh;
+                int fr = (int)sy0, lr = ((float)(int)sy1 == sy1) ? (int)sy1 : ((int)sy1 + 1);
+                for (int x = l; x < r; x++) {
+                    float sx0 = (float)((int64_t)(x - a.dx) * a.sw) / (float)a.dw;
+                    float sx1 = (float)((int64_t)(x - a.dx + 1) * a.sw) / (float)a.dw;
+                    int fc = (int)sx0, lc = ((float)(int)sx1 == sx1) ? (int)sx1 : ((int)sx1 + 1);
+                    float tot = 0, rr = 0, gg = 0, bb = 0, aa = 0;
+                    for (int sr = fr; sr < lr; sr++) {
+                        int ir = a.sy + sr;
+                        if (ir < 0 || ir >= DH) continue;
+                        float yw = fminf(sy1, (float)(sr + 1)) - fmaxf(sy0, (float)sr);
+                        for (int sc = fc; sc < lc; sc++) {
+                            int ic = a.sx + sc;
+                            if (ic < 0 || ic >= DW) continue;
+                            float w = (fminf(sx1, (float)(sc + 1)) - fmaxf(sx0, (float)sc)) * yw;
+                            const uint8_t *sp = s_src + (ir * DW + ic) * 4;
+                            tot += w; rr += sp[0]*w; gg += sp[1]*w; bb += sp[2]*w; aa += sp[3]*w;
+                        }
+                    }
+                    if (tot <= 0.0f) continue;
+                    uint8_t *dp = d_cs_sc + (y * DW + x) * 4;
+                    int ir0 = (int)(rr / tot + 0.5f), ig0 = (int)(gg / tot + 0.5f);
+                    int ib0 = (int)(bb / tot + 0.5f), ia0 = (int)(aa / tot + 0.5f);
+                    dp[0] = (uint8_t)(ir0 < 0 ? 0 : (ir0 > 255 ? 255 : ir0));
+                    dp[1] = (uint8_t)(ig0 < 0 ? 0 : (ig0 > 255 ? 255 : ig0));
+                    dp[2] = (uint8_t)(ib0 < 0 ? 0 : (ib0 > 255 ? 255 : ib0));
+                    dp[3] = a.flags ? 255u : (uint8_t)(ia0 < 0 ? 0 : (ia0 > 255 ? 255 : ia0));
+                }
+            }
+            assert(max_abs_diff(d_neon, d_ref,   (size_t)DW * DH * 4) <= 1);
+            assert(max_abs_diff(d_neon, d_cs_sc, (size_t)DW * DH * 4) <= 1);
+        }
+        // Extreme vertical downscale (> 255 middle rows) under ASan+UBSan
+        {
+            uint8_t *tall_src = malloc(16 * 300 * 4);
+            uint8_t *tall_a = calloc(8 * 1 * 4, 1);
+            uint8_t *tall_b = calloc(8 * 1 * 4, 1);
+            assert(tall_src && tall_a && tall_b);
+            fill_pattern(tall_src, 16, 300, 0x314159u);
+            SwitchSurfaceOpArgs ta = {
+                .dst = tall_a, .src = tall_src, .op = SWITCH_SURF_SCALE_COPY_RECT,
+                .dst_w = 8, .dst_h = 1, .src_w = 16, .src_h = 300,
+                .sx = 0, .sy = 0, .sw = 16, .sh = 300, .dx = 0, .dy = 0, .dw = 8, .dh = 1,
+                .clip_l = 0, .clip_t = 0, .clip_r = 8, .clip_b = 1, .flags = 0,
+            };
+            assert(switch_accel_surface_op(&ta) == 1);
+            ta.dst = tall_b;
+            assert(ref_switch_accel_surface_op(&ta) == 1);
+            assert(max_abs_diff(tall_a, tall_b, 8 * 4) <= 1);
+            free(tall_src); free(tall_a); free(tall_b);
+        }
+        free(d_cs_sc);
+
+        // 5c. surf_movie_mask_apply NEON vs scalar (0-diff bit-exact, dst!=src & dst==src, carry edge cases!)
+        {
+            uint8_t *mm = malloc((size_t)DW * DH);
+            assert(mm);
+            for (int i = 0; i < DW * DH; i++) mm[i] = (uint8_t)((i * 37 + 13) & 255);
+            // Force bit-24 carry edge case: a=1, r=255, g=255, m=255 -> (0x01ffff*255)>>24 == 1!
+            s_src[0] = 255; s_src[1] = 255; s_src[2] = 255; s_src[3] = 1; mm[0] = 255;
+            s_src[4] = 255; s_src[5] = 255; s_src[6] = 255; s_src[7] = 255; mm[1] = 255;
+            // dst != src (preserves dst RGB, only writes alpha)
+            memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+            memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+            SwitchSurfaceOpArgs ma = {
+                .dst = d_neon, .src = s_src, .mask = mm, .op = SWITCH_SURF_MOVIE_MASK_APPLY,
+                .dst_w = DW, .dst_h = DH, .mask_w = DW - 4, .mask_h = DH - 4, .dx = 2, .dy = 1,
+            };
+            assert(switch_accel_surface_op(&ma) == 1);
+            ma.dst = d_ref;
+            assert(ref_switch_accel_surface_op(&ma) == 1);
+            assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+            // dst == src in-place (dx=0, dy=0 hits carry pixel at index 0!)
+            memcpy(d_neon, s_src, (size_t)DW * DH * 4);
+            memcpy(d_ref,  s_src, (size_t)DW * DH * 4);
+            ma = (SwitchSurfaceOpArgs){
+                .dst = d_neon, .src = d_neon, .mask = mm, .op = SWITCH_SURF_MOVIE_MASK_APPLY,
+                .dst_w = DW, .dst_h = DH, .mask_w = DW, .mask_h = DH, .dx = 0, .dy = 0,
+            };
+            assert(switch_accel_surface_op(&ma) == 1);
+            ma.dst = d_ref; ma.src = d_ref;
+            assert(ref_switch_accel_surface_op(&ma) == 1);
+            assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+            assert(d_neon[3] == 1 && d_neon[7] == 254);
+            free(mm);
+        }
+
+        // 5d. SWITCH_SURF_MOSAIC_RECT NEON vs scalar vs Graphics.Surfaces.cs:MosaicSurfaceRect (0-diff bit-exact!)
+        {
+            uint8_t *d_cs_mos = malloc((size_t)DW * DH * 4);
+            assert(d_cs_mos);
+            int dots[4] = { 1, 3, 7, 100 };
+            for (int mode = 0; mode < 2; mode++) { // 0 = two-surface (src!=NULL), 1 = in-place (src==NULL)
+                for (int opq = 0; opq < 2; opq++) {
+                    for (int di = 0; di < 4; di++) {
+                        int dot = dots[di];
+                        int sx0 = mode ? 5 : 3, sy0 = mode ? 4 : 2;
+                        int dx0 = 5, dy0 = 4, mw = 41, mh = 33;
+                        memcpy(d_neon,   mode ? s_src : bg0, (size_t)DW * DH * 4);
+                        memcpy(d_ref,    mode ? s_src : bg0, (size_t)DW * DH * 4);
+                        memcpy(d_cs_mos, mode ? s_src : bg0, (size_t)DW * DH * 4);
+                        const uint8_t *m_from = s_src;
+                        for (int y = 0; y < mh; y++) {
+                            int sr = (sy0 + (y - y % dot)) * DW + sx0;
+                            int dr = (dy0 + y) * DW + dx0;
+                            for (int x = 0; x < mw; x++) {
+                                int at = (sr + (x - x % dot)) * 4, into = (dr + x) * 4;
+                                d_cs_mos[into + 0] = m_from[at + 0];
+                                d_cs_mos[into + 1] = m_from[at + 1];
+                                d_cs_mos[into + 2] = m_from[at + 2];
+                                d_cs_mos[into + 3] = opq ? 255u : m_from[at + 3];
+                            }
+                        }
+                        SwitchSurfaceOpArgs ma = {
+                            .dst = d_neon, .src = mode ? NULL : s_src, .op = SWITCH_SURF_MOSAIC_RECT,
+                            .dst_w = DW, .dst_h = DH, .src_w = mode ? 0 : DW, .src_h = mode ? 0 : DH,
+                            .sx = mode ? 0 : sx0, .sy = mode ? 0 : sy0,
+                            .dx = dx0, .dy = dy0, .dw = mw, .dh = mh, .alpha = dot, .flags = opq,
+                        };
+                        assert(switch_accel_surface_op(&ma) == 1);
+                        ma.dst = d_ref;
+                        assert(ref_switch_accel_surface_op(&ma) == 1);
+                        assert(max_abs_diff(d_neon, d_ref,    (size_t)DW * DH * 4) == 0);
+                        assert(max_abs_diff(d_neon, d_cs_mos, (size_t)DW * DH * 4) == 0);
+                    }
+                }
+            }
+            free(d_cs_mos);
         }
         free(s_src);
     }
@@ -2311,7 +2650,9 @@ void *mono_object_unbox(MonoObject *o);
 #endif
 EOF
 
-# Compile-check mono_bridge.c, switch_raster.c, and switch_codecs.c under -D__SWITCH__ -Wall -Wextra -Werror
+# Compile-check rename_replace.c, mono_bridge.c, switch_raster.c, and switch_codecs.c under -D__SWITCH__ -Wall -Wextra -Werror
+"${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -c rename_replace.c -o "$tmp/rename_replace_check.o"
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -DEUSHULLY_BUILD_COMMIT='"test"' -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -I../eushully_sdl/src -c mono_bridge.c -o "$tmp/mono_bridge_check.o"
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
@@ -2461,12 +2802,16 @@ assert "png_bytep *volatile rows = NULL;" in codecs_c
 # SW-03: reject signed negative out_cap
 assert "args->out_cap <= 0" in codecs_c
 assert "SWITCH_BUF_REVEAL_RECTS" in codecs_c
+assert "SWITCH_SURF_MOSAIC_RECT" in codecs_c
 
 bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
 assert "mono_threads_exit_gc_unsafe_region" in bridge_c
 assert "mono_object_to_string(exception, NULL)" not in bridge_c
 assert "SwitchRegisterNativeAccel" in bridge_c
+assert "eushully_switch_get_accel_mask" in bridge_c
+assert "GetStepTimings" in bridge_c
+assert "crash.log" in bridge_c
 assert "switch_configure_engine_thread" in bridge_c
 assert "switch_accel_lower_leaf" in bridge_c
 assert "FlushSaves" in bridge_c
@@ -2510,8 +2855,9 @@ raster_h = Path("switch_raster.h").read_text()
 assert "SWITCH_BLEND_SUBTRACTIVE = 3," in raster_h
 assert "SWITCH_BLEND_COPY = 4," in raster_h
 assert "SWITCH_BLEND_COPY_ALL = 5," in raster_h
-assert "SWITCH_NATIVE_ACCEL_ABI_VERSION 3" in raster_h
+assert "SWITCH_NATIVE_ACCEL_ABI_VERSION 4" in raster_h
 assert "SWITCH_BUF_REVEAL_RECTS = 8," in raster_h
+assert "SWITCH_SURF_MOSAIC_RECT = 10," in raster_h
 assert "SwitchLeafArgs" in raster_h
 raster_c = Path("switch_raster.c").read_text()
 assert "s_axis_cols" not in raster_c

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -158,6 +159,8 @@ internal sealed unsafe class EngineSession : IDisposable
     private int _redrawPending;
     private int _redrawClearPending;
     private int _pendingTrimLevel;
+    private int _lastLowerUs;
+    private int _lastDrawUs;
     private int _consecutiveGpuResidentMisses;
     private const int MaxConsecutiveGpuResidentMisses = 2;
     private readonly object _scanGate = new();
@@ -312,7 +315,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
             var sharedProfile = new SharedProfile();
             var mixerSettings = new AudioMixerSettings();
-            _saves = new SavesAndSettings(sharedProfile, store: null, settings: null, noSaveDat: true);
+            _saves = new SavesAndSettings(sharedProfile, store: null, settings: null, noSaveDat: true, log: m => Log(1, m));
             _shell = new ShellServices(settings: null, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
             var skipAndAuto = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(
                 CancelMessageSkipOnClick: 0, CoexistMessageSkip: false,
@@ -552,7 +555,7 @@ internal sealed unsafe class EngineSession : IDisposable
             };
         }
 
-        _saves = new SavesAndSettings(shared, nativeSaveStore, settingsStore, noSaveDat: false);
+        _saves = new SavesAndSettings(shared, nativeSaveStore, settingsStore, noSaveDat: false, log: m => Log(1, m));
         _shell = new ShellServices(settingsStore, window: _frontEnd, dialogs: _frontEnd, print: m => Log(0, m));
 
         shared.ConfigureCatalogUnlockSlots(
@@ -837,7 +840,10 @@ internal sealed unsafe class EngineSession : IDisposable
         _aiTranslateFilter?.FlushPendingHudPrefetchIfDue();
 
         _movies.ServiceFrame(0);
+        long lowerT0 = Stopwatch.GetTimestamp();
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
+        Volatile.Write(ref _lastLowerUs, ElapsedMicroseconds(lowerT0));
+        Volatile.Write(ref _lastDrawUs, 0);
         if (_trimRendererCachePending && _renderer != null)
         {
             lock (_softwareRenderGate)
@@ -856,6 +862,7 @@ internal sealed unsafe class EngineSession : IDisposable
             bool frameClearedBackbuffer = !frame.PreserveExistingPixels;
             int frameW = frame.Width;
             int frameH = frame.Height;
+            long drawT0 = Stopwatch.GetTimestamp();
             try
             {
                 lock (_gpuGate)
@@ -895,6 +902,7 @@ internal sealed unsafe class EngineSession : IDisposable
             }
             finally
             {
+                Volatile.Write(ref _lastDrawUs, ElapsedMicroseconds(drawT0));
                 frame.Clear();
             }
             if (gpuSubmitted)
@@ -1121,6 +1129,20 @@ internal sealed unsafe class EngineSession : IDisposable
             }
         }
         RequestRedraw();
+    }
+
+    public void GetStepTimings(out int lowerUs, out int drawUs)
+    {
+        lowerUs = Volatile.Read(ref _lastLowerUs);
+        drawUs = Volatile.Read(ref _lastDrawUs);
+    }
+
+    private static int ElapsedMicroseconds(long startTimestamp)
+    {
+        long ticks = Stopwatch.GetTimestamp() - startTimestamp;
+        if (ticks <= 0) return 0;
+        long us = (long)(ticks * (1_000_000.0 / Stopwatch.Frequency));
+        return us >= int.MaxValue ? int.MaxValue : (int)us;
     }
 
     public bool IsWaiting => _waits.IsWaiting;
@@ -1588,9 +1610,14 @@ internal sealed unsafe class EngineSession : IDisposable
         {
             try
             {
-                _saves.FlushMessageSettingsOnShutdown(_text, _vm.SkipAndAuto);
+                string? settingsError = _saves.FlushMessageSettingsOnShutdown(_text, _vm.SkipAndAuto);
+                if (!string.IsNullOrEmpty(settingsError))
+                    Log(1, $"[persistence] shutdown settings flush failed: {settingsError}");
                 var flush = _saves.FlushSharedProfileOnShutdown();
-                Log(0, $"[persistence] shutdown flush: {flush.Outcome}");
+                if (flush.Outcome == SharedProfileShutdownFlushOutcome.Failed)
+                    Log(1, $"[persistence] shutdown flush failed: {flush.Error}");
+                else
+                    Log(0, $"[persistence] shutdown flush: {flush.Outcome}");
             }
             catch (Exception ex)
             {

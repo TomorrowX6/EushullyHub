@@ -12,6 +12,43 @@ namespace Ome.Engine.Natives;
 // a render-target publication lowers its range here too.
 public sealed partial class Graphics
 {
+    private sealed class BlurScratchPool
+    {
+        public readonly List<FrameItem> SourceItems = new(64);
+        // 3 buffer slots: [0],[1] match _frames[0],[1]; [2] for synchronous offscreen publishes.
+        // Each slot holds a list so multiple blur ranges in a single frame never alias each other.
+        public readonly List<RgbaImage>[] ScratchBuffers = [new(), new(), new()];
+        public int UsedInCurrentFrame;
+        public long Version;
+
+        public RgbaImage Acquire(int bufIdx, int width, int height, Func<int, byte[]> allocateBytes, out int scratchIndex)
+        {
+            scratchIndex = UsedInCurrentFrame++;
+            List<RgbaImage> slotList = ScratchBuffers[bufIdx];
+            int byteCount = checked(width * height * 4);
+            if (scratchIndex < slotList.Count)
+            {
+                RgbaImage existing = slotList[scratchIndex];
+                if (existing.Width == width && existing.Height == height && existing.Pixels.Length == byteCount)
+                    return existing;
+                var resized = new RgbaImage(width, height, allocateBytes(byteCount));
+                slotList[scratchIndex] = resized;
+                return resized;
+            }
+            var created = new RgbaImage(width, height, allocateBytes(byteCount));
+            slotList.Add(created);
+            return created;
+        }
+
+        public void ClearBuffers()
+        {
+            for (int i = 0; i < ScratchBuffers.Length; i++)
+                ScratchBuffers[i].Clear();
+        }
+    }
+
+    private const long BlurScratchDynamicKeyBase = -20_000_000L;
+
     // The engine thread's, in a frame turn. Two descriptions take turns, each with its screen transition, so the front
     // end draws one while the next is lowered into the other; the snapshot they are lowered from is reused.
     private readonly FrameDescription?[] _frames = new FrameDescription?[2];
@@ -19,6 +56,7 @@ public sealed partial class Graphics
     private int _nextFrame;
     private readonly List<RenderObject> _frameObjects = new(1024);
     private readonly BlurRangeSources _blurSources = new();
+    private readonly BlurScratchPool _blurScratch = new();
     // Per-model atlas texture cache reused across LowerLive2D calls (at most 10 textures per Live2D model).
     private readonly long[] _live2DAtlasResIds = new long[16];
     private readonly ResolvedFrameTexture?[] _live2DAtlasTextures = new ResolvedFrameTexture?[16];
@@ -45,6 +83,7 @@ public sealed partial class Graphics
         _nextFrame ^= 1;
         _surfaceCoW.CurrentLowerFrameBuffer = buffer;
         _surfaceCoW.InDisplayLowerFrame = true;
+        _blurScratch.UsedInCurrentFrame = 0;
         FrameDescription frame = _frames[buffer] ??= new FrameDescription { Width = _screenWidth, Height = _screenHeight };
         frame.Items.Clear();
         frame.ScreenTransition = null;
@@ -454,6 +493,117 @@ public sealed partial class Graphics
         double length = directional?.Length ?? radial!.Value.Length;
         int samples = System.Math.Abs(length) < 0.5 ? 1 : (NativeAcceleration.IsAvailable ? 4 : 6);
         int lowered = 0;
+
+        // On Switch (NativeAcceleration.IsAvailable), flattening a multi-object blur range ONCE into a reusable
+        // ping-pong scratch buffer reduces N*4 full-screen blits down to N + 4 blits while matching native D3D9's
+        // single-render-target blur semantics. Desktop (!NativeAcceleration.IsAvailable) keeps the exact per-object path.
+        if (NativeAcceleration.IsAvailable && samples > 1 && _screenWidth > 0 && _screenHeight > 0)
+        {
+            List<FrameItem> sourceItems = _blurScratch.SourceItems;
+            sourceItems.Clear();
+            bool canFlatten = true;
+            try
+            {
+                for (int index = 0; index < visible.Length; index++)
+                {
+                    ref readonly RenderObject source = ref visible[index];
+                    bool contains = directional?.Contains(source.Handle) ?? radial!.Value.Contains(source.Handle);
+                    if (!contains) continue;
+                    RenderObjectExtras? extras = source.Extras;
+                    if (extras != null && (extras.DirectionalBlurTransition != null || extras.RadialBlurTransition != null
+                        || extras.Polygon != null || extras.Live2D != null))
+                        continue;
+                    perf?.RecordObject(source.TimeVarying);
+                    Affine2D baseMatrix = ObjectMatrix(in source);
+                    int? rawSlot = source.SourceSlot ?? (State.TryGetSourceSlot(source.Handle, out int slot) ? slot : null);
+                    long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
+                    ResolvedFrameTexture? texture = rawSlot != null
+                        ? ResolveDisplaySurfaceTexture(rawSlot.Value, source.SurfaceResId, source.ColorKey)
+                        : null;
+                    perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
+                    bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
+                    if (source.SurfaceResId == 0 && texture == null)
+                    {
+                        if (source.Blend == BlendKind.Opaque) { perf?.RecordSkippedLayer(); continue; }
+                        int width = source.W > 0 ? source.W : _screenWidth;
+                        int height = source.H > 0 ? source.H : _screenHeight;
+                        sourceItems.Add(FrameItem.Fill(
+                            width, height, baseMatrix, source.Tint, source.Alpha / 255f * source.TintStrength / 255f));
+                        continue;
+                    }
+                    if (!movieSurfaceBound && texture == null)
+                        texture = ResolveDisplayResIdTexture(source.SurfaceResId, source.ColorKey);
+                    if (texture == null) { perf?.RecordSkippedLayer(); continue; }
+                    if (texture.Value.Image == null)
+                        canFlatten = false;
+                    sourceItems.Add(TextureItem(in source, texture.Value, rawSlot, baseMatrix,
+                        source.Alpha / 255f, source.Blend));
+                }
+
+                if (sourceItems.Count == 0)
+                    return 0;
+
+                if (sourceItems.Count > 1 && canFlatten)
+                {
+                    int bufIdx = ActiveScene3DBufferIndex;
+                    RgbaImage scratch = _blurScratch.Acquire(
+                        bufIdx, _screenWidth, _screenHeight, AllocatePixelBytes, out int scratchIdx);
+                    ZeroPixelBytes(scratch.Pixels);
+                    ReferenceRenderer.DrawItems(scratch, sourceItems, ResolveColorKeyedImage);
+                    var identity = new Affine2D(1, 0, 0, 1, 0, 0);
+                    float sampleOpacity = 1f / samples;
+                    long dynamicKey = BlurScratchDynamicKeyBase - (bufIdx * 64L + scratchIdx);
+                    long version = ++_blurScratch.Version;
+                    for (int sample = 0; sample < samples; sample++)
+                    {
+                        items.Add(new FrameItem(
+                            FrameItemKind.Texture, scratch,
+                            AssetId: int.MinValue + (int)(dynamicKey & 0x7fff_ffffL),
+                            Dynamic: true, DynamicKey: dynamicKey, ColorKey: -1,
+                            SourceX: 0, SourceY: 0, Width: _screenWidth, Height: _screenHeight,
+                            Matrix: BlurSampleMatrix(identity, directional, radial, sample, samples),
+                            Opacity: sampleOpacity, Tint: 0xffffff, TintStrength: 0,
+                            MultiplyTint: false, Blend: BlendKind.Alpha,
+                            TextureWidth: _screenWidth, TextureHeight: _screenHeight,
+                            SurfaceContentVersion: version));
+                        lowered++;
+                    }
+                    return lowered;
+                }
+
+                for (int i = 0; i < sourceItems.Count; i++)
+                {
+                    FrameItem src = sourceItems[i];
+                    for (int sample = 0; sample < samples; sample++)
+                    {
+                        if (src.Kind == FrameItemKind.Fill)
+                        {
+                            perf?.RecordFillLayer();
+                            items.Add(FrameItem.Fill(
+                                src.Width, src.Height,
+                                BlurSampleMatrix(src.Matrix, directional, radial, sample, samples),
+                                src.Tint, src.Opacity / samples));
+                        }
+                        else
+                        {
+                            items.Add(src with
+                            {
+                                Matrix = BlurSampleMatrix(src.Matrix, directional, radial, sample, samples),
+                                Opacity = src.Opacity / samples,
+                                Blend = BlendKind.Alpha,
+                            });
+                        }
+                        lowered++;
+                    }
+                }
+                return lowered;
+            }
+            finally
+            {
+                sourceItems.Clear();
+            }
+        }
+
         for (int index = 0; index < visible.Length; index++)
         {
             ref readonly RenderObject source = ref visible[index];

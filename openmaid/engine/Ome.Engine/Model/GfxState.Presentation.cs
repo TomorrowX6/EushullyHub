@@ -782,6 +782,72 @@ public sealed partial class GfxState
     public bool HasActiveBlurs
         => _scene.RadialBlurTransitions.Count > 0 || _scene.DirectionalBlurTransitions.Count > 0;
 
+    private sealed class RenderObjectExtrasPool
+    {
+        // Two-slot ping-pong arena with reentrancy guard: the list-taking SnapshotVisibleObjects overload reuses
+        // instances across frames with zero allocations while keeping two consecutive snapshots independent and
+        // falling back to fresh unpooled instances on any nested snapshot call.
+        private readonly List<RenderObjectExtras>[] _slots = [new(), new()];
+        private int _activeSlot;
+        private int _usedInActiveSlot;
+        private int _depth;
+
+        public bool EnterPooled()
+        {
+            if (_depth++ != 0) return false;
+            _activeSlot ^= 1;
+            _usedInActiveSlot = 0;
+            return true;
+        }
+
+        public void ExitPooled() => _depth--;
+
+        public RenderObjectExtras Rent(
+            SurfaceTransitionState? surfaceTransition = null,
+            ColorTransitionState? colorTransition = null,
+            Affine2D? rangeTransform = null,
+            RadialBlurRangeTransitionState? radialBlurTransition = null,
+            DirectionalBlurRangeTransitionState? directionalBlurTransition = null,
+            PatternedSurfaceTransitionState? patternedSurfaceTransition = null,
+            PolygonRenderState? polygon = null,
+            Live2DRenderState? live2D = null,
+            RotationCycleState rotation = default,
+            ScaleCycleState scaleCycle = default,
+            TranslationCycleState translationCycle = default)
+        {
+            List<RenderObjectExtras> pool = _slots[_activeSlot];
+            RenderObjectExtras extras;
+            if (_usedInActiveSlot < pool.Count)
+            {
+                extras = pool[_usedInActiveSlot++];
+                extras.Reset(surfaceTransition, colorTransition, rangeTransform,
+                             radialBlurTransition, directionalBlurTransition,
+                             patternedSurfaceTransition, polygon, live2D,
+                             rotation, scaleCycle, translationCycle);
+            }
+            else
+            {
+                extras = new RenderObjectExtras(
+                    surfaceTransition, colorTransition, rangeTransform,
+                    radialBlurTransition, directionalBlurTransition,
+                    patternedSurfaceTransition, polygon, live2D,
+                    rotation, scaleCycle, translationCycle);
+                pool.Add(extras);
+                _usedInActiveSlot++;
+            }
+            return extras;
+        }
+
+        public void ClearTrailingReferences()
+        {
+            List<RenderObjectExtras> pool = _slots[_activeSlot];
+            for (int i = _usedInActiveSlot; i < pool.Count; i++)
+                pool[i].ClearReferences();
+        }
+    }
+
+    private readonly RenderObjectExtrasPool _extrasPool = new();
+
     /// <summary>Back-compat: snapshot with no animation clock (nowMs = 0) — deterministic, for headless
     /// callers and existing tests.</summary>
     public IReadOnlyList<RenderObject> SnapshotVisibleObjects() => SnapshotVisibleObjects(0);
@@ -795,7 +861,7 @@ public sealed partial class GfxState
     public IReadOnlyList<RenderObject> SnapshotVisibleObjects(long nowMs)
     {
         var list = new List<RenderObject>();
-        SnapshotVisibleObjects(nowMs, list);
+        SnapshotVisibleObjectsCore(nowMs, list, poolExtras: false);
         return list;
     }
 
@@ -805,7 +871,21 @@ public sealed partial class GfxState
     public void SnapshotVisibleObjects(long nowMs, List<RenderObject> list)
     {
         ArgumentNullException.ThrowIfNull(list);
+        SnapshotVisibleObjectsCore(nowMs, list, poolExtras: true);
+    }
+
+    private void SnapshotVisibleObjectsCore(long nowMs, List<RenderObject> list, bool poolExtras)
+    {
         list.Clear();
+        bool enteredPool = false;
+        bool usingPool = false;
+        if (poolExtras)
+        {
+            enteredPool = true;
+            usingPool = _extrasPool.EnterPooled();
+        }
+        try
+        {
         Affine2D? rangeAffine = null;
         bool rangeTimeVarying = false;
         var rangeObj = _scene.RangeTransform;
@@ -1048,32 +1128,57 @@ public sealed partial class GfxState
                 directionalBlur is { Progress: < 1.0 } ||
                 (objectRangeTransform != null && rangeTimeVarying);
             if (drawsNothing) continue;   // an empty native source rect draws no pixels
+            RotationCycleState rotCycle = o.RotationEnabled
+                ? new RotationCycleState(true, o.RotationPeriodMs,
+                                         o.RotationAxis.X, o.RotationAxis.Y,
+                                         o.RotationAxis.Z, cycleAngle)
+                : default;
+            ScaleCycleState scaleCycle = o.ScaleCycleEnabled
+                ? new ScaleCycleState(true, o.ScaleCyclePeriodMs,
+                                      cycleScaleX, cycleScaleY, cycleScaleZ)
+                : default;
+            TranslationCycleState transCycle = o.TranslationCycleEnabled
+                ? new TranslationCycleState(true, o.TranslationCyclePeriodMs,
+                                            cycleTranslationX, cycleTranslationY,
+                                            cycleTranslationZ)
+                : default;
+            RenderObjectExtras? extras = null;
+            if (transition != null || colorTransition != null || objectRangeTransform != null
+                || radialBlur != null || directionalBlur != null || patternedTransition != null
+                || o.RotationEnabled || o.ScaleCycleEnabled || o.TranslationCycleEnabled)
+            {
+                extras = usingPool
+                    ? _extrasPool.Rent(
+                        surfaceTransition: transition,
+                        colorTransition: colorTransition,
+                        rangeTransform: objectRangeTransform,
+                        radialBlurTransition: radialBlur,
+                        directionalBlurTransition: directionalBlur,
+                        patternedSurfaceTransition: patternedTransition,
+                        rotation: rotCycle,
+                        scaleCycle: scaleCycle,
+                        translationCycle: transCycle)
+                    : new RenderObjectExtras(
+                        SurfaceTransition: transition,
+                        ColorTransition: colorTransition,
+                        RangeTransform: objectRangeTransform,
+                        RadialBlurTransition: radialBlur,
+                        DirectionalBlurTransition: directionalBlur,
+                        PatternedSurfaceTransition: patternedTransition,
+                        Rotation: rotCycle,
+                        ScaleCycle: scaleCycle,
+                        TranslationCycle: transCycle);
+            }
             list.Add(new RenderObject(handle, resId, ck, srcX, srcY, w, h,
                                       o.V24.X, o.V24.Y,
                                       new TransformState(scale.X, scale.Y, scale.Z,
                                                          translation.X, translation.Y, translation.Z,
                                                          o.V18.X, o.V18.Y, o.V18.Z,
                                                          rotation.X, rotation.Y, rotation.Z, rotation.Angle),
-                                      o.RotationEnabled
-                                          ? new RotationCycleState(true, o.RotationPeriodMs,
-                                                                   o.RotationAxis.X, o.RotationAxis.Y,
-                                                                   o.RotationAxis.Z, cycleAngle)
-                                          : default,
-                                      alpha, tint, strength, blend, multiplyTint, transition,
-                                      colorTransition, objectRangeTransform, timeVarying,
-                                      o.ScaleCycleEnabled
-                                          ? new ScaleCycleState(true, o.ScaleCyclePeriodMs,
-                                                                cycleScaleX, cycleScaleY, cycleScaleZ)
-                                          : default,
-                                      radialBlur, directionalBlur,
-                                      o.TranslationCycleEnabled
-                                          ? new TranslationCycleState(true, o.TranslationCyclePeriodMs,
-                                                                      cycleTranslationX, cycleTranslationY,
-                                                                      cycleTranslationZ)
-                                          : default,
-                                      patternedTransition,
-                                      CopiesIntoAlphaTarget: o.StaticColorMode == 2,
-                                      SourceSlot: o.SourceSlot));
+                                      alpha, tint, strength, blend, multiplyTint, timeVarying,
+                                      copiesIntoAlphaTarget: o.StaticColorMode == 2,
+                                      sourceSlot: o.SourceSlot,
+                                      extras: extras));
         }
         SnapshotUpTo(long.MaxValue);
 
@@ -1085,10 +1190,16 @@ public sealed partial class GfxState
                 bool model = nextLive2D < live2D.Count && live2D[nextLive2D] <= handle;
                 bool polygon = nextPolygon < polygons.Count && polygons[nextPolygon] <= handle;
                 if (model && (!polygon || live2D[nextLive2D] <= polygons[nextPolygon]))
-                    SnapshotLive2D(live2D[nextLive2D++], nowMs, list);
-                else if (polygon) SnapshotPolygon(polygons[nextPolygon++], nowMs, list);
+                    SnapshotLive2D(live2D[nextLive2D++], nowMs, list, usingPool);
+                else if (polygon) SnapshotPolygon(polygons[nextPolygon++], nowMs, list, usingPool);
                 else return;
             }
+        }
+        }
+        finally
+        {
+            if (usingPool) _extrasPool.ClearTrailingReferences();
+            if (enteredPool) _extrasPool.ExitPooled();
         }
     }
 }

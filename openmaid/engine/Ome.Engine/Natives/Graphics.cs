@@ -72,6 +72,7 @@ public sealed partial class Graphics
             _surfaceCoW.AciMasks.Clear();
             _surfaceCoW.CowBackBuffers.Clear();
             _surfaceCoW.FrameOnlyShared.Clear();
+            _blurScratch.ClearBuffers();
             _live2DModels.Clear();
             _live2DMotions.Clear();
             AgfDecoder.ReleaseScratchBuffers();
@@ -196,6 +197,7 @@ public sealed partial class Graphics
             _surfaceCoW.AciMasks.Clear();
             _surfaceCoW.CowBackBuffers.Clear();
             _surfaceCoW.FrameOnlyShared.Clear();
+            _blurScratch.ClearBuffers();
             AgfDecoder.ReleaseScratchBuffers();
             if (highCommit)
             {

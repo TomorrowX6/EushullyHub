@@ -38,6 +38,7 @@ public sealed partial class SavesAndSettings
     private readonly INativeDatStore? _store;
     private readonly Sys4RegIniStore? _settings;
     private readonly bool _noSaveDat;
+    private readonly Action<string>? _log;
     private bool _shutdownHandled;
     private bool _pendingPostSaveProfileFlush;
     private long _lastSharedProfileFlushMs = long.MinValue;
@@ -63,14 +64,17 @@ public sealed partial class SavesAndSettings
     /// <param name="settings">SYS4REG.INI, or null when the run has none (self-test, read-only persistence).</param>
     /// <param name="playClock">The playtime clock; the system's by default.</param>
     /// <param name="noSaveDat">Native set:NoSaveDat: the clean-shutdown flush writes nothing.</param>
+    /// <param name="log">Optional diagnostic sink for persistence errors (falls back to stderr when null).</param>
     public SavesAndSettings(SharedProfile? profile = null, INativeDatStore? store = null,
-                            Sys4RegIniStore? settings = null, TimeProvider? playClock = null, bool noSaveDat = false)
+                            Sys4RegIniStore? settings = null, TimeProvider? playClock = null, bool noSaveDat = false,
+                            Action<string>? log = null)
     {
         _profile = profile ?? new SharedProfile();
         _store = store;
         _settings = settings;
         _playClock = playClock ?? TimeProvider.System;
         _noSaveDat = noSaveDat;
+        _log = log;
         // AGE constructs the container (base 0 from now) before it reads SAVE.DAT, whose playtime only lands pending.
         _scene = new(PlayClockSeconds()) { PendingPlaySeconds = _profile.AccumulatedPlaySeconds };
     }
@@ -252,8 +256,12 @@ public sealed partial class SavesAndSettings
             ? $"{error.GetType().Name}: {error.Message} ({inner.GetType().Name}: {inner.Message})"
             : $"{error.GetType().Name}: {error.Message}";
 
-    private static void LogPersistenceError(string operation, Exception error)
-        => Console.Error.WriteLine($"[save] {operation} failed: {FormatPersistenceError(error)}");
+    private void LogPersistenceError(string operation, Exception error)
+    {
+        string message = $"[save] {operation} failed: {FormatPersistenceError(error)}";
+        if (_log != null) _log(message);
+        else Console.Error.WriteLine(message);
+    }
 
     private long PlayClockSeconds() => _playClock.GetTimestamp() / _playClock.TimestampFrequency;
 

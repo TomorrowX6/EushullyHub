@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using Ome.Engine.Devices;
 using Ome.Engine.Diagnostics;
@@ -15,6 +16,7 @@ using Ome.Engine.Persistence;
 using Ome.Engine.Sys4;
 using Ome.Engine.Text;
 using Ome.Engine.Vm;
+using Ome.NativeHost;
 using Xunit;
 
 namespace Ome.Engine.Tests;
@@ -809,9 +811,14 @@ public sealed class SwitchRealDeviceFixesTests
         {
             int hookCalls = 0;
             NativeAcceleration.LowerLeaf = (XMeshVertex[] verts, int[] indices, int[] triMats, float[] mats, int matCount,
-                                            in Matrix4x4 rotM, in Matrix4x4 clipM, ReadOnlySpan<float> lights, int lightCount,
-                                            Span<FramePolygonVertex> outVerts, uint leafColorArgb,
-                                            float vw, float vh, float invScale, float fade, float ar, float ag, float ab) =>
+                                            in Matrix4x4 viewProj, ReadOnlySpan<float> lights, int lightCount,
+                                            float vw, float vh,
+                                            float posX, float posY, float posZ,
+                                            float rotYaw, float rotPitch, float rotRoll,
+                                            float scale, float fade,
+                                            float ar, float ag, float ab,
+                                            uint leafColorArgb,
+                                            Span<FramePolygonVertex> outVerts) =>
             {
                 hookCalls++;
                 Assert.Equal(4, verts.Length);
@@ -820,6 +827,15 @@ public sealed class SwitchRealDeviceFixesTests
                 Assert.Equal(1, lightCount);
                 Assert.Equal(1024f, vw);
                 Assert.Equal(576f, vh);
+                Assert.Equal(0f, posX);
+                Assert.Equal(2.5f, posY);
+                Assert.Equal(0f, posZ);
+                Assert.Equal(0f, rotYaw);
+                Assert.Equal(0f, rotPitch);
+                Assert.Equal(0f, rotRoll);
+                Assert.Equal(1f, scale);
+                Assert.Equal(1f, fade);
+                Assert.True(viewProj.M44 != 0f || viewProj.M34 != 0f);
                 outVerts[0] = new FramePolygonVertex(1f, 2f, 0xff112233u, 0f, 0f);
                 outVerts[1] = new FramePolygonVertex(3f, 4f, 0xff112233u, 0f, 0f);
                 outVerts[2] = new FramePolygonVertex(5f, 6f, 0xff112233u, 0f, 0f);
@@ -832,9 +848,14 @@ public sealed class SwitchRealDeviceFixesTests
 
             // Returning < 0 falls back to managed lowering with exact parity!
             NativeAcceleration.LowerLeaf = (XMeshVertex[] _, int[] _, int[] _, float[] _, int _,
-                                            in Matrix4x4 _, in Matrix4x4 _, ReadOnlySpan<float> _, int _,
-                                            Span<FramePolygonVertex> _, uint _, float _, float _, float _, float _,
-                                            float _, float _, float _) => -1;
+                                            in Matrix4x4 _, ReadOnlySpan<float> _, int _,
+                                            float _, float _,
+                                            float _, float _, float _,
+                                            float _, float _, float _,
+                                            float _, float _,
+                                            float _, float _, float _,
+                                            uint _,
+                                            Span<FramePolygonVertex> _) => -1;
             FramePolygonGeometry fallback = Assert.Single(graphics.LowerFrame(0).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
             Assert.Equal(baseline.Length, fallback.VertexCount);
             for (int i = 0; i < baseline.Length; i++)
@@ -991,6 +1012,800 @@ public sealed class SwitchRealDeviceFixesTests
         Assert.Equal(3, renderer.DynamicColorKeyBakeCount);
         Assert.Equal((40, 10, 20, 255), (renderer.Pixels[4], renderer.Pixels[5], renderer.Pixels[6], renderer.Pixels[7]));
         Assert.Equal((210, 10, 20, 255), (renderer.Pixels[12], renderer.Pixels[13], renderer.Pixels[14], renderer.Pixels[15]));
+    }
+
+    // =========================================================================
+    // Part D (Fix 4): Stream-copy save persistence + error logging, ABI v4
+    //                 granular hook registration, Scene3D scalar math,
+    //                 flattened blur range, pooled RenderObjectExtras/GfxPolygon,
+    //                 and native clears / sub-rect mosaic
+    // =========================================================================
+
+    [Fact]
+    public void SavePersistence_RepeatedNumberedSavesCopyAndReload_WithBackupsSidecarsAndLogCallback()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ome-fix4-persist-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var dirStore = new DirectoryNativeDatStore(root, Identity);
+            var sidecarStore = new SidecarNativeDatStore(dirStore, root, ".mods.toml", "stack = ['base-v1']");
+            var logged = new List<string>();
+            var profile = new SharedProfile();
+            var saves = new SavesAndSettings(profile: profile, store: sidecarStore, log: logged.Add);
+
+            var clock = FrameClock.StartRealTime();
+            var canvas = new Sys4LogicalCanvas(4, 4);
+            var graphics = new Graphics(null, clock, canvas);
+            var skip = SkipAndAuto.WithSystemClock(new SkipAndAutoSettings(0, false, 1000, 1000));
+            var audio = new Audio(new SilentAudioDevice(), NoAudioAssets.Instance, clock, skip, new AudioMixerSettings());
+            var tick = new EngineTick(audio);
+            var movies = Movies.Headless(graphics);
+            var shell = new ShellServices();
+            var locator = PageLocatorState.Open("SAVE_MULTI", null, out _);
+            var text = new TextManager(graphics, skip, clock, devices: null, RubyLayoutRules.FixedOffsets);
+            using var waits = new InputAndWaits(
+                skip, audio, tick, graphics, movies, shell, text, clock, locator,
+                synchronizeExplicitPresentation: false, saves: saves);
+
+            // Distinct thumbnail surfaces for each save iteration: slot 0, 1, 2, and overwrite 0.
+            graphics.PublishSurfacePixels(10, Solid(4, 4, 0x10, 0x20, 0x30, 0xFF));
+            graphics.PublishSurfacePixels(11, Solid(4, 4, 0x40, 0x50, 0x60, 0xFF));
+            graphics.PublishSurfacePixels(12, Solid(4, 4, 0x70, 0x80, 0x90, 0xFF));
+            graphics.PublishSurfacePixels(13, Solid(4, 4, 0xE0, 0xB0, 0x20, 0xFF));
+
+            // Record & commit read text twice so RT.DAT AND RT.BAK are both committed via CopyFileThrough!
+            profile.ReadText.QueueMessage(1u, 0, 16);
+            profile.ReadText.CommitPending();
+            profile.ReadText.Save(dirStore);
+            profile.ReadText.QueueMessage(1u, 1, 16);
+            profile.ReadText.CommitPending();
+            profile.ReadText.Save(dirStore);
+
+            int mov = Table.ByLabel("mov")!.Value;
+            // Save slots 0 -> 1 -> 2 -> overwrite 0, each with 0x1ad + 0x19e + 0x1ae + 0x1a2 + 0x1a9 + yield,
+            // plus copy slot 2 -> slot 3 (0x1a0)!
+            var script = ScriptAssembler.Assemble(Table, "SAVE_MULTI",
+            [
+                // Slot 0 (first write)
+                (mov, [G(10), I(100)]),
+                (0x1ad, []),
+                (0x19e, [G(200), I(0)]),
+                (0x1ae, [G(201), I(0), I(10)]),
+                (mov, [G(0x700), I(0)]),
+                (0x1a2, [G(0x700)]),
+                (mov, [new Operand(5, 0x800), new Operand(2, 0)]),
+                (0x1a9, [new Operand(5, 0x800)]),
+                (0xc8, [I(1)]),
+
+                // Slot 1
+                (mov, [G(10), I(101)]),
+                (0x1ad, []),
+                (0x19e, [G(202), I(1)]),
+                (0x1ae, [G(203), I(1), I(11)]),
+                (mov, [G(0x700), I(1)]),
+                (0x1a2, [G(0x700)]),
+                (mov, [new Operand(5, 0x801), new Operand(2, 1)]),
+                (0x1a9, [new Operand(5, 0x801)]),
+                (0xc8, [I(1)]),
+
+                // Slot 2
+                (mov, [G(10), I(102)]),
+                (0x1ad, []),
+                (0x19e, [G(204), I(2)]),
+                (0x1ae, [G(205), I(2), I(12)]),
+                (mov, [G(0x700), I(2)]),
+                (0x1a2, [G(0x700)]),
+                (mov, [new Operand(5, 0x802), new Operand(2, 2)]),
+                (0x1a9, [new Operand(5, 0x802)]),
+                (0xc8, [I(1)]),
+
+                // Overwrite slot 0 (exercises backup creation + overwrite paths!)
+                (mov, [G(10), I(999)]),
+                (0x1ad, []),
+                (0x19e, [G(206), I(0)]),
+                (0x1ae, [G(207), I(0), I(13)]),
+                (mov, [G(0x700), I(0)]),
+                (0x1a2, [G(0x700)]),
+                (mov, [new Operand(5, 0x800), new Operand(2, 3)]),
+                (0x1a9, [new Operand(5, 0x800)]),
+                (0xc8, [I(1)]),
+
+                (0x2, []),
+            ], ["slot0-v1", "slot1", "slot2", "slot0-overwritten"]);
+
+            var vm = new VirtualMachine(
+                script, Table, waits, saves: saves, shell: shell, skipAndAuto: skip,
+                audio: audio, tick: tick, graphics: graphics, movies: movies, text: text);
+            vm.Run();
+
+            Assert.Equal("exit", vm.HaltReason);
+            Assert.Empty(logged);
+            for (int g = 200; g <= 207; g++)
+                Assert.Equal(0, vm.Globals[g]);
+
+            // Copy slot 2 -> slot 3 via CopyNumbered (exercises DirectoryNativeDatStore.TryCopy + SidecarNativeDatStore.CopyNumberedPair),
+            // then copy slot 0 -> slot 3 again to test overwriting an existing destination!
+            Assert.False(profile.HasDirtyCells); // already flushed by VM yield!
+            Assert.Equal(0, saves.CopyNumbered(2, 3));
+            Assert.Equal(0, saves.CopyNumbered(0, 3));
+            profile.StoreInteger(0x705, 555);
+            Assert.True(saves.FlushSharedProfileIfDirty(force: true));
+
+            // Verify SAVE.DAT, SAVE.BAK, RT.DAT, RT.BAK, SAVE00..03.DAT, SAVE00..03.STH, and sidecars all exist on disk.
+            Assert.True(File.Exists(Path.Combine(root, "SAVE.DAT")));
+            Assert.True(File.Exists(Path.Combine(root, "SAVE.BAK")));
+            Assert.True(File.Exists(Path.Combine(root, "RT.DAT")));
+            Assert.True(File.Exists(Path.Combine(root, "RT.BAK")));
+            for (int s = 0; s <= 3; s++)
+            {
+                Assert.True(File.Exists(Path.Combine(root, $"SAVE{s:00}.DAT")));
+                Assert.True(File.Exists(Path.Combine(root, $"SAVE{s:00}.STH")));
+                Assert.Equal("stack = ['base-v1']", File.ReadAllText(Path.Combine(root, $"SAVE{s:00}.mods.toml")));
+            }
+
+            // Reload SharedProfile cleanly from disk and verify all metadata + read-text survived!
+            var reloadedProfile = new SharedProfile();
+            Assert.True(reloadedProfile.Load(dirStore));
+            Assert.Equal(0, reloadedProfile.LoadInteger(0x700));
+            Assert.Equal("slot0-overwritten", reloadedProfile.LoadString(0x800));
+            Assert.Equal("slot1", reloadedProfile.LoadString(0x801));
+            Assert.Equal("slot2", reloadedProfile.LoadString(0x802));
+            Assert.True(reloadedProfile.ReadText.Load(dirStore));
+            Assert.True(reloadedProfile.ReadText.IsMessageRead(1u, 0));
+            Assert.True(reloadedProfile.ReadText.IsMessageRead(1u, 1));
+
+            // Reload numbered saves 0, 1, 2, 3 and verify thumbnails & serialized payloads are readable!
+            for (int s = 0; s <= 3; s++)
+            {
+                Assert.NotNull(dirStore.LoadNumbered(s));
+                Assert.NotNull(dirStore.LoadNumberedThumbnail(s));
+            }
+            // Slot 3 was overwritten by copying slot 0 -> thumbnails must match byte-for-byte.
+            Assert.Equal(dirStore.LoadNumberedThumbnail(0), dirStore.LoadNumberedThumbnail(3));
+
+            // Verify CopyFileThrough truncates cleanly when overwriting a larger destination with a smaller source.
+            string srcFile = Path.Combine(root, "copy_src.bin");
+            string dstFile = Path.Combine(root, "copy_dst.bin");
+            File.WriteAllBytes(dstFile, new byte[4096]);
+            byte[] smallPayload = [1, 2, 3, 4, 5, 6, 7];
+            File.WriteAllBytes(srcFile, smallPayload);
+            DirectoryNativeDatStore.CopyFileThrough(srcFile, dstFile, flushToDisk: true);
+            Assert.Equal(smallPayload, File.ReadAllBytes(dstFile));
+
+            // Verify persistence errors invoke the injected log callback (and report Failed on shutdown flush).
+            var failLogs = new List<string>();
+            var failingProfile = new SharedProfile();
+            failingProfile.StoreInteger(0x20, 42);
+            var failingSaves = new SavesAndSettings(
+                profile: failingProfile,
+                store: new ThrowingNativeDatStore(Identity),
+                log: failLogs.Add);
+            Assert.False(failingSaves.FlushSharedProfileIfDirty(force: true));
+            Assert.NotEmpty(failLogs);
+            Assert.Contains(failLogs, m => m.Contains("FlushSharedProfileIfDirty", StringComparison.Ordinal)
+                                        && m.Contains("simulated ENOSYS", StringComparison.Ordinal));
+            Assert.Equal(2, failingSaves.CopyNumbered(0, 1));
+            Assert.Contains(failLogs, m => m.Contains("CopyNumbered(source=0, destination=1)", StringComparison.Ordinal));
+            SharedProfileShutdownFlushResult shutdown = failingSaves.FlushSharedProfileOnShutdown();
+            Assert.Equal(SharedProfileShutdownFlushOutcome.Failed, shutdown.Outcome);
+            Assert.Contains("simulated ENOSYS", shutdown.Error);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class ThrowingNativeDatStore(NativeSaveIdentity identity) : INativeDatStore
+    {
+        private static IOException Boom() => new("simulated ENOSYS failure");
+        public NativeSaveIdentity Identity { get; } = identity;
+        public NativeSaveDocument? LoadShared() => throw Boom();
+        public void SaveShared(ReadOnlySpan<byte> payload, NativeSystemTime timestamp, uint accumulatedPlaySeconds) => throw Boom();
+        public ReadTextDatabaseSnapshot? LoadReadText() => throw Boom();
+        public void SaveReadText(ReadTextDatabaseSnapshot snapshot) => throw Boom();
+        public NativeSaveDocument? LoadNumbered(int slot) => throw Boom();
+        public NativeSaveMetadata? QueryNumberedMetadata(int slot) => throw Boom();
+        public bool HasNumberedSave(int slot) => false;
+        public void SaveNumbered(int slot, ReadOnlySpan<byte> payload, NativeSystemTime timestamp, uint accumulatedPlaySeconds) => throw Boom();
+        public byte[]? LoadNumberedThumbnail(int slot) => throw Boom();
+        public bool HasNumberedThumbnail(int slot) => false;
+        public void SaveNumberedThumbnail(int slot, ReadOnlySpan<byte> data) => throw Boom();
+        public int DeleteNumberedPair(int slot) => throw Boom();
+        public int CopyNumberedPair(int sourceSlot, int destinationSlot) => throw Boom();
+        public IReadOnlyList<string> SetAsideUnreadable(NativeProfileFile file) => [];
+    }
+
+    private static int s_stubSurfaceOpLastOp;
+    private static int s_stubSurfaceOpLastAlpha;
+    private static int s_stubSurfaceOpLastFlags;
+    private static float s_stubLeafLastPosX;
+    private static float s_stubLeafLastPosY;
+    private static float s_stubLeafLastRotYaw;
+    private static float s_stubLeafLastScale;
+    private static uint s_stubLeafLastColor;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void StubBlitRgba(NativeExports.SwitchBlitArgs* _) { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void StubFillRgba(NativeExports.SwitchFillArgs* _) { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void StubDrawPolygon(NativeExports.SwitchPolygonArgs* _) { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubBufferOp(NativeExports.SwitchBufferOpArgs* _) => 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubDrawGlyph(NativeExports.SwitchGlyphArgs* _) => 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubLzssDecode(NativeExports.SwitchLzssArgs* _) => 0;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void StubAgfConvert(NativeExports.SwitchAgfConvertArgs* _) { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubPngDecode(NativeExports.SwitchPngDecodeArgs* _) => -1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubSurfaceOp(NativeExports.SwitchSurfaceOpArgs* a)
+    {
+        if (a == null) return 0;
+        s_stubSurfaceOpLastOp = a->Op;
+        s_stubSurfaceOpLastAlpha = a->Alpha;
+        s_stubSurfaceOpLastFlags = a->Flags;
+        return 1;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void StubConfigureEngineThread() { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int StubLowerLeaf(NativeExports.SwitchLeafArgs* a)
+    {
+        if (a == null || a->OutCap < 3 || a->OutVerts == null) return -1;
+        s_stubLeafLastPosX = a->PosX;
+        s_stubLeafLastPosY = a->PosY;
+        s_stubLeafLastRotYaw = a->RotYaw;
+        s_stubLeafLastScale = a->Scale;
+        s_stubLeafLastColor = a->LeafColorArgb;
+        a->OutVerts[0] = new FramePolygonVertex(10f, 20f, a->LeafColorArgb, 0f, 0f);
+        a->OutVerts[1] = new FramePolygonVertex(30f, 40f, a->LeafColorArgb, 0f, 0f);
+        a->OutVerts[2] = new FramePolygonVertex(50f, 60f, a->LeafColorArgb, 0f, 0f);
+        return 3;
+    }
+
+    [Fact]
+    public unsafe void SwitchRegisterNativeAccel_AbiV4GranularBitmask_AndHookDispatch()
+    {
+        // Exact ABI v4 layout sizes must match native/switch/switch_raster.h _Static_asserts!
+        Assert.Equal(136, sizeof(NativeExports.SwitchLeafArgs));
+        Assert.Equal(20, sizeof(FramePolygonVertex));
+        Assert.Equal(16, sizeof(FrameRect));
+
+        // Null pointer or wrong ABI version returns < 0.
+        Assert.True(NativeExports.SwitchRegisterNativeAccel(null) < 0);
+        var badAbi = new NativeExports.SwitchNativeAccelTable { AbiVersion = 3 };
+        Assert.True(NativeExports.SwitchRegisterNativeAccel(&badAbi) < 0);
+        badAbi.AbiVersion = 5;
+        Assert.True(NativeExports.SwitchRegisterNativeAccel(&badAbi) < 0);
+
+        // Save all static hooks so we restore them immediately after each registration check.
+        var sBlit = SoftwareAffineRasterizer.NativeBlit;
+        var sFill = SoftwareAffineRasterizer.NativeFill;
+        var sPoly = SoftwareAffineRasterizer.NativeDrawPolygon;
+        var sBake = ReferenceRenderer.NativeBakeColorKey;
+        var sBlend = LegacyScreenTransitionComposite.NativeBlendTargetOverSource;
+        var sFillU32 = NativeAcceleration.FillU32;
+        var sOpaque = NativeAcceleration.SetAlphaOpaque;
+        var sNonOpaque = NativeAcceleration.HasNonOpaqueAlpha;
+        var sMosaic = NativeAcceleration.Mosaic;
+        var sCrcMsb = NativeAcceleration.Crc32Msb;
+        var sCrcRef = NativeAcceleration.Crc32Reflected;
+        var sGlyph = NativeAcceleration.DrawGlyph;
+        var sLzss = NativeAcceleration.LzssDecode;
+        var sAgf = NativeAcceleration.AgfConvert;
+        var sPng = NativeAcceleration.PngDecode;
+        var sSurfFill = NativeAcceleration.SurfaceFillRect;
+        var sSurfBlit = NativeAcceleration.SurfaceBlitAlphaKey;
+        var sSurfScaleBlit = NativeAcceleration.SurfaceScaleBlitAlphaKey;
+        var sSurfScaleCopy = NativeAcceleration.SurfaceScaleCopyRect;
+        var sSurfTint = NativeAcceleration.SurfaceTintRect;
+        var sSurfAlpha = NativeAcceleration.SurfaceAlphaBlendOver;
+        var sSurfAdd = NativeAcceleration.SurfaceAdditiveBlendOver;
+        var sSurfMasked = NativeAcceleration.SurfaceMaskedBlendOver;
+        var sMaskExtract = NativeAcceleration.MovieMaskExtract;
+        var sMaskApply = NativeAcceleration.MovieMaskApply;
+        var sMosaicRect = NativeAcceleration.MosaicRect;
+        var sThread = NativeAcceleration.ConfigureEngineThread;
+        var sLeaf = NativeAcceleration.LowerLeaf;
+        var sReveal = NativeAcceleration.RevealRects;
+        int sMaxCatchUps = VirtualMachine.MaxQueuedCatchUpsLimit;
+
+        void RestoreAll()
+        {
+            SoftwareAffineRasterizer.NativeBlit = sBlit;
+            SoftwareAffineRasterizer.NativeFill = sFill;
+            SoftwareAffineRasterizer.NativeDrawPolygon = sPoly;
+            ReferenceRenderer.NativeBakeColorKey = sBake;
+            LegacyScreenTransitionComposite.NativeBlendTargetOverSource = sBlend;
+            NativeAcceleration.FillU32 = sFillU32;
+            NativeAcceleration.SetAlphaOpaque = sOpaque;
+            NativeAcceleration.HasNonOpaqueAlpha = sNonOpaque;
+            NativeAcceleration.Mosaic = sMosaic;
+            NativeAcceleration.Crc32Msb = sCrcMsb;
+            NativeAcceleration.Crc32Reflected = sCrcRef;
+            NativeAcceleration.DrawGlyph = sGlyph;
+            NativeAcceleration.LzssDecode = sLzss;
+            NativeAcceleration.AgfConvert = sAgf;
+            NativeAcceleration.PngDecode = sPng;
+            NativeAcceleration.SurfaceFillRect = sSurfFill;
+            NativeAcceleration.SurfaceBlitAlphaKey = sSurfBlit;
+            NativeAcceleration.SurfaceScaleBlitAlphaKey = sSurfScaleBlit;
+            NativeAcceleration.SurfaceScaleCopyRect = sSurfScaleCopy;
+            NativeAcceleration.SurfaceTintRect = sSurfTint;
+            NativeAcceleration.SurfaceAlphaBlendOver = sSurfAlpha;
+            NativeAcceleration.SurfaceAdditiveBlendOver = sSurfAdd;
+            NativeAcceleration.SurfaceMaskedBlendOver = sSurfMasked;
+            NativeAcceleration.MovieMaskExtract = sMaskExtract;
+            NativeAcceleration.MovieMaskApply = sMaskApply;
+            NativeAcceleration.MosaicRect = sMosaicRect;
+            NativeAcceleration.ConfigureEngineThread = sThread;
+            NativeAcceleration.LowerLeaf = sLeaf;
+            NativeAcceleration.RevealRects = sReveal;
+            VirtualMachine.MaxQueuedCatchUpsLimit = sMaxCatchUps;
+        }
+
+        var fullTable = new NativeExports.SwitchNativeAccelTable
+        {
+            AbiVersion = 4,
+            BlitRgba = &StubBlitRgba,
+            FillRgba = &StubFillRgba,
+            DrawPolygon = &StubDrawPolygon,
+            BufferOp = &StubBufferOp,
+            DrawGlyph = &StubDrawGlyph,
+            LzssDecode = &StubLzssDecode,
+            AgfConvert = &StubAgfConvert,
+            PngDecode = &StubPngDecode,
+            SurfaceOp = &StubSurfaceOp,
+            ConfigureEngineThread = &StubConfigureEngineThread,
+            LowerLeaf = &StubLowerLeaf,
+        };
+
+        int maskAll;
+        int catchUpsAfter;
+        NativeAcceleration.SurfaceMosaicRectDelegate? capturedMosaicRect;
+        NativeAcceleration.LowerLeafDelegate? capturedLowerLeaf;
+        NativeAcceleration.RevealRectsDelegate? capturedReveal;
+        bool corePresent;
+        try
+        {
+            maskAll = NativeExports.SwitchRegisterNativeAccel(&fullTable);
+            catchUpsAfter = VirtualMachine.MaxQueuedCatchUpsLimit;
+            capturedMosaicRect = NativeAcceleration.MosaicRect;
+            capturedLowerLeaf = NativeAcceleration.LowerLeaf;
+            capturedReveal = NativeAcceleration.RevealRects;
+            corePresent = SoftwareAffineRasterizer.NativeBlit != null
+                && SoftwareAffineRasterizer.NativeFill != null
+                && SoftwareAffineRasterizer.NativeDrawPolygon != null
+                && NativeAcceleration.FillU32 != null
+                && NativeAcceleration.DrawGlyph != null
+                && NativeAcceleration.LzssDecode != null
+                && NativeAcceleration.AgfConvert != null
+                && NativeAcceleration.PngDecode != null
+                && NativeAcceleration.ConfigureEngineThread != null;
+        }
+        finally
+        {
+            RestoreAll();
+        }
+
+        Assert.Equal(0xFFF, maskAll);
+        Assert.Equal(4, catchUpsAfter);
+        Assert.True(corePresent);
+        Assert.NotNull(capturedMosaicRect);
+        Assert.NotNull(capturedLowerLeaf);
+        Assert.NotNull(capturedReveal);
+
+        // Invoke captured MosaicRect & LowerLeaf directly (outside static mutation window) to verify exact ABI marshaling!
+        byte[] srcPx = new byte[8 * 8 * 4];
+        byte[] dstPx = new byte[8 * 8 * 4];
+        Assert.True(capturedMosaicRect!(srcPx, 8, 8, dstPx, 8, 8, 1, 2, 3, 4, 4, 4, dot: 3, opaque: true));
+        Assert.Equal(10, s_stubSurfaceOpLastOp);
+        Assert.Equal(3, s_stubSurfaceOpLastAlpha);
+        Assert.Equal(1, s_stubSurfaceOpLastFlags);
+
+        XMeshVertex[] leafVerts =
+        [
+            new(new Vector3(0, 0, 0), new Vector3(0, 0, -1)),
+            new(new Vector3(1, 0, 0), new Vector3(0, 0, -1)),
+            new(new Vector3(0, 1, 0), new Vector3(0, 0, -1)),
+        ];
+        int[] leafIndices = [0, 1, 2];
+        int[] leafTriMats = [0];
+        float[] leafMats = [1f, 1f, 1f, 1f, 0f, 0f, 0f];
+        float[] leafLights = [0f, 0f, -1f, 1f, 1f, 1f];
+        var outBuf = new FramePolygonVertex[6];
+        Matrix4x4 vp = Matrix4x4.Identity;
+        int written = capturedLowerLeaf!(
+            leafVerts, leafIndices, leafTriMats, leafMats, 1, in vp, leafLights, 1,
+            1024f, 576f, 1.25f, 2.5f, 3.75f, 0.5f, 0.25f, 0.125f, 2.0f, 0.75f,
+            0.2f, 0.3f, 0.4f, 0xFFEEDDCCu, outBuf);
+        Assert.Equal(3, written);
+        Assert.Equal(1.25f, s_stubLeafLastPosX);
+        Assert.Equal(2.5f, s_stubLeafLastPosY);
+        Assert.Equal(0.5f, s_stubLeafLastRotYaw);
+        Assert.Equal(2.0f, s_stubLeafLastScale);
+        Assert.Equal(0xFFEEDDCCu, s_stubLeafLastColor);
+        Assert.Equal(0xFFEEDDCCu, outBuf[0].Argb);
+
+        // Granular registration: NULL LowerLeaf MUST still register bits 0..9 and 11 (mask 0xBFF)!
+        NativeExports.SwitchNativeAccelTable noLeafTable = fullTable;
+        noLeafTable.LowerLeaf = null;
+        int maskNoLeaf;
+        bool noLeafHooksValid;
+        try
+        {
+            maskNoLeaf = NativeExports.SwitchRegisterNativeAccel(&noLeafTable);
+            noLeafHooksValid = NativeAcceleration.LowerLeaf == null
+                && SoftwareAffineRasterizer.NativeBlit != null
+                && NativeAcceleration.FillU32 != null
+                && NativeAcceleration.MosaicRect != null
+                && NativeAcceleration.RevealRects != null;
+        }
+        finally
+        {
+            RestoreAll();
+        }
+        Assert.Equal(0xBFF, maskNoLeaf);
+        Assert.True(noLeafHooksValid);
+
+        // Partial table with only BlitRgba (bit 0) + SurfaceOp (bit 8) returns 0x101.
+        var partialTable = new NativeExports.SwitchNativeAccelTable
+        {
+            AbiVersion = 4,
+            BlitRgba = &StubBlitRgba,
+            SurfaceOp = &StubSurfaceOp,
+        };
+        int maskPartial;
+        bool partialValid;
+        try
+        {
+            maskPartial = NativeExports.SwitchRegisterNativeAccel(&partialTable);
+            partialValid = SoftwareAffineRasterizer.NativeBlit != null
+                && NativeAcceleration.MosaicRect != null
+                && SoftwareAffineRasterizer.NativeFill == null
+                && NativeAcceleration.FillU32 == null
+                && NativeAcceleration.LowerLeaf == null
+                && NativeAcceleration.RevealRects == null;
+        }
+        finally
+        {
+            RestoreAll();
+        }
+        Assert.Equal(0x101, maskPartial);
+        Assert.True(partialValid);
+    }
+
+    [Fact]
+    public void Scene3D_ScalarMatrixMath_LeafStepPhysics_AndRainSnowLoweringParity()
+    {
+        // 1. Scalar Matrix4x4 multiply matches System.Numerics.Matrix4x4 operator *.
+        Matrix4x4 view = Graphics.LookAtLeftHanded(new Vector3(1.5f, 3.2f, -9.5f), new Vector3(0.2f, 2.0f, 1.0f), Vector3.UnitY);
+        Matrix4x4 proj = Graphics.Projection(1280, 720, new Scene3DProjection(45f, 1f, 500f));
+        Matrix4x4 expectedVp = view * proj;
+        Matrix4x4 actualVp = Graphics.MultiplyMatrix4x4Scalar(in view, in proj);
+        Assert.Equal(expectedVp.M11, actualVp.M11, 5);
+        Assert.Equal(expectedVp.M12, actualVp.M12, 5);
+        Assert.Equal(expectedVp.M22, actualVp.M22, 5);
+        Assert.Equal(expectedVp.M33, actualVp.M33, 5);
+        Assert.Equal(expectedVp.M34, actualVp.M34, 5);
+        Assert.Equal(expectedVp.M41, actualVp.M41, 5);
+        Assert.Equal(expectedVp.M42, actualVp.M42, 5);
+        Assert.Equal(expectedVp.M43, actualVp.M43, 5);
+        Assert.Equal(expectedVp.M44, actualVp.M44, 5);
+
+        // 2. Scene3DLeafEffect.Step scalar physics moves leaves deterministically and respawns out-of-bounds leaves.
+        var leafRng = new CrtRandom(17);
+        var dummyMesh = new XMesh(
+            [new(new Vector3(0, 0, 0), new Vector3(0, 0, -1)), new(new Vector3(1, 0, 0), new Vector3(0, 0, -1)), new(new Vector3(0, 1, 0), new Vector3(0, 0, -1))],
+            [0, 1, 2],
+            [0],
+            [new XMeshMaterial(new Vector4(1, 1, 1, 1), 0f, Vector3.Zero, Vector3.Zero)]);
+        var leafEffect = new Scene3DLeafEffect(count: 3, [new Scene3DMesh(1, "LEAF.X", dummyMesh)], leafRng);
+        leafEffect.Place(0, new Scene3DLeaf(new Vector3(0f, 0.01f, 0f), new Vector3(0.01f, -0.02f, 0.005f),
+            new Vector3(0.1f, 0.2f, 0.3f), new Vector3(0.02f, 0.03f, 0.01f), 1.5f, 0));
+        Vector3 beforePos = leafEffect.Leaves[0].Position;
+        leafEffect.Step(leafRng, 1);
+        Assert.NotEqual(beforePos, leafEffect.Leaves[0].Position);
+        // Stepping past the floor respawns leaf cleanly back near Height with finite state.
+        leafEffect.Step(leafRng, 20);
+        Assert.True(leafEffect.Leaves[0].Position.Y > 1f, $"Expected leaf respawn near top, got Y={leafEffect.Leaves[0].Position.Y}");
+        foreach (Scene3DLeaf leaf in leafEffect.Leaves)
+        {
+            Assert.True(float.IsFinite(leaf.Position.X) && float.IsFinite(leaf.Position.Y) && float.IsFinite(leaf.Position.Z));
+            Assert.True(float.IsFinite(leaf.Rotation.X) && float.IsFinite(leaf.Rotation.Y) && float.IsFinite(leaf.Rotation.Z));
+        }
+
+        // 3. LowerRain (rings + streaks) and LowerSnow scalar lowering emit valid geometry with double-buffered reuse.
+        var graphics = new Graphics(null, new FrameClock(), new Sys4LogicalCanvas(1024, 576), gameRandom: new CrtRandom(7));
+        graphics.SetCameraLookAt((0f, 3f, -10f), (0f, 2f, 0f));
+        graphics.SetEffectHandles(2, 5);
+        graphics.SetRainEffect(2);
+        graphics.Scene3D.Rain!.Place(0, new Scene3DRainDrop(
+            new Vector3(0f, 2f, 0f), new Vector3(0.05f, -0.3f, 0f), Vector3.Zero, Vector3.Zero, 1f,
+            Rippling: false, RippleAge: 0, RippleLife: 0));
+        graphics.Scene3D.Rain!.Place(1, new Scene3DRainDrop(
+            new Vector3(0.5f, 0f, 0f), Vector3.Zero, Vector3.Zero, Vector3.Zero, 1f,
+            Rippling: true, RippleAge: 5, RippleLife: 16));
+        graphics.CreateSurface(40, 8, 8);
+        graphics.PublishSurfacePixels(40, Solid(8, 8, 255, 255, 255, 255));
+        Assert.True(graphics.SetSnowEffect(2, 40, 1.5f, 0));
+        graphics.Scene3D.Snow!.Place(0, new Scene3DSnowFlake(new Vector3(0f, 2f, 0f), 1.5f));
+        graphics.Scene3D.Snow!.Place(1, new Scene3DSnowFlake(new Vector3(1f, 2.5f, 1f), 1.5f));
+
+        FrameDescription f0 = graphics.LowerFrame(0);
+        FrameDescription f1 = graphics.LowerFrame(0);
+        FrameDescription f2 = graphics.LowerFrame(0);
+
+        FramePolygonGeometry[] p0 = f0.Items.Where(i => i.Kind == FrameItemKind.Polygon).Select(i => i.Polygon!).ToArray();
+        FramePolygonGeometry[] p1 = f1.Items.Where(i => i.Kind == FrameItemKind.Polygon).Select(i => i.Polygon!).ToArray();
+        FramePolygonGeometry[] p2 = f2.Items.Where(i => i.Kind == FrameItemKind.Polygon).Select(i => i.Polygon!).ToArray();
+
+        // 3 polygon batches: rain rings (1st handle), rain streaks + snow (2nd handle).
+        Assert.Equal(3, p0.Length);
+        Assert.Equal(3, p1.Length);
+        Assert.Equal(3, p2.Length);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.True(p0[i].VertexCount >= 6);
+            Assert.NotSame(p0[i].VertexBuffer, p1[i].VertexBuffer);
+            Assert.Same(p0[i].VertexBuffer, p2[i].VertexBuffer);
+            foreach (FramePolygonVertex v in p0[i].VertexSpan)
+            {
+                Assert.True(float.IsFinite(v.X) && float.IsFinite(v.Y));
+            }
+        }
+    }
+
+    [Fact]
+    public void LowerBlurRange_FlattenedSwitchFastPath_NativeClears_AndSubRectMosaic()
+    {
+        var canvas = new Sys4LogicalCanvas(16, 16);
+        var graphics = new Graphics(null, new FrameClock(), canvas);
+        GfxState gfx = graphics.State;
+
+        // Two opaque source objects inside blur range [10..11]: solid red background + green square in center.
+        graphics.CreateSurface(1, 16, 16);
+        graphics.PublishSurfacePixels(1, Solid(16, 16, 180, 30, 30, 255));
+        graphics.CreateSurface(2, 8, 8);
+        graphics.PublishSurfacePixels(2, Solid(8, 8, 30, 200, 50, 255));
+        graphics.CreateSurface(3, 16, 16); // blur command holder surface
+        graphics.PublishSurfacePixels(3, Solid(16, 16, 0, 0, 0, 255));
+
+        gfx.BindDraw(10, 1, 0, 0, 16, 16, 0, 0);
+        gfx.BindDraw(11, 2, 0, 0, 8, 8, 4, 4);
+        gfx.BindDraw(50, 3, 0, 0, 16, 16, 0, 0);
+        gfx.QueueDirectionalBlurRangeTransition(50, 3, 10, 2, 8, 0, 8, 0, 0, 500);
+        Assert.Equal(1, gfx.StartForegroundTransitions(0));
+
+        // 1. Desktop path (!NativeAcceleration.IsAvailable): 2 objects * 6 samples = 12 items.
+        Assert.False(NativeAcceleration.IsAvailable);
+        FrameDescription desktopFrame = graphics.LowerFrame(100);
+        Assert.Equal(12, desktopFrame.Items.Count);
+
+        // 2. Switch fast path (NativeAcceleration.IsAvailable via working FillU32):
+        //    Flattens the 2 objects ONCE into a scratch buffer -> emits exactly 4 shifted blits!
+        Action<byte[], int, uint>? savedFillU32 = NativeAcceleration.FillU32;
+        NativeAcceleration.SurfaceMosaicRectDelegate? savedMosaicRect = NativeAcceleration.MosaicRect;
+        try
+        {
+            int fillZeroCalls = 0;
+            NativeAcceleration.FillU32 = (byte[] dst, int byteLen, uint packed) =>
+            {
+                if (packed == 0u) fillZeroCalls++;
+                int safeBytes = Math.Min(byteLen, dst.Length) & ~3;
+                MemoryMarshal.Cast<byte, uint>(dst.AsSpan(0, safeBytes)).Fill(packed);
+            };
+
+            FrameDescription sw0 = graphics.LowerFrame(100);
+            Assert.Equal(4, sw0.Items.Count);
+            byte[] buf0 = sw0.Items[0].Pixels!.Pixels;
+            Assert.Same(buf0, sw0.Items[3].Pixels!.Pixels);
+
+            // Render flattened blur with ReferenceRenderer and confirm exact directional blur weighting:
+            // Pixel (11, 8) receives 3 green samples (200) + 1 red sample (30) at 25% alpha each -> G ~ 99.
+            // Pixel (8, 8) receives 2 green samples + 2 red samples -> G ~ 62 (mid-blur blend of green & red).
+            // Pixel (14, 1) receives 4 red background samples (180) at 25% alpha each -> R ~ 123, G ~ 21.
+            var renderer = new ReferenceRenderer(canvas);
+            renderer.Draw(sw0);
+            int rightGreenIdx = (8 * 16 + 11) * 4;
+            Assert.InRange(renderer.Pixels[rightGreenIdx + 1], (byte)90, (byte)115);
+            int centerIdx = (8 * 16 + 8) * 4;
+            Assert.InRange(renderer.Pixels[centerIdx + 1], (byte)55, (byte)70);
+            int redOnlyIdx = (1 * 16 + 14) * 4;
+            Assert.InRange(renderer.Pixels[redOnlyIdx], (byte)115, (byte)135);
+            Assert.InRange(renderer.Pixels[redOnlyIdx + 1], (byte)15, (byte)28);
+
+            // Double-buffered scratch reuse: sw1 uses a distinct buffer from sw0, sw2 reuses sw0's buffer!
+            FrameDescription sw1 = graphics.LowerFrame(100);
+            FrameDescription sw2 = graphics.LowerFrame(100);
+            Assert.Equal(4, sw1.Items.Count);
+            Assert.Equal(4, sw2.Items.Count);
+            Assert.NotSame(buf0, sw1.Items[0].Pixels!.Pixels);
+            Assert.Same(buf0, sw2.Items[0].Pixels!.Pixels);
+
+            // Radial blur also flattens cleanly to 4 items.
+            gfx.EraseRange(50, 1);
+            gfx.BindDraw(51, 3, 0, 0, 16, 16, 0, 0);
+            gfx.QueueRadialBlurRangeTransition(51, 3, 10, 2, 8, 8, 8, 8, 8, 8, 0, 500);
+            Assert.Equal(1, gfx.StartForegroundTransitions(200));
+            FrameDescription radialSw = graphics.LowerFrame(250);
+            Assert.Equal(4, radialSw.Items.Count);
+
+            // 3. Native clears (ClearSurfacePixels & ClearRenderTarget) dispatch through FillU32(packed == 0).
+            // First ClearSurfacePixels(1) transitions externally-published slot 1 to a private CoW buffer;
+            // second ClearSurfacePixels(1) clears in-place via ZeroPixelBytes -> NativeAcceleration.FillU32!
+            Assert.True(graphics.ClearSurfacePixels(1));
+            int beforeClearCalls = fillZeroCalls;
+            Assert.True(graphics.ClearSurfacePixels(1));
+            Assert.True(fillZeroCalls > beforeClearCalls);
+
+            graphics.CreateSurface(4, 8, 8);
+            graphics.PublishSurfacePixels(4, Solid(8, 8, 255, 255, 255, 255));
+            gfx.SelectRenderTarget(4);
+            graphics.ClearRenderTarget(); // transitions to private buffer
+            int beforeRtCalls = fillZeroCalls;
+            graphics.ClearRenderTarget(); // in-place native FillU32 clear!
+            Assert.True(fillZeroCalls > beforeRtCalls);
+            Assert.All(graphics.SurfacePixels(4)!.Pixels, b => Assert.Equal((byte)0, b));
+            gfx.SelectRenderTarget(-1);
+
+            // 4. Sub-rect MosaicSurfaceRect dispatches through NativeAcceleration.MosaicRect and falls back cleanly.
+            graphics.CreateSurface(6, 8, 8);
+            byte[] srcGrad = new byte[8 * 8 * 4];
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++)
+                {
+                    int idx = (y * 8 + x) * 4;
+                    srcGrad[idx] = (byte)(x * 30);
+                    srcGrad[idx + 1] = (byte)(y * 30);
+                    srcGrad[idx + 2] = 100;
+                    srcGrad[idx + 3] = 255;
+                }
+            graphics.PublishSurfacePixels(6, new RgbaImage(8, 8, srcGrad));
+            graphics.CreateSurface(7, 8, 8);
+            graphics.PublishSurfacePixels(7, Solid(8, 8, 5, 5, 5, 255));
+            var mosaicCopy = new SurfaceMosaicCopy(
+                DestinationSurface: 7, DestinationLeft: 2, DestinationTop: 2, DestinationRight: 6, DestinationBottom: 6,
+                SourceSurface: 6, SourceLeft: 1, SourceTop: 1, SourceRight: 5, SourceBottom: 5, Dot: 2);
+
+            // Baseline via managed fallback (returning false from MosaicRect hook).
+            int mosaicHookCalls = 0;
+            NativeAcceleration.MosaicRect = (byte[] s, int sw, int sh, byte[] d, int dw, int dh,
+                                             int sx, int sy, int dx, int dy, int rw, int rh, int dot, bool opaque) =>
+            {
+                mosaicHookCalls++;
+                Assert.Equal((8, 8, 8, 8), (sw, sh, dw, dh));
+                Assert.Equal((1, 1, 2, 2, 4, 4, 2), (sx, sy, dx, dy, rw, rh, dot));
+                return false;
+            };
+            Assert.Equal(SurfaceMosaicOutcome.Copied, graphics.MosaicSurfaceRect(mosaicCopy).Outcome);
+            Assert.Equal(1, mosaicHookCalls);
+            byte[] managedResult = graphics.SurfacePixels(7)!.Pixels.ToArray();
+            // Pixel (2,2) took source (1,1) = (30,30,100,255); pixel (3,3) is in the same 2x2 block!
+            int p22 = (2 * 8 + 2) * 4, p33 = (3 * 8 + 3) * 4, p00 = 0;
+            Assert.Equal((30, 30, 100, 255), (managedResult[p22], managedResult[p22 + 1], managedResult[p22 + 2], managedResult[p22 + 3]));
+            Assert.Equal((30, 30, 100, 255), (managedResult[p33], managedResult[p33 + 1], managedResult[p33 + 2], managedResult[p33 + 3]));
+            // Outside destination rect stays untouched (5,5,5,255).
+            Assert.Equal((5, 5, 5, 255), (managedResult[p00], managedResult[p00 + 1], managedResult[p00 + 2], managedResult[p00 + 3]));
+
+            // Returning true from MosaicRect hook skips managed loop.
+            NativeAcceleration.MosaicRect = (byte[] s, int sw, int sh, byte[] d, int dw, int dh,
+                                             int sx, int sy, int dx, int dy, int rw, int rh, int dot, bool opaque) =>
+            {
+                mosaicHookCalls++;
+                d[(dy * dw + dx) * 4] = 0xCC;
+                return true;
+            };
+            Assert.Equal(SurfaceMosaicOutcome.Copied, graphics.MosaicSurfaceRect(mosaicCopy).Outcome);
+            Assert.Equal(2, mosaicHookCalls);
+            Assert.Equal(0xCC, graphics.SurfacePixels(7)!.Pixels[p22]);
+        }
+        finally
+        {
+            NativeAcceleration.FillU32 = savedFillU32;
+            NativeAcceleration.MosaicRect = savedMosaicRect;
+        }
+    }
+
+    [Fact]
+    public void RenderObjectExtrasPool_AndGfxPolygonPingPong_SafeAcrossNestedSnapshots()
+    {
+        var canvas = new Sys4LogicalCanvas(16, 16);
+        var graphics = new Graphics(null, new FrameClock(), canvas);
+        GfxState gfx = graphics.State;
+
+        // Animated object so RenderObject.Extras is populated on every snapshot.
+        graphics.CreateSurface(1, 8, 8);
+        graphics.PublishSurfacePixels(1, Solid(8, 8, 200, 100, 50, 255));
+        gfx.BindDraw(10, 1, 0, 0, 8, 8, 0, 0);
+        gfx.SetAnimatedObjectColorResolved(10, delayMs: 0, durationMs: 100, alpha: 128, rgb: 0x4080c0);
+
+        // 1. Display-frame overload SnapshotVisibleObjects(nowMs, reusableList) pools Extras in 2-slot ping-pong.
+        var list = new List<RenderObject>();
+        gfx.SnapshotVisibleObjects(0, list);
+        RenderObjectExtras e0 = Assert.IsType<RenderObjectExtras>(Assert.Single(list).Extras);
+        gfx.SnapshotVisibleObjects(25, list);
+        RenderObjectExtras e1 = Assert.IsType<RenderObjectExtras>(Assert.Single(list).Extras);
+        gfx.SnapshotVisibleObjects(50, list);
+        RenderObjectExtras e2 = Assert.IsType<RenderObjectExtras>(Assert.Single(list).Extras);
+        gfx.SnapshotVisibleObjects(75, list);
+        RenderObjectExtras e3 = Assert.IsType<RenderObjectExtras>(Assert.Single(list).Extras);
+
+        Assert.NotSame(e0, e1);
+        Assert.Same(e0, e2);
+        Assert.Same(e1, e3);
+
+        // 2. Retained overload SnapshotVisibleObjects(nowMs) MUST NOT alias either pooled slot!
+        RenderObject retainedAt50 = Assert.Single(gfx.SnapshotVisibleObjects(50));
+        Assert.NotNull(retainedAt50.Extras);
+        Assert.NotSame(e0, retainedAt50.Extras);
+        Assert.NotSame(e1, retainedAt50.Extras);
+        var savedColorTrans = retainedAt50.Extras!.ColorTransition;
+        // Subsequent pooled display frames must NEVER mutate retainedAt50.Extras!
+        gfx.SnapshotVisibleObjects(90, list);
+        gfx.SnapshotVisibleObjects(100, list);
+        Assert.Equal(savedColorTrans, retainedAt50.Extras.ColorTransition);
+
+        // 3. GfxPolygon 0x323 fade ping-pongs modulated vertex buffers across Graphics.LowerFrame without
+        //    per-frame array allocations or aliasing in-flight frames / retained snapshots.
+        gfx.EraseRange(10, 1);
+        gfx.CreatePolygon(20,
+        [
+            new GfxState.PolygonVertex(0f, 0f, 0.5f, 0xffffffff, 0f, 0f),
+            new GfxState.PolygonVertex(10f, 0f, 0.5f, 0xffffffff, 1f, 0f),
+            new GfxState.PolygonVertex(0f, 10f, 0.5f, 0xffffffff, 0f, 1f),
+        ], flags: 0);
+        gfx.SetPolygonColor(20, blendMode: 0, argb: 0xffffffff);
+        gfx.FadePolygonColor(20, delayMs: 0, durationMs: 100, target: 0x00000000);
+
+        // At t=0 ShownColor == 0xffffffff so LowerPolygon returns ClippedBaseVertices directly (zero allocation).
+        FramePolygonGeometry pg0 = Assert.Single(graphics.LowerFrame(0).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
+        uint color0 = pg0.VertexSpan[0].Argb;
+        Assert.Equal(0xffffffffu, color0);
+
+        // Once fade modulates ShownColor != 0xffffffff, ping-pong uses slot 0 (pg1) then slot 1 (pg2),
+        // then reuses slot 0 (pg3 == pg1) and slot 1 (pg4 == pg2) with ZERO new array allocations!
+        FramePolygonGeometry pg1 = Assert.Single(graphics.LowerFrame(20).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
+        uint color1 = pg1.VertexSpan[0].Argb;
+        FramePolygonGeometry pg2 = Assert.Single(graphics.LowerFrame(40).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
+        uint color2 = pg2.VertexSpan[0].Argb;
+        // pg1 is still valid while pg2 is lowered into slot 1!
+        Assert.NotSame(pg1.VertexBuffer, pg2.VertexBuffer);
+        Assert.Equal(color1, pg1.VertexSpan[0].Argb);
+        Assert.NotEqual(color0, color1);
+        Assert.NotEqual(color1, color2);
+
+        FramePolygonGeometry pg3 = Assert.Single(graphics.LowerFrame(60).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
+        uint color3 = pg3.VertexSpan[0].Argb;
+        FramePolygonGeometry pg4 = Assert.Single(graphics.LowerFrame(80).Items, i => i.Kind == FrameItemKind.Polygon).Polygon!;
+        Assert.Same(pg1.VertexBuffer, pg3.VertexBuffer);
+        Assert.Same(pg2.VertexBuffer, pg4.VertexBuffer);
+        Assert.NotEqual(color2, color3);
+
+        // Retained SnapshotVisibleObjects(nowMs) allocates an unpooled polygon vertex buffer (immutable)!
+        RenderObject retainedPoly = Assert.Single(gfx.SnapshotVisibleObjects(85));
+        FramePolygonGeometry retainedGeom = retainedPoly.Polygon!.Value.Geometry;
+        uint retainedArgb = retainedGeom.VertexSpan[0].Argb;
+        Assert.NotSame(pg1.VertexBuffer, retainedGeom.VertexBuffer);
+        Assert.NotSame(pg2.VertexBuffer, retainedGeom.VertexBuffer);
+        _ = graphics.LowerFrame(95);
+        _ = graphics.LowerFrame(100);
+        Assert.Equal(retainedArgb, retainedGeom.VertexSpan[0].Argb);
     }
 
     private sealed class ManualTimeProvider : TimeProvider

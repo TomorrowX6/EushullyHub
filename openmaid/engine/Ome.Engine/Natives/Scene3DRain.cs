@@ -117,23 +117,30 @@ public sealed class Scene3DRainEffect
     {
         if (!drop.Rippling)
         {
-            Vector3 position = drop.Position + drop.Velocity;
-            drop = drop with { Position = position, Velocity = drop.Acceleration + drop.Velocity };
-            if (position.Y >= 0) return drop;
+            float px = drop.Position.X + drop.Velocity.X;
+            float py = drop.Position.Y + drop.Velocity.Y;
+            float pz = drop.Position.Z + drop.Velocity.Z;
+            float vx = drop.Acceleration.X + drop.Velocity.X;
+            float vy = drop.Acceleration.Y + drop.Velocity.Y;
+            float vz = drop.Acceleration.Z + drop.Velocity.Z;
+            var velocity = new Vector3(vx, vy, vz);
+            if (py >= 0f)
+                return new Scene3DRainDrop(new Vector3(px, py, pz), velocity, drop.Acceleration,
+                                           drop.Rotation, drop.Scale, false, drop.RippleAge, drop.RippleLife);
             // The float sum truncated, as native's _ftol truncates its single-precision sum.
             int life = (int)(Scene3DRandom.Unit(random) * RingLifeSpread + RingLifeShortest);
-            return drop with
-            {
-                Position = position with { Y = RingHeight }, Rotation = Vector3.Zero, Scale = 0f,
-                Rippling = true, RippleAge = 0, RippleLife = life,
-            };
+            return new Scene3DRainDrop(new Vector3(px, RingHeight, pz), velocity, drop.Acceleration,
+                                       default, 0f, true, 0, life);
         }
         int age = drop.RippleAge + 1;
         if (drop.RippleLife < age)
         {
             Scene3DRainDrop born = Born(random);
-            return born with { Position = born.Position with { Y = Height } };
+            return new Scene3DRainDrop(new Vector3(born.Position.X, Height, born.Position.Z),
+                                       born.Velocity, born.Acceleration, born.Rotation,
+                                       born.Scale, born.Rippling, born.RippleAge, born.RippleLife);
         }
-        return drop with { RippleAge = age, Scale = age * Hundredth };
+        return new Scene3DRainDrop(drop.Position, drop.Velocity, drop.Acceleration, drop.Rotation,
+                                   age * Hundredth, true, age, drop.RippleLife);
     }
 }

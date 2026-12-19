@@ -68,6 +68,7 @@ extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackdata);
     V(gpu_reset_textures, GpuResetTextures, 0, (void), ARGS()) \
     V(trim_memory, TrimMemory, 1, (int level), ARGS(&level)) \
     V(flush_saves, FlushSaves, 0, (void), ARGS()) \
+    V(get_step_timings, GetStepTimings, 2, (int *lower_us, int *draw_us), ARGS(lower_us, draw_us)) \
     R(int, 0, is_waiting, IsWaiting, 0, (void), ARGS()) \
     R(int, -1, get_step_count, GetStepCount, 1, (int64_t *out), ARGS(out)) \
     R(int, 0, get_last_error, GetLastError, 2, (char *out, int cap), ARGS(out, &cap)) \
@@ -95,9 +96,34 @@ static MonoMethod *managed_modifier_profile;
 static MonoMethod *managed_detect_codepage;
 static MonoMethod *managed_remember_save_folder;
 static MonoMethod *managed_register_native_accel;
+static int g_switch_accel_mask = 0;
 
-static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_size)
+int eushully_switch_get_accel_mask(void)
 {
+    return g_switch_accel_mask;
+}
+
+static void append_accel_diag_log(int mask, int invoked, int had_exc, const char *exc_msg)
+{
+    FILE *f = fopen(EUSHULLY_SD_ROOT "/crash.log", "a");
+    if (!f)
+        return;
+    fprintf(f, "SwitchRegisterNativeAccel mask=0x%x (%d) abi=%d invoked=%d exc=%d%s%s\n",
+            (unsigned)mask, mask, SWITCH_NATIVE_ACCEL_ABI_VERSION, invoked, had_exc,
+            (exc_msg && exc_msg[0]) ? " detail=" : "",
+            (exc_msg && exc_msg[0]) ? exc_msg : "");
+    fflush(f);
+    fclose(f);
+}
+
+static int call_unbox_ex(
+    MonoMethod *method, void **args, void *out, size_t out_size,
+    char *exc_buf, size_t exc_cap, int *had_exception)
+{
+    if (had_exception)
+        *had_exception = 0;
+    if (exc_buf && exc_cap > 0)
+        exc_buf[0] = '\0';
     if (!method)
         return 0;
     void *stackdata = NULL;
@@ -106,14 +132,20 @@ static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_siz
     MonoObject *result = mono_runtime_invoke(method, NULL, args, &exception);
     int ok = 0;
     if (exception) {
+        if (had_exception)
+            *had_exception = 1;
         MonoObject *to_str_exc = NULL;
         MonoString *text = mono_object_to_string(exception, &to_str_exc);
         if (text && !to_str_exc) {
             char *message = mono_string_to_utf8(text);
             if (message) {
                 io_debugf("Engine call %s: %s", mono_method_get_name(method), message);
+                if (exc_buf && exc_cap > 0)
+                    snprintf(exc_buf, exc_cap, "%s", message);
                 mono_free(message);
             }
+        } else if (exc_buf && exc_cap > 0) {
+            snprintf(exc_buf, exc_cap, "(exception ToString failed)");
         }
     } else if (out && out_size > 0) {
         if (result) {
@@ -125,6 +157,11 @@ static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_siz
     }
     mono_threads_exit_gc_unsafe_region(gc_cookie, &stackdata);
     return ok;
+}
+
+static int call_unbox(MonoMethod *method, void **args, void *out, size_t out_size)
+{
+    return call_unbox_ex(method, args, out, out_size, NULL, 0, NULL);
 }
 
 static int call_int(MonoMethod *method, void **args, int failure)
@@ -186,6 +223,7 @@ int switch_update_check(char *out, int cap, SwitchProgress progress)
 }
 int eushully_switch_bind_engine(const char *assembly_path)
 {
+    g_switch_accel_mask = 0;
     MonoAssembly *assembly = mono_domain_assembly_open(mono_domain_get(), assembly_path);
     if (!assembly)
         return 0;
@@ -211,8 +249,25 @@ int eushully_switch_bind_engine(const char *assembly_path)
     BIND(register_native_accel, SwitchRegisterNativeAccel, 1)
     if (ome_version() != 2)
         return 0;
-    if (call_int(managed_register_native_accel, ARGS(PTR(&g_switch_accel_table)), -1) != 0)
-        io_debugf("SwitchRegisterNativeAccel failed");
+    char exc_msg[512];
+    int had_exc = 0;
+    int mask = -1;
+    int invoked = call_unbox_ex(
+        managed_register_native_accel,
+        ARGS(PTR(&g_switch_accel_table)),
+        &mask, sizeof(mask),
+        exc_msg, sizeof(exc_msg),
+        &had_exc);
+    if (!invoked)
+        mask = -1;
+    g_switch_accel_mask = mask > 0 ? mask : 0;
+    if (had_exc || mask < 0xFFF) {
+        io_debugf("SwitchRegisterNativeAccel mask=0x%x (%d) abi=%d invoked=%d exc=%d%s%s",
+                  (unsigned)mask, mask, SWITCH_NATIVE_ACCEL_ABI_VERSION, invoked, had_exc,
+                  exc_msg[0] ? " detail=" : "",
+                  exc_msg[0] ? exc_msg : "");
+        append_accel_diag_log(mask, invoked, had_exc, exc_msg);
+    }
     return 1;
 }
 
