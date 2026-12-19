@@ -147,8 +147,11 @@ public sealed partial class Graphics
         }
         if (totalExpectedVerts == 0) return;
 
-        Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
-        Vector3 ambient = Rgb(_scene3D.AmbientArgb ?? 0);
+        Matrix4x4 viewProjection = ComputeViewProjection();
+        uint ambientArgb = _scene3D.AmbientArgb ?? 0;
+        float ambR = ((ambientArgb >> 16) & 0xff) / 255f;
+        float ambG = ((ambientArgb >> 8) & 0xff) / 255f;
+        float ambB = (ambientArgb & 0xff) / 255f;
         uint leafColor = _scene3D.LeafColorArgb;
         float tintR = ((leafColor >> 16) & 0xff) / 255f;
         float tintG = ((leafColor >> 8) & 0xff) / 255f;
@@ -184,14 +187,12 @@ public sealed partial class Graphics
                 scratch.LeafVertexBuffers[bufIdx] = outBuf;
             }
 
-            Matrix4x4 rotation = Matrix4x4.CreateFromYawPitchRoll(leaf.Rotation.X, leaf.Rotation.Y, leaf.Rotation.Z);
-            Matrix4x4 world = Matrix4x4.CreateScale(leaf.Scale) * rotation * Matrix4x4.CreateTranslation(leaf.Position);
-            Matrix4x4 clipFromMesh = world * viewProjection;
             // leaf_particle_draw@0x471c80: the angle in floats, as native's single-precision x87 computes it.
             float fade = (float)Math.Sin((Scene3DLeafEffect.Height - leaf.Position.Y) * Scene3DLeafEffect.NativePi
                                          / Scene3DLeafEffect.Height);
-            float invScale = leaf.Scale != 0f ? 1f / leaf.Scale : 0f;
-            bool useDirectNormal = leaf.Scale != 0f && float.IsFinite(invScale);
+            float scale = leaf.Scale;
+            float invScale = scale != 0f ? 1f / scale : 0f;
+            bool useDirectNormal = scale != 0f && float.IsFinite(invScale);
 
             if (nativeLowerLeaf != null && useDirectNormal)
             {
@@ -201,19 +202,24 @@ public sealed partial class Graphics
                     mesh.TriangleMaterialArray,
                     mesh.MaterialParamsArray,
                     mesh.MaterialArray.Length,
-                    in rotation,
-                    in clipFromMesh,
+                    in viewProjection,
                     lightsBuf.AsSpan(0, lightCount * 6),
                     lightCount,
-                    outBuf.AsSpan(outCount),
-                    leafColor,
                     viewportW,
                     viewportH,
-                    invScale,
+                    leaf.Position.X,
+                    leaf.Position.Y,
+                    leaf.Position.Z,
+                    leaf.Rotation.X,
+                    leaf.Rotation.Y,
+                    leaf.Rotation.Z,
+                    scale,
                     fade,
-                    ambient.X,
-                    ambient.Y,
-                    ambient.Z);
+                    ambR,
+                    ambG,
+                    ambB,
+                    leafColor,
+                    outBuf.AsSpan(outCount));
                 if (written >= 0)
                 {
                     outCount += written;
@@ -221,9 +227,16 @@ public sealed partial class Graphics
                 }
             }
 
+            Matrix4x4 rotation = CreateYawPitchRollScalar(leaf.Rotation.X, leaf.Rotation.Y, leaf.Rotation.Z);
+            Matrix4x4 world = new(
+                rotation.M11 * scale, rotation.M12 * scale, rotation.M13 * scale, 0f,
+                rotation.M21 * scale, rotation.M22 * scale, rotation.M23 * scale, 0f,
+                rotation.M31 * scale, rotation.M32 * scale, rotation.M33 * scale, 0f,
+                leaf.Position.X, leaf.Position.Y, leaf.Position.Z, 1f);
+            Matrix4x4 clipFromMesh = MultiplyMatrix4x4Scalar(in world, in viewProjection);
             outCount = AppendLeafVerticesManaged(
                 mesh, in rotation, invScale, useDirectNormal, in world, in clipFromMesh,
-                lightsBuf, lightCount, ambient, fade, tintR, tintG, tintB, tintA,
+                lightsBuf, lightCount, ambR, ambG, ambB, fade, tintR, tintG, tintB, tintA,
                 viewportW, viewportH, outBuf, outCount);
         }
 
@@ -265,7 +278,7 @@ public sealed partial class Graphics
     private int AppendLeafVerticesManaged(
         XMesh mesh, in Matrix4x4 rotation, float invScale, bool useDirectNormal,
         in Matrix4x4 world, in Matrix4x4 clipFromMesh,
-        float[] lightsBuf, int lightCount, Vector3 ambient,
+        float[] lightsBuf, int lightCount, float ambR, float ambG, float ambB,
         float fade, float tintR, float tintG, float tintB, float tintA,
         float viewportW, float viewportH, FramePolygonVertex[] outBuf, int outCount)
     {
@@ -287,9 +300,27 @@ public sealed partial class Graphics
         // Direct3D lights in camera space, with the normal through the inverse transpose of world·view and not
         // renormalized (D3DRS_NORMALIZENORMALS is off). For uniform scale * orthogonal rotation,
         // Transpose(Invert(s * R)) == (1 / s) * R, avoiding 4x4 matrix inversion on every leaf.
-        Matrix4x4 fallbackNormalMatrix = !useDirectNormal
-            ? (Matrix4x4.Invert(world, out Matrix4x4 inverse) ? Matrix4x4.Transpose(inverse) : world)
-            : default;
+        float nm11, nm12, nm13, nm21, nm22, nm23, nm31, nm32, nm33;
+        if (useDirectNormal)
+        {
+            nm11 = rotation.M11 * invScale; nm12 = rotation.M12 * invScale; nm13 = rotation.M13 * invScale;
+            nm21 = rotation.M21 * invScale; nm22 = rotation.M22 * invScale; nm23 = rotation.M23 * invScale;
+            nm31 = rotation.M31 * invScale; nm32 = rotation.M32 * invScale; nm33 = rotation.M33 * invScale;
+        }
+        else
+        {
+            Matrix4x4 fallbackNormalMatrix = Matrix4x4.Invert(world, out Matrix4x4 inverse)
+                ? Matrix4x4.Transpose(inverse)
+                : world;
+            nm11 = fallbackNormalMatrix.M11; nm12 = fallbackNormalMatrix.M12; nm13 = fallbackNormalMatrix.M13;
+            nm21 = fallbackNormalMatrix.M21; nm22 = fallbackNormalMatrix.M22; nm23 = fallbackNormalMatrix.M23;
+            nm31 = fallbackNormalMatrix.M31; nm32 = fallbackNormalMatrix.M32; nm33 = fallbackNormalMatrix.M33;
+        }
+
+        float cm11 = clipFromMesh.M11, cm12 = clipFromMesh.M12, cm13 = clipFromMesh.M13, cm14 = clipFromMesh.M14;
+        float cm21 = clipFromMesh.M21, cm22 = clipFromMesh.M22, cm23 = clipFromMesh.M23, cm24 = clipFromMesh.M24;
+        float cm31 = clipFromMesh.M31, cm32 = clipFromMesh.M32, cm33 = clipFromMesh.M33, cm34 = clipFromMesh.M34;
+        float cm41 = clipFromMesh.M41, cm42 = clipFromMesh.M42, cm43 = clipFromMesh.M43, cm44 = clipFromMesh.M44;
 
         XMeshMaterial[] materials = mesh.MaterialArray;
         bool singleMaterial = materials.Length == 1;
@@ -307,22 +338,27 @@ public sealed partial class Graphics
             for (int index = 0; index < vertCount; index++)
             {
                 ref readonly XMeshVertex v = ref vertices[index];
-                Vector4 clip = Vector4.Transform(new Vector4(v.Position, 1f), clipFromMesh);
-                bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
+                float px = v.Position.X, py = v.Position.Y, pz = v.Position.Z;
+                float cx = px * cm11 + py * cm21 + pz * cm31 + cm41;
+                float cy = px * cm12 + py * cm22 + pz * cm32 + cm42;
+                float cz = px * cm13 + py * cm23 + pz * cm33 + cm43;
+                float cw = px * cm14 + py * cm24 + pz * cm34 + cm44;
+                bool inDepth = cw > 0f && cz >= 0f && cz <= cw;
                 inDepthArr[index] = inDepth;
                 if (!inDepth) continue;
-                float invW = 1f / clip.W;
-                screenX[index] = (1f + clip.X * invW) * halfW + 0.5f;
-                screenY[index] = (1f - clip.Y * invW) * halfH + 0.5f;
+                float invW = 1f / cw;
+                screenX[index] = (1f + cx * invW) * halfW + 0.5f;
+                screenY[index] = (1f - cy * invW) * halfH + 0.5f;
 
-                Vector3 n = useDirectNormal
-                    ? Vector3.TransformNormal(v.Normal, rotation) * invScale
-                    : Vector3.TransformNormal(v.Normal, fallbackNormalMatrix);
-                float lx = ambient.X, ly = ambient.Y, lz = ambient.Z;
+                float vnx = v.Normal.X, vny = v.Normal.Y, vnz = v.Normal.Z;
+                float nx = vnx * nm11 + vny * nm21 + vnz * nm31;
+                float ny = vnx * nm12 + vny * nm22 + vnz * nm32;
+                float nz = vnx * nm13 + vny * nm23 + vnz * nm33;
+                float lx = ambR, ly = ambG, lz = ambB;
                 for (int l = 0; l < lightCount; l++)
                 {
                     int off = l * 6;
-                    float lit = n.X * lightsBuf[off] + n.Y * lightsBuf[off + 1] + n.Z * lightsBuf[off + 2];
+                    float lit = nx * lightsBuf[off] + ny * lightsBuf[off + 1] + nz * lightsBuf[off + 2];
                     if (lit > 0f)
                     {
                         lx += lightsBuf[off + 3] * lit;
@@ -361,22 +397,27 @@ public sealed partial class Graphics
         for (int index = 0; index < vertCount; index++)
         {
             ref readonly XMeshVertex v = ref vertices[index];
-            Vector4 clip = Vector4.Transform(new Vector4(v.Position, 1f), clipFromMesh);
-            bool inDepth = clip.W > 0f && clip.Z >= 0f && clip.Z <= clip.W;
+            float px = v.Position.X, py = v.Position.Y, pz = v.Position.Z;
+            float cx = px * cm11 + py * cm21 + pz * cm31 + cm41;
+            float cy = px * cm12 + py * cm22 + pz * cm32 + cm42;
+            float cz = px * cm13 + py * cm23 + pz * cm33 + cm43;
+            float cw = px * cm14 + py * cm24 + pz * cm34 + cm44;
+            bool inDepth = cw > 0f && cz >= 0f && cz <= cw;
             inDepthArr[index] = inDepth;
             if (!inDepth) continue;
-            float invW = 1f / clip.W;
-            screenX[index] = (1f + clip.X * invW) * halfW + 0.5f;
-            screenY[index] = (1f - clip.Y * invW) * halfH + 0.5f;
+            float invW = 1f / cw;
+            screenX[index] = (1f + cx * invW) * halfW + 0.5f;
+            screenY[index] = (1f - cy * invW) * halfH + 0.5f;
 
-            Vector3 n = useDirectNormal
-                ? Vector3.TransformNormal(v.Normal, rotation) * invScale
-                : Vector3.TransformNormal(v.Normal, fallbackNormalMatrix);
-            float lx = ambient.X, ly = ambient.Y, lz = ambient.Z;
+            float vnx = v.Normal.X, vny = v.Normal.Y, vnz = v.Normal.Z;
+            float nx = vnx * nm11 + vny * nm21 + vnz * nm31;
+            float ny = vnx * nm12 + vny * nm22 + vnz * nm32;
+            float nz = vnx * nm13 + vny * nm23 + vnz * nm33;
+            float lx = ambR, ly = ambG, lz = ambB;
             for (int l = 0; l < lightCount; l++)
             {
                 int off = l * 6;
-                float lit = n.X * lightsBuf[off] + n.Y * lightsBuf[off + 1] + n.Z * lightsBuf[off + 2];
+                float lit = nx * lightsBuf[off] + ny * lightsBuf[off + 1] + nz * lightsBuf[off + 2];
                 if (lit > 0f)
                 {
                     lx += lightsBuf[off + 3] * lit;
@@ -455,69 +496,158 @@ public sealed partial class Graphics
         }
         int outCount = 0;
 
-        Matrix4x4 viewProjection = View() * Projection(_screenWidth, _screenHeight, _scene3D.Projection);
+        Matrix4x4 viewProjection = ComputeViewProjection();
+        float vp11 = viewProjection.M11, vp12 = viewProjection.M12, vp13 = viewProjection.M13, vp14 = viewProjection.M14;
+        float vp21 = viewProjection.M21, vp22 = viewProjection.M22, vp23 = viewProjection.M23, vp24 = viewProjection.M24;
+        float vp31 = viewProjection.M31, vp32 = viewProjection.M32, vp33 = viewProjection.M33, vp34 = viewProjection.M34;
+        float vp41 = viewProjection.M41, vp42 = viewProjection.M42, vp43 = viewProjection.M43, vp44 = viewProjection.M44;
+        float halfW = _effectViewport.Width * 0.5f;
+        float halfH = _effectViewport.Height * 0.5f;
         uint rgb = (_scene3D.AmbientArgb ?? 0) & 0xffffff;
+        Span<float> ringX = stackalloc float[Scene3DRainEffect.RingSegments + 1];
+        Span<float> ringY = stackalloc float[Scene3DRainEffect.RingSegments + 1];
+        Span<float> ringZ = stackalloc float[Scene3DRainEffect.RingSegments + 1];
+        Span<float> ringW = stackalloc float[Scene3DRainEffect.RingSegments + 1];
+        IReadOnlyList<Vector3> ringPoints = Scene3DRainEffect.Ring;
+
         for (int i = 0; i < effect.Drops.Count; i++)
         {
             Scene3DRainDrop drop = effect.Drops[i];
             if (drop.Rippling != rings) continue;
-            Matrix4x4 clipFromDrop = Matrix4x4.CreateScale(drop.Scale)
-                                     * Matrix4x4.CreateFromYawPitchRoll(drop.Rotation.X, drop.Rotation.Y, drop.Rotation.Z)
-                                     * Matrix4x4.CreateTranslation(drop.Position) * viewProjection;
             uint argb = UnitByte(Scene3DRainEffect.Alpha(drop)) << 24 | rgb;
+            float px = drop.Position.X, py = drop.Position.Y, pz = drop.Position.Z;
+            float scale = drop.Scale;
+            float yaw = drop.Rotation.X, pitch = drop.Rotation.Y, roll = drop.Rotation.Z;
+            bool zeroRot = yaw == 0f && pitch == 0f && roll == 0f;
+
             if (rings)
             {
+                float m11, m12, m13, m31, m32, m33;
+                if (zeroRot)
+                {
+                    m11 = scale; m12 = 0f; m13 = 0f;
+                    m31 = 0f;    m32 = 0f; m33 = scale;
+                }
+                else
+                {
+                    ComputeYawPitchRollAxes(yaw, pitch, roll,
+                        out float r11, out float r12, out float r13,
+                        out _, out _, out _,
+                        out float r31, out float r32, out float r33);
+                    m11 = r11 * scale; m12 = r12 * scale; m13 = r13 * scale;
+                    m31 = r31 * scale; m32 = r32 * scale; m33 = r33 * scale;
+                }
+                for (int p = 0; p <= Scene3DRainEffect.RingSegments; p++)
+                {
+                    Vector3 rp = ringPoints[p];
+                    float wx = px + rp.X * m11 + rp.Z * m31;
+                    float wy = py + rp.X * m12 + rp.Z * m32;
+                    float wz = pz + rp.X * m13 + rp.Z * m33;
+                    ringX[p] = wx * vp11 + wy * vp21 + wz * vp31 + vp41;
+                    ringY[p] = wx * vp12 + wy * vp22 + wz * vp32 + vp42;
+                    ringZ[p] = wx * vp13 + wy * vp23 + wz * vp33 + vp43;
+                    ringW[p] = wx * vp14 + wy * vp24 + wz * vp34 + vp44;
+                }
                 for (int segment = 0; segment < Scene3DRainEffect.RingSegments; segment++)
-                    LowerLine(Scene3DRainEffect.Ring[segment], Scene3DRainEffect.Ring[segment + 1], clipFromDrop, argb,
-                              outBuf, ref outCount);
+                {
+                    int next = segment + 1;
+                    LowerClipLine(
+                        ringX[segment], ringY[segment], ringZ[segment], ringW[segment],
+                        ringX[next], ringY[next], ringZ[next], ringW[next],
+                        halfW, halfH, argb, outBuf, ref outCount);
+                }
             }
-            else LowerLine(Scene3DRainEffect.StreakTop, Scene3DRainEffect.StreakBottom, clipFromDrop, argb, outBuf, ref outCount);
+            else
+            {
+                float dx, dy, dz;
+                if (zeroRot)
+                {
+                    dx = 0f; dy = 0.5f * scale; dz = 0f;
+                }
+                else
+                {
+                    ComputeYawPitchRollAxes(yaw, pitch, roll,
+                        out _, out _, out _,
+                        out float r21, out float r22, out float r23,
+                        out _, out _, out _);
+                    float halfScale = 0.5f * scale;
+                    dx = r21 * halfScale; dy = r22 * halfScale; dz = r23 * halfScale;
+                }
+                float tx = px + dx, ty = py + dy, tz = pz + dz;
+                float bx = px - dx, by = py - dy, bz = pz - dz;
+                LowerClipLine(
+                    tx * vp11 + ty * vp21 + tz * vp31 + vp41,
+                    tx * vp12 + ty * vp22 + tz * vp32 + vp42,
+                    tx * vp13 + ty * vp23 + tz * vp33 + vp43,
+                    tx * vp14 + ty * vp24 + tz * vp34 + vp44,
+                    bx * vp11 + by * vp21 + bz * vp31 + vp41,
+                    bx * vp12 + by * vp22 + bz * vp32 + vp42,
+                    bx * vp13 + by * vp23 + bz * vp33 + vp43,
+                    bx * vp14 + by * vp24 + bz * vp34 + vp44,
+                    halfW, halfH, argb, outBuf, ref outCount);
+            }
         }
         if (outCount > 0)
             items.Add(FrameItem.PolygonItem(new FramePolygonGeometry(outBuf, outCount, _scene3D.EffectBlend), 1f));
     }
 
-    // A line as Direct3D 9 draws one, a pixel thick: the part of it inside the depth range, then a parallelogram that
-    // reaches half a pixel either side of it along its shorter screen axis. With the item's pixel-centre rule that
-    // covers one pixel a column of a wide line and one a row of a tall one, as the line rule does; the pixel where two
-    // lines of a ring meet may be covered by both.
-    private void LowerLine(Vector3 from, Vector3 to, Matrix4x4 clipFromLocal, uint argb,
-                           FramePolygonVertex[] outBuf, ref int outCount)
+    // A line as Direct3D 9 draws one, a pixel thick: the part of it inside the depth range 0 <= z <= w, then a
+    // parallelogram that reaches half a pixel either side of it along its shorter screen axis. Plain scalar float math
+    // avoids Debug CoreLib Vector4/Matrix4x4 software SIMD overhead on Switch Mono interpreter.
+    private static void LowerClipLine(
+        float ax, float ay, float az, float aw,
+        float bx, float by, float bz, float bw,
+        float halfW, float halfH, uint argb,
+        FramePolygonVertex[] outBuf, ref int outCount)
     {
-        Vector4 a = Vector4.Transform(new Vector4(from, 1f), clipFromLocal);
-        Vector4 b = Vector4.Transform(new Vector4(to, 1f), clipFromLocal);
-        if (!ClipToDepth(ref a, ref b)) return;
-        (float ax, float ay) = Screen(a);
-        (float bx, float by) = Screen(b);
-        (float dx, float dy) = Math.Abs(bx - ax) >= Math.Abs(by - ay) ? (0f, 0.5f) : (0.5f, 0f);
-        var a0 = new FramePolygonVertex(ax - dx, ay - dy, argb, 0, 0);
-        var a1 = new FramePolygonVertex(ax + dx, ay + dy, argb, 0, 0);
-        var b0 = new FramePolygonVertex(bx - dx, by - dy, argb, 0, 0);
-        var b1 = new FramePolygonVertex(bx + dx, by + dy, argb, 0, 0);
+        float start = 0f, end = 1f;
+        if (!Keep(az, bz, ref start, ref end) || !Keep(aw - az, bw - bz, ref start, ref end))
+            return;
+        float cax = ax + (bx - ax) * start;
+        float cay = ay + (by - ay) * start;
+        float caw = aw + (bw - aw) * start;
+        float cbx = ax + (bx - ax) * end;
+        float cby = ay + (by - ay) * end;
+        float cbw = aw + (bw - aw) * end;
+        float sax = (1f + cax / caw) * halfW + 0.5f;
+        float say = (1f - cay / caw) * halfH + 0.5f;
+        float sbx = (1f + cbx / cbw) * halfW + 0.5f;
+        float sby = (1f - cby / cbw) * halfH + 0.5f;
+        float dx, dy;
+        if (MathF.Abs(sbx - sax) >= MathF.Abs(sby - say))
+        {
+            dx = 0f;
+            dy = 0.5f;
+        }
+        else
+        {
+            dx = 0.5f;
+            dy = 0f;
+        }
+        var a0 = new FramePolygonVertex(sax - dx, say - dy, argb, 0f, 0f);
+        var a1 = new FramePolygonVertex(sax + dx, say + dy, argb, 0f, 0f);
+        var b0 = new FramePolygonVertex(sbx - dx, sby - dy, argb, 0f, 0f);
+        var b1 = new FramePolygonVertex(sbx + dx, sby + dy, argb, 0f, 0f);
         outBuf[outCount++] = a0;
         outBuf[outCount++] = b0;
         outBuf[outCount++] = b1;
         outBuf[outCount++] = a0;
         outBuf[outCount++] = b1;
         outBuf[outCount++] = a1;
-    }
 
-    // The part of a line in clip space inside 0 <= z <= w, Direct3D's near and far planes; false when none is.
-    private static bool ClipToDepth(ref Vector4 a, ref Vector4 b)
-    {
-        float start = 0f, end = 1f;
-        if (!Keep(a.Z, b.Z, ref start, ref end) || !Keep(a.W - a.Z, b.W - b.Z, ref start, ref end)) return false;
-        (Vector4 from, Vector4 to) = (a, b);
-        a = Vector4.Lerp(from, to, start);
-        b = Vector4.Lerp(from, to, end);
-        return true;
-
-        // Narrow start..end to where f, running from fa to fb along the line, is at least 0.
         static bool Keep(float fa, float fb, ref float start, ref float end)
         {
-            if (fa < 0 && fb < 0) return false;
-            if (fa < 0) start = Math.Max(start, fa / (fa - fb));
-            else if (fb < 0) end = Math.Min(end, fa / (fa - fb));
+            if (fa < 0f && fb < 0f) return false;
+            if (fa < 0f)
+            {
+                float t = fa / (fa - fb);
+                if (t > start) start = t;
+            }
+            else if (fb < 0f)
+            {
+                float t = fa / (fa - fb);
+                if (t < end) end = t;
+            }
             return start <= end;
         }
     }
@@ -535,12 +665,23 @@ public sealed partial class Graphics
             return;
         Matrix4x4 view = _scene3D.EffectView,
                   projection = Projection(_screenWidth, _screenHeight, _scene3D.EffectProjection);
+        float v11 = view.M11, v12 = view.M12, v13 = view.M13;
+        float v21 = view.M21, v22 = view.M22, v23 = view.M23;
+        float v31 = view.M31, v32 = view.M32, v33 = view.M33;
+        float v41 = view.M41, v42 = view.M42, v43 = view.M43;
+        float p11 = projection.M11, p22 = projection.M22, p33 = projection.M33, p34 = projection.M34, p43 = projection.M43;
+        float halfW = _effectViewport.Width * 0.5f;
+        float halfH = _effectViewport.Height * 0.5f;
+
         int flakeCount = effect.Flakes.Count;
         Scene3DScratch scratch = _scene3DScratch;
         if (scratch.SnowDepth.Length < flakeCount) scratch.SnowDepth = new float[flakeCount];
         float[] snowDepth = scratch.SnowDepth;
         for (int index = 0; index < flakeCount; index++)
-            snowDepth[index] = Vector4.Transform(new Vector4(effect.Flakes[index].Position, 1f), view).Z;
+        {
+            Vector3 p = effect.Flakes[index].Position;
+            snowDepth[index] = p.X * v13 + p.Y * v23 + p.Z * v33 + v43;
+        }
         effect.SortFarthestFirst(snowDepth);
         long resId = _surfaceResources.GetValueOrDefault(effect.TextureSlot);
         ResolvedFrameTexture? texture = allowGpuResident
@@ -561,29 +702,30 @@ public sealed partial class Graphics
         for (int i = 0; i < flakeCount; i++)
         {
             Scene3DSnowFlake flake = effect.Flakes[i];
-            Vector4 centre = Vector4.Transform(new Vector4(flake.Position, 1f), view);
+            float fx = flake.Position.X, fy = flake.Position.Y, fz = flake.Position.Z;
+            float cx = fx * v11 + fy * v21 + fz * v31 + v41;
+            float cy = fx * v12 + fy * v22 + fz * v32 + v42;
+            float cz = fx * v13 + fy * v23 + fz * v33 + v43;
+            float clipW = cz * p34;
+            float clipZ = cz * p33 + p43;
+            if (clipW <= 0f || clipZ < 0f || clipZ > clipW) continue;
+            float invW = 1f / clipW;
             float size = flake.Size;
-            Vector4 topLeft = Corner(centre.X - size, centre.Y + size), topRight = Corner(centre.X + size, centre.Y + size);
-            Vector4 bottomLeft = Corner(centre.X - size, centre.Y - size);
-            Vector4 bottomRight = Corner(centre.X + size, centre.Y - size);
-            if (topLeft.W <= 0 || topLeft.Z < 0 || topLeft.Z > topLeft.W) continue;
+            float xL = (1f + (cx - size) * p11 * invW) * halfW + 0.5f;
+            float xR = (1f + (cx + size) * p11 * invW) * halfW + 0.5f;
+            float yT = (1f - (cy + size) * p22 * invW) * halfH + 0.5f;
+            float yB = (1f - (cy - size) * p22 * invW) * halfH + 0.5f;
             uint argb = UnitByte(effect.Alpha(flake)) << 24 | 0xffffff;
-            FramePolygonVertex v0 = Vertex(topLeft, 0, 0), v1 = Vertex(topRight, 1, 0);
-            FramePolygonVertex v2 = Vertex(bottomLeft, 0, 1), v3 = Vertex(bottomRight, 1, 1);
+            var v0 = new FramePolygonVertex(xL, yT, argb, 0f, 0f);
+            var v1 = new FramePolygonVertex(xR, yT, argb, 1f, 0f);
+            var v2 = new FramePolygonVertex(xL, yB, argb, 0f, 1f);
+            var v3 = new FramePolygonVertex(xR, yB, argb, 1f, 1f);
             outBuf[outCount++] = v0;
             outBuf[outCount++] = v1;
             outBuf[outCount++] = v2;
             outBuf[outCount++] = v1;
             outBuf[outCount++] = v3;
             outBuf[outCount++] = v2;
-
-            Vector4 Corner(float x, float y) => Vector4.Transform(new Vector4(x, y, centre.Z, 1f), projection);
-
-            FramePolygonVertex Vertex(Vector4 clip, float u, float v)
-            {
-                (float x, float y) = Screen(clip);
-                return new FramePolygonVertex(x, y, argb, u, v);
-            }
         }
         if (outCount > 0)
         {
@@ -596,12 +738,80 @@ public sealed partial class Graphics
         }
     }
 
-    // The viewport's mapping (the screen, or a render target's surface), plus the half pixel that makes the renderers' Direct3D 9 pixel-centre rule
-    // land a corner where Direct3D does: a polygon item's coordinates are native's vertex position + 0.5.
-    private (float X, float Y) Screen(Vector4 clip)
+    private Matrix4x4 ComputeViewProjection()
     {
-        float x = clip.X / clip.W, y = clip.Y / clip.W;
-        return ((1f + x) * _effectViewport.Width / 2f + 0.5f, (1f - y) * _effectViewport.Height / 2f + 0.5f);
+        Matrix4x4 proj = Projection(_screenWidth, _screenHeight, _scene3D.Projection);
+        if (_scene3D.Camera is not { } camera) return proj;
+        Matrix4x4 view = LookAtLeftHanded(
+            new Vector3(camera.Eye.X, camera.Eye.Y, camera.Eye.Z),
+            new Vector3(camera.Target.X, camera.Target.Y, camera.Target.Z),
+            Vector3.UnitY);
+        return MultiplyMatrix4x4Scalar(in view, in proj);
+    }
+
+    // Plain scalar 4x4 matrix multiplication avoiding Debug CoreLib Matrix4x4 software SIMD overhead.
+    internal static Matrix4x4 MultiplyMatrix4x4Scalar(in Matrix4x4 a, in Matrix4x4 b)
+        => new(
+            a.M11 * b.M11 + a.M12 * b.M21 + a.M13 * b.M31 + a.M14 * b.M41,
+            a.M11 * b.M12 + a.M12 * b.M22 + a.M13 * b.M32 + a.M14 * b.M42,
+            a.M11 * b.M13 + a.M12 * b.M23 + a.M13 * b.M33 + a.M14 * b.M43,
+            a.M11 * b.M14 + a.M12 * b.M24 + a.M13 * b.M34 + a.M14 * b.M44,
+
+            a.M21 * b.M11 + a.M22 * b.M21 + a.M23 * b.M31 + a.M24 * b.M41,
+            a.M21 * b.M12 + a.M22 * b.M22 + a.M23 * b.M32 + a.M24 * b.M42,
+            a.M21 * b.M13 + a.M22 * b.M23 + a.M23 * b.M33 + a.M24 * b.M43,
+            a.M21 * b.M14 + a.M22 * b.M24 + a.M23 * b.M34 + a.M24 * b.M44,
+
+            a.M31 * b.M11 + a.M32 * b.M21 + a.M33 * b.M31 + a.M34 * b.M41,
+            a.M31 * b.M12 + a.M32 * b.M22 + a.M33 * b.M32 + a.M34 * b.M42,
+            a.M31 * b.M13 + a.M32 * b.M23 + a.M33 * b.M33 + a.M34 * b.M43,
+            a.M31 * b.M14 + a.M32 * b.M24 + a.M33 * b.M34 + a.M34 * b.M44,
+
+            a.M41 * b.M11 + a.M42 * b.M21 + a.M43 * b.M31 + a.M44 * b.M41,
+            a.M41 * b.M12 + a.M42 * b.M22 + a.M43 * b.M32 + a.M44 * b.M42,
+            a.M41 * b.M13 + a.M42 * b.M23 + a.M43 * b.M33 + a.M44 * b.M43,
+            a.M41 * b.M14 + a.M42 * b.M24 + a.M43 * b.M34 + a.M44 * b.M44);
+
+    // Matches System.Numerics.Matrix4x4.CreateFromYawPitchRoll(yaw, pitch, roll) using plain scalar floats.
+    private static void ComputeYawPitchRollAxes(
+        float yaw, float pitch, float roll,
+        out float r11, out float r12, out float r13,
+        out float r21, out float r22, out float r23,
+        out float r31, out float r32, out float r33)
+    {
+        float halfRoll = roll * 0.5f;
+        float sr = MathF.Sin(halfRoll), cr = MathF.Cos(halfRoll);
+        float halfPitch = pitch * 0.5f;
+        float sp = MathF.Sin(halfPitch), cp = MathF.Cos(halfPitch);
+        float halfYaw = yaw * 0.5f;
+        float sy = MathF.Sin(halfYaw), cy = MathF.Cos(halfYaw);
+
+        float qx = cy * sp * cr + sy * cp * sr;
+        float qy = sy * cp * cr - cy * sp * sr;
+        float qz = cy * cp * sr - sy * sp * cr;
+        float qw = cy * cp * cr + sy * sp * sr;
+
+        float xx = qx * qx, yy = qy * qy, zz = qz * qz;
+        float xy = qx * qy, wz = qz * qw, xz = qz * qx, wy = qy * qw, yz = qy * qz, wx = qx * qw;
+
+        r11 = 1f - 2f * (yy + zz); r12 = 2f * (xy + wz);      r13 = 2f * (xz - wy);
+        r21 = 2f * (xy - wz);      r22 = 1f - 2f * (zz + xx); r23 = 2f * (yz + wx);
+        r31 = 2f * (xz + wy);      r32 = 2f * (yz - wx);      r33 = 1f - 2f * (yy + xx);
+    }
+
+    private static Matrix4x4 CreateYawPitchRollScalar(float yaw, float pitch, float roll)
+    {
+        if (yaw == 0f && pitch == 0f && roll == 0f)
+            return Matrix4x4.Identity;
+        ComputeYawPitchRollAxes(yaw, pitch, roll,
+            out float r11, out float r12, out float r13,
+            out float r21, out float r22, out float r23,
+            out float r31, out float r32, out float r33);
+        return new Matrix4x4(
+            r11, r12, r13, 0f,
+            r21, r22, r23, 0f,
+            r31, r32, r33, 0f,
+            0f,  0f,  0f,  1f);
     }
 
     /// <summary>Op 0x32c's view, D3DXMatrixLookAtLH with the y axis up; identity until the op runs, as Direct3D's view
@@ -609,21 +819,37 @@ public sealed partial class Graphics
     private Matrix4x4 View()
     {
         if (_scene3D.Camera is not { } camera) return Matrix4x4.Identity;
-        var eye = new Vector3(camera.Eye.X, camera.Eye.Y, camera.Eye.Z);
-        var target = new Vector3(camera.Target.X, camera.Target.Y, camera.Target.Z);
-        return LookAtLeftHanded(eye, target, Vector3.UnitY);
+        return LookAtLeftHanded(
+            new Vector3(camera.Eye.X, camera.Eye.Y, camera.Eye.Z),
+            new Vector3(camera.Target.X, camera.Target.Y, camera.Target.Z),
+            Vector3.UnitY);
     }
 
     /// <summary>D3DXMatrixLookAtLH.</summary>
     internal static Matrix4x4 LookAtLeftHanded(Vector3 eye, Vector3 target, Vector3 up)
     {
-        Vector3 zAxis = Vector3.Normalize(target - eye);
-        Vector3 xAxis = Vector3.Normalize(Vector3.Cross(up, zAxis));
-        Vector3 yAxis = Vector3.Cross(zAxis, xAxis);
-        return new Matrix4x4(xAxis.X, yAxis.X, zAxis.X, 0,
-                             xAxis.Y, yAxis.Y, zAxis.Y, 0,
-                             xAxis.Z, yAxis.Z, zAxis.Z, 0,
-                             -Vector3.Dot(xAxis, eye), -Vector3.Dot(yAxis, eye), -Vector3.Dot(zAxis, eye), 1);
+        float zx = target.X - eye.X, zy = target.Y - eye.Y, zz = target.Z - eye.Z;
+        float zLen = MathF.Sqrt(zx * zx + zy * zy + zz * zz);
+        zx /= zLen; zy /= zLen; zz /= zLen;
+
+        float xx = up.Y * zz - up.Z * zy;
+        float xy = up.Z * zx - up.X * zz;
+        float xz = up.X * zy - up.Y * zx;
+        float xLen = MathF.Sqrt(xx * xx + xy * xy + xz * xz);
+        xx /= xLen; xy /= xLen; xz /= xLen;
+
+        float yx = zy * xz - zz * xy;
+        float yy = zz * xx - zx * xz;
+        float yz = zx * xy - zy * xx;
+
+        float tx = -(xx * eye.X + xy * eye.Y + xz * eye.Z);
+        float ty = -(yx * eye.X + yy * eye.Y + yz * eye.Z);
+        float tz = -(zx * eye.X + zy * eye.Y + zz * eye.Z);
+
+        return new Matrix4x4(xx, yx, zx, 0f,
+                             xy, yy, zy, 0f,
+                             xz, yz, zz, 0f,
+                             tx, ty, tz, 1f);
     }
 
     // The degrees-to-radians factor gfx_build_projection@0x48a4f0 multiplies by: π/180 as a float, widened (0x6202f0).
@@ -642,9 +868,4 @@ public sealed partial class Graphics
                              0, 0, depth, 1,
                              0, 0, -projection.Near * depth, 0);
     }
-
-    // A D3DCOLOR's red, green and blue, 0 to 1, as Direct3D reads a colour render state and as native's ops convert
-    // their bytes (each times 1/255).
-    private static Vector3 Rgb(uint argb)
-        => new(((argb >> 16) & 0xff) / 255f, ((argb >> 8) & 0xff) / 255f, (argb & 0xff) / 255f);
 }

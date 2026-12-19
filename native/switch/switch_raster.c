@@ -39,6 +39,12 @@ static inline uint8_t div255_round(uint32_t x)
     return (uint8_t)((t + (t >> 8)) >> 8);
 }
 
+// Inline half-away-from-zero round for bounded finite doubles (|x| < 2^52); avoids libm bl llround + NEON spills.
+static inline int64_t fast_llround(double x)
+{
+    return (int64_t)(x + (x >= 0.0 ? 0.5 : -0.5));
+}
+
 static inline int try_integer_translation(
     double xx, double xy, double yx, double yy, double tx, double ty,
     int *out_tx, int *out_ty)
@@ -431,6 +437,226 @@ static inline uint8x8_t neon_bilerp_2d_u8(
     uint32x4_t lo = vmlal_n_u16(vmull_n_u16(vget_low_u16(ha), uy), vget_low_u16(hb), wy);
     uint32x4_t hi = vmlal_n_u16(vmull_n_u16(vget_high_u16(ha), uy), vget_high_u16(hb), wy);
     return vmovn_u16(vcombine_u16(vrshrn_n_u32(lo, 16), vrshrn_n_u32(hi, 16)));
+}
+
+// Pack 4 per-pixel 8-bit weights into a 16-byte RGBA lane weight vector without stack STLF stalls.
+static inline uint8x16_t neon_splat_wx4_packed(uint32_t wx_pack)
+{
+#if defined(__aarch64__)
+    static const uint8_t k_splat4[16] = {
+        0, 0, 0, 0,  1, 1, 1, 1,  2, 2, 2, 2,  3, 3, 3, 3
+    };
+    return vqtbl1q_u8(vreinterpretq_u8_u32(vdupq_n_u32(wx_pack)), vld1q_u8(k_splat4));
+#else
+    uint32x4_t v = vdupq_n_u32((wx_pack & 0xffu) * 0x01010101u);
+    v = vsetq_lane_u32(((wx_pack >> 8) & 0xffu) * 0x01010101u, v, 1);
+    v = vsetq_lane_u32(((wx_pack >> 16) & 0xffu) * 0x01010101u, v, 2);
+    v = vsetq_lane_u32((wx_pack >> 24) * 0x01010101u, v, 3);
+    return vreinterpretq_u8_u32(v);
+#endif
+}
+
+static inline uint8x16_t neon_splat_wx4(uint8_t w0, uint8_t w1, uint8_t w2, uint8_t w3)
+{
+    uint32_t pack = (uint32_t)w0 | ((uint32_t)w1 << 8) | ((uint32_t)w2 << 16) | ((uint32_t)w3 << 24);
+    return neon_splat_wx4_packed(pack);
+}
+
+// 4-wide NEON horizontal linear interpolation (4 RGBA pixels per vector, wx in [0, 255]).
+// Uses exact identity p0*(256-w) + p1*w = p0*(255-w) + p1*w + p0 with vmull_u8/vmlal_u8/vaddw_u8/vrshrn_n_u16.
+static inline uint32x4_t neon_lerp_h4_vec(uint32x4_t u0, uint32x4_t u1, uint8x16_t vwx)
+{
+    uint8x16_t p0 = vreinterpretq_u8_u32(u0);
+    uint8x16_t p1 = vreinterpretq_u8_u32(u1);
+    uint8x8_t wx_lo = vget_low_u8(vwx), wx_hi = vget_high_u8(vwx);
+    uint8x8_t ux_lo = vmvn_u8(wx_lo),   ux_hi = vmvn_u8(wx_hi);
+    uint8x8_t p0_lo = vget_low_u8(p0),  p0_hi = vget_high_u8(p0);
+    uint16x8_t acc_lo = vaddw_u8(vmlal_u8(vmull_u8(p0_lo, ux_lo), vget_low_u8(p1),  wx_lo), p0_lo);
+    uint16x8_t acc_hi = vaddw_u8(vmlal_u8(vmull_u8(p0_hi, ux_hi), vget_high_u8(p1), wx_hi), p0_hi);
+    return vreinterpretq_u32_u8(vcombine_u8(vrshrn_n_u16(acc_lo, 8), vrshrn_n_u16(acc_hi, 8)));
+}
+
+// 4-wide NEON 2D bilinear sampler (4 RGBA pixels per vector, wx/wy in [0, 255]).
+// Bit-exact (0-diff) to scalar 64-bit sample_bilinear_u32 for all inputs, zero stack spills!
+static inline uint32x4_t neon_bilerp_2d_4x_vec(
+    uint32x4_t u00, uint32x4_t u10, uint32x4_t u01, uint32x4_t u11,
+    uint8x16_t vwx, uint16x4_t vwy)
+{
+    uint8x16_t p00 = vreinterpretq_u8_u32(u00);
+    uint8x16_t p10 = vreinterpretq_u8_u32(u10);
+    uint8x16_t p01 = vreinterpretq_u8_u32(u01);
+    uint8x16_t p11 = vreinterpretq_u8_u32(u11);
+
+    uint8x8_t wx_lo = vget_low_u8(vwx), wx_hi = vget_high_u8(vwx);
+    uint8x8_t ux_lo = vmvn_u8(wx_lo),   ux_hi = vmvn_u8(wx_hi);
+
+    uint8x8_t a0 = vget_low_u8(p00), a1 = vget_high_u8(p00);
+    uint8x8_t b0 = vget_low_u8(p01), b1 = vget_high_u8(p01);
+    uint16x8_t h0_lo = vaddw_u8(vmlal_u8(vmull_u8(a0, ux_lo), vget_low_u8(p10),  wx_lo), a0);
+    uint16x8_t h0_hi = vaddw_u8(vmlal_u8(vmull_u8(a1, ux_hi), vget_high_u8(p10), wx_hi), a1);
+    uint16x8_t h1_lo = vaddw_u8(vmlal_u8(vmull_u8(b0, ux_lo), vget_low_u8(p11),  wx_lo), b0);
+    uint16x8_t h1_hi = vaddw_u8(vmlal_u8(vmull_u8(b1, ux_hi), vget_high_u8(p11), wx_hi), b1);
+
+    uint16x4_t vuy = vsub_u16(vdup_n_u16(256), vwy);
+    uint32x4_t v0 = vmlal_lane_u16(vmull_lane_u16(vget_low_u16(h0_lo),  vuy, 0), vget_low_u16(h1_lo),  vwy, 0);
+    uint32x4_t v1 = vmlal_lane_u16(vmull_lane_u16(vget_high_u16(h0_lo), vuy, 1), vget_high_u16(h1_lo), vwy, 1);
+    uint32x4_t v2 = vmlal_lane_u16(vmull_lane_u16(vget_low_u16(h0_hi),  vuy, 2), vget_low_u16(h1_hi),  vwy, 2);
+    uint32x4_t v3 = vmlal_lane_u16(vmull_lane_u16(vget_high_u16(h0_hi), vuy, 3), vget_high_u16(h1_hi), vwy, 3);
+
+    uint8x8_t out_lo = vmovn_u16(vcombine_u16(vrshrn_n_u32(v0, 16), vrshrn_n_u32(v1, 16)));
+    uint8x8_t out_hi = vmovn_u16(vcombine_u16(vrshrn_n_u32(v2, 16), vrshrn_n_u32(v3, 16)));
+    return vreinterpretq_u32_u8(vcombine_u8(out_lo, out_hi));
+}
+
+static inline uint32_t neon_sample_1tex_chunk_fp24(
+    uint32_t *restrict chunk32, int len,
+    const uint32_t *restrict tex32, int tex_w, int last_w, int last_h,
+    int64_t *io_u_fp, int64_t *io_v_fp, int64_t du_fp, int64_t dv_fp,
+    int allow_zero_skip)
+{
+    int64_t u_fp = *io_u_fp;
+    int64_t v_fp = *io_v_fp;
+    uint32x4_t v_any = vdupq_n_u32(0);
+    int k = 0;
+
+    if (dv_fp == 0) {
+        int ya, yb, wy;
+        tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
+        const uint32_t *ra = tex32 + (size_t)ya * (size_t)tex_w;
+        if (wy == 0) {
+            // Fast 1:1 exact-texel contiguous copy (fullscreen quads, UI panels, unscaled sprites).
+            if (du_fp == FP_ONE && len > 0) {
+                int64_t t0 = u_fp + FP_HALF_TAP;
+                int64_t t_end = t0 + (int64_t)(len - 1) * FP_ONE;
+                int64_t max_ok = ((int64_t)last_w << FP_SHIFT) + ((1LL << (FP_SHIFT - 8)) - 1);
+                if (t0 >= 0 && t_end <= max_ok && ((t0 >> (FP_SHIFT - 8)) & 0xff) == 0) {
+                    const uint32_t *src_p = ra + (size_t)(t0 >> FP_SHIFT);
+                    for (; k + 4 <= len; k += 4) {
+                        uint32x4_t px4 = vld1q_u32(src_p + k);
+                        vst1q_u32(chunk32 + k, px4);
+                        v_any = vorrq_u32(v_any, px4);
+                    }
+                    uint32_t any_a = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                                   | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+                    for (; k < len; k++) {
+                        uint32_t px = src_p[k];
+                        chunk32[k] = px;
+                        any_a |= px;
+                    }
+                    *io_u_fp = u_fp + (int64_t)len * FP_ONE;
+                    return any_a;
+                }
+            }
+            for (; k + 4 <= len; k += 4) {
+                int xa, xb, wx;
+                uint32x4_t u0 = vdupq_n_u32(0), u1 = vdupq_n_u32(0);
+                uint32_t wx_pack = 0;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u0 = vld1q_lane_u32(ra + xa, u0, 0); u1 = vld1q_lane_u32(ra + xb, u1, 0); wx_pack = (uint32_t)wx;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u0 = vld1q_lane_u32(ra + xa, u0, 1); u1 = vld1q_lane_u32(ra + xb, u1, 1); wx_pack |= (uint32_t)wx << 8;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u0 = vld1q_lane_u32(ra + xa, u0, 2); u1 = vld1q_lane_u32(ra + xb, u1, 2); wx_pack |= (uint32_t)wx << 16;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u0 = vld1q_lane_u32(ra + xa, u0, 3); u1 = vld1q_lane_u32(ra + xb, u1, 3); wx_pack |= (uint32_t)wx << 24;
+                uint32x4_t px4 = (wx_pack == 0u) ? u0 : neon_lerp_h4_vec(u0, u1, neon_splat_wx4_packed(wx_pack));
+                vst1q_u32(chunk32 + k, px4);
+                v_any = vorrq_u32(v_any, px4);
+            }
+        } else {
+            const uint32_t *rb = tex32 + (size_t)yb * (size_t)tex_w;
+            uint16x4_t vwy = vdup_n_u16((uint16_t)wy);
+            for (; k + 4 <= len; k += 4) {
+                int xa, xb, wx;
+                uint32x4_t u00 = vdupq_n_u32(0), u10 = vdupq_n_u32(0);
+                uint32x4_t u01 = vdupq_n_u32(0), u11 = vdupq_n_u32(0);
+                uint32_t wx_pack = 0;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u00 = vld1q_lane_u32(ra + xa, u00, 0); u10 = vld1q_lane_u32(ra + xb, u10, 0);
+                u01 = vld1q_lane_u32(rb + xa, u01, 0); u11 = vld1q_lane_u32(rb + xb, u11, 0);
+                wx_pack = (uint32_t)wx;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u00 = vld1q_lane_u32(ra + xa, u00, 1); u10 = vld1q_lane_u32(ra + xb, u10, 1);
+                u01 = vld1q_lane_u32(rb + xa, u01, 1); u11 = vld1q_lane_u32(rb + xb, u11, 1);
+                wx_pack |= (uint32_t)wx << 8;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u00 = vld1q_lane_u32(ra + xa, u00, 2); u10 = vld1q_lane_u32(ra + xb, u10, 2);
+                u01 = vld1q_lane_u32(rb + xa, u01, 2); u11 = vld1q_lane_u32(rb + xb, u11, 2);
+                wx_pack |= (uint32_t)wx << 16;
+                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); u_fp += du_fp;
+                u00 = vld1q_lane_u32(ra + xa, u00, 3); u10 = vld1q_lane_u32(ra + xb, u10, 3);
+                u01 = vld1q_lane_u32(rb + xa, u01, 3); u11 = vld1q_lane_u32(rb + xb, u11, 3);
+                wx_pack |= (uint32_t)wx << 24;
+                uint32x4_t px4 = neon_bilerp_2d_4x_vec(u00, u10, u01, u11, neon_splat_wx4_packed(wx_pack), vwy);
+                vst1q_u32(chunk32 + k, px4);
+                v_any = vorrq_u32(v_any, px4);
+            }
+        }
+        uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                           | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+        const uint32_t *rb = tex32 + (size_t)yb * (size_t)tex_w;
+        for (; k < len; k++, u_fp += du_fp) {
+            int xa, xb, wx;
+            tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
+            uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+            chunk32[k] = px;
+            any_alpha |= px;
+        }
+        *io_u_fp = u_fp;
+        return any_alpha;
+    }
+
+    for (; k + 4 <= len; k += 4) {
+        int xa, xb, wx, ya, yb, wy;
+        const uint32_t *ra, *rb;
+        uint32x4_t u00 = vdupq_n_u32(0), u10 = vdupq_n_u32(0);
+        uint32x4_t u01 = vdupq_n_u32(0), u11 = vdupq_n_u32(0);
+        uint16x4_t vwy = vdup_n_u16(0);
+        uint32_t wx_pack = 0;
+
+        tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); tap_from_fp24(v_fp, last_h, &ya, &yb, &wy); u_fp += du_fp; v_fp += dv_fp;
+        ra = tex32 + (size_t)ya * (size_t)tex_w; rb = tex32 + (size_t)yb * (size_t)tex_w;
+        u00 = vld1q_lane_u32(ra + xa, u00, 0); u10 = vld1q_lane_u32(ra + xb, u10, 0);
+        u01 = vld1q_lane_u32(rb + xa, u01, 0); u11 = vld1q_lane_u32(rb + xb, u11, 0);
+        wx_pack = (uint32_t)wx; vwy = vset_lane_u16((uint16_t)wy, vwy, 0);
+
+        tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); tap_from_fp24(v_fp, last_h, &ya, &yb, &wy); u_fp += du_fp; v_fp += dv_fp;
+        ra = tex32 + (size_t)ya * (size_t)tex_w; rb = tex32 + (size_t)yb * (size_t)tex_w;
+        u00 = vld1q_lane_u32(ra + xa, u00, 1); u10 = vld1q_lane_u32(ra + xb, u10, 1);
+        u01 = vld1q_lane_u32(rb + xa, u01, 1); u11 = vld1q_lane_u32(rb + xb, u11, 1);
+        wx_pack |= (uint32_t)wx << 8; vwy = vset_lane_u16((uint16_t)wy, vwy, 1);
+
+        tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); tap_from_fp24(v_fp, last_h, &ya, &yb, &wy); u_fp += du_fp; v_fp += dv_fp;
+        ra = tex32 + (size_t)ya * (size_t)tex_w; rb = tex32 + (size_t)yb * (size_t)tex_w;
+        u00 = vld1q_lane_u32(ra + xa, u00, 2); u10 = vld1q_lane_u32(ra + xb, u10, 2);
+        u01 = vld1q_lane_u32(rb + xa, u01, 2); u11 = vld1q_lane_u32(rb + xb, u11, 2);
+        wx_pack |= (uint32_t)wx << 16; vwy = vset_lane_u16((uint16_t)wy, vwy, 2);
+
+        tap_from_fp24(u_fp, last_w, &xa, &xb, &wx); tap_from_fp24(v_fp, last_h, &ya, &yb, &wy); u_fp += du_fp; v_fp += dv_fp;
+        ra = tex32 + (size_t)ya * (size_t)tex_w; rb = tex32 + (size_t)yb * (size_t)tex_w;
+        u00 = vld1q_lane_u32(ra + xa, u00, 3); u10 = vld1q_lane_u32(ra + xb, u10, 3);
+        u01 = vld1q_lane_u32(rb + xa, u01, 3); u11 = vld1q_lane_u32(rb + xb, u11, 3);
+        wx_pack |= (uint32_t)wx << 24; vwy = vset_lane_u16((uint16_t)wy, vwy, 3);
+
+        uint32x4_t px4 = neon_bilerp_2d_4x_vec(u00, u10, u01, u11, neon_splat_wx4_packed(wx_pack), vwy);
+        vst1q_u32(chunk32 + k, px4);
+        v_any = vorrq_u32(v_any, px4);
+    }
+    uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                       | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+    for (; k < len; k++, u_fp += du_fp, v_fp += dv_fp) {
+        int xa, xb, wx, ya, yb, wy;
+        tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
+        tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
+        const uint32_t *ra = tex32 + (size_t)ya * (size_t)tex_w;
+        const uint32_t *rb = tex32 + (size_t)yb * (size_t)tex_w;
+        uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
+        chunk32[k] = px;
+        any_alpha |= px;
+    }
+    *io_u_fp = u_fp;
+    *io_v_fp = v_fp;
+    return any_alpha;
 }
 
 static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *restrict src, int count)
@@ -1206,6 +1432,10 @@ void switch_raster_blit_rgba(
             }
             int xa, xb, wx;
             compute_tap((double)src_x + u, src_w, &xa, &xb, &wx);
+            if (wx >= WEIGHT_ONE) {
+                xa = xb;
+                wx = 0;
+            }
             cols[slot] = xa;
             cols[slot + 1] = xb;
             cols[slot + 2] = wx;
@@ -1262,8 +1492,59 @@ void switch_raster_blit_rgba(
             for (int base = valid_i0; base < valid_i1; base += 64) {
                 int len = valid_i1 - base;
                 if (len > 64) len = 64;
-                uint32_t any_alpha = 0u;
-                for (int k = 0; k < len; k++) {
+                uint32x4_t v_any = vdupq_n_u32(0);
+                int k = 0;
+                for (; k + 4 <= len; k += 4) {
+                    int s0 = (base + k + 0) * 3;
+                    int s1 = (base + k + 1) * 3;
+                    int s2 = (base + k + 2) * 3;
+                    int s3 = (base + k + 3) * 3;
+                    int xa0 = cols[s0], xa1 = cols[s1], xa2 = cols[s2], xa3 = cols[s3];
+                    if ((xa0 | xa1 | xa2 | xa3) >= 0) {
+                        uint32x4_t u0 = vdupq_n_u32(0), u1 = vdupq_n_u32(0);
+                        u0 = vld1q_lane_u32(vrow + (xa0 - min_sx), u0, 0);
+                        u0 = vld1q_lane_u32(vrow + (xa1 - min_sx), u0, 1);
+                        u0 = vld1q_lane_u32(vrow + (xa2 - min_sx), u0, 2);
+                        u0 = vld1q_lane_u32(vrow + (xa3 - min_sx), u0, 3);
+                        u1 = vld1q_lane_u32(vrow + (cols[s0 + 1] - min_sx), u1, 0);
+                        u1 = vld1q_lane_u32(vrow + (cols[s1 + 1] - min_sx), u1, 1);
+                        u1 = vld1q_lane_u32(vrow + (cols[s2 + 1] - min_sx), u1, 2);
+                        u1 = vld1q_lane_u32(vrow + (cols[s3 + 1] - min_sx), u1, 3);
+                        uint32x4_t px4 = neon_lerp_h4_vec(
+                            u0, u1,
+                            neon_splat_wx4((uint8_t)cols[s0 + 2], (uint8_t)cols[s1 + 2],
+                                           (uint8_t)cols[s2 + 2], (uint8_t)cols[s3 + 2]));
+                        vst1q_u32(chunk32 + k, px4);
+                        v_any = vorrq_u32(v_any, px4);
+                    } else {
+                        for (int j = 0; j < 4; j++) {
+                            int slot = (base + k + j) * 3;
+                            int xa = cols[slot];
+                            if (xa < 0) {
+                                chunk32[k + j] = 0u;
+                                continue;
+                            }
+                            int rx0 = xa - min_sx;
+                            int wx = cols[slot + 2];
+                            uint32_t px;
+                            if (wx == 0) {
+                                px = vrow[rx0];
+                            } else {
+                                uint32_t u0p = vrow[rx0];
+                                uint32_t u1p = vrow[cols[slot + 1] - min_sx];
+                                uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
+                                uint32_t rb = ((u0p & 0x00ff00ffu) * ux + (u1p & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                                uint32_t ga = (((u0p >> 8) & 0x00ff00ffu) * ux + ((u1p >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                                px = (rb >> 8) | ga;
+                            }
+                            chunk32[k + j] = px;
+                            v_any = vorrq_u32(v_any, vdupq_n_u32(px));
+                        }
+                    }
+                }
+                uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                                   | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+                for (; k < len; k++) {
                     int slot = (base + k) * 3;
                     int xa = cols[slot];
                     if (xa < 0) {
@@ -1275,17 +1556,15 @@ void switch_raster_blit_rgba(
                     uint32_t px;
                     if (wx == 0) {
                         px = vrow[rx0];
-                    } else if (wx == WEIGHT_ONE) {
-                        px = vrow[cols[slot + 1] - min_sx];
                     } else {
-                        uint32_t u0 = vrow[rx0];
-                        uint32_t u1 = vrow[cols[slot + 1] - min_sx];
-                        if (allow_zero_skip && ((u0 | u1) & 0xff000000u) == 0u) {
+                        uint32_t u0p = vrow[rx0];
+                        uint32_t u1p = vrow[cols[slot + 1] - min_sx];
+                        if (allow_zero_skip && ((u0p | u1p) & 0xff000000u) == 0u) {
                             px = 0u;
                         } else {
                             uint32_t ux = (uint32_t)(WEIGHT_ONE - wx);
-                            uint32_t rb = ((u0 & 0x00ff00ffu) * ux + (u1 & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
-                            uint32_t ga = (((u0 >> 8) & 0x00ff00ffu) * ux + ((u1 >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                            uint32_t rb = ((u0p & 0x00ff00ffu) * ux + (u1p & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
+                            uint32_t ga = (((u0p >> 8) & 0x00ff00ffu) * ux + ((u1p >> 8) & 0x00ff00ffu) * (uint32_t)wx + 0x00800080u) & 0xff00ff00u;
                             px = (rb >> 8) | ga;
                         }
                     }
@@ -1336,8 +1615,8 @@ void switch_raster_blit_rgba(
     double base_px = (x0 + 0.5) * ixx + (y0 + 0.5) * iyx + itx;
     double base_py = (x0 + 0.5) * ixy + (y0 + 0.5) * iyy + ity;
     int can_fp = (isfinite(ixx) && isfinite(ixy) && fabs(ixx) < 1e6 && fabs(ixy) < 1e6);
-    int64_t du_fp = can_fp ? (int64_t)llround(ixx * (double)FP_ONE) : 0;
-    int64_t dv_fp = can_fp ? (int64_t)llround(ixy * (double)FP_ONE) : 0;
+    int64_t du_fp = can_fp ? fast_llround(ixx * (double)FP_ONE) : 0;
+    int64_t dv_fp = can_fp ? fast_llround(ixy * (double)FP_ONE) : 0;
     int last_x = src_w - 1;
     int last_y = src_h - 1;
 
@@ -1353,8 +1632,8 @@ void switch_raster_blit_rgba(
         double sy_start = (double)src_y + (base_py + (double)k0 * ixy) - 0.5;
         if (can_fp && isfinite(sx_start) && isfinite(sy_start) &&
             fabs(sx_start) < 1e8 && fabs(sy_start) < 1e8) {
-            int64_t u_fp = (int64_t)llround(sx_start * (double)FP_ONE);
-            int64_t v_fp = (int64_t)llround(sy_start * (double)FP_ONE);
+            int64_t u_fp = fast_llround(sx_start * (double)FP_ONE);
+            int64_t v_fp = fast_llround(sy_start * (double)FP_ONE);
             const uint32_t *src32 = (const uint32_t *)src;
 #if RASTER_USE_NEON
             if (span >= 8) {
@@ -1362,17 +1641,9 @@ void switch_raster_blit_rgba(
                 for (int base = 0; base < span; base += 64) {
                     int len = span - base;
                     if (len > 64) len = 64;
-                    uint32_t any_alpha = 0u;
-                    for (int k = 0; k < len; k++, u_fp += du_fp, v_fp += dv_fp) {
-                        int xa, xb, wx, ya, yb, wy;
-                        tap_from_fp24(u_fp, last_x, &xa, &xb, &wx);
-                        tap_from_fp24(v_fp, last_y, &ya, &yb, &wy);
-                        const uint32_t *ra = src32 + (size_t)ya * (size_t)src_w;
-                        const uint32_t *rb = src32 + (size_t)yb * (size_t)src_w;
-                        uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
-                        chunk32[k] = px;
-                        any_alpha |= px;
-                    }
+                    uint32_t any_alpha = neon_sample_1tex_chunk_fp24(
+                        chunk32, len, src32, src_w, last_x, last_y,
+                        &u_fp, &v_fp, du_fp, dv_fp, allow_zero_skip);
                     if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
                         continue;
                     if (unmodulated)
@@ -1664,6 +1935,382 @@ static inline uint32_t poly_sample_two_tex_fp24(
     return sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
 }
 
+#if RASTER_USE_NEON
+static inline uint32x4_t neon_combine_stage1_4x(uint32x4_t px0, uint32x4_t px1)
+{
+#if defined(__aarch64__)
+    static const uint8_t k_alpha_splat[16] = {
+        3, 3, 3, 3,  7, 7, 7, 7,  11, 11, 11, 11,  15, 15, 15, 15
+    };
+    uint8x16_t b0 = vreinterpretq_u8_u32(px0);
+    uint8x16_t b1 = vreinterpretq_u8_u32(px1);
+    uint8x16_t sa = vqtbl1q_u8(b1, vld1q_u8(k_alpha_splat));
+    uint8x16_t inv = vmvnq_u8(sa);
+    uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b1), vget_low_u8(sa)),
+                             vget_low_u8(b0), vget_low_u8(inv));
+    uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(b1), vget_high_u8(sa)),
+                             vget_high_u8(b0), vget_high_u8(inv));
+    return vreinterpretq_u32_u8(vcombine_u8(neon_div255_round_u16(lo),
+                                            neon_div255_round_u16(hi)));
+#else
+    uint32_t out[4], a0[4], a1[4];
+    vst1q_u32(a0, px0);
+    vst1q_u32(a1, px1);
+    for (int j = 0; j < 4; j++)
+        out[j] = poly_combine_stage1_u32(a0[j], a1[j]);
+    return vld1q_u32(out);
+#endif
+}
+
+static inline uint32_t neon_sample_2tex_chunk_fp24(
+    uint32_t *restrict chunk32, int len,
+    const uint32_t *restrict tex1, int w1, int last_w1, int last_h1,
+    int64_t *io_u1_fp, int64_t *io_v1_fp, int64_t du1_fp, int64_t dv1_fp,
+    const uint32_t *restrict tex2, int w2, int last_w2, int last_h2,
+    int64_t *io_u2_fp, int64_t *io_v2_fp, int64_t du2_fp, int64_t dv2_fp,
+    int same_dims, int allow_zero_skip)
+{
+    int64_t u1_fp = *io_u1_fp, v1_fp = *io_v1_fp;
+    int64_t u2_fp = *io_u2_fp, v2_fp = *io_v2_fp;
+    uint32x4_t v_any = vdupq_n_u32(0);
+    int k = 0;
+
+    if (same_dims && dv1_fp == 0) {
+        int ya, yb, wy;
+        tap_from_fp24(v1_fp, last_h1, &ya, &yb, &wy);
+        const uint32_t *ra2 = tex2 + (size_t)ya * (size_t)w2;
+        const uint32_t *ra1 = tex1 + (size_t)ya * (size_t)w1;
+        if (wy == 0) {
+            if (du1_fp == FP_ONE) {
+                int64_t t0 = u1_fp + FP_HALF_TAP;
+                int64_t t_end = t0 + (int64_t)(len - 1) * FP_ONE;
+                int64_t max_ok = ((int64_t)last_w1 << FP_SHIFT) + ((1LL << (FP_SHIFT - 8)) - 1);
+                if (t0 >= 0 && t_end <= max_ok && ((t0 >> (FP_SHIFT - 8)) & 0xff) == 0) {
+                    size_t off = (size_t)(t0 >> FP_SHIFT);
+                    const uint32_t *src2_p = ra2 + off;
+                    const uint32_t *src1_p = ra1 + off;
+                    for (; k + 4 <= len; k += 4) {
+                        uint32x4_t px1_4 = vld1q_u32(src2_p + k);
+#if defined(__aarch64__)
+                        int all_opaque = (vminvq_u32(px1_4) >= 0xff000000u);
+                        int all_clear = (vmaxvq_u32(px1_4) < 0x01000000u);
+#else
+                        uint32_t t1[4];
+                        vst1q_u32(t1, px1_4);
+                        int all_opaque = ((t1[0] & t1[1] & t1[2] & t1[3]) >= 0xff000000u);
+                        int all_clear = (((t1[0] | t1[1] | t1[2] | t1[3]) & 0xff000000u) == 0u);
+#endif
+                        uint32x4_t out4;
+                        if (all_opaque) {
+                            out4 = px1_4;
+                        } else {
+                            uint32x4_t px0_4 = vld1q_u32(src1_p + k);
+                            out4 = all_clear ? px0_4 : neon_combine_stage1_4x(px0_4, px1_4);
+                        }
+                        vst1q_u32(chunk32 + k, out4);
+                        v_any = vorrq_u32(v_any, out4);
+                    }
+                    uint32_t any_a = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                                   | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+                    for (; k < len; k++) {
+                        uint32_t px1 = src2_p[k];
+                        uint32_t sa = px1 >> 24;
+                        uint32_t px = (sa == 255u) ? px1 : (sa == 0u ? src1_p[k] : poly_combine_stage1_u32(src1_p[k], px1));
+                        chunk32[k] = px;
+                        any_a |= px;
+                    }
+                    *io_u1_fp = u1_fp + (int64_t)len * FP_ONE;
+                    *io_u2_fp = u2_fp + (int64_t)len * du2_fp;
+                    *io_v2_fp = v2_fp + (int64_t)len * dv2_fp;
+                    return any_a;
+                }
+            }
+            for (; k + 4 <= len; k += 4) {
+                int xa0, xb0, wx0, xa1, xb1, wx1, xa2, xb2, wx2, xa3, xb3, wx3;
+                tap_from_fp24(u1_fp, last_w1, &xa0, &xb0, &wx0); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa1, &xb1, &wx1); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa2, &xb2, &wx2); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa3, &xb3, &wx3); u1_fp += du1_fp;
+                int zero_wx = ((wx0 | wx1 | wx2 | wx3) == 0);
+                uint32x4_t u0_2 = vdupq_n_u32(0);
+                u0_2 = vld1q_lane_u32(ra2 + xa0, u0_2, 0);
+                u0_2 = vld1q_lane_u32(ra2 + xa1, u0_2, 1);
+                u0_2 = vld1q_lane_u32(ra2 + xa2, u0_2, 2);
+                u0_2 = vld1q_lane_u32(ra2 + xa3, u0_2, 3);
+                uint32x4_t px1_4;
+                uint8x16_t wx_vec = vdupq_n_u8(0);
+                if (zero_wx) {
+                    px1_4 = u0_2;
+                } else {
+                    uint32x4_t u1_2 = vdupq_n_u32(0);
+                    u1_2 = vld1q_lane_u32(ra2 + xb0, u1_2, 0);
+                    u1_2 = vld1q_lane_u32(ra2 + xb1, u1_2, 1);
+                    u1_2 = vld1q_lane_u32(ra2 + xb2, u1_2, 2);
+                    u1_2 = vld1q_lane_u32(ra2 + xb3, u1_2, 3);
+                    wx_vec = neon_splat_wx4((uint8_t)wx0, (uint8_t)wx1, (uint8_t)wx2, (uint8_t)wx3);
+                    px1_4 = neon_lerp_h4_vec(u0_2, u1_2, wx_vec);
+                }
+#if defined(__aarch64__)
+                int all_opaque = (vminvq_u32(px1_4) >= 0xff000000u);
+                int all_clear = (vmaxvq_u32(px1_4) < 0x01000000u);
+#else
+                uint32_t t1[4];
+                vst1q_u32(t1, px1_4);
+                int all_opaque = ((t1[0] & t1[1] & t1[2] & t1[3]) >= 0xff000000u);
+                int all_clear = (((t1[0] | t1[1] | t1[2] | t1[3]) & 0xff000000u) == 0u);
+#endif
+                uint32x4_t out4;
+                if (all_opaque) {
+                    out4 = px1_4;
+                } else {
+                    uint32x4_t u0_1 = vdupq_n_u32(0);
+                    u0_1 = vld1q_lane_u32(ra1 + xa0, u0_1, 0);
+                    u0_1 = vld1q_lane_u32(ra1 + xa1, u0_1, 1);
+                    u0_1 = vld1q_lane_u32(ra1 + xa2, u0_1, 2);
+                    u0_1 = vld1q_lane_u32(ra1 + xa3, u0_1, 3);
+                    uint32x4_t px0_4;
+                    if (zero_wx) {
+                        px0_4 = u0_1;
+                    } else {
+                        uint32x4_t u1_1 = vdupq_n_u32(0);
+                        u1_1 = vld1q_lane_u32(ra1 + xb0, u1_1, 0);
+                        u1_1 = vld1q_lane_u32(ra1 + xb1, u1_1, 1);
+                        u1_1 = vld1q_lane_u32(ra1 + xb2, u1_1, 2);
+                        u1_1 = vld1q_lane_u32(ra1 + xb3, u1_1, 3);
+                        px0_4 = neon_lerp_h4_vec(u0_1, u1_1, wx_vec);
+                    }
+                    out4 = all_clear ? px0_4 : neon_combine_stage1_4x(px0_4, px1_4);
+                }
+                vst1q_u32(chunk32 + k, out4);
+                v_any = vorrq_u32(v_any, out4);
+            }
+        } else {
+            const uint32_t *rb2 = tex2 + (size_t)yb * (size_t)w2;
+            const uint32_t *rb1 = tex1 + (size_t)yb * (size_t)w1;
+            uint16x4_t vwy = vdup_n_u16((uint16_t)wy);
+            for (; k + 4 <= len; k += 4) {
+                int xa0, xb0, wx0, xa1, xb1, wx1, xa2, xb2, wx2, xa3, xb3, wx3;
+                tap_from_fp24(u1_fp, last_w1, &xa0, &xb0, &wx0); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa1, &xb1, &wx1); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa2, &xb2, &wx2); u1_fp += du1_fp;
+                tap_from_fp24(u1_fp, last_w1, &xa3, &xb3, &wx3); u1_fp += du1_fp;
+                uint32x4_t u00_2 = vdupq_n_u32(0), u10_2 = vdupq_n_u32(0);
+                uint32x4_t u01_2 = vdupq_n_u32(0), u11_2 = vdupq_n_u32(0);
+                u00_2 = vld1q_lane_u32(ra2 + xa0, u00_2, 0); u10_2 = vld1q_lane_u32(ra2 + xb0, u10_2, 0);
+                u00_2 = vld1q_lane_u32(ra2 + xa1, u00_2, 1); u10_2 = vld1q_lane_u32(ra2 + xb1, u10_2, 1);
+                u00_2 = vld1q_lane_u32(ra2 + xa2, u00_2, 2); u10_2 = vld1q_lane_u32(ra2 + xb2, u10_2, 2);
+                u00_2 = vld1q_lane_u32(ra2 + xa3, u00_2, 3); u10_2 = vld1q_lane_u32(ra2 + xb3, u10_2, 3);
+                u01_2 = vld1q_lane_u32(rb2 + xa0, u01_2, 0); u11_2 = vld1q_lane_u32(rb2 + xb0, u11_2, 0);
+                u01_2 = vld1q_lane_u32(rb2 + xa1, u01_2, 1); u11_2 = vld1q_lane_u32(rb2 + xb1, u11_2, 1);
+                u01_2 = vld1q_lane_u32(rb2 + xa2, u01_2, 2); u11_2 = vld1q_lane_u32(rb2 + xb2, u11_2, 2);
+                u01_2 = vld1q_lane_u32(rb2 + xa3, u01_2, 3); u11_2 = vld1q_lane_u32(rb2 + xb3, u11_2, 3);
+                uint8x16_t wx_vec = neon_splat_wx4((uint8_t)wx0, (uint8_t)wx1, (uint8_t)wx2, (uint8_t)wx3);
+                uint32x4_t px1_4 = neon_bilerp_2d_4x_vec(u00_2, u10_2, u01_2, u11_2, wx_vec, vwy);
+#if defined(__aarch64__)
+                int all_opaque = (vminvq_u32(px1_4) >= 0xff000000u);
+                int all_clear = (vmaxvq_u32(px1_4) < 0x01000000u);
+#else
+                uint32_t t1[4];
+                vst1q_u32(t1, px1_4);
+                int all_opaque = ((t1[0] & t1[1] & t1[2] & t1[3]) >= 0xff000000u);
+                int all_clear = (((t1[0] | t1[1] | t1[2] | t1[3]) & 0xff000000u) == 0u);
+#endif
+                uint32x4_t out4;
+                if (all_opaque) {
+                    out4 = px1_4;
+                } else {
+                    uint32x4_t u00_1 = vdupq_n_u32(0), u10_1 = vdupq_n_u32(0);
+                    uint32x4_t u01_1 = vdupq_n_u32(0), u11_1 = vdupq_n_u32(0);
+                    u00_1 = vld1q_lane_u32(ra1 + xa0, u00_1, 0); u10_1 = vld1q_lane_u32(ra1 + xb0, u10_1, 0);
+                    u00_1 = vld1q_lane_u32(ra1 + xa1, u00_1, 1); u10_1 = vld1q_lane_u32(ra1 + xb1, u10_1, 1);
+                    u00_1 = vld1q_lane_u32(ra1 + xa2, u00_1, 2); u10_1 = vld1q_lane_u32(ra1 + xb2, u10_1, 2);
+                    u00_1 = vld1q_lane_u32(ra1 + xa3, u00_1, 3); u10_1 = vld1q_lane_u32(ra1 + xb3, u10_1, 3);
+                    u01_1 = vld1q_lane_u32(rb1 + xa0, u01_1, 0); u11_1 = vld1q_lane_u32(rb1 + xb0, u11_1, 0);
+                    u01_1 = vld1q_lane_u32(rb1 + xa1, u01_1, 1); u11_1 = vld1q_lane_u32(rb1 + xb1, u11_1, 1);
+                    u01_1 = vld1q_lane_u32(rb1 + xa2, u01_1, 2); u11_1 = vld1q_lane_u32(rb1 + xb2, u11_1, 2);
+                    u01_1 = vld1q_lane_u32(rb1 + xa3, u01_1, 3); u11_1 = vld1q_lane_u32(rb1 + xb3, u11_1, 3);
+                    uint32x4_t px0_4 = neon_bilerp_2d_4x_vec(u00_1, u10_1, u01_1, u11_1, wx_vec, vwy);
+                    out4 = all_clear ? px0_4 : neon_combine_stage1_4x(px0_4, px1_4);
+                }
+                vst1q_u32(chunk32 + k, out4);
+                v_any = vorrq_u32(v_any, out4);
+            }
+        }
+        uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                           | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+        const uint32_t *rb2 = tex2 + (size_t)yb * (size_t)w2;
+        const uint32_t *rb1 = tex1 + (size_t)yb * (size_t)w1;
+        for (; k < len; k++, u1_fp += du1_fp) {
+            int xa, xb, wx;
+            tap_from_fp24(u1_fp, last_w1, &xa, &xb, &wx);
+            uint32_t px1 = sample_bilinear_u32(ra2, rb2, xa, xb, wx, wy, 1);
+            uint32_t sa = px1 >> 24;
+            uint32_t px;
+            if (sa == 255u) {
+                px = px1;
+            } else {
+                uint32_t px0 = sample_bilinear_u32(ra1, rb1, xa, xb, wx, wy, sa == 0u ? allow_zero_skip : 0);
+                px = sa == 0u ? px0 : poly_combine_stage1_u32(px0, px1);
+            }
+            chunk32[k] = px;
+            any_alpha |= px;
+        }
+        *io_u1_fp = u1_fp;
+        *io_u2_fp = u2_fp + (int64_t)len * du2_fp;
+        *io_v2_fp = v2_fp + (int64_t)len * dv2_fp;
+        return any_alpha;
+    }
+
+    for (; k + 4 <= len; k += 4) {
+        int xa0, xb0, wx0, ya0, yb0, wy0;
+        int xa1, xb1, wx1, ya1, yb1, wy1;
+        int xa2, xb2, wx2, ya2, yb2, wy2;
+        int xa3, xb3, wx3, ya3, yb3, wy3;
+        if (same_dims) {
+            tap_from_fp24(u1_fp, last_w1, &xa0, &xb0, &wx0); tap_from_fp24(v1_fp, last_h1, &ya0, &yb0, &wy0); u1_fp += du1_fp; v1_fp += dv1_fp;
+            tap_from_fp24(u1_fp, last_w1, &xa1, &xb1, &wx1); tap_from_fp24(v1_fp, last_h1, &ya1, &yb1, &wy1); u1_fp += du1_fp; v1_fp += dv1_fp;
+            tap_from_fp24(u1_fp, last_w1, &xa2, &xb2, &wx2); tap_from_fp24(v1_fp, last_h1, &ya2, &yb2, &wy2); u1_fp += du1_fp; v1_fp += dv1_fp;
+            tap_from_fp24(u1_fp, last_w1, &xa3, &xb3, &wx3); tap_from_fp24(v1_fp, last_h1, &ya3, &yb3, &wy3); u1_fp += du1_fp; v1_fp += dv1_fp;
+            u2_fp += du2_fp * 4;
+            v2_fp += dv2_fp * 4;
+        } else {
+            tap_from_fp24(u2_fp, last_w2, &xa0, &xb0, &wx0); tap_from_fp24(v2_fp, last_h2, &ya0, &yb0, &wy0); u2_fp += du2_fp; v2_fp += dv2_fp;
+            tap_from_fp24(u2_fp, last_w2, &xa1, &xb1, &wx1); tap_from_fp24(v2_fp, last_h2, &ya1, &yb1, &wy1); u2_fp += du2_fp; v2_fp += dv2_fp;
+            tap_from_fp24(u2_fp, last_w2, &xa2, &xb2, &wx2); tap_from_fp24(v2_fp, last_h2, &ya2, &yb2, &wy2); u2_fp += du2_fp; v2_fp += dv2_fp;
+            tap_from_fp24(u2_fp, last_w2, &xa3, &xb3, &wx3); tap_from_fp24(v2_fp, last_h2, &ya3, &yb3, &wy3); u2_fp += du2_fp; v2_fp += dv2_fp;
+        }
+        const uint32_t *ra2_0 = tex2 + (size_t)ya0 * (size_t)w2;
+        const uint32_t *ra2_1 = tex2 + (size_t)ya1 * (size_t)w2;
+        const uint32_t *ra2_2 = tex2 + (size_t)ya2 * (size_t)w2;
+        const uint32_t *ra2_3 = tex2 + (size_t)ya3 * (size_t)w2;
+        uint32x4_t u00_2 = vdupq_n_u32(0);
+        u00_2 = vld1q_lane_u32(ra2_0 + xa0, u00_2, 0);
+        u00_2 = vld1q_lane_u32(ra2_1 + xa1, u00_2, 1);
+        u00_2 = vld1q_lane_u32(ra2_2 + xa2, u00_2, 2);
+        u00_2 = vld1q_lane_u32(ra2_3 + xa3, u00_2, 3);
+        int exact2 = (((wx0 | wx1 | wx2 | wx3) | (wy0 | wy1 | wy2 | wy3)) == 0);
+        uint8x16_t wx2_vec = vdupq_n_u8(0);
+        uint32x4_t px1_4;
+        if (exact2) {
+            px1_4 = u00_2;
+        } else {
+            const uint32_t *rb2_0 = tex2 + (size_t)yb0 * (size_t)w2;
+            const uint32_t *rb2_1 = tex2 + (size_t)yb1 * (size_t)w2;
+            const uint32_t *rb2_2 = tex2 + (size_t)yb2 * (size_t)w2;
+            const uint32_t *rb2_3 = tex2 + (size_t)yb3 * (size_t)w2;
+            uint32x4_t u10_2 = vdupq_n_u32(0), u01_2 = vdupq_n_u32(0), u11_2 = vdupq_n_u32(0);
+            u10_2 = vld1q_lane_u32(ra2_0 + xb0, u10_2, 0); u01_2 = vld1q_lane_u32(rb2_0 + xa0, u01_2, 0); u11_2 = vld1q_lane_u32(rb2_0 + xb0, u11_2, 0);
+            u10_2 = vld1q_lane_u32(ra2_1 + xb1, u10_2, 1); u01_2 = vld1q_lane_u32(rb2_1 + xa1, u01_2, 1); u11_2 = vld1q_lane_u32(rb2_1 + xb1, u11_2, 1);
+            u10_2 = vld1q_lane_u32(ra2_2 + xb2, u10_2, 2); u01_2 = vld1q_lane_u32(rb2_2 + xa2, u01_2, 2); u11_2 = vld1q_lane_u32(rb2_2 + xb2, u11_2, 2);
+            u10_2 = vld1q_lane_u32(ra2_3 + xb3, u10_2, 3); u01_2 = vld1q_lane_u32(rb2_3 + xa3, u01_2, 3); u11_2 = vld1q_lane_u32(rb2_3 + xb3, u11_2, 3);
+            wx2_vec = neon_splat_wx4((uint8_t)wx0, (uint8_t)wx1, (uint8_t)wx2, (uint8_t)wx3);
+            uint16x4_t vwy2 = vdup_n_u16((uint16_t)wy0);
+            vwy2 = vset_lane_u16((uint16_t)wy1, vwy2, 1);
+            vwy2 = vset_lane_u16((uint16_t)wy2, vwy2, 2);
+            vwy2 = vset_lane_u16((uint16_t)wy3, vwy2, 3);
+            px1_4 = neon_bilerp_2d_4x_vec(u00_2, u10_2, u01_2, u11_2, wx2_vec, vwy2);
+        }
+#if defined(__aarch64__)
+        int all_opaque = (vminvq_u32(px1_4) >= 0xff000000u);
+        int all_clear = (vmaxvq_u32(px1_4) < 0x01000000u);
+#else
+        uint32_t t1[4];
+        vst1q_u32(t1, px1_4);
+        int all_opaque = ((t1[0] & t1[1] & t1[2] & t1[3]) >= 0xff000000u);
+        int all_clear = (((t1[0] | t1[1] | t1[2] | t1[3]) & 0xff000000u) == 0u);
+#endif
+        uint32x4_t out4;
+        if (all_opaque) {
+            if (!same_dims) {
+                u1_fp += du1_fp * 4;
+                v1_fp += dv1_fp * 4;
+            }
+            out4 = px1_4;
+        } else {
+            uint32x4_t px0_4;
+            if (same_dims) {
+                const uint32_t *ra1_0 = tex1 + (size_t)ya0 * (size_t)w1;
+                const uint32_t *ra1_1 = tex1 + (size_t)ya1 * (size_t)w1;
+                const uint32_t *ra1_2 = tex1 + (size_t)ya2 * (size_t)w1;
+                const uint32_t *ra1_3 = tex1 + (size_t)ya3 * (size_t)w1;
+                uint32x4_t u00_1 = vdupq_n_u32(0);
+                u00_1 = vld1q_lane_u32(ra1_0 + xa0, u00_1, 0);
+                u00_1 = vld1q_lane_u32(ra1_1 + xa1, u00_1, 1);
+                u00_1 = vld1q_lane_u32(ra1_2 + xa2, u00_1, 2);
+                u00_1 = vld1q_lane_u32(ra1_3 + xa3, u00_1, 3);
+                if (exact2) {
+                    px0_4 = u00_1;
+                } else {
+                    const uint32_t *rb1_0 = tex1 + (size_t)yb0 * (size_t)w1;
+                    const uint32_t *rb1_1 = tex1 + (size_t)yb1 * (size_t)w1;
+                    const uint32_t *rb1_2 = tex1 + (size_t)yb2 * (size_t)w1;
+                    const uint32_t *rb1_3 = tex1 + (size_t)yb3 * (size_t)w1;
+                    uint32x4_t u10_1 = vdupq_n_u32(0), u01_1 = vdupq_n_u32(0), u11_1 = vdupq_n_u32(0);
+                    u10_1 = vld1q_lane_u32(ra1_0 + xb0, u10_1, 0); u01_1 = vld1q_lane_u32(rb1_0 + xa0, u01_1, 0); u11_1 = vld1q_lane_u32(rb1_0 + xb0, u11_1, 0);
+                    u10_1 = vld1q_lane_u32(ra1_1 + xb1, u10_1, 1); u01_1 = vld1q_lane_u32(rb1_1 + xa1, u01_1, 1); u11_1 = vld1q_lane_u32(rb1_1 + xb1, u11_1, 1);
+                    u10_1 = vld1q_lane_u32(ra1_2 + xb2, u10_1, 2); u01_1 = vld1q_lane_u32(rb1_2 + xa2, u01_1, 2); u11_1 = vld1q_lane_u32(rb1_2 + xb2, u11_1, 2);
+                    u10_1 = vld1q_lane_u32(ra1_3 + xb3, u10_1, 3); u01_1 = vld1q_lane_u32(rb1_3 + xa3, u01_1, 3); u11_1 = vld1q_lane_u32(rb1_3 + xb3, u11_1, 3);
+                    uint16x4_t vwy1 = vdup_n_u16((uint16_t)wy0);
+                    vwy1 = vset_lane_u16((uint16_t)wy1, vwy1, 1);
+                    vwy1 = vset_lane_u16((uint16_t)wy2, vwy1, 2);
+                    vwy1 = vset_lane_u16((uint16_t)wy3, vwy1, 3);
+                    px0_4 = neon_bilerp_2d_4x_vec(u00_1, u10_1, u01_1, u11_1, wx2_vec, vwy1);
+                }
+            } else {
+                int sxa, sxb, swx, sya, syb, swy;
+                const uint32_t *ra1, *rb1;
+                uint32x4_t u00_1 = vdupq_n_u32(0), u10_1 = vdupq_n_u32(0);
+                uint32x4_t u01_1 = vdupq_n_u32(0), u11_1 = vdupq_n_u32(0);
+                uint16x4_t vwy1 = vdup_n_u16(0);
+                uint32_t swx_pack = 0;
+
+                tap_from_fp24(u1_fp, last_w1, &sxa, &sxb, &swx); tap_from_fp24(v1_fp, last_h1, &sya, &syb, &swy); u1_fp += du1_fp; v1_fp += dv1_fp;
+                ra1 = tex1 + (size_t)sya * (size_t)w1; rb1 = tex1 + (size_t)syb * (size_t)w1;
+                u00_1 = vld1q_lane_u32(ra1 + sxa, u00_1, 0); u10_1 = vld1q_lane_u32(ra1 + sxb, u10_1, 0);
+                u01_1 = vld1q_lane_u32(rb1 + sxa, u01_1, 0); u11_1 = vld1q_lane_u32(rb1 + sxb, u11_1, 0);
+                swx_pack = (uint32_t)swx; vwy1 = vset_lane_u16((uint16_t)swy, vwy1, 0);
+
+                tap_from_fp24(u1_fp, last_w1, &sxa, &sxb, &swx); tap_from_fp24(v1_fp, last_h1, &sya, &syb, &swy); u1_fp += du1_fp; v1_fp += dv1_fp;
+                ra1 = tex1 + (size_t)sya * (size_t)w1; rb1 = tex1 + (size_t)syb * (size_t)w1;
+                u00_1 = vld1q_lane_u32(ra1 + sxa, u00_1, 1); u10_1 = vld1q_lane_u32(ra1 + sxb, u10_1, 1);
+                u01_1 = vld1q_lane_u32(rb1 + sxa, u01_1, 1); u11_1 = vld1q_lane_u32(rb1 + sxb, u11_1, 1);
+                swx_pack |= (uint32_t)swx << 8; vwy1 = vset_lane_u16((uint16_t)swy, vwy1, 1);
+
+                tap_from_fp24(u1_fp, last_w1, &sxa, &sxb, &swx); tap_from_fp24(v1_fp, last_h1, &sya, &syb, &swy); u1_fp += du1_fp; v1_fp += dv1_fp;
+                ra1 = tex1 + (size_t)sya * (size_t)w1; rb1 = tex1 + (size_t)syb * (size_t)w1;
+                u00_1 = vld1q_lane_u32(ra1 + sxa, u00_1, 2); u10_1 = vld1q_lane_u32(ra1 + sxb, u10_1, 2);
+                u01_1 = vld1q_lane_u32(rb1 + sxa, u01_1, 2); u11_1 = vld1q_lane_u32(rb1 + sxb, u11_1, 2);
+                swx_pack |= (uint32_t)swx << 16; vwy1 = vset_lane_u16((uint16_t)swy, vwy1, 2);
+
+                tap_from_fp24(u1_fp, last_w1, &sxa, &sxb, &swx); tap_from_fp24(v1_fp, last_h1, &sya, &syb, &swy); u1_fp += du1_fp; v1_fp += dv1_fp;
+                ra1 = tex1 + (size_t)sya * (size_t)w1; rb1 = tex1 + (size_t)syb * (size_t)w1;
+                u00_1 = vld1q_lane_u32(ra1 + sxa, u00_1, 3); u10_1 = vld1q_lane_u32(ra1 + sxb, u10_1, 3);
+                u01_1 = vld1q_lane_u32(rb1 + sxa, u01_1, 3); u11_1 = vld1q_lane_u32(rb1 + sxb, u11_1, 3);
+                swx_pack |= (uint32_t)swx << 24; vwy1 = vset_lane_u16((uint16_t)swy, vwy1, 3);
+
+                px0_4 = neon_bilerp_2d_4x_vec(u00_1, u10_1, u01_1, u11_1, neon_splat_wx4_packed(swx_pack), vwy1);
+            }
+            out4 = all_clear ? px0_4 : neon_combine_stage1_4x(px0_4, px1_4);
+        }
+        vst1q_u32(chunk32 + k, out4);
+        v_any = vorrq_u32(v_any, out4);
+    }
+    uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                       | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+    for (; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
+        uint32_t px = poly_sample_two_tex_fp24(
+            tex1, w1, last_w1, last_h1, u1_fp, v1_fp,
+            tex2, w2, last_w2, last_h2, u2_fp, v2_fp,
+            same_dims, allow_zero_skip);
+        chunk32[k] = px;
+        any_alpha |= px;
+    }
+    *io_u1_fp = u1_fp; *io_v1_fp = v1_fp;
+    *io_u2_fp = u2_fp; *io_v2_fp = v2_fp;
+    return any_alpha;
+}
+#endif
+
 static inline void poly_sample_clamped(const uint8_t *tex, int w, int h, double u, double v,
                                        int allow_zero_skip,
                                        uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a)
@@ -1826,12 +2473,14 @@ static void draw_triangle(
     int64_t max_x = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
     int64_t max_y = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
 
-    int64_t x0l = min_x >> POLY_SUBPIXEL_BITS;
-    int64_t y0l = min_y >> POLY_SUBPIXEL_BITS;
-    int64_t x1l = max_x >> POLY_SUBPIXEL_BITS;
-    int64_t y1l = max_y >> POLY_SUBPIXEL_BITS;
-    int x0 = x0l > 0 ? (int)x0l : 0;
-    int y0 = y0l > 0 ? (int)y0l : 0;
+    const int64_t half_sub = POLY_SUBPIXEL_ONE / 2;
+    if (max_x < half_sub || max_y < half_sub) return;
+    int64_t x0l = (min_x > half_sub) ? ((min_x + half_sub - 1) >> POLY_SUBPIXEL_BITS) : 0;
+    int64_t y0l = (min_y > half_sub) ? ((min_y + half_sub - 1) >> POLY_SUBPIXEL_BITS) : 0;
+    int64_t x1l = (max_x - half_sub) >> POLY_SUBPIXEL_BITS;
+    int64_t y1l = (max_y - half_sub) >> POLY_SUBPIXEL_BITS;
+    int x0 = (int)x0l;
+    int y0 = (int)y0l;
     int x1 = x1l < (int64_t)(dst_w - 1) ? (int)x1l : (dst_w - 1);
     int y1 = y1l < (int64_t)(dst_h - 1) ? (int)y1l : (dst_h - 1);
     if (x1 < x0 || y1 < y0) return;
@@ -1894,8 +2543,8 @@ static void draw_triangle(
             double du_w_dx = du_dx * (double)first_w;
             double dv_h_dx = dv_dx * (double)first_h;
             int can_fp = (isfinite(du_w_dx) && isfinite(dv_h_dx) && fabs(du_w_dx) < 1e6 && fabs(dv_h_dx) < 1e6);
-            int64_t du_fp = can_fp ? (int64_t)llround(du_w_dx * (double)FP_ONE) : 0;
-            int64_t dv_fp = can_fp ? (int64_t)llround(dv_h_dx * (double)FP_ONE) : 0;
+            int64_t du_fp = can_fp ? fast_llround(du_w_dx * (double)FP_ONE) : 0;
+            int64_t dv_fp = can_fp ? fast_llround(dv_h_dx * (double)FP_ONE) : 0;
             int last_w = first_w - 1;
             int last_h = first_h - 1;
 
@@ -1914,8 +2563,8 @@ static void draw_triangle(
                            + (double)dx0 * dv_h_dx;
 
                 if (can_fp && isfinite(u_w) && isfinite(v_h) && fabs(u_w) < 1e8 && fabs(v_h) < 1e8) {
-                    int64_t u_fp = (int64_t)llround((u_w - 0.5) * (double)FP_ONE);
-                    int64_t v_fp = (int64_t)llround((v_h - 0.5) * (double)FP_ONE);
+                    int64_t u_fp = fast_llround((u_w - 0.5) * (double)FP_ONE);
+                    int64_t v_fp = fast_llround((v_h - 0.5) * (double)FP_ONE);
                     const uint32_t *tex32 = (const uint32_t *)first;
 #if RASTER_USE_NEON
                     if (span_len >= 8) {
@@ -1927,17 +2576,9 @@ static void draw_triangle(
                         for (int base = 0; base < span_len; base += 64) {
                             int len = span_len - base;
                             if (len > 64) len = 64;
-                            uint32_t any_alpha = 0u;
-                            for (int k = 0; k < len; k++, u_fp += du_fp, v_fp += dv_fp) {
-                                int xa, xb, wx, ya, yb, wy;
-                                tap_from_fp24(u_fp, last_w, &xa, &xb, &wx);
-                                tap_from_fp24(v_fp, last_h, &ya, &yb, &wy);
-                                const uint32_t *ra = tex32 + (size_t)ya * (size_t)first_w;
-                                const uint32_t *rb = tex32 + (size_t)yb * (size_t)first_w;
-                                uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
-                                chunk32[k] = px;
-                                any_alpha |= px;
-                            }
+                            uint32_t any_alpha = neon_sample_1tex_chunk_fp24(
+                                chunk32, len, tex32, first_w, last_w, last_h,
+                                &u_fp, &v_fp, du_fp, dv_fp, allow_zero_skip);
                             if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
                                 continue;
                             if (white_rgb && unit_a && blit_blend == SWITCH_BLEND_ALPHA)
@@ -2007,10 +2648,10 @@ static void draw_triangle(
         double dv2_h_dx = dv_dx * (double)second_h;
         int can_fp = (isfinite(du1_w_dx) && isfinite(dv1_h_dx) && fabs(du1_w_dx) < 1e6 && fabs(dv1_h_dx) < 1e6 &&
                       isfinite(du2_w_dx) && isfinite(dv2_h_dx) && fabs(du2_w_dx) < 1e6 && fabs(dv2_h_dx) < 1e6);
-        int64_t du1_fp = can_fp ? (int64_t)llround(du1_w_dx * (double)FP_ONE) : 0;
-        int64_t dv1_fp = can_fp ? (int64_t)llround(dv1_h_dx * (double)FP_ONE) : 0;
-        int64_t du2_fp = can_fp ? (int64_t)llround(du2_w_dx * (double)FP_ONE) : 0;
-        int64_t dv2_fp = can_fp ? (int64_t)llround(dv2_h_dx * (double)FP_ONE) : 0;
+        int64_t du1_fp = can_fp ? fast_llround(du1_w_dx * (double)FP_ONE) : 0;
+        int64_t dv1_fp = can_fp ? fast_llround(dv1_h_dx * (double)FP_ONE) : 0;
+        int64_t du2_fp = can_fp ? fast_llround(du2_w_dx * (double)FP_ONE) : 0;
+        int64_t dv2_fp = can_fp ? fast_llround(dv2_h_dx * (double)FP_ONE) : 0;
         int last_w1 = first_w - 1, last_h1 = first_h - 1;
         int last_w2 = second_w - 1, last_h2 = second_h - 1;
         int same_dims = (second_w == first_w && second_h == first_h);
@@ -2035,10 +2676,10 @@ static void draw_triangle(
 
             if (can_fp && isfinite(u1_w) && isfinite(v1_h) && fabs(u1_w) < 1e8 && fabs(v1_h) < 1e8 &&
                 isfinite(u2_w) && isfinite(v2_h) && fabs(u2_w) < 1e8 && fabs(v2_h) < 1e8) {
-                int64_t u1_fp = (int64_t)llround((u1_w - 0.5) * (double)FP_ONE);
-                int64_t v1_fp = (int64_t)llround((v1_h - 0.5) * (double)FP_ONE);
-                int64_t u2_fp = (int64_t)llround((u2_w - 0.5) * (double)FP_ONE);
-                int64_t v2_fp = (int64_t)llround((v2_h - 0.5) * (double)FP_ONE);
+                int64_t u1_fp = fast_llround((u1_w - 0.5) * (double)FP_ONE);
+                int64_t v1_fp = fast_llround((v1_h - 0.5) * (double)FP_ONE);
+                int64_t u2_fp = fast_llround((u2_w - 0.5) * (double)FP_ONE);
+                int64_t v2_fp = fast_llround((v2_h - 0.5) * (double)FP_ONE);
 #if RASTER_USE_NEON
                 if (span_len >= 8) {
                     int blit_blend = (blend == SWITCH_POLY_BLEND_REPLACE) ? SWITCH_BLEND_COPY_ALL :
@@ -2049,15 +2690,11 @@ static void draw_triangle(
                     for (int base = 0; base < span_len; base += 64) {
                         int len = span_len - base;
                         if (len > 64) len = 64;
-                        uint32_t any_alpha = 0u;
-                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
-                            uint32_t px = poly_sample_two_tex_fp24(
-                                tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
-                                tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
-                                same_dims, allow_zero_skip);
-                            chunk32[k] = px;
-                            any_alpha |= px;
-                        }
+                        uint32_t any_alpha = neon_sample_2tex_chunk_fp24(
+                            chunk32, len,
+                            tex1_32, first_w, last_w1, last_h1, &u1_fp, &v1_fp, du1_fp, dv1_fp,
+                            tex2_32, second_w, last_w2, last_h2, &u2_fp, &v2_fp, du2_fp, dv2_fp,
+                            same_dims, allow_zero_skip);
                         if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
                             continue;
                         if (white_rgb && unit_a && blit_blend == SWITCH_BLEND_ALPHA)
@@ -2109,11 +2746,18 @@ static void draw_triangle(
     }
 
     // Gouraud-shaded triangles: exact 16.16 affine color stepping + 8.24 FP UV + NEON span blending!
+    int const_alpha = ((ca_col >> 24) == (cb_col >> 24) && (cb_col >> 24) == (cc_col >> 24));
     double a_a = (double)((ca_col >> 24) & 0xffu) * (double)alpha_scale;
-    double b_a = (double)((cb_col >> 24) & 0xffu) * (double)alpha_scale;
-    double c_a = (double)((cc_col >> 24) & 0xffu) * (double)alpha_scale;
-    if (allow_zero_skip && a_a == 0.0 && b_a == 0.0 && c_a == 0.0)
-        return;
+    double b_a = const_alpha ? a_a : (double)((cb_col >> 24) & 0xffu) * (double)alpha_scale;
+    double c_a = const_alpha ? a_a : (double)((cc_col >> 24) & 0xffu) * (double)alpha_scale;
+    uint8_t flat_a = const_alpha ? fp16_to_u8((int32_t)fast_llround(a_a * 65536.0)) : 0u;
+    if (allow_zero_skip) {
+        if (const_alpha) {
+            if (flat_a == 0u) return;
+        } else if (a_a == 0.0 && b_a == 0.0 && c_a == 0.0) {
+            return;
+        }
+    }
     double a_r = (double)((ca_col >> 16) & 0xffu);
     double b_r = (double)((cb_col >> 16) & 0xffu);
     double c_r = (double)((cc_col >> 16) & 0xffu);
@@ -2127,21 +2771,106 @@ static void draw_triangle(
     double dr_dx = (a_r * (double)bc_step_x + b_r * (double)ca_step_x + c_r * (double)ab_step_x) * inv_area;
     double dg_dx = (a_g * (double)bc_step_x + b_g * (double)ca_step_x + c_g * (double)ab_step_x) * inv_area;
     double db_dx = (a_b * (double)bc_step_x + b_b * (double)ca_step_x + c_b * (double)ab_step_x) * inv_area;
-    double da_dx = (a_a * (double)bc_step_x + b_a * (double)ca_step_x + c_a * (double)ab_step_x) * inv_area;
+    double da_dx = const_alpha ? 0.0 : (a_a * (double)bc_step_x + b_a * (double)ca_step_x + c_a * (double)ab_step_x) * inv_area;
     // Any span with >= 2 covered pixels satisfies |dc_dx| <= 255.0; 1-pixel spans never add d*_fp.
-    int can_col_fp = (isfinite(dr_dx) && isfinite(dg_dx) && isfinite(db_dx) && isfinite(da_dx) &&
-                      fabs(dr_dx) <= 512.0 && fabs(dg_dx) <= 512.0 &&
-                      fabs(db_dx) <= 512.0 && fabs(da_dx) <= 512.0);
-    int32_t dr_fp = can_col_fp ? (int32_t)llround(dr_dx * 65536.0) : 0;
-    int32_t dg_fp = can_col_fp ? (int32_t)llround(dg_dx * 65536.0) : 0;
-    int32_t db_fp = can_col_fp ? (int32_t)llround(db_dx * 65536.0) : 0;
-    int32_t da_fp = can_col_fp ? (int32_t)llround(da_dx * 65536.0) : 0;
+    int can_col_fp = (isfinite(dr_dx) && isfinite(dg_dx) && isfinite(db_dx) &&
+                      fabs(dr_dx) <= 512.0 && fabs(dg_dx) <= 512.0 && fabs(db_dx) <= 512.0 &&
+                      (const_alpha || (isfinite(da_dx) && fabs(da_dx) <= 512.0)));
+    int32_t dr_fp = can_col_fp ? (int32_t)fast_llround(dr_dx * 65536.0) : 0;
+    int32_t dg_fp = can_col_fp ? (int32_t)fast_llround(dg_dx * 65536.0) : 0;
+    int32_t db_fp = can_col_fp ? (int32_t)fast_llround(db_dx * 65536.0) : 0;
+    int32_t da_fp = (can_col_fp && !const_alpha) ? (int32_t)fast_llround(da_dx * 65536.0) : 0;
+
+    // Incremental per-scanline 16.16 fixed-point color stepping (eliminates per-scanline rounding!).
+    double dr_dy = (a_r * (double)bc_step_y + b_r * (double)ca_step_y + c_r * (double)ab_step_y) * inv_area;
+    double dg_dy = (a_g * (double)bc_step_y + b_g * (double)ca_step_y + c_g * (double)ab_step_y) * inv_area;
+    double db_dy = (a_b * (double)bc_step_y + b_b * (double)ca_step_y + c_b * (double)ab_step_y) * inv_area;
+    double da_dy = const_alpha ? 0.0 : (a_a * (double)bc_step_y + b_a * (double)ca_step_y + c_a * (double)ab_step_y) * inv_area;
+    double wa0 = (double)bc_row * inv_area;
+    double wb0 = (double)ca_row * inv_area;
+    double wc0 = (double)ab_row * inv_area;
+    double r0_d = a_r * wa0 + b_r * wb0 + c_r * wc0;
+    double g0_d = a_g * wa0 + b_g * wb0 + c_g * wc0;
+    double b0_d = a_b * wa0 + b_b * wb0 + c_b * wc0;
+    double a0_d = const_alpha ? 0.0 : (a_a * wa0 + b_a * wb0 + c_a * wc0);
+    int can_inc_fp = (can_col_fp &&
+                      isfinite(dr_dy) && isfinite(dg_dy) && isfinite(db_dy) &&
+                      fabs(dr_dy) <= 512.0 && fabs(dg_dy) <= 512.0 && fabs(db_dy) <= 512.0 &&
+                      isfinite(r0_d) && isfinite(g0_d) && isfinite(b0_d) &&
+                      fabs(r0_d) <= 1e7 && fabs(g0_d) <= 1e7 && fabs(b0_d) <= 1e7 &&
+                      (const_alpha || (isfinite(da_dy) && fabs(da_dy) <= 512.0 && isfinite(a0_d) && fabs(a0_d) <= 1e7)) &&
+                      (y1 - y0) <= 4096 && max_dx <= 4096);
+    int64_t r_row = can_inc_fp ? fast_llround(r0_d * 65536.0) : 0;
+    int64_t g_row = can_inc_fp ? fast_llround(g0_d * 65536.0) : 0;
+    int64_t b_row = can_inc_fp ? fast_llround(b0_d * 65536.0) : 0;
+    int64_t a_row = const_alpha ? ((int64_t)flat_a << 16) : (can_inc_fp ? fast_llround(a0_d * 65536.0) : 0);
+    int64_t dr_dy_fp = can_inc_fp ? fast_llround(dr_dy * 65536.0) : 0;
+    int64_t dg_dy_fp = can_inc_fp ? fast_llround(dg_dy * 65536.0) : 0;
+    int64_t db_dy_fp = can_inc_fp ? fast_llround(db_dy * 65536.0) : 0;
+    int64_t da_dy_fp = (can_inc_fp && !const_alpha) ? fast_llround(da_dy * 65536.0) : 0;
 
     if (!first) {
-        int const_alpha = ((ca_col >> 24) == (cb_col >> 24) && (cb_col >> 24) == (cc_col >> 24));
-        uint8_t flat_a = const_alpha ? fp16_to_u8((int32_t)llround(a_a * 65536.0)) : 0u;
-        if (const_alpha && flat_a == 0u && allow_zero_skip)
+        int fast_const_alpha_blend = (const_alpha && blend == SWITCH_POLY_BLEND_ALPHA && flat_a != 0u);
+        uint32_t fa32 = flat_a;
+        uint32_t fa_inv = 255u - fa32;
+        uint32_t fa_sq = fa32 * fa32;
+        // Fast small-span path (1-7px wide triangles, e.g. 3D leaves): skips all NEON vector setup!
+        if (max_dx < 7) {
+            for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y,
+                                           r_row += dr_dy_fp, g_row += dg_dy_fp, b_row += db_dy_fp, a_row += da_dy_fp) {
+                int dx0 = 0, dx1 = max_dx;
+                if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
+                    !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
+                    !poly_clip_edge_span(ca_row, ca_step_x, min_ca, &dx0, &dx1)) {
+                    continue;
+                }
+                int span_len = dx1 - dx0 + 1;
+                int32_t r_fp, g_fp, b_fp, a_fp;
+                if (can_inc_fp) {
+                    r_fp = (int32_t)(r_row + (int64_t)dx0 * dr_fp);
+                    g_fp = (int32_t)(g_row + (int64_t)dx0 * dg_fp);
+                    b_fp = (int32_t)(b_row + (int64_t)dx0 * db_fp);
+                    a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                                       : (int32_t)(a_row + (int64_t)dx0 * da_fp);
+                } else {
+                    double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
+                    double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
+                    double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
+                    r_fp = (int32_t)fast_llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
+                    g_fp = (int32_t)fast_llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
+                    b_fp = (int32_t)fast_llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
+                    a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                                       : (int32_t)fast_llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+                }
+                uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
+                if (fast_const_alpha_blend) {
+                    if (flat_a == 255u) {
+                        uint32_t *d32 = (uint32_t *)dspan;
+                        for (int k = 0; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp) {
+                            d32[k] = (uint32_t)fp16_to_u8(r_fp)
+                                   | ((uint32_t)fp16_to_u8(g_fp) << 8)
+                                   | ((uint32_t)fp16_to_u8(b_fp) << 16)
+                                   | 0xff000000u;
+                        }
+                    } else {
+                        for (int k = 0; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp) {
+                            uint8_t *dp = dspan + (size_t)k * 4u;
+                            dp[0] = div255_round((uint32_t)fp16_to_u8(r_fp) * fa32 + (uint32_t)dp[0] * fa_inv);
+                            dp[1] = div255_round((uint32_t)fp16_to_u8(g_fp) * fa32 + (uint32_t)dp[1] * fa_inv);
+                            dp[2] = div255_round((uint32_t)fp16_to_u8(b_fp) * fa32 + (uint32_t)dp[2] * fa_inv);
+                            dp[3] = div255_round(fa_sq + (uint32_t)dp[3] * fa_inv);
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                        uint8_t pa = const_alpha ? flat_a : fp16_to_u8(a_fp);
+                        if (pa != 0u || !allow_zero_skip)
+                            poly_blend(dspan + (size_t)k * 4u, fp16_to_u8(r_fp), fp16_to_u8(g_fp), fp16_to_u8(b_fp), pa, blend);
+                    }
+                }
+            }
             return;
+        }
 #if RASTER_USE_NEON
         static const int32_t k_ramp0[4] = { 0, 1, 2, 3 };
         static const int32_t k_ramp1[4] = { 4, 5, 6, 7 };
@@ -2153,7 +2882,8 @@ static void draw_triangle(
         const int32x4_t vda8 = vdupq_n_s32(da_fp * 8);
         const uint8x8_t v_flata = vdup_n_u8(flat_a);
 #endif
-        for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+        for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y,
+                                       r_row += dr_dy_fp, g_row += dg_dy_fp, b_row += db_dy_fp, a_row += da_dy_fp) {
             int dx0 = 0, dx1 = max_dx;
             if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
                 !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
@@ -2161,14 +2891,23 @@ static void draw_triangle(
                 continue;
             }
             int span_len = dx1 - dx0 + 1;
-            double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
-            double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
-            double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
-            int32_t r_fp = (int32_t)llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
-            int32_t g_fp = (int32_t)llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
-            int32_t b_fp = (int32_t)llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
-            int32_t a_fp = const_alpha ? ((int32_t)flat_a << 16)
-                                       : (int32_t)llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+            int32_t r_fp, g_fp, b_fp, a_fp;
+            if (can_inc_fp) {
+                r_fp = (int32_t)(r_row + (int64_t)dx0 * dr_fp);
+                g_fp = (int32_t)(g_row + (int64_t)dx0 * dg_fp);
+                b_fp = (int32_t)(b_row + (int64_t)dx0 * db_fp);
+                a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                                   : (int32_t)(a_row + (int64_t)dx0 * da_fp);
+            } else {
+                double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
+                double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
+                double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
+                r_fp = (int32_t)fast_llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
+                g_fp = (int32_t)fast_llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
+                b_fp = (int32_t)fast_llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
+                a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                                   : (int32_t)fast_llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+            }
             uint8_t *dspan = dst + ((size_t)y * (size_t)dst_w + (size_t)(x0 + dx0)) * 4u;
             int k = 0;
 #if RASTER_USE_NEON
@@ -2203,10 +2942,30 @@ static void draw_triangle(
                 if (!const_alpha) a_fp += (int32_t)((int64_t)k * da_fp);
             }
 #endif
-            for (; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
-                uint8_t pa = const_alpha ? flat_a : fp16_to_u8(a_fp);
-                if (pa != 0u || !allow_zero_skip)
-                    poly_blend(dspan + (size_t)k * 4u, fp16_to_u8(r_fp), fp16_to_u8(g_fp), fp16_to_u8(b_fp), pa, blend);
+            if (fast_const_alpha_blend) {
+                if (flat_a == 255u) {
+                    uint32_t *d32 = (uint32_t *)dspan;
+                    for (; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp) {
+                        d32[k] = (uint32_t)fp16_to_u8(r_fp)
+                               | ((uint32_t)fp16_to_u8(g_fp) << 8)
+                               | ((uint32_t)fp16_to_u8(b_fp) << 16)
+                               | 0xff000000u;
+                    }
+                } else {
+                    for (; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp) {
+                        uint8_t *dp = dspan + (size_t)k * 4u;
+                        dp[0] = div255_round((uint32_t)fp16_to_u8(r_fp) * fa32 + (uint32_t)dp[0] * fa_inv);
+                        dp[1] = div255_round((uint32_t)fp16_to_u8(g_fp) * fa32 + (uint32_t)dp[1] * fa_inv);
+                        dp[2] = div255_round((uint32_t)fp16_to_u8(b_fp) * fa32 + (uint32_t)dp[2] * fa_inv);
+                        dp[3] = div255_round(fa_sq + (uint32_t)dp[3] * fa_inv);
+                    }
+                }
+            } else {
+                for (; k < span_len; k++, r_fp += dr_fp, g_fp += dg_fp, b_fp += db_fp, a_fp += da_fp) {
+                    uint8_t pa = const_alpha ? flat_a : fp16_to_u8(a_fp);
+                    if (pa != 0u || !allow_zero_skip)
+                        poly_blend(dspan + (size_t)k * 4u, fp16_to_u8(r_fp), fp16_to_u8(g_fp), fp16_to_u8(b_fp), pa, blend);
+                }
             }
         }
         return;
@@ -2221,10 +2980,10 @@ static void draw_triangle(
     double dv2_h_dx = second ? g_dv_dx * (double)second_h : 0.0;
     int can_fp = (isfinite(du1_w_dx) && isfinite(dv1_h_dx) && fabs(du1_w_dx) < 1e6 && fabs(dv1_h_dx) < 1e6 &&
                   (!second || (isfinite(du2_w_dx) && isfinite(dv2_h_dx) && fabs(du2_w_dx) < 1e6 && fabs(dv2_h_dx) < 1e6)));
-    int64_t du1_fp = can_fp ? (int64_t)llround(du1_w_dx * (double)FP_ONE) : 0;
-    int64_t dv1_fp = can_fp ? (int64_t)llround(dv1_h_dx * (double)FP_ONE) : 0;
-    int64_t du2_fp = (can_fp && second) ? (int64_t)llround(du2_w_dx * (double)FP_ONE) : 0;
-    int64_t dv2_fp = (can_fp && second) ? (int64_t)llround(dv2_h_dx * (double)FP_ONE) : 0;
+    int64_t du1_fp = can_fp ? fast_llround(du1_w_dx * (double)FP_ONE) : 0;
+    int64_t dv1_fp = can_fp ? fast_llround(dv1_h_dx * (double)FP_ONE) : 0;
+    int64_t du2_fp = (can_fp && second) ? fast_llround(du2_w_dx * (double)FP_ONE) : 0;
+    int64_t dv2_fp = (can_fp && second) ? fast_llround(dv2_h_dx * (double)FP_ONE) : 0;
     int last_w1 = first_w - 1, last_h1 = first_h - 1;
     int last_w2 = second ? second_w - 1 : 0, last_h2 = second ? second_h - 1 : 0;
     int same_dims = (second != NULL && second_w == first_w && second_h == first_h);
@@ -2241,7 +3000,8 @@ static void draw_triangle(
     const int32x4_t vda8 = vdupq_n_s32(da_fp * 8);
 #endif
 
-    for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y) {
+    for (int y = y0; y <= y1; y++, ab_row += ab_step_y, bc_row += bc_step_y, ca_row += ca_step_y,
+                                   r_row += dr_dy_fp, g_row += dg_dy_fp, b_row += db_dy_fp, a_row += da_dy_fp) {
         int dx0 = 0, dx1 = max_dx;
         if (!poly_clip_edge_span(ab_row, ab_step_x, min_ab, &dx0, &dx1) ||
             !poly_clip_edge_span(bc_row, bc_step_x, min_bc, &dx0, &dx1) ||
@@ -2252,10 +3012,19 @@ static void draw_triangle(
         double wa_s = (double)(bc_row + (int64_t)dx0 * bc_step_x) * inv_area;
         double wb_s = (double)(ca_row + (int64_t)dx0 * ca_step_x) * inv_area;
         double wc_s = (double)(ab_row + (int64_t)dx0 * ab_step_x) * inv_area;
-        int32_t r_fp = (int32_t)llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
-        int32_t g_fp = (int32_t)llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
-        int32_t b_fp = (int32_t)llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
-        int32_t a_fp = (int32_t)llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+        int32_t r_fp, g_fp, b_fp, a_fp;
+        if (can_inc_fp) {
+            r_fp = (int32_t)(r_row + (int64_t)dx0 * dr_fp);
+            g_fp = (int32_t)(g_row + (int64_t)dx0 * dg_fp);
+            b_fp = (int32_t)(b_row + (int64_t)dx0 * db_fp);
+            a_fp = (int32_t)(a_row + (int64_t)dx0 * da_fp);
+        } else {
+            r_fp = (int32_t)fast_llround((a_r * wa_s + b_r * wb_s + c_r * wc_s) * 65536.0);
+            g_fp = (int32_t)fast_llround((a_g * wa_s + b_g * wb_s + c_g * wc_s) * 65536.0);
+            b_fp = (int32_t)fast_llround((a_b * wa_s + b_b * wb_s + c_b * wc_s) * 65536.0);
+            a_fp = const_alpha ? ((int32_t)flat_a << 16)
+                               : (int32_t)fast_llround((a_a * wa_s + b_a * wb_s + c_a * wc_s) * 65536.0);
+        }
         double u = (double)a.u * wa_s + (double)b.u * wb_s + (double)c.u * wc_s;
         double v = (double)a.v * wa_s + (double)b.v * wb_s + (double)c.v * wc_s;
         double u1_w = u * (double)first_w, v1_h = v * (double)first_h;
@@ -2265,37 +3034,27 @@ static void draw_triangle(
 
         if (can_fp && isfinite(u1_w) && isfinite(v1_h) && fabs(u1_w) < 1e8 && fabs(v1_h) < 1e8 &&
             (!second || (isfinite(u2_w) && isfinite(v2_h) && fabs(u2_w) < 1e8 && fabs(v2_h) < 1e8))) {
-            int64_t u1_fp = (int64_t)llround((u1_w - 0.5) * (double)FP_ONE);
-            int64_t v1_fp = (int64_t)llround((v1_h - 0.5) * (double)FP_ONE);
-            int64_t u2_fp = second ? (int64_t)llround((u2_w - 0.5) * (double)FP_ONE) : 0;
-            int64_t v2_fp = second ? (int64_t)llround((v2_h - 0.5) * (double)FP_ONE) : 0;
+            int64_t u1_fp = fast_llround((u1_w - 0.5) * (double)FP_ONE);
+            int64_t v1_fp = fast_llround((v1_h - 0.5) * (double)FP_ONE);
+            int64_t u2_fp = second ? fast_llround((u2_w - 0.5) * (double)FP_ONE) : 0;
+            int64_t v2_fp = second ? fast_llround((v2_h - 0.5) * (double)FP_ONE) : 0;
 #if RASTER_USE_NEON
             if (span_len >= 8) {
                 uint32_t chunk32[64];
                 for (int base = 0; base < span_len; base += 64) {
                     int len = span_len - base;
                     if (len > 64) len = 64;
-                    uint32_t any_alpha = 0u;
+                    uint32_t any_alpha;
                     if (!second) {
-                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp) {
-                            int xa, xb, wx, ya, yb, wy;
-                            tap_from_fp24(u1_fp, last_w1, &xa, &xb, &wx);
-                            tap_from_fp24(v1_fp, last_h1, &ya, &yb, &wy);
-                            const uint32_t *ra = tex1_32 + (size_t)ya * (size_t)first_w;
-                            const uint32_t *rb = tex1_32 + (size_t)yb * (size_t)first_w;
-                            uint32_t px = sample_bilinear_u32(ra, rb, xa, xb, wx, wy, allow_zero_skip);
-                            chunk32[k] = px;
-                            any_alpha |= px;
-                        }
+                        any_alpha = neon_sample_1tex_chunk_fp24(
+                            chunk32, len, tex1_32, first_w, last_w1, last_h1,
+                            &u1_fp, &v1_fp, du1_fp, dv1_fp, allow_zero_skip);
                     } else {
-                        for (int k = 0; k < len; k++, u1_fp += du1_fp, v1_fp += dv1_fp, u2_fp += du2_fp, v2_fp += dv2_fp) {
-                            uint32_t px = poly_sample_two_tex_fp24(
-                                tex1_32, first_w, last_w1, last_h1, u1_fp, v1_fp,
-                                tex2_32, second_w, last_w2, last_h2, u2_fp, v2_fp,
-                                same_dims, allow_zero_skip);
-                            chunk32[k] = px;
-                            any_alpha |= px;
-                        }
+                        any_alpha = neon_sample_2tex_chunk_fp24(
+                            chunk32, len,
+                            tex1_32, first_w, last_w1, last_h1, &u1_fp, &v1_fp, du1_fp, dv1_fp,
+                            tex2_32, second_w, last_w2, last_h2, &u2_fp, &v2_fp, du2_fp, dv2_fp,
+                            same_dims, allow_zero_skip);
                     }
                     if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u) {
                         r_fp += (int32_t)((int64_t)len * dr_fp);
@@ -2418,10 +3177,12 @@ static inline uint32_t leaf_unit_byte(float value)
     return (uint32_t)(value * 255.0f + 0.5f);
 }
 
+#define LEAF_STACK_VERTS 2048
+
 int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
 {
     if (!args || !args->vertices || !args->indices || !args->materials ||
-        !args->rot_m || !args->clip_m || !args->out_verts)
+        !args->view_proj_m || !args->out_verts)
         return 0;
     int32_t v_count = args->vertex_count;
     int32_t tri_count = args->triangle_count;
@@ -2430,6 +3191,8 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
     int32_t out_cap = args->out_cap;
     if (v_count <= 0 || tri_count <= 0 || mat_count <= 0 || light_count < 0 || out_cap < 3)
         return 0;
+    if (!(args->viewport_w > 0.0f) || !(args->viewport_h > 0.0f))
+        return 0;
     if (light_count > 0 && !args->lights)
         return 0;
     if (mat_count > 1 && !args->tri_materials)
@@ -2437,37 +3200,79 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
     if ((uint64_t)(uint32_t)v_count > (uint64_t)INT32_MAX / 24u)
         return 0;
 
+    // Exact .NET Matrix4x4.CreateFromYawPitchRoll(rot_yaw, rot_pitch, rot_roll):
+    // Quaternion.CreateFromYawPitchRoll + Matrix4x4.CreateFromQuaternion.
+    float half_roll  = args->rot_roll  * 0.5f;
+    float sr = sinf(half_roll),  cr = cosf(half_roll);
+    float half_pitch = args->rot_pitch * 0.5f;
+    float sp = sinf(half_pitch), cp = cosf(half_pitch);
+    float half_yaw   = args->rot_yaw   * 0.5f;
+    float sy = sinf(half_yaw),   cy = cosf(half_yaw);
+
+    float qx = cy * sp * cr + sy * cp * sr;
+    float qy = sy * cp * cr - cy * sp * sr;
+    float qz = cy * cp * sr - sy * sp * cr;
+    float qw = cy * cp * cr + sy * sp * sr;
+
+    float xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    float xy = qx * qy, wz = qz * qw, xz = qz * qx;
+    float wy = qy * qw, yz = qy * qz, wx = qx * qw;
+
+    float r00 = 1.0f - 2.0f * (yy + zz), r01 = 2.0f * (xy + wz),        r02 = 2.0f * (xz - wy);
+    float r10 = 2.0f * (xy - wz),        r11 = 1.0f - 2.0f * (zz + xx), r12 = 2.0f * (yz + wx);
+    float r20 = 2.0f * (xz + wy),        r21 = 2.0f * (yz - wx),        r22 = 1.0f - 2.0f * (yy + xx);
+
+    // world = CreateScale(scale) * rotation * CreateTranslation(pos_x, pos_y, pos_z)
+    // clip_m = world * view_proj_m
+    float scale = args->scale;
+    float w00 = scale * r00, w01 = scale * r01, w02 = scale * r02;
+    float w10 = scale * r10, w11 = scale * r11, w12 = scale * r12;
+    float w20 = scale * r20, w21 = scale * r21, w22 = scale * r22;
+    float tx = args->pos_x, ty = args->pos_y, tz = args->pos_z;
+    const float *vp = args->view_proj_m;
+    float cm[16];
+    for (int c = 0; c < 4; c++) {
+        cm[0  + c] = w00 * vp[0 + c] + w01 * vp[4 + c] + w02 * vp[8 + c];
+        cm[4  + c] = w10 * vp[0 + c] + w11 * vp[4 + c] + w12 * vp[8 + c];
+        cm[8  + c] = w20 * vp[0 + c] + w21 * vp[4 + c] + w22 * vp[8 + c];
+        cm[12 + c] = tx  * vp[0 + c] + ty  * vp[4 + c] + tz  * vp[8 + c] + vp[12 + c];
+    }
+
+    float inv_scale = (scale != 0.0f) ? (1.0f / scale) : 0.0f;
+    if (!isfinite(inv_scale))
+        inv_scale = 0.0f;
+
     int single_mat = (mat_count == 1);
-    float stack_sx[1024];
-    float stack_sy[1024];
-    uint8_t stack_ind[1024];
+    float stack_sx[LEAF_STACK_VERTS];
+    float stack_sy[LEAF_STACK_VERTS];
+    uint8_t stack_ind[LEAF_STACK_VERTS];
     union {
-        uint32_t argb[1024];
-        float light[1024 * 3];
+        uint32_t argb[LEAF_STACK_VERTS];
+        float light[LEAF_STACK_VERTS * 3];
     } stack_col;
 
     uint8_t *heap_buf = NULL;
     float *sx = stack_sx;
-    float *sy = stack_sy;
+    float *sy_arr = stack_sy;
     uint8_t *in_depth = stack_ind;
     uint32_t *v_argb = stack_col.argb;
     float *lr = stack_col.light;
-    float *lg = stack_col.light + 1024;
-    float *lb = stack_col.light + 2048;
+    float *lg = stack_col.light + LEAF_STACK_VERTS;
+    float *lb = stack_col.light + LEAF_STACK_VERTS * 2;
 
-    if (v_count > 1024) {
+    if (v_count > LEAF_STACK_VERTS) {
         size_t vc = (size_t)v_count;
         size_t bytes = single_mat ? (vc * 13u) : (vc * 21u);
         heap_buf = (uint8_t *)malloc(bytes);
         if (!heap_buf) return 0;
         sx = (float *)heap_buf;
-        sy = sx + vc;
+        sy_arr = sx + vc;
         if (single_mat) {
-            v_argb = (uint32_t *)(sy + vc);
+            v_argb = (uint32_t *)(sy_arr + vc);
             in_depth = (uint8_t *)(v_argb + vc);
             lr = lg = lb = NULL;
         } else {
-            lr = sy + vc;
+            lr = sy_arr + vc;
             lg = lr + vc;
             lb = lg + vc;
             in_depth = (uint8_t *)(lb + vc);
@@ -2475,15 +3280,14 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
         }
     }
 
-    const float *cm = args->clip_m;
-    const float *rm = args->rot_m;
     const float *lights = args->lights;
     const float *vertices = args->vertices;
     const float *mats = args->materials;
 
-    float half_w = args->viewport_w * 0.5f;
-    float half_h = args->viewport_h * 0.5f;
-    float inv_scale = args->inv_scale;
+    float vp_w = args->viewport_w;
+    float vp_h = args->viewport_h;
+    float half_w = vp_w * 0.5f;
+    float half_h = vp_h * 0.5f;
     float fade = args->fade;
     float amb_r = args->amb_r;
     float amb_g = args->amb_g;
@@ -2519,9 +3323,9 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
     const float32x4_t cm10 = vdupq_n_f32(cm[4]),  cm11 = vdupq_n_f32(cm[5]),  cm12 = vdupq_n_f32(cm[6]),  cm13 = vdupq_n_f32(cm[7]);
     const float32x4_t cm20 = vdupq_n_f32(cm[8]),  cm21 = vdupq_n_f32(cm[9]),  cm22 = vdupq_n_f32(cm[10]), cm23 = vdupq_n_f32(cm[11]);
     const float32x4_t cm30 = vdupq_n_f32(cm[12]), cm31 = vdupq_n_f32(cm[13]), cm32 = vdupq_n_f32(cm[14]), cm33 = vdupq_n_f32(cm[15]);
-    const float32x4_t rm00 = vdupq_n_f32(rm[0]), rm01 = vdupq_n_f32(rm[1]), rm02 = vdupq_n_f32(rm[2]);
-    const float32x4_t rm10 = vdupq_n_f32(rm[4]), rm11 = vdupq_n_f32(rm[5]), rm12 = vdupq_n_f32(rm[6]);
-    const float32x4_t rm20 = vdupq_n_f32(rm[8]), rm21 = vdupq_n_f32(rm[9]), rm22 = vdupq_n_f32(rm[10]);
+    const float32x4_t rm00 = vdupq_n_f32(r00), rm01 = vdupq_n_f32(r01), rm02 = vdupq_n_f32(r02);
+    const float32x4_t rm10 = vdupq_n_f32(r10), rm11 = vdupq_n_f32(r11), rm12 = vdupq_n_f32(r12);
+    const float32x4_t rm20 = vdupq_n_f32(r20), rm21 = vdupq_n_f32(r21), rm22 = vdupq_n_f32(r22);
     const float32x4_t v_tr = vdupq_n_f32(tr), v_tg = vdupq_n_f32(tg), v_tb = vdupq_n_f32(tb);
     const float32x4_t v_dr = vdupq_n_f32(sm_dr), v_dg = vdupq_n_f32(sm_dg), v_db = vdupq_n_f32(sm_db);
     const float32x4_t v_er = vdupq_n_f32(sm_er), v_eg = vdupq_n_f32(sm_eg), v_eb = vdupq_n_f32(sm_eb);
@@ -2540,7 +3344,7 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
         float32x4_t pz = vld1q_f32(pz_a);
 
         float32x4_t cx = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm00), py, cm10), pz, cm20), cm30);
-        float32x4_t cy = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm01), py, cm11), pz, cm21), cm31);
+        float32x4_t cy_c = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm01), py, cm11), pz, cm21), cm31);
         float32x4_t cz = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm02), py, cm12), pz, cm22), cm32);
         float32x4_t cw = vaddq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(px, cm03), py, cm13), pz, cm23), cm33);
 
@@ -2558,7 +3362,7 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
         float32x4_t safe_cw = vbslq_f32(in_mask, cw, vone);
         float32x4_t inv_w = vdivq_f32(vone, safe_cw);
         vst1q_f32(sx + i, vfmaq_f32(vhalf, vaddq_f32(vone, vmulq_f32(cx, inv_w)), v_half_w));
-        vst1q_f32(sy + i, vfmaq_f32(vhalf, vsubq_f32(vone, vmulq_f32(cy, inv_w)), v_half_h));
+        vst1q_f32(sy_arr + i, vfmaq_f32(vhalf, vsubq_f32(vone, vmulq_f32(cy_c, inv_w)), v_half_h));
 
         float nx_a[4] = { v0[3], v1[3], v2[3], v3[3] };
         float ny_a[4] = { v0[4], v1[4], v2[4], v3[4] };
@@ -2582,15 +3386,15 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
             lbv = vfmaq_f32(lbv, vdupq_n_f32(lp[5]), lit);
         }
         if (single_mat) {
-            float32x4_t cr = vmulq_f32(vfmaq_f32(v_er, v_dr, lrv), v_tr);
-            float32x4_t cg = vmulq_f32(vfmaq_f32(v_eg, v_dg, lgv), v_tg);
-            float32x4_t cb = vmulq_f32(vfmaq_f32(v_eb, v_db, lbv), v_tb);
-            cr = vminnmq_f32(vmaxnmq_f32(cr, vzero), vone);
-            cg = vminnmq_f32(vmaxnmq_f32(cg, vzero), vone);
-            cb = vminnmq_f32(vmaxnmq_f32(cb, vzero), vone);
-            uint32x4_t ur = vcvtq_u32_f32(vfmaq_f32(vhalf, cr, v255f));
-            uint32x4_t ug = vcvtq_u32_f32(vfmaq_f32(vhalf, cg, v255f));
-            uint32x4_t ub = vcvtq_u32_f32(vfmaq_f32(vhalf, cb, v255f));
+            float32x4_t cr_c = vmulq_f32(vfmaq_f32(v_er, v_dr, lrv), v_tr);
+            float32x4_t cg_c = vmulq_f32(vfmaq_f32(v_eg, v_dg, lgv), v_tg);
+            float32x4_t cb_c = vmulq_f32(vfmaq_f32(v_eb, v_db, lbv), v_tb);
+            cr_c = vminnmq_f32(vmaxnmq_f32(cr_c, vzero), vone);
+            cg_c = vminnmq_f32(vmaxnmq_f32(cg_c, vzero), vone);
+            cb_c = vminnmq_f32(vmaxnmq_f32(cb_c, vzero), vone);
+            uint32x4_t ur = vcvtq_u32_f32(vfmaq_f32(vhalf, cr_c, v255f));
+            uint32x4_t ug = vcvtq_u32_f32(vfmaq_f32(vhalf, cg_c, v255f));
+            uint32x4_t ub = vcvtq_u32_f32(vfmaq_f32(vhalf, cb_c, v255f));
             uint32x4_t packed = vorrq_u32(v_alpha_hi,
                                 vorrq_u32(vshlq_n_u32(ur, 16),
                                 vorrq_u32(vshlq_n_u32(ug, 8), ub)));
@@ -2603,10 +3407,10 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
     }
 #endif
     for (; i < v_count; i++) {
-        const float *vp = vertices + (size_t)i * 6u;
-        float px = vp[0], py = vp[1], pz = vp[2];
+        const float *vp_v = vertices + (size_t)i * 6u;
+        float px = vp_v[0], py = vp_v[1], pz = vp_v[2];
         float cx = px * cm[0] + py * cm[4] + pz * cm[8]  + cm[12];
-        float cy = px * cm[1] + py * cm[5] + pz * cm[9]  + cm[13];
+        float cy_c = px * cm[1] + py * cm[5] + pz * cm[9]  + cm[13];
         float cz = px * cm[2] + py * cm[6] + pz * cm[10] + cm[14];
         float cw = px * cm[3] + py * cm[7] + pz * cm[11] + cm[15];
         uint8_t ind = (cw > 0.0f && cz >= 0.0f && cz <= cw) ? 1u : 0u;
@@ -2615,12 +3419,12 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
 
         float inv_w = 1.0f / cw;
         sx[i] = (1.0f + cx * inv_w) * half_w + 0.5f;
-        sy[i] = (1.0f - cy * inv_w) * half_h + 0.5f;
+        sy_arr[i] = (1.0f - cy_c * inv_w) * half_h + 0.5f;
 
-        float nx = vp[3], ny = vp[4], nz = vp[5];
-        float tnx = (nx * rm[0] + ny * rm[4] + nz * rm[8])  * inv_scale;
-        float tny = (nx * rm[1] + ny * rm[5] + nz * rm[9])  * inv_scale;
-        float tnz = (nx * rm[2] + ny * rm[6] + nz * rm[10]) * inv_scale;
+        float nx = vp_v[3], ny = vp_v[4], nz = vp_v[5];
+        float tnx = (nx * r00 + ny * r10 + nz * r20) * inv_scale;
+        float tny = (nx * r01 + ny * r11 + nz * r21) * inv_scale;
+        float tnz = (nx * r02 + ny * r12 + nz * r22) * inv_scale;
 
         float lrv = amb_r, lgv = amb_g, lbv = amb_b;
         for (int32_t l = 0; l < light_count; l++) {
@@ -2633,13 +3437,13 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
             }
         }
         if (single_mat) {
-            float cr = (sm_er + sm_dr * lrv) * tr;
-            float cg = (sm_eg + sm_dg * lgv) * tg;
-            float cb = (sm_eb + sm_db * lbv) * tb;
+            float cr_c = (sm_er + sm_dr * lrv) * tr;
+            float cg_c = (sm_eg + sm_dg * lgv) * tg;
+            float cb_c = (sm_eb + sm_db * lbv) * tb;
             v_argb[i] = single_alpha_hi
-                      | (leaf_unit_byte(cr) << 16)
-                      | (leaf_unit_byte(cg) << 8)
-                      |  leaf_unit_byte(cb);
+                      | (leaf_unit_byte(cr_c) << 16)
+                      | (leaf_unit_byte(cg_c) << 8)
+                      |  leaf_unit_byte(cb_c);
         } else {
             lr[i] = lrv;
             lg[i] = lgv;
@@ -2662,10 +3466,22 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
                 continue;
             if (!in_depth[i0] || !in_depth[i1] || !in_depth[i2])
                 continue;
-            float x0 = sx[i0], y0 = sy[i0];
-            float x1 = sx[i1], y1 = sy[i1];
-            float x2 = sx[i2], y2 = sy[i2];
+            float x0 = sx[i0], y0 = sy_arr[i0];
+            float x1 = sx[i1], y1 = sy_arr[i1];
+            float x2 = sx[i2], y2 = sy_arr[i2];
             if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0.0f)
+                continue;
+            // Screen-bounds + zero-coverage subpixel triangle culling (matches pixel centers x+0.5, y+0.5).
+            float min_x = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+            float max_x = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+            if (max_x < 0.0f || min_x >= vp_w)
+                continue;
+            float min_y = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+            float max_y = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+            if (max_y < 0.0f || min_y >= vp_h)
+                continue;
+            if (ceilf(min_x - 0.5f) > floorf(max_x - 0.5f) ||
+                ceilf(min_y - 0.5f) > floorf(max_y - 0.5f))
                 continue;
             if (tri_mats && tri_mats[tri] != 0)
                 continue;
@@ -2691,10 +3507,21 @@ int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args)
                 continue;
             if (!in_depth[i0] || !in_depth[i1] || !in_depth[i2])
                 continue;
-            float x0 = sx[i0], y0 = sy[i0];
-            float x1 = sx[i1], y1 = sy[i1];
-            float x2 = sx[i2], y2 = sy[i2];
+            float x0 = sx[i0], y0 = sy_arr[i0];
+            float x1 = sx[i1], y1 = sy_arr[i1];
+            float x2 = sx[i2], y2 = sy_arr[i2];
             if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0.0f)
+                continue;
+            float min_x = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+            float max_x = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+            if (max_x < 0.0f || min_x >= vp_w)
+                continue;
+            float min_y = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+            float max_y = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+            if (max_y < 0.0f || min_y >= vp_h)
+                continue;
+            if (ceilf(min_x - 0.5f) > floorf(max_x - 0.5f) ||
+                ceilf(min_y - 0.5f) > floorf(max_y - 0.5f))
                 continue;
             int32_t mat_idx = tri_mats[tri];
             if ((uint32_t)mat_idx >= (uint32_t)mat_count)
@@ -2938,10 +3765,10 @@ static inline void catmull_rom_weights_128(double t, int16_t w[4])
     double f1 =  1.0 - 2.5 * t2 + 1.5 * t3;
     double f2 =  0.5 * t + 2.0 * t2 - 1.5 * t3;
     double f3 = -0.5 * t2 + 0.5 * t3;
-    int w0 = (int)llround(f0 * 128.0);
-    int w1 = (int)llround(f1 * 128.0);
-    int w2 = (int)llround(f2 * 128.0);
-    int w3 = (int)llround(f3 * 128.0);
+    int w0 = (int)fast_llround(f0 * 128.0);
+    int w1 = (int)fast_llround(f1 * 128.0);
+    int w2 = (int)fast_llround(f2 * 128.0);
+    int w3 = (int)fast_llround(f3 * 128.0);
     int err = 128 - (w0 + w1 + w2 + w3);
     if (w1 >= w2) w1 += err;
     else          w2 += err;

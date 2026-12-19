@@ -197,6 +197,7 @@ void  ome_request_redraw(void);
 void  ome_gpu_reset_textures(void);
 void  ome_trim_memory(int level);
 void  ome_flush_saves(void);
+void  ome_get_step_timings(int *lower_us, int *draw_us);
 int   ome_is_waiting(void);
 int   ome_is_modal_movie_playing(void);
 int   ome_get_step_count(int64_t* out_steps);

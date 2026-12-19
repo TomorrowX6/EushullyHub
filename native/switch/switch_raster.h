@@ -47,6 +47,7 @@ enum {
     SWITCH_SURF_MASKED_BLEND_OVER = 7,
     SWITCH_SURF_MOVIE_MASK_EXTRACT = 8,
     SWITCH_SURF_MOVIE_MASK_APPLY = 9,
+    SWITCH_SURF_MOSAIC_RECT = 10,
 };
 
 // All accel functions take a single pointer argument so Mono-NX's interpreter uses
@@ -222,10 +223,9 @@ typedef struct {
     const float *vertices;           // vertex_count * 6 floats: (px, py, pz, nx, ny, nz)
     const int32_t *indices;          // triangle_count * 3 int32_t
     const int32_t *tri_materials;    // triangle_count int32_t
-    const float *materials;          // material_count * 7 floats: (diffR, diffG, diffB, diffA, emisR, emisG, emisB)
-    const float *rot_m;              // 16 floats: row-major 4x4 rotation matrix
-    const float *clip_m;             // 16 floats: row-major 4x4 (world * viewProjection) matrix
-    const float *lights;             // light_count * 6 floats: (toLightX, toLightY, toLightZ, diffR, diffG, diffB)
+    const float *materials;          // material_count * 7 floats: (diffRGBA, emisRGB)
+    const float *view_proj_m;        // 16 floats: row-major 4x4 viewProjection matrix
+    const float *lights;             // light_count * 6 floats: (toLightXYZ, diffRGB)
     SwitchPolygonVertex *out_verts;  // capacity out_cap SwitchPolygonVertex
     int32_t vertex_count;
     int32_t triangle_count;
@@ -235,7 +235,13 @@ typedef struct {
     uint32_t leaf_color_argb;
     float viewport_w;
     float viewport_h;
-    float inv_scale;
+    float pos_x;
+    float pos_y;
+    float pos_z;
+    float rot_yaw;
+    float rot_pitch;
+    float rot_roll;
+    float scale;
     float fade;
     float amb_r;
     float amb_g;
@@ -244,7 +250,7 @@ typedef struct {
 } SwitchLeafArgs;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && (defined(__LP64__) || defined(_WIN64))
-_Static_assert(sizeof(SwitchLeafArgs) == 120, "SwitchLeafArgs size");
+_Static_assert(sizeof(SwitchLeafArgs) == 136, "SwitchLeafArgs size");
 #endif
 
 typedef struct {
@@ -263,7 +269,7 @@ typedef struct {
     int32_t (*lower_leaf)(const SwitchLeafArgs *args);
 } SwitchNativeAccelTable;
 
-#define SWITCH_NATIVE_ACCEL_ABI_VERSION 3
+#define SWITCH_NATIVE_ACCEL_ABI_VERSION 4
 
 // Single-pointer accel entry points (fast MINT_CALLI_NAT_FAST ABI).
 void switch_accel_blit_rgba(const SwitchBlitArgs *args);

@@ -425,7 +425,7 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
         if (File.Exists(primary))
         {
             string backupTemporary = backup + ".tmp";
-            File.Copy(primary, backupTemporary, overwrite: true);
+            CopyFileThrough(primary, backupTemporary, flushToDisk: true);
             File.Move(backupTemporary, backup, overwrite: true);
         }
         File.Move(temporary, primary, overwrite: true);
@@ -447,11 +447,29 @@ public sealed class DirectoryNativeDatStore : INativeDatStore
     {
         try
         {
-            File.Copy(source, destination, overwrite: true);
+            CopyFileThrough(source, destination, flushToDisk: true);
             return true;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Stream-based file copy avoiding <see cref="File.Copy(string, string, bool)"/> (whose Unix native
+    /// <c>SystemNative_CopyFile</c> can fail with <c>ENOSYS</c> on console filesystems such as Switch libnx).
+    /// </summary>
+    internal static void CopyFileThrough(string source, string destination, bool flushToDisk)
+    {
+        if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.Ordinal))
+        {
+            if (!File.Exists(source))
+                throw new FileNotFoundException("Source file does not exist.", source);
+            return;
+        }
+        using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 16384);
+        using var dst = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 16384);
+        src.CopyTo(dst, 16384);
+        if (flushToDisk) dst.Flush(flushToDisk: true);
     }
 
     /// <summary>Write <paramref name="path"/> through a sibling temporary and replace it in one move, so a crash

@@ -96,7 +96,7 @@ public sealed class SidecarNativeDatStore : INativeDatStore
     {
         int result = _inner.CopyNumberedPair(sourceSlot, destinationSlot);
         string source = SidecarPath(sourceSlot), destination = SidecarPath(destinationSlot);
-        if (File.Exists(source)) File.Copy(source, destination, overwrite: true);
+        if (File.Exists(source)) DirectoryNativeDatStore.CopyFileThrough(source, destination, flushToDisk: true);
         else if (File.Exists(destination)) File.Delete(destination);
         return result;
     }

@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
@@ -44,6 +45,7 @@
     <ProjectReference Include="..\Ome.Launcher.Core\Ome.Launcher.Core.csproj" />
     <ProjectReference Include="..\Ome.Commands\Ome.Commands.csproj" />
     <ProjectReference Include="..\Ome.Export\Ome.Export.csproj" />
+    <ProjectReference Include="..\..\..\native\Ome.NativeHost\Ome.NativeHost.csproj" />
   </ItemGroup>
 
 </Project>

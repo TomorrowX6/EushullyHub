@@ -85,7 +85,7 @@ target_include_directories(EushullyHub PRIVATE
 target_compile_definitions(EushullyHub PRIVATE SDL_MAIN_HANDLED EUSHULLY_HAVE_FFMPEG=1 EUSHULLY_HAVE_LIBPNG=1 U_DISABLE_RENAMING=1)
 target_compile_options(EushullyHub PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -ffunction-sections -fdata-sections)
 set_source_files_properties(mono_bridge.c PROPERTIES COMPILE_DEFINITIONS "EUSHULLY_BUILD_COMMIT=\"${EUSHULLY_BUILD_COMMIT}\"")
-target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename" "-Wl,--gc-sections")
+target_link_options(EushullyHub PRIVATE "-Wl,--wrap=SystemNative_Rename" "-Wl,--wrap=SystemNative_CopyFile" "-Wl,--gc-sections")
 add_dependencies(EushullyHub ffmpeg_wma)
 target_link_libraries(EushullyHub PRIVATE
     "-Wl,--start-group"

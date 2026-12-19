@@ -1,3 +1,7 @@
+#if !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE) && !defined(_DEFAULT_SOURCE) && !defined(__NEWLIB__)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <errno.h>
 #include <limits.h>
 #include <stdatomic.h>
@@ -58,4 +62,42 @@ int32_t __wrap_SystemNative_Rename(const char *source, const char *destination)
         return -1;
     }
     return 0;
+}
+
+int32_t __wrap_SystemNative_CopyFile(intptr_t sourceFd, intptr_t destinationFd, int64_t sourceLength)
+{
+    // libnx fsdev_fchmod returns ENOSYS, which makes dotnet_runtime's PAL
+    // SystemNative_CopyFile fail File.Copy on Switch SD storage. Copy raw
+    // bytes with read/write only; never call fchmod, futimens, or futimes.
+    int in_fd = (int)sourceFd;
+    int out_fd = (int)destinationFd;
+    (void)sourceLength;
+
+    uint8_t buf[16384];
+    for (;;) {
+        ssize_t n;
+        do {
+            n = read(in_fd, buf, sizeof(buf));
+        } while (n < 0 && errno == EINTR);
+        if (n == 0)
+            return 0;
+        if (n < 0)
+            return -1;
+
+        const uint8_t *p = buf;
+        size_t rem = (size_t)n;
+        while (rem > 0) {
+            ssize_t w;
+            do {
+                w = write(out_fd, p, rem);
+            } while (w < 0 && errno == EINTR);
+            if (w <= 0) {
+                if (w == 0)
+                    errno = EIO;
+                return -1;
+            }
+            p += (size_t)w;
+            rem -= (size_t)w;
+        }
+    }
 }

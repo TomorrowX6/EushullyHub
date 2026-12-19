@@ -132,19 +132,110 @@ public sealed class Live2DRenderState(Live2DMeshRenderState[] meshes)
 }
 
 /// <summary>Rarely-set optional fields of a <see cref="RenderObject"/> stored out-of-line so the common
-/// per-object struct stays compact (~200 B instead of ~912 B) during frame snapshots and lowering.</summary>
-public sealed record RenderObjectExtras(
-    SurfaceTransitionState? SurfaceTransition = null,
-    ColorTransitionState? ColorTransition = null,
-    Affine2D? RangeTransform = null,
-    RadialBlurRangeTransitionState? RadialBlurTransition = null,
-    DirectionalBlurRangeTransitionState? DirectionalBlurTransition = null,
-    PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
-    PolygonRenderState? Polygon = null,
-    Live2DRenderState? Live2D = null,
-    RotationCycleState Rotation = default,
-    ScaleCycleState ScaleCycle = default,
-    TranslationCycleState TranslationCycle = default);
+/// per-object struct stays compact (~200 B instead of ~912 B) during frame snapshots and lowering.
+/// Pooled across display-frame <see cref="GfxState.SnapshotVisibleObjects(long, System.Collections.Generic.List{RenderObject})"/>
+/// calls via <see cref="Reset"/> so animated objects allocate zero instances per frame.</summary>
+public sealed class RenderObjectExtras : System.IEquatable<RenderObjectExtras>
+{
+    public SurfaceTransitionState? SurfaceTransition { get; private set; }
+    public ColorTransitionState? ColorTransition { get; private set; }
+    public Affine2D? RangeTransform { get; private set; }
+    public RadialBlurRangeTransitionState? RadialBlurTransition { get; private set; }
+    public DirectionalBlurRangeTransitionState? DirectionalBlurTransition { get; private set; }
+    public PatternedSurfaceTransitionState? PatternedSurfaceTransition { get; private set; }
+    public PolygonRenderState? Polygon { get; private set; }
+    public Live2DRenderState? Live2D { get; private set; }
+    public RotationCycleState Rotation { get; private set; }
+    public ScaleCycleState ScaleCycle { get; private set; }
+    public TranslationCycleState TranslationCycle { get; private set; }
+
+    public RenderObjectExtras(
+        SurfaceTransitionState? SurfaceTransition = null,
+        ColorTransitionState? ColorTransition = null,
+        Affine2D? RangeTransform = null,
+        RadialBlurRangeTransitionState? RadialBlurTransition = null,
+        DirectionalBlurRangeTransitionState? DirectionalBlurTransition = null,
+        PatternedSurfaceTransitionState? PatternedSurfaceTransition = null,
+        PolygonRenderState? Polygon = null,
+        Live2DRenderState? Live2D = null,
+        RotationCycleState Rotation = default,
+        ScaleCycleState ScaleCycle = default,
+        TranslationCycleState TranslationCycle = default)
+    {
+        Reset(SurfaceTransition, ColorTransition, RangeTransform,
+              RadialBlurTransition, DirectionalBlurTransition,
+              PatternedSurfaceTransition, Polygon, Live2D,
+              Rotation, ScaleCycle, TranslationCycle);
+    }
+
+    internal void Reset(
+        SurfaceTransitionState? surfaceTransition = null,
+        ColorTransitionState? colorTransition = null,
+        Affine2D? rangeTransform = null,
+        RadialBlurRangeTransitionState? radialBlurTransition = null,
+        DirectionalBlurRangeTransitionState? directionalBlurTransition = null,
+        PatternedSurfaceTransitionState? patternedSurfaceTransition = null,
+        PolygonRenderState? polygon = null,
+        Live2DRenderState? live2D = null,
+        RotationCycleState rotation = default,
+        ScaleCycleState scaleCycle = default,
+        TranslationCycleState translationCycle = default)
+    {
+        SurfaceTransition = surfaceTransition;
+        ColorTransition = colorTransition;
+        RangeTransform = rangeTransform;
+        RadialBlurTransition = radialBlurTransition;
+        DirectionalBlurTransition = directionalBlurTransition;
+        PatternedSurfaceTransition = patternedSurfaceTransition;
+        Polygon = polygon;
+        Live2D = live2D;
+        Rotation = rotation;
+        ScaleCycle = scaleCycle;
+        TranslationCycle = translationCycle;
+    }
+
+    internal void ClearReferences()
+    {
+        Polygon = null;
+        Live2D = null;
+    }
+
+    public bool Equals(RenderObjectExtras? other)
+    {
+        if (ReferenceEquals(this, other)) return true;
+        if (other is null) return false;
+        return System.Collections.Generic.EqualityComparer<SurfaceTransitionState?>.Default.Equals(SurfaceTransition, other.SurfaceTransition)
+            && System.Collections.Generic.EqualityComparer<ColorTransitionState?>.Default.Equals(ColorTransition, other.ColorTransition)
+            && System.Collections.Generic.EqualityComparer<Affine2D?>.Default.Equals(RangeTransform, other.RangeTransform)
+            && System.Collections.Generic.EqualityComparer<RadialBlurRangeTransitionState?>.Default.Equals(RadialBlurTransition, other.RadialBlurTransition)
+            && System.Collections.Generic.EqualityComparer<DirectionalBlurRangeTransitionState?>.Default.Equals(DirectionalBlurTransition, other.DirectionalBlurTransition)
+            && System.Collections.Generic.EqualityComparer<PatternedSurfaceTransitionState?>.Default.Equals(PatternedSurfaceTransition, other.PatternedSurfaceTransition)
+            && System.Collections.Generic.EqualityComparer<PolygonRenderState?>.Default.Equals(Polygon, other.Polygon)
+            && ReferenceEquals(Live2D, other.Live2D)
+            && Rotation.Equals(other.Rotation)
+            && ScaleCycle.Equals(other.ScaleCycle)
+            && TranslationCycle.Equals(other.TranslationCycle);
+    }
+
+    public override bool Equals(object? obj) => obj is RenderObjectExtras other && Equals(other);
+
+    public override int GetHashCode()
+    {
+        var hash = new System.HashCode();
+        hash.Add(SurfaceTransition);
+        hash.Add(ColorTransition);
+        hash.Add(RangeTransform);
+        hash.Add(RadialBlurTransition);
+        hash.Add(DirectionalBlurTransition);
+        hash.Add(PatternedSurfaceTransition);
+        hash.Add(Polygon);
+        hash.Add(Live2D);
+        hash.Add(Rotation);
+        hash.Add(ScaleCycle);
+        hash.Add(TranslationCycle);
+        return hash.ToHashCode();
+    }
+}
 
 /// <summary>A renderable view of one visible gfx object — the host composites these in ascending-handle order
 /// (= the engine's z-order) each frame. Built by <see cref="GfxState.SnapshotVisibleObjects"/>; the surface
@@ -192,6 +283,34 @@ public readonly struct RenderObject : System.IEquatable<RenderObject>
     public PatternedSurfaceTransitionState? PatternedSurfaceTransition => _extras?.PatternedSurfaceTransition;
     public PolygonRenderState? Polygon => _extras?.Polygon;
     public Live2DRenderState? Live2D => _extras?.Live2D;
+
+    internal RenderObject(
+        long handle, long surfaceResId, long colorKey,
+        int srcX, int srcY, int w, int h, double dstX, double dstY,
+        TransformState transform, int alpha, long tint, int tintStrength,
+        BlendKind blend, bool multiplyTint, bool timeVarying,
+        bool copiesIntoAlphaTarget, int? sourceSlot, RenderObjectExtras? extras)
+    {
+        Handle = handle;
+        SurfaceResId = surfaceResId;
+        ColorKey = colorKey;
+        SrcX = srcX;
+        SrcY = srcY;
+        W = w;
+        H = h;
+        DstX = dstX;
+        DstY = dstY;
+        Transform = transform;
+        Alpha = alpha;
+        Tint = tint;
+        TintStrength = tintStrength;
+        Blend = blend;
+        MultiplyTint = multiplyTint;
+        TimeVarying = timeVarying;
+        CopiesIntoAlphaTarget = copiesIntoAlphaTarget;
+        SourceSlot = sourceSlot;
+        _extras = extras;
+    }
 
     public RenderObject(
         long Handle, long SurfaceResId, long ColorKey,

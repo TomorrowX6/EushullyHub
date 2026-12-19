@@ -68,18 +68,33 @@ public sealed class Scene3DLeafEffect
     // float (engine-re.md, "The x87 runs at single precision"), which .NET's float arithmetic does too.
     private Scene3DLeaf Step(Scene3DLeaf leaf, CrtRandom random)
     {
-        Vector3 position = leaf.Position + leaf.Velocity;
-        Vector3 rotation = leaf.Rotation + leaf.AngularVelocity;
-        Vector3 velocity = leaf.Velocity;
-        velocity.X = Centered(random) * DriftJitter + velocity.X;
-        velocity.Z = Centered(random) * DriftJitter + velocity.Z;
-        leaf = leaf with { Position = position, Rotation = rotation, Velocity = velocity };
-        if (position.Y < 0)
+        float px = leaf.Position.X + leaf.Velocity.X;
+        float py = leaf.Position.Y + leaf.Velocity.Y;
+        float pz = leaf.Position.Z + leaf.Velocity.Z;
+        float rx = leaf.Rotation.X + leaf.AngularVelocity.X;
+        float ry = leaf.Rotation.Y + leaf.AngularVelocity.Y;
+        float rz = leaf.Rotation.Z + leaf.AngularVelocity.Z;
+        float vx = Centered(random) * DriftJitter + leaf.Velocity.X;
+        float vy = leaf.Velocity.Y;
+        float vz = Centered(random) * DriftJitter + leaf.Velocity.Z;
+        if (py < 0f)
         {
-            leaf = Respawn(random);
-            leaf = leaf with { Position = leaf.Position with { Y = Height } };
+            Scene3DLeaf respawned = Respawn(random);
+            return new Scene3DLeaf(
+                new Vector3(respawned.Position.X, Height, respawned.Position.Z),
+                respawned.Velocity,
+                respawned.Rotation,
+                respawned.AngularVelocity,
+                respawned.Scale,
+                respawned.Mesh);
         }
-        return leaf;
+        return new Scene3DLeaf(
+            new Vector3(px, py, pz),
+            new Vector3(vx, vy, vz),
+            new Vector3(rx, ry, rz),
+            leaf.AngularVelocity,
+            leaf.Scale,
+            leaf.Mesh);
     }
 
     // leaf_particle_respawn@0x471a90: fourteen draws, in this order.

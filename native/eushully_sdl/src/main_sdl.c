@@ -2281,10 +2281,11 @@ int main(int argc, char** argv) {
     };
     const Uint64 switch_perf_freq = SDL_GetPerformanceFrequency();
     Uint64 switch_fps_window_start = SDL_GetPerformanceCounter();
-    Uint64 switch_step_ticks_acc = 0;
+    int64_t switch_lower_us_acc = 0;
+    int64_t switch_draw_us_acc = 0;
     Uint64 switch_present_ticks_acc = 0;
     int switch_fps_frames = 0;
-    char switch_hud_buf[64] = "";
+    char switch_hud_buf[80] = "";
     if (cfg.game_root && switch_menu.live_enabled) {
         char id[64] = {0};
         switch_modifier_profile(cfg.game_root, id, sizeof(id));
@@ -2442,10 +2443,12 @@ int main(int argc, char** argv) {
         int fw = 0, fh = 0;
 #ifdef __SWITCH__
         int step_timeout = (consecutive_idle < 4) ? 12 : 4;
-        Uint64 step_t0 = switch_menu.fps_overlay ? SDL_GetPerformanceCounter() : 0;
         int rc = ome_step_frame(step_timeout, &pixels, &fw, &fh);
         if (switch_menu.fps_overlay && rc == 1) {
-            switch_step_ticks_acc += SDL_GetPerformanceCounter() - step_t0;
+            int lu = 0, du = 0;
+            ome_get_step_timings(&lu, &du);
+            switch_lower_us_acc += (int64_t)lu;
+            switch_draw_us_acc += (int64_t)du;
         }
 #else
         int step_timeout = (consecutive_idle < 4) ? 8 : 4;
@@ -2581,12 +2584,14 @@ int main(int argc, char** argv) {
                         if (win_ticks >= switch_perf_freq / 2 && switch_fps_frames > 0) {
                             double win_sec = (double)win_ticks / (double)switch_perf_freq;
                             int fps = (int)((double)switch_fps_frames / win_sec + 0.5);
-                            double avg_step = ((double)switch_step_ticks_acc * 1000.0 / (double)switch_perf_freq) / (double)switch_fps_frames;
+                            double avg_lower = ((double)switch_lower_us_acc / 1000.0) / (double)switch_fps_frames;
+                            double avg_draw = ((double)switch_draw_us_acc / 1000.0) / (double)switch_fps_frames;
                             double avg_pres = ((double)switch_present_ticks_acc * 1000.0 / (double)switch_perf_freq) / (double)switch_fps_frames;
-                            snprintf(switch_hud_buf, sizeof(switch_hud_buf), "%d FPS | S:%.1f P:%.1fms",
-                                     fps, avg_step, avg_pres);
+                            snprintf(switch_hud_buf, sizeof(switch_hud_buf), "%d FPS | L:%.1f R:%.1f P:%.1fms A:%X",
+                                     fps, avg_lower, avg_draw, avg_pres, (unsigned int)eushully_switch_get_accel_mask());
                             switch_fps_window_start = now_perf;
-                            switch_step_ticks_acc = 0;
+                            switch_lower_us_acc = 0;
+                            switch_draw_us_acc = 0;
                             switch_present_ticks_acc = 0;
                             switch_fps_frames = 0;
                         }

@@ -59,6 +59,10 @@ public static class NativeAcceleration
         byte[] src, int srcW, int srcH, byte[] bg, int bgW, int bgH, byte[] dst, int dstW, int dstH,
         int sx, int sy, int sw, int sh, int dx, int dy);
 
+    public delegate bool SurfaceMosaicRectDelegate(
+        byte[] src, int srcW, int srcH, byte[] dst, int dstW, int dstH,
+        int sx, int sy, int dx, int dy, int width, int height, int dot, bool opaque);
+
     public delegate bool MovieMaskExtractDelegate(
         byte[] src, int srcW, int srcH, byte[] dst, int dstW, int dstH);
 
@@ -77,24 +81,30 @@ public static class NativeAcceleration
         int[] triMaterials,
         float[] materials,
         int materialCount,
-        in Matrix4x4 rotM,
-        in Matrix4x4 clipM,
+        in Matrix4x4 viewProj,
         ReadOnlySpan<float> lights,
         int lightCount,
-        Span<FramePolygonVertex> outVerts,
-        uint leafColorArgb,
         float viewportW,
         float viewportH,
-        float invScale,
+        float posX,
+        float posY,
+        float posZ,
+        float rotYaw,
+        float rotPitch,
+        float rotRoll,
+        float scale,
         float fade,
         float ambR,
         float ambG,
-        float ambB);
+        float ambB,
+        uint leafColorArgb,
+        Span<FramePolygonVertex> outVerts);
 
     public static Action<byte[], int, uint>? FillU32;
     public static Action<byte[], int>? SetAlphaOpaque;
     public static Func<byte[], int, bool>? HasNonOpaqueAlpha;
     public static Action<byte[], int, int, int>? Mosaic;
+    public static SurfaceMosaicRectDelegate? MosaicRect;
     public static RevealRectsDelegate? RevealRects;
     public static Crc32Delegate? Crc32Msb;
     public static Crc32Delegate? Crc32Reflected;
@@ -117,7 +127,7 @@ public static class NativeAcceleration
 
     /// <summary>True when Switch native C/NEON acceleration hooks are registered (Switch Mono interpreter).</summary>
     public static bool IsAvailable =>
-        FillU32 != null || Mosaic != null || RevealRects != null || LowerLeaf != null
+        FillU32 != null || Mosaic != null || MosaicRect != null || RevealRects != null || LowerLeaf != null
         || SurfaceFillRect != null || DrawGlyph != null
         || Ome.Engine.Model.SoftwareAffineRasterizer.NativeBlit != null;
 }

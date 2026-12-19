@@ -594,7 +594,20 @@ public sealed partial class Graphics
             return new(SurfaceMosaicOutcome.Copied);
         bool opaque = SurfaceKind(copy.SourceSurface) != 0;   // native forces the alpha of a kind other than 0
         byte[] from = source.Pixels, to = updated.Pixels;
-        if (NativeAcceleration.IsAvailable
+        int maxDim = System.Math.Max(width, height);
+        int effectiveDot = dot > maxDim ? maxDim : (int)dot;
+        bool handled = false;
+        if (NativeAcceleration.MosaicRect is { } nativeMosaicRect)
+        {
+            handled = nativeMosaicRect(
+                from, source.Width, source.Height,
+                to, updated.Width, updated.Height,
+                copy.SourceLeft, copy.SourceTop,
+                copy.DestinationLeft, copy.DestinationTop,
+                width, height, effectiveDot, opaque);
+        }
+        if (!handled
+            && NativeAcceleration.IsAvailable
             && copy.SourceLeft == 0 && copy.SourceTop == 0
             && copy.DestinationLeft == 0 && copy.DestinationTop == 0
             && width == source.Width && height == source.Height
@@ -602,12 +615,8 @@ public sealed partial class Graphics
             && NativeAcceleration.Mosaic is { } nativeMosaic)
         {
             System.Buffer.BlockCopy(from, 0, to, 0, to.Length);
-            if (dot > 1)
-            {
-                int maxDim = System.Math.Max(width, height);
-                int effectiveDot = dot > maxDim ? maxDim : (int)dot;
+            if (effectiveDot > 1)
                 nativeMosaic(to, width, height, effectiveDot);
-            }
             if (opaque)
             {
                 if (NativeAcceleration.SetAlphaOpaque is { } nativeOpaque)
@@ -615,8 +624,9 @@ public sealed partial class Graphics
                 else
                     for (int i = 3; i < to.Length; i += 4) to[i] = 255;
             }
+            handled = true;
         }
-        else
+        if (!handled)
         {
             for (int y = 0; y < height; y++)
             {
@@ -691,7 +701,7 @@ public sealed partial class Graphics
             {
                 if (_surfaceCoW.PrivateSlots.Contains(surfaceSlot))
                 {
-                    System.Array.Clear(image.Pixels);
+                    ZeroPixelBytes(image.Pixels);
                     KeepOpaque(surfaceSlot, image);
                     _surfaceCoW.BumpSlotVersion(surfaceSlot);
                 }
@@ -717,6 +727,14 @@ public sealed partial class Graphics
     }
 
     // ---- pixels ----
+
+    private static void ZeroPixelBytes(byte[] pixels)
+    {
+        if (Ome.Engine.Hosting.NativeAcceleration.FillU32 is { } nativeZero)
+            nativeZero(pixels, pixels.Length, 0u);
+        else
+            System.Array.Clear(pixels);
+    }
 
     // A render target without an alpha channel (kind 2) takes every write at alpha 255, as an X8R8G8B8 texture samples.
     // The image is the caller's private buffer, set in place.
@@ -752,10 +770,7 @@ public sealed partial class Graphics
             && prev.Height == safeHeight
             && prev.Pixels.Length == byteCount)
         {
-            if (Ome.Engine.Hosting.NativeAcceleration.FillU32 is { } nativeZero)
-                nativeZero(prev.Pixels, prev.Pixels.Length, 0u);
-            else
-                System.Array.Clear(prev.Pixels);
+            ZeroPixelBytes(prev.Pixels);
             _surfaceImages[slot] = prev;
         }
         else
@@ -968,7 +983,7 @@ public sealed partial class Graphics
         {
             if (_surfaceCoW.PrivateSlots.Contains(slot))
             {
-                System.Array.Clear(image.Pixels);
+                ZeroPixelBytes(image.Pixels);
                 _surfaceCoW.BumpSlotVersion(slot);
                 return true;
             }
@@ -998,7 +1013,7 @@ public sealed partial class Graphics
         {
             if (_surfaceCoW.PrivateSlots.Contains(slot))
             {
-                if (!copyPixels) System.Array.Clear(mutable.Pixels);
+                if (!copyPixels) ZeroPixelBytes(mutable.Pixels);
                 inPlace = true;
                 return mutable;
             }
@@ -1816,7 +1831,7 @@ public sealed partial class Graphics
             if (copyPixels)
                 System.Buffer.BlockCopy(existing.Pixels, 0, reused, 0, neededBytes);
             else
-                System.Array.Clear(reused);
+                ZeroPixelBytes(reused);
             return reused;
         }
 

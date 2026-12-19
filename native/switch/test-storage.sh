@@ -7,6 +7,7 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. rename_replace.c diag
 #include "diagnostics.h"
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. rename_replace.c diag
 #include <unistd.h>
 
 int32_t __wrap_SystemNative_Rename(const char *, const char *);
+int32_t __wrap_SystemNative_CopyFile(intptr_t sourceFd, intptr_t destinationFd, int64_t sourceLength);
 static int fail_replace;
 static int existing_destination_attempts;
 
@@ -98,9 +100,77 @@ int main(int argc, char **argv)
     assert(!switch_remove_game("uninstall", "../saves") && !switch_remove_game("uninstall", "shortcut"));
     assert(switch_remove_game("uninstall", "fixture") && access("uninstall/fixture", F_OK) != 0);
     check_save("saves/slot.sav", 2);
+
+    // Verify __wrap_SystemNative_CopyFile (Switch File.Copy ENOSYS workaround):
+    // 1) empty file (0 bytes)
+    {
+        int sfd = open("copy_empty.src", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        int dfd = open("copy_empty.dst", O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(sfd >= 0 && dfd >= 0);
+        assert(__wrap_SystemNative_CopyFile((intptr_t)sfd, (intptr_t)dfd, 0) == 0);
+        struct stat st;
+        assert(fstat(dfd, &st) == 0 && st.st_size == 0);
+        assert(close(sfd) == 0 && close(dfd) == 0);
+    }
+    // 2) >64 KiB (100 KiB) random binary file
+    {
+        const size_t N = 100u * 1024u + 37u;
+        uint8_t *src_buf = malloc(N);
+        uint8_t *dst_buf = malloc(N);
+        assert(src_buf && dst_buf);
+        uint32_t rng = 0x13579bdfu;
+        for (size_t i = 0; i < N; i++) {
+            rng = rng * 1664525u + 1013904223u;
+            src_buf[i] = (uint8_t)(rng >> 24);
+        }
+        FILE *sf = fopen("copy_big.src", "wb");
+        assert(sf && fwrite(src_buf, 1, N, sf) == N && fclose(sf) == 0);
+        int sfd = open("copy_big.src", O_RDONLY);
+        int dfd = open("copy_big.dst", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(sfd >= 0 && dfd >= 0);
+        assert(__wrap_SystemNative_CopyFile((intptr_t)sfd, (intptr_t)dfd, (int64_t)N) == 0);
+        assert(close(sfd) == 0 && close(dfd) == 0);
+        struct stat st;
+        assert(stat("copy_big.dst", &st) == 0 && (size_t)st.st_size == N);
+        FILE *df = fopen("copy_big.dst", "rb");
+        assert(df && fread(dst_buf, 1, N, df) == N && fclose(df) == 0);
+        assert(memcmp(src_buf, dst_buf, N) == 0);
+
+        // 3) overwrite existing larger target with smaller payload
+        const char *small_msg = "ARTERIAL_RT_DAT_V4";
+        size_t slen = strlen(small_msg);
+        FILE *smf = fopen("copy_small.src", "wb");
+        assert(smf && fwrite(small_msg, 1, slen, smf) == slen && fclose(smf) == 0);
+        sfd = open("copy_small.src", O_RDONLY);
+        dfd = open("copy_big.dst", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(sfd >= 0 && dfd >= 0);
+        assert(__wrap_SystemNative_CopyFile((intptr_t)sfd, (intptr_t)dfd, (int64_t)slen) == 0);
+        assert(close(sfd) == 0 && close(dfd) == 0);
+        assert(stat("copy_big.dst", &st) == 0 && (size_t)st.st_size == slen);
+        char check_buf[64] = {0};
+        df = fopen("copy_big.dst", "rb");
+        assert(df && fread(check_buf, 1, slen, df) == slen && fclose(df) == 0);
+        assert(memcmp(check_buf, small_msg, slen) == 0);
+
+        // 4) invalid fd error propagation (EBADF preserved on both source and destination)
+        dfd = open("copy_err.dst", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(dfd >= 0);
+        errno = 0;
+        assert(__wrap_SystemNative_CopyFile((intptr_t)-1, (intptr_t)dfd, 10) == -1 && errno == EBADF);
+        assert(close(dfd) == 0);
+        sfd = open("copy_small.src", O_RDONLY);
+        assert(sfd >= 0);
+        errno = 0;
+        assert(__wrap_SystemNative_CopyFile((intptr_t)sfd, (intptr_t)-1, (int64_t)slen) == -1 && errno == EBADF);
+        assert(close(sfd) == 0);
+
+        free(src_buf);
+        free(dst_buf);
+    }
     return 0;
 }
 EOF
+grep -q -- '-Wl,--wrap=SystemNative_CopyFile' CMakeLists.txt
 "$tmp/test" "$tmp"
 test "$(find "$tmp" -name '.eushully-rename.*' -print -quit)" = ""
 (

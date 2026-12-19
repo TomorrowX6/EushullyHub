@@ -384,7 +384,7 @@ public sealed partial class GfxState
     // The Live2D record of a handle in a snapshot, in its turn of the walk (gfx_model_draw_live2d@0x4b0360): a made
     // record whose slot holds a model composes its world matrix, which steps its timed translation, and its model is
     // drawn (live2d design §3.4).
-    private void SnapshotLive2D(long handle, long nowMs, List<RenderObject> list)
+    private void SnapshotLive2D(long handle, long nowMs, List<RenderObject> list, bool poolExtras)
     {
         GfxModel record = _scene.Live2DModels[handle];
         if (!Live2DRecordDrawn(record)) return;
@@ -401,9 +401,13 @@ public sealed partial class GfxState
                                                       Live2DScreen.Height * 0.5f - pose.Model.CanvasHeight, 0f);
         if (record.TransformSet) world *= recordMatrix;
         var state = new Live2DRenderState(LowerLive2DMeshes(slot, pose, world));
+        RenderObjectExtras extras = poolExtras
+            ? _extrasPool.Rent(live2D: state)
+            : new RenderObjectExtras(Live2D: state);
         // To code that knows no Live2D models this is an object that draws nothing, as a polygon is.
-        list.Add(new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, default, 255, 0xffffff, 0,
-                                  BlendKind.Opaque, false, TimeVarying: moving || tweening, Live2D: state));
+        list.Add(new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, 255, 0xffffff, 0,
+                                  BlendKind.Opaque, false, timeVarying: moving || tweening,
+                                  copiesIntoAlphaTarget: false, sourceSlot: null, extras: extras));
     }
 
     /// <summary>True while a drawn Live2D record's model moves or its timed transform runs: each frame then differs.

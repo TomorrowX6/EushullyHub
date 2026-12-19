@@ -46,12 +46,17 @@ public sealed partial class GfxState
         internal FramePolygonVertex[]? ClippedBaseVertices;
         internal int ClippedCullMode;
 
-        // Level 2: final color-modulated geometry for the current ShownColor and BlendMode. Replaced, never mutated,
-        // so that a frame description holding it stays valid (FramePolygonGeometry).
+        // Level 2: final color-modulated geometry for the current ShownColor and BlendMode. During display LowerFrame,
+        // modulated vertices ping-pong across two backing arrays matching Graphics._frames[2] lifetime so 0x323 fade
+        // animations allocate zero vertex arrays per frame without aliasing in-flight frames or retained snapshots.
         internal FramePolygonGeometry? Geometry;
         internal uint GeometryColor;
         internal int GeometryBlendMode;
         internal int GeometryCullMode;
+        internal bool GeometryIsPooled;
+        internal FramePolygonVertex[]?[]? PingPongModulatedVertices;
+        internal int PingPongIndex;
+        internal long LastPingPongFrameId = -1;
 
         internal GfxPolygon Clone() => new()
         {
@@ -111,6 +116,8 @@ public sealed partial class GfxState
         polygon.ShownColor = polygon.Color;
         polygon.ClippedBaseVertices = null;
         polygon.Geometry = null;
+        polygon.GeometryIsPooled = false;
+        polygon.PingPongModulatedVertices = null;
         MarkRetainedMutation();
     }
 
@@ -272,11 +279,14 @@ public sealed partial class GfxState
     // (<see cref="CullMode"/>). A vertex's w is 1, so its z runs linearly across the screen and the triangle is cut at
     // those depths exactly. Native also tests each polygon's depth against the polygons before it; the port does not,
     // and draws a later polygon over an earlier one (backlog.md, "Polygons are not depth-tested").
-    private static FramePolygonGeometry LowerPolygon(GfxPolygon polygon, int cullMode)
+    private FramePolygonGeometry LowerPolygon(GfxPolygon polygon, int cullMode, bool allowPingPong)
     {
         uint shownColor = polygon.ShownColor;
-        if (polygon.Geometry is { } lowered && polygon.GeometryColor == shownColor
-            && polygon.GeometryBlendMode == polygon.BlendMode && polygon.GeometryCullMode == cullMode)
+        if (polygon.Geometry is { } lowered
+            && (!polygon.GeometryIsPooled || allowPingPong)
+            && polygon.GeometryColor == shownColor
+            && polygon.GeometryBlendMode == polygon.BlendMode
+            && polygon.GeometryCullMode == cullMode)
             return lowered;
 
         FramePolygonVertex[] baseVertices = polygon.ClippedBaseVertices is { } cachedBase
@@ -293,6 +303,7 @@ public sealed partial class GfxState
         };
 
         FramePolygonVertex[] finalVertices;
+        bool usedPingPong = false;
         if (shownColor == 0xffffffff || baseVertices.Length == 0)
         {
             finalVertices = baseVertices;
@@ -303,7 +314,27 @@ public sealed partial class GfxState
             uint cr = (shownColor >> 16) & 0xffu;
             uint cg = (shownColor >> 8) & 0xffu;
             uint cb = shownColor & 0xffu;
-            finalVertices = new FramePolygonVertex[baseVertices.Length];
+            if (allowPingPong && polygon.LastPingPongFrameId != _live2DDisplayFrameId)
+            {
+                polygon.PingPongIndex ^= 1;
+                polygon.LastPingPongFrameId = _live2DDisplayFrameId;
+                polygon.PingPongModulatedVertices ??= new FramePolygonVertex[]?[2];
+                FramePolygonVertex[]? slot = polygon.PingPongModulatedVertices[polygon.PingPongIndex];
+                if (slot != null && slot.Length == baseVertices.Length)
+                {
+                    finalVertices = slot;
+                }
+                else
+                {
+                    finalVertices = new FramePolygonVertex[baseVertices.Length];
+                    polygon.PingPongModulatedVertices[polygon.PingPongIndex] = finalVertices;
+                }
+                usedPingPong = true;
+            }
+            else
+            {
+                finalVertices = new FramePolygonVertex[baseVertices.Length];
+            }
             for (int i = 0; i < baseVertices.Length; i++)
             {
                 ref readonly FramePolygonVertex v = ref baseVertices[i];
@@ -320,6 +351,7 @@ public sealed partial class GfxState
         polygon.GeometryColor = shownColor;
         polygon.GeometryBlendMode = polygon.BlendMode;
         polygon.GeometryCullMode = cullMode;
+        polygon.GeometryIsPooled = usedPingPong;
         return polygon.Geometry;
     }
 
@@ -454,16 +486,21 @@ public sealed partial class GfxState
 
     // The polygon of a handle in a snapshot, in its turn of the walk: gfx_render_frame draws one that is built, after
     // running its fade.
-    private void SnapshotPolygon(long handle, long nowMs, List<RenderObject> list)
+    private void SnapshotPolygon(long handle, long nowMs, List<RenderObject> list, bool poolExtras)
     {
         GfxPolygon polygon = _scene.Polygons[handle];
         if (!polygon.Made) return;
         SamplePolygonFade(polygon, nowMs);
-        var state = new PolygonRenderState(LowerPolygon(polygon, CullMode), Texture(polygon.TextureSlot0),
+        var state = new PolygonRenderState(LowerPolygon(polygon, CullMode, allowPingPong: poolExtras && _allowLive2DPingPong),
+                                           Texture(polygon.TextureSlot0),
                                            Texture(polygon.TextureSlot1));
+        RenderObjectExtras extras = poolExtras
+            ? _extrasPool.Rent(polygon: state)
+            : new RenderObjectExtras(Polygon: state);
         // To code that knows no polygons this is an object that draws nothing: no surface, and opaque.
-        list.Add(new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, default, 255, 0xffffff, 0,
-                                  BlendKind.Opaque, false, TimeVarying: polygon.FadeEnabled, Polygon: state));
+        list.Add(new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, 255, 0xffffff, 0,
+                                  BlendKind.Opaque, false, timeVarying: polygon.FadeEnabled,
+                                  copiesIntoAlphaTarget: false, sourceSlot: null, extras: extras));
 
         PolygonTextureState Texture(int slot)
         {

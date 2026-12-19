@@ -27,6 +27,7 @@ void eushully_switch_video_mark_mode_dirty(void);
 
 int eushully_switch_engine_main(int argc, char **argv);
 int eushully_switch_bind_engine(const char *assembly_path);
+int eushully_switch_get_accel_mask(void);
 enum { SAVE_LIST, SAVE_DELETE, SAVE_EXPORT, SAVE_IMPORT, SAVE_RESTORE };
 int switch_save_action(int action, const char *game, const char *name, char *out, int cap);
 typedef int (*SwitchProgress)(int phase, int percent);
