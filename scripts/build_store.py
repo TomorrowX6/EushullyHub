@@ -7,8 +7,9 @@ from GitHub Release artifacts:
   - Nintendo Switch latest metadata & bundle under switch/ (when --switch-zip is provided)
 
 All outputs are staged into --out (never committed to git) so they can be uploaded
-under the allowed prefixes (fdroid/repo/, altstore/, switch/) of the existing
-https://eushully.000.moe Cloudflare R2 bucket without touching any game CDN directories.
+under store/{fdroid/repo/, altstore/, switch/} of the existing Hugging Face dataset
+(Miku2233/eu-assets, served via https://eushully.000.moe/store/files/...) without
+touching any game CDN directories or Cloudflare Workers.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from typing import Any, Callable
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BASE_URL = "https://eushully.000.moe"
+DEFAULT_BASE_URL = "https://eushully.000.moe/store/files"
 DEFAULT_GITHUB_REPO = "TomorrowX6/EushullyHub"
 DEFAULT_WEBSITE = "https://github.com/TomorrowX6/EushullyHub"
 DEFAULT_PACKAGE_ID = "io.github.eushullyhub"

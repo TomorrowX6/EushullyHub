@@ -34,9 +34,9 @@
 
 | プラットフォーム | 動作環境 | パッケージ | リポジトリ / 更新ミラー |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk)（直接インストール） | F-Droid / 更新ミラー：`https://eushully.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa)（未署名・サイドロード用） | SideStore / AltStore：`https://eushully.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Homebrew Menu · フルアプリモード | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip)（ZIP 全体を SD カードルートへ展開；ゲーム内ムービーはスキップ） | 更新ミラー：`https://eushully.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk)（直接インストール） | F-Droid / 更新ミラー：`https://eushully.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa)（未署名・サイドロード用） | SideStore / AltStore：`https://eushully.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Homebrew Menu · フルアプリモード | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip)（ZIP 全体を SD カードルートへ展開；ゲーム内ムービーはスキップ） | 更新ミラー：`https://eushully.000.moe/store/files/switch/latest.json` |
 
 Linux SDL2 デスクトッププロトタイプはソースコードからビルドできます（リリース配布なし）。
 
@@ -56,7 +56,7 @@ Linux SDL2 デスクトッププロトタイプはソースコードからビル
 <details>
 <summary><strong>iOS / iPadOS ガイド</strong></summary>
 
-1. **サイドロードと更新**：SideStore / AltStore に `https://eushully.000.moe/altstore/source.json` を追加するか、未署名 IPA を Sideloadly / TrollStore / LiveContainer 等で導入してください。アプリ内更新チェックでは Markdown リリースノートの表示、SideStore / AltStore 直接起動、IPA のダウンロードと共有が可能です。
+1. **サイドロードと更新**：SideStore / AltStore に `https://eushully.000.moe/store/files/altstore/source.json` を追加するか、未署名 IPA を Sideloadly / TrollStore / LiveContainer 等で導入してください。アプリ内更新チェックでは Markdown リリースノートの表示、SideStore / AltStore 直接起動、IPA のダウンロードと共有が可能です。
 2. **ゲームの取り込み**：フォルダ、ZIP / 7z / RAR / TAR、`.iso` / `.mdf` / `.bin` / `.img` ディスクイメージをバックグラウンド保護付きで取り込めます。「ファイル」アプリで `この iPhone/iPad 内 → EushullyHub → Games` にフォルダをコピーしてプル更新することも可能です。
 3. **設定とゲーム内ツール**：**WebDAV クラウドセーブ**（パスワードは iOS キーチェーン保存）、**カスタムフォント管理**、**クラッシュ・エンジンログ閲覧/共有**、**ストレージ・キャッシュ削除**、**オープンソースライセンス**、**画面常時点灯**を設定可能。ゲーム内メニューから 4 系統ミキサー、常時点灯切替、ドラッグ＆ドロップ仮想パッドエディタ（ABXY/BAYX ＆ グリッドスナップ）、スクリーンショット、モディファイアを利用できます。
 
@@ -69,7 +69,7 @@ Linux SDL2 デスクトッププロトタイプはソースコードからビル
 - **ライブラリとお気に入り**：方向キー / 左スティックで選択、**ZL / ZR** で **すべて / お気に入り / インストール済み** タブを切替、**A** で詳細、**X** で検索、**Y** で設定、**+** でオンラインカタログ、**−** でローカル導入、**B** で戻る / 終了。作品詳細で **Y** または「お気に入り」を選ぶとお気に入り登録できます。
 - **ゲーム内メニュー・ミキサー・撮影**：プレイ中に **+** または **L + R** でメニューを開き、ゲーム速度、Ctrl スキップ固定、**4 系統オーディオミキサー（マスター / BGM / 効果音 / ボイス、各系統ミュート＆永続化）**、**クリーン PNG スクリーンショット**（`/switch/eushullyhub/screenshots/` に保存）、FPS 表示、コントローラー割り当て、リアルタイムモディファイア、ライブラリへ戻る操作を行えます。
 - **セーブ管理と WebDAV 同期**：セーブは `/switch/eushullyhub/saves/` に作品別保存され、ZIP 書き出し / 取り込み / 復元に対応。「設定 → WebDAV クラウドセーブ」（`/switch/eushullyhub/webdav.ini`）を設定すると双方向同期・`.conflict-*` 競合保護・起動/終了時の自動同期が利用できます。
-- **パッチ・診断・更新ミラー**：`/switch/eushullyhub/patches/<ゲームフォルダ>/patch.zip` でバックアップ付きの可逆パッチを適用できます。更新確認は GitHub API に到達できない場合に `https://eushully.000.moe/switch/latest.json` へ自動フォールバックします。Switch 版はソフトウェアレンダリングで動作し、現在ゲーム内ムービーはスキップされます。
+- **パッチ・診断・更新ミラー**：`/switch/eushullyhub/patches/<ゲームフォルダ>/patch.zip` でバックアップ付きの可逆パッチを適用できます。更新確認は GitHub API に到達できない場合に `https://eushully.000.moe/store/files/switch/latest.json` へ自動フォールバックします。Switch 版はソフトウェアレンダリングで動作し、現在ゲーム内ムービーはスキップされます。
 
 </details>
 

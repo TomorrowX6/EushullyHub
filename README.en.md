@@ -34,9 +34,9 @@ Download packages from the [latest release](https://github.com/TomorrowX6/Eushul
 
 | Platform | Requirements | Package | Repository / Mirror |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk) (direct install) | F-Droid / mirror: `https://eushully.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa) (unsigned IPA for sideloading) | SideStore / AltStore: `https://eushully.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Homebrew Menu · Full-application mode | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip) (extract full ZIP to SD root; in-game movies skipped) | Update mirror: `https://eushully.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk) (direct install) | F-Droid / mirror: `https://eushully.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa) (unsigned IPA for sideloading) | SideStore / AltStore: `https://eushully.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Homebrew Menu · Full-application mode | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip) (extract full ZIP to SD root; in-game movies skipped) | Update mirror: `https://eushully.000.moe/store/files/switch/latest.json` |
 
 A Linux SDL2 desktop prototype can be built from source (no prebuilt release archive).
 
@@ -56,7 +56,7 @@ A Linux SDL2 desktop prototype can be built from source (no prebuilt release arc
 <details>
 <summary><strong>iOS / iPadOS Guide</strong></summary>
 
-1. **Sideload & update**: Add `https://eushully.000.moe/altstore/source.json` in SideStore or AltStore, or install the unsigned IPA via Sideloadly, TrollStore, or LiveContainer. In-app update checks display Markdown release notes, offer SideStore/AltStore deep links, and can download & share the IPA directly.
+1. **Sideload & update**: Add `https://eushully.000.moe/store/files/altstore/source.json` in SideStore or AltStore, or install the unsigned IPA via Sideloadly, TrollStore, or LiveContainer. In-app update checks display Markdown release notes, offer SideStore/AltStore deep links, and can download & share the IPA directly.
 2. **Import games**: Import folders, ZIP / 7z / RAR / TAR archives, or `.iso` / `.mdf` / `.bin` / `.img` disc images with background activity protection; or copy game folders into `On My iPhone/iPad → EushullyHub → Games` via the Files app and pull to refresh.
 3. **Settings & in-game tools**: Includes **WebDAV cloud saves** (Keychain-secured password), **Custom fonts**, **Crash & engine log viewer/exporter**, **Storage & cache cleaner**, **Open-source licenses**, and **Keep screen awake**. The in-game menu provides the 4-bus audio mixer, live screen-awake toggle, visual drag-and-drop gamepad editor (ABXY/BAYX + grid snap), screenshots, and live modifiers.
 
@@ -69,7 +69,7 @@ A Linux SDL2 desktop prototype can be built from source (no prebuilt release arc
 - **Library & Favorites**: Navigate with D-pad/left stick, press **ZL / ZR** to switch **All / Favorites / Installed** filter tabs, **A** for details, **X** to search, **Y** for Settings, **+** for Online catalog, **−** for local imports, and **B** to go back/exit. Press **Y** inside a game's details (or select **Favorite**) to star/unstar it.
 - **In-game menu, mixer & screenshots**: Press **+** or **L + R** during gameplay to open the in-game menu for speed control, latched Ctrl skip, the **4-bus Audio Mixer (Master / BGM / SE / Voice with per-bus mute & persistence)**, **Take screenshot** (saves clean RGBA PNGs to `/switch/eushullyhub/screenshots/`), FPS overlay, controller remapping, live modifiers (presets, party stats, items, value scanner), or returning to the library.
 - **Save manager & WebDAV sync**: Saves are isolated under `/switch/eushullyhub/saves/` with ZIP export/import/restore. Configure **Settings → WebDAV cloud saves** (`/switch/eushullyhub/webdav.ini`) for two-way sync with automatic `.conflict-*` preservation and optional auto-sync on launch/exit.
-- **Patches, diagnostics & update mirror**: Place `patch.zip` in `/switch/eushullyhub/patches/<folder>/` for reversible patching. Update checks automatically fall back to `https://eushully.000.moe/switch/latest.json` when GitHub API is unreachable or rate-limited. The Switch build uses software rendering and currently skips in-game movies.
+- **Patches, diagnostics & update mirror**: Place `patch.zip` in `/switch/eushullyhub/patches/<folder>/` for reversible patching. Update checks automatically fall back to `https://eushully.000.moe/store/files/switch/latest.json` when GitHub API is unreachable or rate-limited. The Switch build uses software rendering and currently skips in-game movies.
 
 </details>
 

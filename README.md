@@ -34,9 +34,9 @@
 
 | 平台 | 系统要求 | 安装包 | 软件源 / 更新镜像 |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk)（直接安装） | F-Droid / 更新镜像：`https://eushully.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa)（未签名，需自行签名侧载） | SideStore / AltStore：`https://eushully.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip)（整包解压至 SD 卡根目录；暂不播放游戏内影片） | 更新镜像：`https://eushully.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.21-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-arm64-v8a.apk)（直接安装） | F-Droid / 更新镜像：`https://eushully.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.21-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-ios-unsigned.ipa)（未签名，需自行签名侧载） | SideStore / AltStore：`https://eushully.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Homebrew Menu · 完整应用模式 | [EushullyHub-v0.5.21-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.21/EushullyHub-v0.5.21-switch.zip)（整包解压至 SD 卡根目录；暂不播放游戏内影片） | 更新镜像：`https://eushully.000.moe/store/files/switch/latest.json` |
 
 Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
@@ -56,7 +56,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 <details>
 <summary><strong>iOS / iPadOS 使用指南</strong></summary>
 
-1. **侧载与更新**：在 SideStore / AltStore 添加软件源 `https://eushully.000.moe/altstore/source.json`，或下载未签名 IPA 使用 Sideloadly / TrollStore / LiveContainer 等工具安装。应用内支持检查更新、查看 Markdown 更新日志、一键跳转 SideStore / AltStore 或下载并分享 IPA。
+1. **侧载与更新**：在 SideStore / AltStore 添加软件源 `https://eushully.000.moe/store/files/altstore/source.json`，或下载未签名 IPA 使用 Sideloadly / TrollStore / LiveContainer 等工具安装。应用内支持检查更新、查看 Markdown 更新日志、一键跳转 SideStore / AltStore 或下载并分享 IPA。
 2. **导入游戏**：支持导入游戏目录、ZIP / 7z / RAR / TAR 压缩包及 `.iso` / `.mdf` / `.bin` / `.img` 光盘镜像，支持后台任务保活；亦可通过「文件」App 将游戏目录复制到 `我的 iPhone/iPad → EushullyHub → Games` 后下拉刷新。
 3. **设置与局内工具**：设置中内置 **WebDAV 云存档同步**（密码存于 iOS 钥匙串）、**自定义字体管理**、**崩溃与引擎日志查看/分享**、**存储与缓存清理**、**开源许可证**与**游玩屏幕常亮**开关；游戏内菜单支持四轨独立音频混音、屏幕常亮热切、可视化拖拽虚拟按键编辑器（含 ABXY/BAYX 切换与网格对齐）、一键截图及实时修改器。
 
@@ -69,7 +69,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 - **游戏库与收藏**：方向键/左摇杆浏览，**ZL / ZR** 切换 **全部 / 收藏 / 已安装** 筛选标签，**A** 打开详情，**X** 搜索，**Y** 打开设置，**+** 打开在线目录，**−** 打开本地导入，**B** 返回或退出。在游戏详情中按 **Y** 或选择「收藏」可将作品加入收藏夹。
 - **局内菜单、混音与截图**：按 **+** 或 **L + R** 打开游戏内菜单，可调节游戏速度、持续快进、**四轨音频混音器（主音量 / BGM / 音效 / 语音，含独立静音并自动持久化）**、**一键纯净 PNG 截图**（保存至 `/switch/eushullyhub/screenshots/`）、FPS 叠层、改键、实时修改器（预设 / 角色 / 材料道具库 / 数值搜索器）或返回游戏库。
 - **存档管理与 WebDAV 云同步**：存档按游戏隔离保存在 `/switch/eushullyhub/saves/`，支持 ZIP 导出/导入/恢复，以及在「设置 → WebDAV 云存档」中配置 `/switch/eushullyhub/webdav.ini` 实现双向同步与 `.conflict-*` 冲突备份（支持启动前与退出时自动同步）。
-- **补丁、诊断与更新镜像**：补丁 `patch.zip` 置于 `/switch/eushullyhub/patches/<游戏目录名>/`，覆盖前自动备份并支持还原；检查更新在 GitHub API 不可达或限流时自动回退至 `https://eushully.000.moe/switch/latest.json`。Switch 版使用软件渲染，目前会跳过游戏内影片。
+- **补丁、诊断与更新镜像**：补丁 `patch.zip` 置于 `/switch/eushullyhub/patches/<游戏目录名>/`，覆盖前自动备份并支持还原；检查更新在 GitHub API 不可达或限流时自动回退至 `https://eushully.000.moe/store/files/switch/latest.json`。Switch 版使用软件渲染，目前会跳过游戏内影片。
 
 </details>
 
