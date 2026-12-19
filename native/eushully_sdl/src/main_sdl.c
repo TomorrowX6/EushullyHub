@@ -2065,7 +2065,9 @@ int eushully_sdl_main(int argc, char** argv) {
     g_use_gpu = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
-    last_software_frame = NULL;
+    g_last_sw_frame = NULL;
+    g_last_sw_w = 0;
+    g_last_sw_h = 0;
 #else
 int main(int argc, char** argv) {
     g_use_gpu = 0;
@@ -2835,9 +2837,9 @@ int main(int argc, char** argv) {
 #ifdef __SWITCH__
     switch_text_entry_cancel_all();
 #endif
-#ifdef EUSHULLY_IOS
-    last_software_frame = NULL;
-#endif
+    g_last_sw_frame = NULL;
+    g_last_sw_w = 0;
+    g_last_sw_h = 0;
 #if !defined(_WIN32)
     atomic_store_explicit(&g_session_active, 0, memory_order_seq_cst);
 #else
