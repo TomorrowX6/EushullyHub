@@ -40,6 +40,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         private const val SAVE_BACKUP_KEEP = 5
         private const val SAVE_SPACE_MARGIN_BYTES = 16L * 1024L * 1024L
         private const val MAX_IMPORT_DIR_DEPTH = 16
+        private val activeSaveOperations = AtomicInteger(0)
+
+        internal fun hasActiveSaveOperation(): Boolean = activeSaveOperations.get() > 0
 
         private fun isBackupableSaveFile(file: File): Boolean =
             file.isFile && !file.name.startsWith(".") && !SaveBackupRestore.isDiagnosticLogFile(file.name)
@@ -120,6 +123,18 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     private val refreshGeneration = AtomicInteger(0)
     private val opInProgress = AtomicBoolean(false)
     private var activeProgressDialog: Dialog? = null
+
+    private fun tryBeginSaveOp(): Boolean {
+        if (!opInProgress.compareAndSet(false, true)) return false
+        activeSaveOperations.incrementAndGet()
+        return true
+    }
+
+    private fun endSaveOp() {
+        if (opInProgress.compareAndSet(true, false)) {
+            activeSaveOperations.decrementAndGet()
+        }
+    }
 
     override fun activeGameAccentColor(): Int =
         if (::descriptor.isInitialized) descriptor.accentColor else UiKit.primaryColor(this)
@@ -210,7 +225,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 .setTitle(R.string.save_manager_clear)
                 .setMessage(getString(R.string.save_clear_confirm_msg, clearableCount))
                 .setPositiveButton(R.string.confirm) { _, _ ->
-                    if (blockIfGameRunning() || !opInProgress.compareAndSet(false, true)) return@setPositiveButton
+                    if (blockIfGameRunning() || !tryBeginSaveOp()) return@setPositiveButton
                     val dlg = InstallManager.showIndefiniteDialog(
                         this,
                         getString(R.string.save_manager_clear),
@@ -241,7 +256,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 }
                             }
                         } finally {
-                            opInProgress.set(false)
+                            endSaveOp()
                         }
                     }
                 }
@@ -460,16 +475,8 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun chooseImportFiles() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_IMPORT_ZIP)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        if (!DocumentPickerLauncher.launch(this, REQ_IMPORT_ZIP, allowMultiple = false)) {
+            DocumentPickerLauncher.showUnavailable(this)
         }
     }
 
@@ -500,7 +507,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun restoreFromBackup(backup: File) {
         if (blockIfGameRunning()) return
-        if (!opInProgress.compareAndSet(false, true)) return
+        if (!tryBeginSaveOp()) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_import_title),
@@ -542,12 +549,12 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                 } finally {
-                    opInProgress.set(false)
+                    endSaveOp()
                     runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
         } catch (_: Throwable) {
-            opInProgress.set(false)
+            endSaveOp()
             safeDismissProgress(dlg)
         }
     }
@@ -723,7 +730,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
 
     private fun importDirectory(treeUri: Uri) {
         if (blockIfGameRunning()) return
-        if (!opInProgress.compareAndSet(false, true)) return
+        if (!tryBeginSaveOp()) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_import),
@@ -860,18 +867,18 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     if (!rollbackAttempted || rollbackComplete) {
                         runCatching { rollbackDir.deleteRecursively() }
                     }
-                    opInProgress.set(false)
+                    endSaveOp()
                     runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
         } catch (_: Throwable) {
-            opInProgress.set(false)
+            endSaveOp()
             safeDismissProgress(dlg)
         }
     }
 
     private fun exportZip(uri: Uri) {
-        if (!opInProgress.compareAndSet(false, true)) return
+        if (!tryBeginSaveOp()) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_export),
@@ -910,19 +917,19 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                         }
                     }
                 } finally {
-                    opInProgress.set(false)
+                    endSaveOp()
                     runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
         } catch (_: Throwable) {
-            opInProgress.set(false)
+            endSaveOp()
             safeDismissProgress(dlg)
         }
     }
 
     private fun importZip(uri: Uri) {
         if (blockIfGameRunning()) return
-        if (!opInProgress.compareAndSet(false, true)) return
+        if (!tryBeginSaveOp()) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_import),
@@ -996,12 +1003,12 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     if (!rollbackAttempted || rollbackComplete) {
                         runCatching { rollbackDir.deleteRecursively() }
                     }
-                    opInProgress.set(false)
+                    endSaveOp()
                     runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
         } catch (_: Throwable) {
-            opInProgress.set(false)
+            endSaveOp()
             safeDismissProgress(dlg)
         }
     }

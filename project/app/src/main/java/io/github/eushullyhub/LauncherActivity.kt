@@ -16,8 +16,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ListView
@@ -41,6 +43,10 @@ class LauncherActivity : ThemedActivity() {
         private const val STATE_ONBOARDING_LAUNCHED = "STATE_ONBOARDING_LAUNCHED"
         private const val STATE_AVAILABLE_RELEASE = "STATE_AVAILABLE_RELEASE"
         private const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
+        private const val STATE_ACTIVE_FILTER = "STATE_ACTIVE_FILTER"
+        private const val STATE_ENGINES_EXPANDED = "STATE_ENGINES_EXPANDED"
+        private const val HEADER_ID_FAVORITES = -1001L
+        private const val HEADER_ID_ALL_GAMES = -1002L
     }
 
     private lateinit var listView: ListView
@@ -50,6 +56,14 @@ class LauncherActivity : ThemedActivity() {
     private lateinit var activeInstallBanner: TextView
     private lateinit var updateBanner: TextView
     private lateinit var fabImport: ImageButton
+    private lateinit var filterScrollView: HorizontalScrollView
+    private lateinit var engineSubFilterScroll: HorizontalScrollView
+    private lateinit var engineChip: TextView
+    private val engineFilters = setOf(LauncherHomeFilter.SYS5, LauncherHomeFilter.SYS4, LauncherHomeFilter.SYS3)
+    private var filterChips: Map<LauncherHomeFilter, TextView> = emptyMap()
+    private var activeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
+    private var enginesExpanded: Boolean = false
+    private var lastRenderedSortMode: GameSortMode? = null
 
     private var allGames: List<InstalledGame> = emptyList()
     private var displayItems: List<AdapterItem> = emptyList()
@@ -80,6 +94,7 @@ class LauncherActivity : ThemedActivity() {
     }
 
     private fun <T : Dialog> trackDialog(dlg: T): T {
+        HighRefreshRate.apply(dlg)
         if (CustomPalette.activeTokens(this) != null) {
             CustomPalette.applyToDialog(dlg)
         } else if (dlg is AlertDialog) {
@@ -108,6 +123,8 @@ class LauncherActivity : ThemedActivity() {
         onboardingLaunched = savedInstanceState?.getBoolean(STATE_ONBOARDING_LAUNCHED) == true
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         availableRelease = savedInstanceState?.getString(STATE_AVAILABLE_RELEASE)
+        activeFilter = LauncherHomeFilter.fromKey(savedInstanceState?.getString(STATE_ACTIVE_FILTER))
+        enginesExpanded = savedInstanceState?.getBoolean(STATE_ENGINES_EXPANDED) == true
 
         listView = findViewById(R.id.list)
         searchBar = findViewById(R.id.search_bar_container)
@@ -116,6 +133,8 @@ class LauncherActivity : ThemedActivity() {
         activeInstallBanner = findViewById(R.id.active_install_banner)
         updateBanner = findViewById(R.id.update_banner)
         fabImport = findViewById(R.id.fab_import_game)
+        bindFilterChipViews()
+        renderFilterChips()
         renderUpdateBanner()
 
         UiKit.bindEmptyState(searchEmpty, R.drawable.ic_search, getString(R.string.search_empty))
@@ -223,16 +242,101 @@ class LauncherActivity : ThemedActivity() {
         outState.putString(STATE_AVAILABLE_RELEASE, availableRelease)
         outState.putBoolean(STATE_SEARCH_VISIBLE, ::searchBar.isInitialized && searchBar.visibility == View.VISIBLE)
         outState.putString(STATE_SEARCH_QUERY, if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty() else "")
+        outState.putString(STATE_ACTIVE_FILTER, activeFilter.key)
+        outState.putBoolean(STATE_ENGINES_EXPANDED, enginesExpanded)
+    }
+
+    private fun bindFilterChipViews() {
+        filterScrollView = findViewById(R.id.engine_filter_scroll)
+        engineSubFilterScroll = findViewById(R.id.engine_subfilter_scroll)
+        engineChip = findViewById(R.id.filter_chip_engine)
+        engineChip.setOnClickListener {
+            enginesExpanded = !enginesExpanded
+            renderFilterChips()
+        }
+        filterChips = linkedMapOf(
+            LauncherHomeFilter.ALL to findViewById(R.id.filter_chip_all),
+            LauncherHomeFilter.FAVORITES to findViewById(R.id.filter_chip_favorites),
+            LauncherHomeFilter.INSTALLED to findViewById(R.id.filter_chip_installed),
+            LauncherHomeFilter.SYS5 to findViewById(R.id.filter_chip_sys5),
+            LauncherHomeFilter.SYS4 to findViewById(R.id.filter_chip_sys4),
+            LauncherHomeFilter.SYS3 to findViewById(R.id.filter_chip_sys3)
+        )
+        for ((filter, chip) in filterChips) {
+            chip.setOnClickListener {
+                selectCategoryFilter(filter, scrollChip = true)
+            }
+        }
+    }
+
+    private fun renderFilterChips() {
+        if (!::engineChip.isInitialized) return
+        if (::engineSubFilterScroll.isInitialized) {
+            engineSubFilterScroll.visibility = if (enginesExpanded) View.VISIBLE else View.GONE
+        }
+        for ((filter, chip) in filterChips) {
+            if (filter in engineFilters) {
+                chip.visibility = if (enginesExpanded) View.VISIBLE else View.GONE
+            }
+            UiKit.styleFilterChip(chip, filter == activeFilter)
+        }
+        val selectedEngine = activeFilter in engineFilters && !enginesExpanded
+        val label = if (selectedEngine) {
+            filterChips.getValue(activeFilter).text
+        } else {
+            getString(R.string.launcher_filter_engine)
+        }
+        engineChip.text = if (enginesExpanded) "$label  ▴" else "$label  ▾"
+        UiKit.styleFilterChip(engineChip, selectedEngine)
+    }
+
+    private fun scrollSelectedFilterChipIntoView() {
+        if (!::filterScrollView.isInitialized) return
+        val inSecondRow = enginesExpanded && activeFilter in engineFilters
+        val chip = if (!enginesExpanded && activeFilter in engineFilters) engineChip else filterChips.getValue(activeFilter)
+        val scroll = if (inSecondRow && ::engineSubFilterScroll.isInitialized) engineSubFilterScroll else filterScrollView
+        scroll.post {
+            val targetX = (chip.left - (scroll.width - chip.width) / 2).coerceAtLeast(0)
+            scroll.smoothScrollTo(targetX, 0)
+        }
+    }
+
+    internal fun selectCategoryFilter(filter: LauncherHomeFilter, scrollChip: Boolean = false) {
+        activeFilter = filter
+        if (filter !in engineFilters) {
+            enginesExpanded = false
+        }
+        renderFilterChips()
+        if (::adapter.isInitialized) {
+            applyFilter(if (::searchInput.isInitialized) searchInput.text?.toString().orEmpty() else "")
+            scrollListToTopIfNotEmpty()
+        }
+        if (scrollChip) {
+            scrollSelectedFilterChipIntoView()
+        }
+    }
+
+    /** ListView.setSelection(0) is not safe when the current filtered adapter has no rows. */
+    private fun scrollListToTopIfNotEmpty() {
+        if (::listView.isInitialized && ::adapter.isInitialized && adapter.count > 0) {
+            listView.setSelection(0)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         InstallManager.addListener(installListener)
+        val currentSort = AppSettings.getGameSortMode(this)
+        val sortChanged = lastRenderedSortMode != null && lastRenderedSortMode != currentSort
+        lastRenderedSortMode = currentSort
         val currentFavs = AppSettings.getFavoriteGameIds(this)
         if (hasLoadedGames && currentFavs != lastRenderedFavoriteIds) {
             applyFilter(searchInput.text?.toString().orEmpty())
         }
-        reloadGames()
+        reloadGames(scrollToTopOnUpdate = sortChanged)
+        if (sortChanged) {
+            invalidateOptionsMenu()
+        }
         renderInstallState(InstallManager.state)
         maybeStartBackgroundUpdateCheck()
         renderUpdateBanner()
@@ -277,9 +381,9 @@ class LauncherActivity : ThemedActivity() {
                     .setMessage(
                         GamepadBridge.tr(
                             this,
-                            "当前尚未授予“所有文件访问权限”，游戏与存档会暂时存放在应用专属目录。\n\n授予权限后将自动启用公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                            "ストレージ権限がまだ許可されていないため、現在はアプリ専用フォルダに保存されます。\n\n許可すると共有フォルダ（${AppStorage.sharedStorageDirectory().absolutePath}）が有効になります。",
-                            "All-files storage access is not granted yet, so games and saves are temporarily stored in app-private storage.\n\nGrant access to use the shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                            "当前尚未授予“所有文件访问权限”，游戏与存档会暂时存放在应用专属目录。\n\n授予权限后将自动启用公共目录：${AppStorage.sharedStorageDirectory(this).absolutePath}",
+                            "ストレージ権限がまだ許可されていないため、現在はアプリ専用フォルダに保存されます。\n\n許可すると共有フォルダ（${AppStorage.sharedStorageDirectory(this).absolutePath}）が有効になります。",
+                            "All-files storage access is not granted yet, so games and saves are temporarily stored in app-private storage.\n\nGrant access to use the shared folder: ${AppStorage.sharedStorageDirectory(this).absolutePath}"
                         )
                     )
                     .setPositiveButton(GamepadBridge.tr(this, "去授权", "許可する", "Grant Access")) { _, _ ->
@@ -360,9 +464,9 @@ class LauncherActivity : ThemedActivity() {
                                                 this,
                                                 GamepadBridge.tr(
                                                     this,
-                                                    "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                    "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                    "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                                                    "已迁移至公共目录：${AppStorage.sharedStorageDirectory(this).absolutePath}",
+                                                    "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory(this).absolutePath}",
+                                                    "Migrated to shared folder: ${AppStorage.sharedStorageDirectory(this).absolutePath}"
                                                 ),
                                                 Toast.LENGTH_LONG
                                             ).show()
@@ -407,6 +511,46 @@ class LauncherActivity : ThemedActivity() {
         return true
     }
 
+    private fun sortMenuItemId(mode: GameSortMode): Int = when (mode) {
+        GameSortMode.CATALOG -> R.id.action_sort_catalog
+        GameSortMode.NAME -> R.id.action_sort_name
+        GameSortMode.RELEASE_DATE -> R.id.action_sort_release_date
+    }
+
+    private fun sortModeShortLabelRes(mode: GameSortMode): Int = when (mode) {
+        GameSortMode.CATALOG -> R.string.game_sort_catalog_short
+        GameSortMode.NAME -> R.string.game_sort_name_short
+        GameSortMode.RELEASE_DATE -> R.string.game_sort_release_date_short
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val mode = AppSettings.getGameSortMode(this)
+        val sortItem = menu.findItem(R.id.action_sort)
+        if (sortItem != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                sortItem.contentDescription =
+                    "${getString(R.string.settings_game_sort)}, ${getString(sortModeShortLabelRes(mode))}"
+            }
+            val sortMenu = sortItem.subMenu
+            if (sortMenu != null) {
+                sortMenu.clearHeader()
+                for (candidate in GameSortMode.values()) {
+                    sortMenu.findItem(sortMenuItemId(candidate))?.isCheckable = true
+                }
+                sortMenu.findItem(sortMenuItemId(mode))?.isChecked = true
+            }
+        }
+        return super.onPrepareOptionsMenu(menu)
+    }
+
+    private fun applyGameSortMode(mode: GameSortMode) {
+        if (AppSettings.getGameSortMode(this) == mode) return
+        AppSettings.setGameSortMode(this, mode)
+        lastRenderedSortMode = mode
+        reloadGames(scrollToTopOnUpdate = true)
+        invalidateOptionsMenu()
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         return when (item.itemId) {
             R.id.action_search -> {
@@ -415,6 +559,18 @@ class LauncherActivity : ThemedActivity() {
                 } else {
                     openSearchBar()
                 }
+                true
+            }
+            R.id.action_sort_catalog -> {
+                applyGameSortMode(GameSortMode.CATALOG)
+                true
+            }
+            R.id.action_sort_name -> {
+                applyGameSortMode(GameSortMode.NAME)
+                true
+            }
+            R.id.action_sort_release_date -> {
+                applyGameSortMode(GameSortMode.RELEASE_DATE)
                 true
             }
             R.id.action_settings -> {
@@ -472,7 +628,7 @@ class LauncherActivity : ThemedActivity() {
         }
     }
 
-    private fun reloadGames() {
+    private fun reloadGames(scrollToTopOnUpdate: Boolean = false) {
         cachedRunningGameId = AppSettings.getRunningGameId(this)
         val gen = scanGeneration.incrementAndGet()
         val appCtx = applicationContext
@@ -488,8 +644,11 @@ class LauncherActivity : ThemedActivity() {
                     val changed = !hasLoadedGames || scanned != allGames || currentFavs != lastRenderedFavoriteIds
                     hasLoadedGames = true
                     allGames = scanned
-                    if (changed) {
+                    if (changed || scrollToTopOnUpdate) {
                         applyFilter(searchInput.text?.toString().orEmpty())
+                        if (scrollToTopOnUpdate) {
+                            scrollListToTopIfNotEmpty()
+                        }
                     } else {
                         adapter.notifyDataSetChanged()
                     }
@@ -499,35 +658,61 @@ class LauncherActivity : ThemedActivity() {
         }
     }
 
+    private fun matchesActiveCategory(game: InstalledGame, favoriteIds: Set<String>): Boolean = when (activeFilter) {
+        LauncherHomeFilter.ALL -> true
+        LauncherHomeFilter.FAVORITES -> game.descriptor.id in favoriteIds
+        LauncherHomeFilter.INSTALLED -> game.isInstalled
+        LauncherHomeFilter.SYS5 -> game.descriptor.engineSeries() == EngineSeries.SYS5
+        LauncherHomeFilter.SYS4 -> game.descriptor.engineSeries() == EngineSeries.SYS4
+        LauncherHomeFilter.SYS3 -> game.descriptor.engineSeries() == EngineSeries.SYS3
+    }
+
     private fun applyFilter(query: String) {
         val q = query.trim().lowercase()
+        val favoriteIds = AppSettings.getFavoriteGameIds(this)
+        val categoryFiltered = allGames.filter { matchesActiveCategory(it, favoriteIds) }
         val filtered = if (q.isEmpty()) {
-            allGames
+            categoryFiltered
         } else {
-            allGames.filter { g ->
+            categoryFiltered.filter { g ->
                 val transLabel = getString(
                     if (GameCatalog.hasChineseTranslation(this, g)) R.string.game_translation_cn
                     else R.string.game_translation_raw
                 ).lowercase()
+                val engineLabel = g.descriptor.engineSeries()?.badgeLabel?.lowercase().orEmpty()
                 g.descriptor.titleZh.lowercase().contains(q) ||
                     g.descriptor.titleJa.lowercase().contains(q) ||
                     g.descriptor.titleEn.lowercase().contains(q) ||
                     g.descriptor.id.lowercase().contains(q) ||
-                    transLabel.contains(q)
+                    transLabel.contains(q) ||
+                    engineLabel.contains(q)
             }
         }
-        displayItems = buildDisplayItems(filtered)
-        val showEmpty = displayItems.isEmpty() && (hasLoadedGames || q.isNotEmpty())
+        displayItems = buildDisplayItems(filtered, favoriteIds)
+        val showEmpty = displayItems.isEmpty() && (hasLoadedGames || q.isNotEmpty() || activeFilter != LauncherHomeFilter.ALL)
+        if (showEmpty) {
+            val (emptyIcon, emptyMsg) = when {
+                q.isNotEmpty() -> R.drawable.ic_search to getString(R.string.search_empty)
+                activeFilter == LauncherHomeFilter.FAVORITES ->
+                    R.drawable.ic_star_outline to getString(R.string.launcher_favorites_empty)
+                activeFilter == LauncherHomeFilter.INSTALLED ->
+                    R.drawable.ic_folder_open to getString(R.string.launcher_installed_empty)
+                else -> R.drawable.ic_search to getString(R.string.search_empty)
+            }
+            UiKit.bindEmptyState(searchEmpty, emptyIcon, emptyMsg)
+        }
         searchEmpty.visibility = if (showEmpty) View.VISIBLE else View.GONE
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
         adapter.notifyDataSetChanged()
     }
 
-    private fun buildDisplayItems(filtered: List<InstalledGame>): List<AdapterItem> {
-        val favoriteIds = AppSettings.getFavoriteGameIds(this)
+    private fun buildDisplayItems(
+        filtered: List<InstalledGame>,
+        favoriteIds: Set<String> = AppSettings.getFavoriteGameIds(this)
+    ): List<AdapterItem> {
         lastRenderedFavoriteIds = favoriteIds
         if (filtered.isEmpty()) return emptyList()
-        if (favoriteIds.isEmpty()) {
+        if (activeFilter == LauncherHomeFilter.FAVORITES || favoriteIds.isEmpty()) {
             return filtered.map { AdapterItem.GameRow(it) }
         }
         val (favGames, otherGames) = filtered.partition { it.descriptor.id in favoriteIds }
@@ -738,25 +923,33 @@ class LauncherActivity : ThemedActivity() {
         val iconFrame: View,
         val icon: ImageView,
         val title: TextView,
+        val favoriteStar: ImageView,
         val badge: TextView,
-        val translationBadge: TextView
+        val translationBadge: TextView,
+        val engineBadge: TextView
     ) {
         var boundAccent: Int = 0
         var boundNight: Boolean? = null
         var boundIconKey: String? = null
         var boundChipTone: UiKit.Tone? = null
         var boundTranslationTone: UiKit.Tone? = null
+        var boundEngineTone: UiKit.Tone? = null
+        var boundEngineLabel: String? = null
+        var boundIsFavorite: Boolean? = null
+        var boundGameId: String? = null
     }
 
     private inner class GameCardAdapter : BaseAdapter() {
         private val viewTypeGame = 0
         private val viewTypeHeader = 1
 
+        override fun hasStableIds(): Boolean = true
+
         override fun getViewTypeCount(): Int = 2
 
-        override fun getItemViewType(position: Int): Int = when (displayItems[position]) {
-            is AdapterItem.GameRow -> viewTypeGame
+        override fun getItemViewType(position: Int): Int = when (displayItems.getOrNull(position)) {
             is AdapterItem.SectionHeader -> viewTypeHeader
+            else -> viewTypeGame
         }
 
         override fun areAllItemsEnabled(): Boolean = false
@@ -766,15 +959,25 @@ class LauncherActivity : ThemedActivity() {
 
         override fun getCount(): Int = displayItems.size
 
-        override fun getItem(position: Int): Any = when (val item = displayItems[position]) {
+        override fun getItem(position: Int): Any = when (val item = displayItems.getOrNull(position)) {
             is AdapterItem.GameRow -> item.game
             is AdapterItem.SectionHeader -> getString(item.titleRes)
+            null -> ""
         }
 
         fun getGame(position: Int): InstalledGame? =
             (displayItems.getOrNull(position) as? AdapterItem.GameRow)?.game
 
-        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getItemId(position: Int): Long {
+            // ListView.setSelection(0) can query a stable ID even while the filtered list is empty
+            // (for example the Favorites tab with no favorites). Return INVALID_ROW_ID rather than
+            // indexing into an empty list (PR #379 crash guard).
+            val item = displayItems.getOrNull(position) ?: return AdapterView.INVALID_ROW_ID
+            return when (item) {
+                is AdapterItem.GameRow -> item.game.descriptor.id.hashCode().toLong() and 0xFFFFFFFFL
+                is AdapterItem.SectionHeader -> if (item.isFavorites) HEADER_ID_FAVORITES else HEADER_ID_ALL_GAMES
+            }
+        }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             when (val item = displayItems[position]) {
@@ -818,18 +1021,32 @@ class LauncherActivity : ThemedActivity() {
                             iconFrame = view.findViewById(R.id.icon_frame),
                             icon = view.findViewById(R.id.icon),
                             title = view.findViewById(R.id.title),
+                            favoriteStar = view.findViewById(R.id.favorite_star),
                             badge = view.findViewById(R.id.status_badge),
-                            translationBadge = view.findViewById(R.id.translation_badge)
+                            translationBadge = view.findViewById(R.id.translation_badge),
+                            engineBadge = view.findViewById(R.id.engine_badge)
                         )
+                        holder.favoriteStar.setOnClickListener {
+                            val targetId = holder.boundGameId ?: return@setOnClickListener
+                            val nowFav = AppSettings.toggleFavoriteGame(this@LauncherActivity, targetId)
+                            Toast.makeText(
+                                this@LauncherActivity,
+                                if (nowFav) R.string.favorite_added_toast else R.string.favorite_removed_toast,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            applyFilter(searchInput.text?.toString().orEmpty())
+                        }
                         view.tag = holder
                     }
 
                     val game = item.game
                     val desc = game.descriptor
+                    holder.boundGameId = desc.id
                     val runningId = cachedRunningGameId
                     val isInstalling = InstallManager.isInstallingForGame(desc.id)
                     val isRunning = game.isInstalled && runningId == desc.id
                     val night = UiKit.isNight(this@LauncherActivity)
+                    val isFavorite = desc.id in lastRenderedFavoriteIds
 
                     if (holder.boundAccent != desc.accentColor || holder.boundNight != night) {
                         holder.card.background = UiKit.accentCard(
@@ -886,6 +1103,36 @@ class LauncherActivity : ThemedActivity() {
                         UiKit.styleChip(holder.translationBadge, transTone, dot = false)
                         holder.boundTranslationTone = transTone
                     }
+                    if (holder.boundIsFavorite != isFavorite || holder.boundNight != night) {
+                        holder.favoriteStar.setImageResource(
+                            if (isFavorite) R.drawable.ic_star_filled else R.drawable.ic_star_outline
+                        )
+                        holder.favoriteStar.alpha = if (isFavorite) 1f else 0.45f
+                        holder.favoriteStar.contentDescription = getString(
+                            if (isFavorite) R.string.action_unfavorite else R.string.action_favorite
+                        )
+                        holder.boundIsFavorite = isFavorite
+                    }
+
+                    val series = desc.engineSeries()
+                    if (series == null) {
+                        holder.engineBadge.visibility = View.GONE
+                        holder.boundEngineLabel = null
+                        holder.boundEngineTone = null
+                    } else {
+                        holder.engineBadge.visibility = View.VISIBLE
+                        val engLabel = series.badgeLabel
+                        val engTone = UiKit.engineSeriesTone(series)
+                        if (holder.boundEngineLabel != engLabel) {
+                            holder.engineBadge.text = engLabel
+                            holder.boundEngineLabel = engLabel
+                        }
+                        if (holder.boundEngineTone != engTone || holder.boundNight != night) {
+                            UiKit.styleChip(holder.engineBadge, engTone, dot = false)
+                            holder.boundEngineTone = engTone
+                        }
+                    }
+
                     holder.boundNight = night
 
                     return view

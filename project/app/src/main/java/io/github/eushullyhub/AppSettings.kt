@@ -15,6 +15,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.view.ContextThemeWrapper
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,6 +44,7 @@ object AppSettings {
     private const val KEY_CHECK_FOR_UPDATES = "check_for_updates"
     private const val KEY_ONBOARDING_COMPLETE = "onboarding_complete"
     private const val KEY_PUBLIC_STORAGE = "public_storage"
+    private const val KEY_PUBLIC_STORAGE_DIRECTORY = "public_storage_directory"
     private const val KEY_AUTO_DETECT_ENCODING = "auto_detect_encoding"
     private const val KEY_DOWNLOAD_CONCURRENCY = "download_concurrency"
     private const val KEY_BASE_SIZE_PREFIX = "base_size_"
@@ -49,6 +52,7 @@ object AppSettings {
     private const val KEY_GAME_CP_PREFIX = "game_cp_"
     private const val KEY_FLOATING_MODIFIER = "floating_modifier_enabled"
     private const val KEY_CTRL_OVERLAY = "ctrl_overlay_enabled"
+    private const val KEY_SCREENSHOT_OVERLAY = "screenshot_overlay_enabled"
     private const val KEY_SPEED_PREFIX = "game_speed_pct_"
     private const val KEY_RUNNING_GAME_ID = "running_game_id"
     private const val LANG_FILE_NAME = ".app_lang"
@@ -406,6 +410,23 @@ object AppSettings {
         prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
     }
 
+    /** An optional absolute path overriding the default shared-storage directory. */
+    fun getPublicStorageDirectory(context: Context): String? =
+        prefs(context).getString(KEY_PUBLIC_STORAGE_DIRECTORY, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+
+    /** Pass null (or the default path) to return to the default shared-storage directory. */
+    fun setPublicStorageDirectory(context: Context, path: String?) {
+        val clean = path?.trim()?.takeIf { it.isNotEmpty() && File(it).isAbsolute }
+        val normalized = clean?.let { File(it).toPath().normalize() }
+        val isDefault = normalized == AppStorage.defaultSharedStorageDirectory().toPath().normalize()
+        val editor = prefs(context).edit()
+        if (clean == null || isDefault) editor.remove(KEY_PUBLIC_STORAGE_DIRECTORY)
+        else editor.putString(KEY_PUBLIC_STORAGE_DIRECTORY, normalized.toString())
+        editor.apply()
+    }
+
     fun isOnlineInstallEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ONLINE_INSTALL, false)
 
@@ -592,6 +613,18 @@ object AppSettings {
         prefs(context).edit().putBoolean(KEY_CTRL_OVERLAY, enabled).apply()
     }
 
+    fun isScreenshotOverlayEnabled(context: Context): Boolean {
+        val raw = readGamePrefFile(context, KEY_SCREENSHOT_OVERLAY)
+        if (raw == "true") return true
+        if (raw == "false") return false
+        return prefs(context).getBoolean(KEY_SCREENSHOT_OVERLAY, false)
+    }
+
+    fun setScreenshotOverlayEnabled(context: Context, enabled: Boolean) {
+        writeGamePrefFile(context, KEY_SCREENSHOT_OVERLAY, enabled.toString())
+        prefs(context).edit().putBoolean(KEY_SCREENSHOT_OVERLAY, enabled).apply()
+    }
+
     fun clampGameSpeedPercent(pct: Int): Int =
         pct.coerceIn(MIN_GAME_SPEED_PCT, MAX_GAME_SPEED_PCT)
 
@@ -663,6 +696,7 @@ object AppSettings {
 }
 
 open class ThemedActivity : Activity() {
+    private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
     private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
@@ -684,6 +718,7 @@ open class ThemedActivity : Activity() {
         appliedEffectiveLang = AppSettings.resolveLocale(this).toLanguageTag()
         setTheme(AppSettings.resolveThemeRes(this, appliedColorPalette))
         super.onCreate(savedInstanceState)
+        highRefreshRate.apply()
         try {
             val info = packageManager.getActivityInfo(componentName, 0)
             if (info.labelRes != 0) {
@@ -699,8 +734,31 @@ open class ThemedActivity : Activity() {
         ThemeTransition.attachIfPending(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        highRefreshRate.startListening()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        highRefreshRate.apply()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            highRefreshRate.apply()
+        }
+    }
+
+    override fun onStop() {
+        highRefreshRate.stopListening()
+        super.onStop()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        highRefreshRate.apply()
         if (isFinishing || isDestroyed || ThemeTransition.hasPendingFor(this)) return
         val currentMode = AppSettings.getThemeMode(this)
         val expectedBits = AppSettings.effectiveNightBits(currentMode)
@@ -730,6 +788,7 @@ open class ThemedActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        highRefreshRate.apply()
         val currentMode = AppSettings.getThemeMode(this)
         val expectedBits = AppSettings.effectiveNightBits(currentMode)
         val actualBits = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
@@ -787,9 +846,50 @@ object AppStorage {
         }.getOrDefault(false)
     }
 
-    fun sharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "EushullyHub")
+    internal fun resolveCanonicalOrNormalizedPath(file: File): Path {
+        val normalized = file.toPath().toAbsolutePath().normalize()
+        val suffix = ArrayList<String>()
+        var cursor: Path? = normalized
+        while (cursor != null && !Files.exists(cursor)) {
+            val name = cursor.fileName?.toString() ?: break
+            suffix.add(name)
+            cursor = cursor.parent
+        }
+        var base = if (cursor != null) {
+            runCatching { cursor.toRealPath() }.getOrElse { cursor }
+        } else {
+            normalized
+        }
+        for (i in suffix.indices.reversed()) {
+            base = base.resolve(suffix[i])
+        }
+        return base.normalize()
+    }
 
-    fun sharedStoragePath(): String = sharedStorageDirectory().absolutePath
+    internal fun isSharedStorageMounted(root: File): Boolean {
+        val state = runCatching { Environment.getExternalStorageState(root) }.getOrNull()
+        if (state == Environment.MEDIA_MOUNTED) return true
+        if (state != null && state != Environment.MEDIA_UNKNOWN) return false
+        // Some providers/older test harnesses cannot resolve the state of a subdirectory under
+        // primary storage. Only fall back to primary volume state when root is under primary
+        // external storage, never for an ejected removable SD card / USB volume.
+        val rootPath = resolveCanonicalOrNormalizedPath(root)
+        val primaryPath = resolveCanonicalOrNormalizedPath(Environment.getExternalStorageDirectory())
+        val underPrimary = rootPath == primaryPath || rootPath.startsWith(primaryPath)
+        return underPrimary && Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+    }
+
+    fun defaultSharedStorageDirectory(): File = File(Environment.getExternalStorageDirectory(), "EushullyHub")
+
+    /** The configured public root, or the default EushullyHub directory when no override is set. */
+    fun sharedStorageDirectory(context: Context): File =
+        AppSettings.getPublicStorageDirectory(context)?.let(::File) ?: defaultSharedStorageDirectory()
+
+    fun sharedStoragePath(context: Context): String = sharedStorageDirectory(context).absolutePath
+
+    fun isUsingDefaultSharedStorageDirectory(context: Context): Boolean =
+        sharedStorageDirectory(context).toPath().normalize() ==
+            defaultSharedStorageDirectory().toPath().normalize()
 
     fun privateRootPath(context: Context): String =
         (context.getExternalFilesDir(null) ?: context.filesDir).absolutePath
@@ -805,8 +905,8 @@ object AppStorage {
 
     fun publicRoot(context: Context): File? {
         if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return null
-        if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return null
-        val dir = sharedStorageDirectory()
+        val dir = sharedStorageDirectory(context)
+        if (!isSharedStorageMounted(dir)) return null
         return if ((dir.isDirectory || dir.mkdirs()) && dir.canWrite()) dir else null
     }
 

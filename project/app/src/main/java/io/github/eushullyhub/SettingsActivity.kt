@@ -58,6 +58,7 @@ class SettingsActivity : ThemedActivity() {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val SETTINGS_LINK_DIR_REQ = 41
         const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
+        const val STATE_PENDING_PUBLIC_DIR_PERMISSION = "STATE_PENDING_PUBLIC_DIR_PERMISSION"
     }
 
     private data class CacheScanResult(
@@ -85,10 +86,12 @@ class SettingsActivity : ThemedActivity() {
     private var migrationProgressDialog: Dialog? = null
     private var skipNextResumeRefresh: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
+    private var pendingPublicStorageDirectoryAfterPermission: Boolean = false
     private var pendingPostResumeAction: (() -> Unit)? = null
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
+        HighRefreshRate.apply(dlg)
         if (applyCustomTheme) {
             if (CustomPalette.activeTokens(this) != null) {
                 CustomPalette.applyToDialog(dlg)
@@ -113,6 +116,8 @@ class SettingsActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
+        pendingPublicStorageDirectoryAfterPermission =
+            savedInstanceState?.getBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION) == true
         setContentView(R.layout.activity_settings)
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
@@ -138,6 +143,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_refresh, accent))
         findViewById<ImageView>(R.id.icon_settings_download_concurrency)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_download_concurrency, accent))
+        findViewById<ImageView>(R.id.icon_settings_keep_screen_on)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_keep_screen_on, accent))
         findViewById<ImageView>(R.id.icon_settings_touch_guide)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_touch_guide, accent))
         findViewById<ImageView>(R.id.icon_settings_gamepad)
@@ -153,6 +160,7 @@ class SettingsActivity : ThemedActivity() {
 
         UiKit.tintSwitch(findViewById(R.id.switch_online_install), accent)
         UiKit.tintSwitch(findViewById(R.id.switch_updates), accent)
+        UiKit.tintSwitch(findViewById(R.id.switch_settings_keep_screen_on), accent)
 
         val btnErrorLog = findViewById<Button>(R.id.btn_settings_error_log)
         val btnDeveloper = findViewById<Button>(R.id.btn_settings_developer)
@@ -183,6 +191,10 @@ class SettingsActivity : ThemedActivity() {
             }
         }
         findViewById<View>(R.id.row_settings_download_concurrency).setOnClickListener { showDownloadConcurrencyDialog() }
+        findViewById<View>(R.id.row_settings_keep_screen_on).setOnClickListener {
+            val saved = DeveloperConfig.update(this) { current -> current.copy(keepScreenOn = !current.keepScreenOn) }
+            findViewById<Switch>(R.id.switch_settings_keep_screen_on).isChecked = saved.keepScreenOn
+        }
         findViewById<View>(R.id.row_settings_touch_guide).setOnClickListener {
             TouchControlsGuide.showDialog(
                 activity = this,
@@ -221,6 +233,7 @@ class SettingsActivity : ThemedActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
+        outState.putBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION, pendingPublicStorageDirectoryAfterPermission)
     }
 
     override fun onResume() {
@@ -229,6 +242,12 @@ class SettingsActivity : ThemedActivity() {
             skipNextResumeRefresh = false
         } else {
             refreshSettingsUi(rebuildPalette = false, refreshCache = true)
+        }
+        if (pendingPublicStorageDirectoryAfterPermission && AppStorage.hasPermission(this)) {
+            pendingPublicStorageDirectoryAfterPermission = false
+            refreshStorageLabel()
+            showPublicStorageDirectoryDialog()
+            return
         }
         maybeMigrateToPublicStorage()
         AppUpdater.resumePendingInstall(this)
@@ -246,6 +265,12 @@ class SettingsActivity : ThemedActivity() {
                 refreshStorageLabel()
                 if (AppStorage.hasPermission(this)) {
                     pendingPostResumeAction = { startDirectPathLinkFlow() }
+                }
+            } else if (pendingPublicStorageDirectoryAfterPermission) {
+                pendingPublicStorageDirectoryAfterPermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    pendingPostResumeAction = { showPublicStorageDirectoryDialog() }
                 }
             } else {
                 refreshStorageLabel()
@@ -265,6 +290,12 @@ class SettingsActivity : ThemedActivity() {
                 if (AppStorage.hasPermission(this)) {
                     pendingPostResumeAction = { startDirectPathLinkFlow() }
                 }
+            } else if (pendingPublicStorageDirectoryAfterPermission) {
+                pendingPublicStorageDirectoryAfterPermission = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    pendingPostResumeAction = { showPublicStorageDirectoryDialog() }
+                }
             } else {
                 refreshStorageLabel()
                 maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
@@ -280,6 +311,22 @@ class SettingsActivity : ThemedActivity() {
                     accentColor = UiKit.primaryColor(this),
                     onResolvedDir = { dir -> linkExternalDirectory(dir) },
                     onTrackDialog = { trackDialog(it) }
+                )
+            }
+            return
+        }
+        if (requestCode == PublicStorageDirectoryUi.REQUEST_CODE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            pendingPostResumeAction = {
+                PublicStorageDirectoryUi.handlePickedTreeUri(
+                    activity = this,
+                    uri = uri,
+                    onTrackDialog = { trackDialog(it) },
+                    onApplied = {
+                        AppSettings.setPublicStorage(this, true)
+                        refreshStorageLabel()
+                        maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
+                    }
                 )
             }
         }
@@ -412,32 +459,60 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun showStorageLocationDialog() {
-        val options = createStorageOptions(AppSettings.prefersPublicStorage(this))
+        var dialog: AlertDialog? = null
+        val options = createStorageOptions(
+            AppSettings.prefersPublicStorage(this),
+            onEditPublicDirectory = {
+                dialog?.dismiss()
+                showPublicStorageDirectoryDialog()
+            }
+        )
         options.findViewById<RadioGroup>(R.id.storage_options).apply {
             background = null
             setPadding(0, 0, 0, 0)
         }
         options.findViewById<TextView>(R.id.storage_option_public).setText(R.string.storage_option_shared_directory)
         options.findViewById<TextView>(R.id.storage_option_private).setText(R.string.storage_option_app_directory)
-        trackDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.storage_location)
-                .setView(UiKit.dialogContent(this, options))
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.ok) { _, _ ->
-                    val selected = options.findViewById<RadioGroup>(R.id.storage_options).checkedRadioButtonId
-                    val usePublic = selected == R.id.storage_option_public
-                    AppSettings.setPublicStorage(this, usePublic)
-                    refreshStorageLabel()
-                    if (usePublic) {
-                        if (!requestSharedStorageAccess()) {
-                            maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
-                        }
-                    } else {
-                        ErrorReportKit.markExistingCrashesSeen(this)
+        val shown = AlertDialog.Builder(this)
+            .setTitle(R.string.storage_location)
+            .setView(UiKit.dialogContent(this, options))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val selected = options.findViewById<RadioGroup>(R.id.storage_options).checkedRadioButtonId
+                val usePublic = selected == R.id.storage_option_public
+                AppSettings.setPublicStorage(this, usePublic)
+                refreshStorageLabel()
+                if (usePublic) {
+                    if (!requestSharedStorageAccess()) {
+                        maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
                     }
+                } else {
+                    ErrorReportKit.markExistingCrashesSeen(this)
                 }
-                .show()
+            }
+            .create()
+        dialog = shown
+        shown.show()
+        trackDialog(shown)
+    }
+
+    private fun showPublicStorageDirectoryDialog() {
+        if (isFinishing || isDestroyed) return
+        if (!AppStorage.hasPermission(this)) {
+            pendingPublicStorageDirectoryAfterPermission = true
+            if (!requestSharedStorageAccess()) {
+                pendingPublicStorageDirectoryAfterPermission = false
+            }
+            return
+        }
+        PublicStorageDirectoryUi.showOptions(
+            activity = this,
+            onTrackDialog = { trackDialog(it) },
+            onApplied = {
+                AppSettings.setPublicStorage(this, true)
+                refreshStorageLabel()
+                maybeMigrateToPublicStorage(markSeenIfNoMigration = true)
+            }
         )
     }
 
@@ -506,9 +581,9 @@ class SettingsActivity : ThemedActivity() {
                                                 this,
                                                 GamepadBridge.tr(
                                                     this,
-                                                    "已迁移至公共目录：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                    "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory().absolutePath}",
-                                                    "Migrated to shared folder: ${AppStorage.sharedStorageDirectory().absolutePath}"
+                                                    "已迁移至公共目录：${AppStorage.sharedStorageDirectory(this).absolutePath}",
+                                                    "共有フォルダへ移行しました：${AppStorage.sharedStorageDirectory(this).absolutePath}",
+                                                    "Migrated to shared folder: ${AppStorage.sharedStorageDirectory(this).absolutePath}"
                                                 ),
                                                 Toast.LENGTH_LONG
                                             ).show()
@@ -798,6 +873,8 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun refreshSettingsUi(rebuildPalette: Boolean = false, refreshCache: Boolean = false) {
+        findViewById<Switch>(R.id.switch_settings_keep_screen_on)?.isChecked =
+            DeveloperConfig.load(this).keepScreenOn
         refreshThemeLabel()
         if (rebuildPalette) {
             val activePalette = AppSettings.getColorPalette(this)

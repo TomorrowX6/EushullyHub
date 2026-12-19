@@ -180,3 +180,78 @@ int switch_set_encoding(const char *root, const char *game, int codepage)
 {
     return valid_codepage(codepage) && switch_pref_write(root, game, "encoding", codepage);
 }
+
+int switch_is_favorite(const char *root, const char *game)
+{
+    int value = 0;
+    if (!root || !game || !*game)
+        return 0;
+    return switch_pref_read(root, game, "favorite", &value) && value != 0 ? 1 : 0;
+}
+
+int switch_set_favorite(const char *root, const char *game, int favorite)
+{
+    if (!root || !game || !*game)
+        return 0;
+    return switch_pref_write(root, game, "favorite", favorite ? 1 : 0);
+}
+
+static const char *audio_vol_key(int bus)
+{
+    static const char *const keys[SWITCH_AUDIO_BUSES] = {
+        "audio-master-vol", "audio-bgm-vol", "audio-se-vol", "audio-voice-vol"
+    };
+    return (bus >= 0 && bus < SWITCH_AUDIO_BUSES) ? keys[bus] : NULL;
+}
+
+static const char *audio_mute_key(int bus)
+{
+    static const char *const keys[SWITCH_AUDIO_BUSES] = {
+        "audio-master-mute", "audio-bgm-mute", "audio-se-mute", "audio-voice-mute"
+    };
+    return (bus >= 0 && bus < SWITCH_AUDIO_BUSES) ? keys[bus] : NULL;
+}
+
+int switch_get_audio_volume(const char *root, int bus)
+{
+    const char *key = audio_vol_key(bus);
+    int value = 100;
+    if (!root || !key)
+        return 100;
+    if (!switch_pref_read(root, NULL, key, &value))
+        return 100;
+    if (value < 0)
+        return 0;
+    if (value > 100)
+        return 100;
+    return value;
+}
+
+int switch_set_audio_volume(const char *root, int bus, int percent)
+{
+    const char *key = audio_vol_key(bus);
+    if (!root || !key)
+        return 0;
+    if (percent < 0)
+        percent = 0;
+    if (percent > 100)
+        percent = 100;
+    return switch_pref_write(root, NULL, key, percent);
+}
+
+int switch_get_audio_muted(const char *root, int bus)
+{
+    const char *key = audio_mute_key(bus);
+    int value = 0;
+    if (!root || !key)
+        return 0;
+    return switch_pref_read(root, NULL, key, &value) && value != 0 ? 1 : 0;
+}
+
+int switch_set_audio_muted(const char *root, int bus, int muted)
+{
+    const char *key = audio_mute_key(bus);
+    if (!root || !key)
+        return 0;
+    return switch_pref_write(root, NULL, key, muted ? 1 : 0);
+}

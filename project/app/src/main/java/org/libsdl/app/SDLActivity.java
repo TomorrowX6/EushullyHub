@@ -785,6 +785,21 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     /**
+     * Applies SDL's COMMAND_SET_KEEP_SCREEN_ON request. Subclasses may override this to
+     * enforce a user preference over SDL/game keep-screen-on requests.
+     */
+    protected void applyKeepScreenOnCommand(boolean enabled) {
+        Window window = getWindow();
+        if (window != null) {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        }
+    }
+
+    /**
      * A Handler class for Messages from native SDL applications.
      * It uses current Activities as target (e.g. for the title).
      * static to prevent implicit references to enclosing object.
@@ -851,10 +866,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 break;
             case COMMAND_SET_KEEP_SCREEN_ON:
             {
-                if (context instanceof Activity) {
+                boolean enabled = (msg.obj instanceof Integer) && ((Integer) msg.obj != 0);
+                if (context instanceof SDLActivity) {
+                    ((SDLActivity) context).applyKeepScreenOnCommand(enabled);
+                } else if (context instanceof Activity) {
                     Window window = ((Activity) context).getWindow();
                     if (window != null) {
-                        if ((msg.obj instanceof Integer) && ((Integer) msg.obj != 0)) {
+                        if (enabled) {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         } else {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

@@ -153,6 +153,44 @@ int main(int argc, char **argv)
     assert(!switch_set_encoding(argv[2], "Mixed", 1252));
     assert(!switch_set_encoding(argv[2], "../invalid", 932));
     assert(switch_get_encoding(argv[2], "Mixed") == 0);
+    /* Favorites & Filter Tabs */
+    assert(!switch_is_favorite(argv[2], "Mixed"));
+    assert(switch_set_favorite(argv[2], "Mixed", 1));
+    assert(switch_is_favorite(argv[2], "Mixed") == 1);
+    assert(!switch_is_favorite(argv[2], "Alpha"));
+    assert(!switch_set_favorite(argv[2], "../bad", 1));
+    assert(switch_set_favorite(argv[2], "Mixed", 0));
+    assert(!switch_is_favorite(argv[2], "Mixed"));
+    {
+        SwitchGame tab_games[3] = {
+            {.name = "A", .system = 4, .favorite = 1},
+            {.name = "B", .system = 3, .favorite = 0},
+            {.name = "C", .system = 0, .favorite = 0},
+        };
+        SwitchGame copy[3];
+        memcpy(copy, tab_games, sizeof(tab_games));
+        assert(switch_filter_tab_library(copy, 3, SWITCH_FILTER_ALL) == 3);
+        memcpy(copy, tab_games, sizeof(tab_games));
+        assert(switch_filter_tab_library(copy, 3, SWITCH_FILTER_FAVORITES) == 1 && !strcmp(copy[0].name, "A"));
+        memcpy(copy, tab_games, sizeof(tab_games));
+        assert(switch_filter_tab_library(copy, 3, SWITCH_FILTER_INSTALLED) == 2 && !strcmp(copy[1].name, "B"));
+    }
+    /* Audio Mixer Preferences */
+    for (int b = 0; b < SWITCH_AUDIO_BUSES; ++b) {
+        assert(switch_get_audio_volume(argv[2], b) == 100);
+        assert(switch_get_audio_muted(argv[2], b) == 0);
+    }
+    assert(switch_set_audio_volume(argv[2], SWITCH_AUDIO_BUS_BGM, 65));
+    assert(switch_get_audio_volume(argv[2], SWITCH_AUDIO_BUS_BGM) == 65);
+    assert(switch_set_audio_volume(argv[2], SWITCH_AUDIO_BUS_SE, 150));
+    assert(switch_get_audio_volume(argv[2], SWITCH_AUDIO_BUS_SE) == 100);
+    assert(switch_set_audio_volume(argv[2], SWITCH_AUDIO_BUS_VOICE, -10));
+    assert(switch_get_audio_volume(argv[2], SWITCH_AUDIO_BUS_VOICE) == 0);
+    assert(!switch_set_audio_volume(argv[2], 99, 50));
+    assert(switch_set_audio_muted(argv[2], SWITCH_AUDIO_BUS_MASTER, 1));
+    assert(switch_get_audio_muted(argv[2], SWITCH_AUDIO_BUS_MASTER) == 1);
+    assert(switch_set_audio_muted(argv[2], SWITCH_AUDIO_BUS_MASTER, 0));
+    assert(switch_get_audio_muted(argv[2], SWITCH_AUDIO_BUS_MASTER) == 0);
     SwitchProfile profile = switch_profile_load(argv[2], NULL);
     assert(profile.button[PAD_CLICK] == PAD_A && profile.button[PAD_SKIP] == PAD_ZR);
     SwitchProfile preview = profile;
@@ -2567,14 +2605,35 @@ typedef struct { Uint8 r, g, b, a; } SDL_Color;
 typedef struct { int x, y, w, h; } SDL_Rect;
 typedef struct SDL_Renderer SDL_Renderer;
 typedef struct SDL_Texture SDL_Texture;
-typedef struct { int w, h, pitch; void *pixels; } SDL_Surface;
+typedef struct { int format; } SDL_PixelFormat_Fake;
+typedef struct SDL_Surface {
+    struct { int palette; Uint32 format; } *format;
+    int w, h, pitch;
+    void *pixels;
+} SDL_Surface;
+static inline int SDL_SetError(const char *fmt, ...) { (void)fmt; return -1; }
+#define SDL_PIXELFORMAT_RGBA32 0x16462004u
+#define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
+#define SDL_min(a, b) ((a) < (b) ? (a) : (b))
 #define SDL_clamp(x, a, b) ((x) < (a) ? (a) : ((x) > (b) ? (b) : (x)))
+static inline void SDL_SetMainReady(void) {}
+static inline int SDL_Init(Uint32 f) { (void)f; return 0; }
+static inline void SDL_Quit(void) {}
+static inline void SDL_Delay(Uint32 ms) { (void)ms; }
 static inline Uint64 SDL_GetTicks64(void) { return 0; }
+static inline SDL_Renderer *SDL_CreateSoftwareRenderer(SDL_Surface *s) { (void)s; return 0; }
+static inline void SDL_DestroyRenderer(SDL_Renderer *r) { (void)r; }
+static inline SDL_Surface *SDL_CreateRGBSurfaceWithFormat(Uint32 f, int w, int h, int d, Uint32 fmt) { (void)f;(void)w;(void)h;(void)d;(void)fmt; return 0; }
+static inline SDL_Surface *SDL_ConvertSurfaceFormat(SDL_Surface *s, Uint32 fmt, Uint32 f) { (void)s;(void)fmt;(void)f; return 0; }
+static inline int SDL_FillRect(SDL_Surface *s, const SDL_Rect *r, Uint32 c) { (void)s;(void)r;(void)c; return 0; }
+static inline Uint32 SDL_MapRGBA(const void *f, Uint8 r, Uint8 g, Uint8 b, Uint8 a) { (void)f;(void)r;(void)g;(void)b;(void)a; return 0; }
+static inline int SDL_BlitScaled(SDL_Surface *s, const SDL_Rect *sr, SDL_Surface *d, SDL_Rect *dr) { (void)s;(void)sr;(void)d;(void)dr; return 0; }
 static inline void SDL_FreeSurface(SDL_Surface *s) { (void)s; }
 static inline SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *r, SDL_Surface *s) { (void)r; (void)s; return 0; }
 static inline void SDL_DestroyTexture(SDL_Texture *t) { (void)t; }
 static inline int SDL_RenderCopy(SDL_Renderer *r, SDL_Texture *t, const SDL_Rect *a, const SDL_Rect *b) { (void)r;(void)t;(void)a;(void)b; return 0; }
 static inline int SDL_RenderFlush(SDL_Renderer *r) { (void)r; return 0; }
+static inline void SDL_RenderPresent(SDL_Renderer *r) { (void)r; }
 #endif
 EOF
 cat > "$tmp/mock_inc/SDL_ttf.h" <<'EOF'
@@ -2587,7 +2646,9 @@ static inline void TTF_Quit(void) {}
 static inline TTF_Font *TTF_OpenFont(const char *f, int s) { (void)f; (void)s; return 0; }
 static inline void TTF_CloseFont(TTF_Font *f) { (void)f; }
 static inline int TTF_SizeUTF8(TTF_Font *f, const char *t, int *w, int *h) { (void)f;(void)t; if(w)*w=0; if(h)*h=0; return 0; }
+static inline int TTF_MeasureUTF8(TTF_Font *f, const char *t, int mw, int *e, int *c) { (void)f;(void)t;(void)mw; if(e)*e=0; if(c)*c=0; return 0; }
 static inline SDL_Surface *TTF_RenderUTF8_Blended(TTF_Font *f, const char *t, SDL_Color c) { (void)f;(void)t;(void)c; return 0; }
+static inline SDL_Surface *TTF_RenderUTF8_Blended_Wrapped(TTF_Font *f, const char *t, SDL_Color c, Uint32 w) { (void)f;(void)t;(void)c;(void)w; return 0; }
 #endif
 EOF
 cat > "$tmp/mock_inc/switch.h" <<'EOF'
@@ -2596,10 +2657,12 @@ cat > "$tmp/mock_inc/switch.h" <<'EOF'
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+typedef uint8_t u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int32_t s32;
 typedef u32 Result;
+typedef u32 Mutex;
 #define R_SUCCEEDED(r) ((r) == 0)
 #define R_FAILED(r) ((r) != 0)
 enum {
@@ -2620,6 +2683,42 @@ static inline void swkbdConfigSetInitialText(SwkbdConfig *c, const char *t) { (v
 static inline void swkbdConfigSetStringLenMax(SwkbdConfig *c, u32 l) { (void)c;(void)l; }
 static inline Result swkbdShow(SwkbdConfig *c, char *o, size_t n) { (void)c;(void)o;(void)n; return 1; }
 static inline void swkbdClose(SwkbdConfig *c) { (void)c; }
+typedef enum { ColorSetId_Light = 0, ColorSetId_Dark = 1 } ColorSetId;
+static inline Result setsysInitialize(void) { return 0; }
+static inline Result setsysGetColorSetId(ColorSetId *out) { if (out) *out = ColorSetId_Dark; return 0; }
+static inline void setsysExit(void) {}
+typedef struct { int dummy; } NWindow;
+typedef struct { void *buf; u32 width_aligned, height_aligned, stride; bool has_init; } Framebuffer;
+enum { PIXEL_FORMAT_RGBA_8888 = 1 };
+enum { AppletOperationMode_Handheld = 0, AppletOperationMode_Console = 1 };
+static inline NWindow *nwindowGetDefault(void) { return 0; }
+static inline Result nwindowSetDimensions(NWindow *w, u32 width, u32 height) { (void)w;(void)width;(void)height; return 0; }
+static inline Result nwindowSetCrop(NWindow *w, s32 l, s32 t, s32 r, s32 b) { (void)w;(void)l;(void)t;(void)r;(void)b; return 0; }
+static inline Result framebufferCreate(Framebuffer *fb, NWindow *w, u32 width, u32 height, u32 fmt, u32 bufs) { (void)fb;(void)w;(void)width;(void)height;(void)fmt;(void)bufs; return 0; }
+static inline Result framebufferMakeLinear(Framebuffer *fb) { (void)fb; return 0; }
+static inline void framebufferClose(Framebuffer *fb) { (void)fb; }
+static inline void *framebufferBegin(Framebuffer *fb, u32 *stride) { (void)fb; if (stride) *stride = 0; return 0; }
+static inline void framebufferEnd(Framebuffer *fb) { (void)fb; }
+static inline int appletGetOperationMode(void) { return AppletOperationMode_Handheld; }
+static inline void mutexLock(Mutex *m) { (void)m; }
+static inline void mutexUnlock(Mutex *m) { (void)m; }
+typedef struct { int dummy; } PadState;
+enum { HidNpadStyleSet_NpadStandard = 1 };
+static inline void padConfigureInput(u32 m, u32 s) { (void)m;(void)s; }
+static inline void padInitializeAny(PadState *p) { (void)p; }
+static inline void padUpdate(PadState *p) { (void)p; }
+static inline u64 padGetButtonsDown(const PadState *p) { (void)p; return 0; }
+static inline u64 padGetButtons(const PadState *p) { (void)p; return 0; }
+typedef struct { u32 x, y; } HidTouchState;
+typedef struct { s32 count; HidTouchState touches[16]; } HidTouchScreenState;
+static inline void hidInitializeTouchScreen(void) {}
+static inline size_t hidGetTouchScreenStates(HidTouchScreenState *s, size_t n) { (void)s;(void)n; return 0; }
+static inline Result socketInitializeDefault(void) { return 0; }
+static inline void socketExit(void) {}
+typedef struct { int dummy; } Sha256Context;
+static inline void sha256ContextCreate(Sha256Context *c) { (void)c; }
+static inline void sha256ContextUpdate(Sha256Context *c, const void *d, size_t l) { (void)c;(void)d;(void)l; }
+static inline void sha256ContextGetHash(Sha256Context *c, void *h) { (void)c;(void)h; }
 #define CUR_THREAD_HANDLE 0xFFFF8000u
 static inline Result svcSetThreadPriority(u32 h, u32 p) { (void)h; (void)p; return 0; }
 static inline Result svcSetThreadCoreMask(u32 h, s32 c, u64 m) { (void)h; (void)c; (void)m; return 0; }
@@ -2650,7 +2749,145 @@ void *mono_object_unbox(MonoObject *o);
 #endif
 EOF
 
-# Compile-check rename_replace.c, mono_bridge.c, switch_raster.c, and switch_codecs.c under -D__SWITCH__ -Wall -Wextra -Werror
+# Compile-check Switch C modules under -std=c11 -O2 -D__SWITCH__ -Wall -Wextra -Werror
+CURL_STUB_SRC=""
+if pkg-config --exists libcurl 2>/dev/null; then
+    CURL_CFLAGS=$(pkg-config --cflags libcurl)
+    CURL_LIBS=$(pkg-config --libs libcurl)
+else
+    CURL_CFLAGS=""
+    CURL_LIBS=""
+    mkdir -p "$tmp/mock_inc/curl"
+    cat > "$tmp/mock_inc/curl/curl.h" <<'EOF'
+#ifndef MOCK_CURL_H
+#define MOCK_CURL_H
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+#define LIBCURL_VERSION_NUM 0x080500
+typedef void CURL;
+typedef void CURLM;
+typedef int64_t curl_off_t;
+typedef enum {
+    CURLE_OK = 0,
+    CURLE_COULDNT_RESOLVE_HOST = 6,
+    CURLE_COULDNT_CONNECT = 7,
+    CURLE_HTTP2 = 16,
+    CURLE_PARTIAL_FILE = 18,
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_RANGE_ERROR = 33,
+    CURLE_SSL_CONNECT_ERROR = 35,
+    CURLE_ABORTED_BY_CALLBACK = 42,
+    CURLE_GOT_NOTHING = 52,
+    CURLE_SEND_ERROR = 55,
+    CURLE_RECV_ERROR = 56,
+    CURLE_HTTP2_STREAM = 92
+} CURLcode;
+typedef enum { CURLM_OK = 0 } CURLMcode;
+typedef enum { CURLMSG_NONE = 0, CURLMSG_DONE = 1 } CURLMSG;
+typedef struct CURLMsg {
+    CURLMSG msg;
+    CURL *easy_handle;
+    union { void *whatever; CURLcode result; } data;
+} CURLMsg;
+struct curl_slist { char *data; struct curl_slist *next; };
+enum {
+    CURL_GLOBAL_DEFAULT = 3,
+    CURLAUTH_BASIC = 1,
+    CURLPROTO_HTTPS = 2,
+    CURLINFO_RESPONSE_CODE = 1,
+    CURLINFO_PRIVATE = 2,
+    CURLOPT_URL = 1,
+    CURLOPT_USERAGENT = 2,
+    CURLOPT_FOLLOWLOCATION = 3,
+    CURLOPT_MAXREDIRS = 4,
+    CURLOPT_CONNECTTIMEOUT = 5,
+    CURLOPT_TIMEOUT = 6,
+    CURLOPT_LOW_SPEED_LIMIT = 7,
+    CURLOPT_LOW_SPEED_TIME = 8,
+    CURLOPT_NOSIGNAL = 9,
+    CURLOPT_NOPROGRESS = 10,
+    CURLOPT_SSL_VERIFYPEER = 11,
+    CURLOPT_SSL_VERIFYHOST = 12,
+    CURLOPT_PROTOCOLS = 13,
+    CURLOPT_PROTOCOLS_STR = 14,
+    CURLOPT_REDIR_PROTOCOLS = 15,
+    CURLOPT_REDIR_PROTOCOLS_STR = 16,
+    CURLOPT_HTTPHEADER = 17,
+    CURLOPT_WRITEFUNCTION = 18,
+    CURLOPT_WRITEDATA = 19,
+    CURLOPT_HEADERFUNCTION = 20,
+    CURLOPT_HEADERDATA = 21,
+    CURLOPT_READDATA = 22,
+    CURLOPT_XFERINFOFUNCTION = 23,
+    CURLOPT_XFERINFODATA = 24,
+    CURLOPT_RESUME_FROM_LARGE = 25,
+    CURLOPT_PRIVATE = 26,
+    CURLOPT_CUSTOMREQUEST = 27,
+    CURLOPT_HTTPGET = 28,
+    CURLOPT_UPLOAD = 29,
+    CURLOPT_INFILESIZE_LARGE = 30,
+    CURLOPT_HTTPAUTH = 31,
+    CURLOPT_USERNAME = 32,
+    CURLOPT_PASSWORD = 33
+};
+CURLcode curl_global_init(long flags);
+void curl_global_cleanup(void);
+CURL *curl_easy_init(void);
+void curl_easy_reset(CURL *c);
+void curl_easy_cleanup(CURL *c);
+CURLcode curl_easy_setopt(CURL *c, int opt, ...);
+CURLcode curl_easy_perform(CURL *c);
+CURLcode curl_easy_getinfo(CURL *c, int info, ...);
+const char *curl_easy_strerror(CURLcode code);
+char *curl_easy_escape(CURL *c, const char *str, int length);
+void curl_free(void *p);
+time_t curl_getdate(const char *p, const time_t *unused);
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *str);
+void curl_slist_free_all(struct curl_slist *list);
+CURLM *curl_multi_init(void);
+CURLMcode curl_multi_cleanup(CURLM *m);
+CURLMcode curl_multi_add_handle(CURLM *m, CURL *e);
+CURLMcode curl_multi_remove_handle(CURLM *m, CURL *e);
+CURLMcode curl_multi_perform(CURLM *m, int *running);
+CURLMcode curl_multi_poll(CURLM *m, void *fds, unsigned nfds, int timeout_ms, int *numfds);
+CURLMsg *curl_multi_info_read(CURLM *m, int *msgs);
+#endif
+EOF
+    cat > "$tmp/curl_stub.c" <<'EOF'
+#include <curl/curl.h>
+#include <stdlib.h>
+#include <string.h>
+CURLcode curl_global_init(long flags) { (void)flags; return CURLE_OK; }
+void curl_global_cleanup(void) {}
+CURL *curl_easy_init(void) { return NULL; }
+void curl_easy_reset(CURL *c) { (void)c; }
+void curl_easy_cleanup(CURL *c) { (void)c; }
+CURLcode curl_easy_setopt(CURL *c, int opt, ...) { (void)c; (void)opt; return CURLE_OK; }
+CURLcode curl_easy_perform(CURL *c) { (void)c; return CURLE_COULDNT_CONNECT; }
+CURLcode curl_easy_getinfo(CURL *c, int info, ...) { (void)c; (void)info; return CURLE_OK; }
+const char *curl_easy_strerror(CURLcode code) { (void)code; return "stub"; }
+char *curl_easy_escape(CURL *c, const char *str, int length) {
+    (void)c;
+    size_t n = (length > 0) ? (size_t)length : (str ? strlen(str) : 0);
+    char *out = malloc(n + 1);
+    if (out) { if (n) memcpy(out, str, n); out[n] = '\0'; }
+    return out;
+}
+void curl_free(void *p) { free(p); }
+time_t curl_getdate(const char *p, const time_t *unused) { (void)p; (void)unused; return (time_t)-1; }
+struct curl_slist *curl_slist_append(struct curl_slist *list, const char *str) { (void)str; return list; }
+void curl_slist_free_all(struct curl_slist *list) { (void)list; }
+CURLM *curl_multi_init(void) { return NULL; }
+CURLMcode curl_multi_cleanup(CURLM *m) { (void)m; return CURLM_OK; }
+CURLMcode curl_multi_add_handle(CURLM *m, CURL *e) { (void)m; (void)e; return CURLM_OK; }
+CURLMcode curl_multi_remove_handle(CURLM *m, CURL *e) { (void)m; (void)e; return CURLM_OK; }
+CURLMcode curl_multi_perform(CURLM *m, int *running) { (void)m; if (running) *running = 0; return CURLM_OK; }
+CURLMcode curl_multi_poll(CURLM *m, void *fds, unsigned nfds, int timeout_ms, int *numfds) { (void)m; (void)fds; (void)nfds; (void)timeout_ms; if (numfds) *numfds = 0; return CURLM_OK; }
+CURLMsg *curl_multi_info_read(CURLM *m, int *msgs) { (void)m; if (msgs) *msgs = 0; return NULL; }
+EOF
+    CURL_STUB_SRC="$tmp/curl_stub.c"
+fi
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -c rename_replace.c -o "$tmp/rename_replace_check.o"
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -DEUSHULLY_BUILD_COMMIT='"test"' -Wall -Wextra -Werror \
@@ -2659,6 +2896,108 @@ EOF
     -I"$tmp/mock_inc" -I. -c switch_raster.c -o "$tmp/switch_raster_check.o"
 "${CC:-cc}" -std=c11 -O3 -D__SWITCH__ $PNG_CFLAGS -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -c switch_codecs.c -o "$tmp/switch_codecs_check.o"
+for f in library.c preferences.c locale.c runtime_menu.c picker.c online.c webdav_sync.c; do
+    "${CC:-cc}" -std=c11 -O2 -D__SWITCH__ -D_POSIX_C_SOURCE=200809L $CURL_CFLAGS -Wall -Wextra -Werror \
+        -I"$tmp/mock_inc" -I. -I"$tmp" -I../eushully_sdl/src -c "$f" -o "$tmp/${f%.c}_check.o"
+done
+
+# Unit-test WebDAV URL/XML/path/config/conflict helpers + Online mirror fallback JSON translation
+"${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L $CURL_CFLAGS -Wall -Wextra -Werror \
+    -I"$tmp/mock_inc" -I. -I"$tmp" -I../eushully_sdl/src \
+    webdav_sync.c online.c preferences.c $CURL_STUB_SRC -x c - $CURL_LIBS -o "$tmp/test_webdav_online" <<'EOF'
+#include "webdav_sync.h"
+#include "switch_host.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    const char *root = argv[1];
+
+    /* WebDAV URL validation */
+    assert(switch_webdav_validate_url("https://dav.example.com/dav"));
+    assert(switch_webdav_validate_url("http://192.168.1.2:8080/webdav"));
+    assert(!switch_webdav_validate_url(""));
+    assert(!switch_webdav_validate_url("ftp://example.com"));
+    assert(!switch_webdav_validate_url("https://"));
+    assert(!switch_webdav_validate_url("https://host with spaces/dav"));
+
+    /* WebDAV safe relative path checks */
+    assert(switch_webdav_is_safe_rel_path("save01.sav"));
+    assert(switch_webdav_is_safe_rel_path("savedata/slot1.dat"));
+    assert(!switch_webdav_is_safe_rel_path(""));
+    assert(!switch_webdav_is_safe_rel_path("/abs/path"));
+    assert(!switch_webdav_is_safe_rel_path("../escape.sav"));
+    assert(!switch_webdav_is_safe_rel_path("a/../b.sav"));
+    assert(!switch_webdav_is_safe_rel_path(".hidden"));
+    assert(!switch_webdav_is_safe_rel_path("dir/.hidden"));
+    assert(!switch_webdav_is_safe_rel_path("bad\\slash.sav"));
+
+    /* WebDAV XML tag & entity extraction */
+    const char *xml =
+        "<D:response><D:href>/dav/EushullyHub/Saves/bg0/save%201.dat</D:href>"
+        "<D:propstat><D:prop><d:getetag>&quot;abc&amp;123&quot;</d:getetag>"
+        "<lp1:getlastmodified>Mon, 01 Jan 2026 00:00:00 GMT</lp1:getlastmodified>"
+        "</D:prop></D:propstat></D:response>";
+    char buf[256];
+    assert(switch_webdav_extract_xml_text(xml, xml + strlen(xml), "href", buf, sizeof(buf)));
+    assert(strcmp(buf, "/dav/EushullyHub/Saves/bg0/save%201.dat") == 0);
+    assert(switch_webdav_extract_xml_text(xml, xml + strlen(xml), "getetag", buf, sizeof(buf)));
+    assert(strcmp(buf, "\"abc&123\"") == 0);
+    assert(switch_webdav_extract_xml_text(xml, xml + strlen(xml), "getlastmodified", buf, sizeof(buf)));
+    assert(strcmp(buf, "Mon, 01 Jan 2026 00:00:00 GMT") == 0);
+
+    /* WebDAV href self-detection */
+    assert(switch_webdav_href_is_self("https://dav.example.com/dav/EushullyHub/Saves/My%20Game/",
+                                      "/dav/EushullyHub/Saves/My Game"));
+    assert(!switch_webdav_href_is_self("https://dav.example.com/dav/EushullyHub/Saves/bg0/",
+                                       "/dav/EushullyHub/Saves/bg0/save01.dat"));
+
+    /* WebDAV conflict path generation */
+    char conflict[256];
+    assert(switch_webdav_conflict_path("/switch/eushullyhub/saves/bg0/save01.dat", (time_t)1767225600, conflict, sizeof(conflict)));
+    assert(strcmp(conflict, "/switch/eushullyhub/saves/bg0/save01.conflict-20260101-000000.dat") == 0);
+    assert(switch_webdav_conflict_path("/switch/eushullyhub/saves/bg0/SYS4REG", (time_t)1767225600, conflict, sizeof(conflict)));
+    assert(strcmp(conflict, "/switch/eushullyhub/saves/bg0/SYS4REG.conflict-20260101-000000") == 0);
+
+    /* WebDAV config round-trip */
+    SwitchWebDavConfig cfg, loaded;
+    switch_webdav_defaults(&cfg);
+    cfg.enabled = true;
+    cfg.auto_sync = false;
+    snprintf(cfg.url, sizeof(cfg.url), "https://dav.example.com/dav");
+    snprintf(cfg.username, sizeof(cfg.username), "alice");
+    snprintf(cfg.password, sizeof(cfg.password), "secret");
+    snprintf(cfg.remote_dir, sizeof(cfg.remote_dir), "/Custom/Saves");
+    assert(switch_webdav_config_save(root, &cfg));
+    assert(switch_webdav_config_load(root, &loaded));
+    assert(loaded.enabled == true && loaded.auto_sync == false);
+    assert(strcmp(loaded.url, cfg.url) == 0 && strcmp(loaded.username, "alice") == 0);
+    assert(strcmp(loaded.password, "secret") == 0 && strcmp(loaded.remote_dir, "/Custom/Saves") == 0);
+
+    /* Switch update mirror JSON translation & compare synthesis */
+    const char *compact = "{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"run_id\":987654}";
+    char out_json[1024], sha[41];
+    int out_len = switch_translate_mirror_release_json(compact, (int)strlen(compact), out_json, (int)sizeof(out_json), sha);
+    assert(out_len > 0);
+    assert(strcmp(sha, "0123456789abcdef0123456789abcdef01234567") == 0);
+    assert(strstr(out_json, "\"artifacts\"") != NULL && strstr(out_json, "987654") != NULL);
+
+    char cmp_json[128];
+    const char *cmp_behind = "https://api.github.com/repos/TomorrowX6/EushullyHub/compare/0123456789abcdef0123456789abcdef01234567...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?per_page=1";
+    assert(switch_synthesize_compare_json(cmp_behind, sha, cmp_json, (int)sizeof(cmp_json)) > 0);
+    assert(strcmp(cmp_json, "{\"status\":\"behind\"}") == 0);
+    const char *cmp_same = "https://api.github.com/repos/TomorrowX6/EushullyHub/compare/0123456789abcdef0123456789abcdef01234567...0123456789abcdef0123456789abcdef01234567?per_page=1";
+    assert(switch_synthesize_compare_json(cmp_same, sha, cmp_json, (int)sizeof(cmp_json)) > 0);
+    assert(strcmp(cmp_json, "{\"status\":\"identical\"}") == 0);
+
+    printf("WebDAV & Switch update mirror fallback checks passed.\n");
+    return 0;
+}
+EOF
+"$tmp/test_webdav_online" "$tmp/empty"
 
 "${CC:-cc}" -std=c11 -O1 -g $ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -I"$tmp/mock_inc" -I. -I../eushully_sdl/src -I"$tmp" \
@@ -2668,10 +3007,19 @@ EOF
 #include <assert.h>
 
 static int g_mock_query_mode = 0;
+static float g_mock_bus_vol[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+static int g_mock_bus_mute[4] = {0, 0, 0, 0};
+static int g_mock_shot_state = 0;
 
 void ome_set_speed(float s) { (void)s; }
 void ome_set_ctrl_skip(int h) { (void)h; }
 void ome_request_return_to_title(void) {}
+void eushully_audio_set_user_bus_volume(int b, float g) { if (b >= 0 && b < 4) g_mock_bus_vol[b] = g; }
+void eushully_audio_set_user_bus_muted(int b, int m) { if (b >= 0 && b < 4) g_mock_bus_mute[b] = m ? 1 : 0; }
+float eushully_audio_get_user_bus_volume(int b) { return (b >= 0 && b < 4) ? g_mock_bus_vol[b] : 1.0f; }
+int eushully_audio_get_user_bus_muted(int b) { return (b >= 0 && b < 4) ? g_mock_bus_mute[b] : 0; }
+int eushully_request_screenshot(const char *p) { (void)p; g_mock_shot_state = 1; return 0; }
+int eushully_poll_screenshot_result(void) { int r = g_mock_shot_state; g_mock_shot_state = 0; return r; }
 int switch_modifier_profile(const char *p, char *o, int c) { (void)p; if (o && c > 0) o[0] = '\0'; return 0; }
 int ome_read_global_int(int a, int64_t *o) { (void)a; if (o) *o = 0; return 0; }
 int ome_write_global_int(int a, int64_t v) { (void)a; (void)v; return 0; }

@@ -1,6 +1,9 @@
 #include "switch_host.h"
+#include "audio_mixer.h"
 #include "locale.h"
 #include "modifiers.h"
+#include "preferences.h"
+#include "webdav_sync.h"
 #include "core.h"
 
 #include <errno.h>
@@ -268,10 +271,32 @@ static SwitchPickerNotice launch_game(const char *name, int codepage)
     snprintf(codepage_arg, sizeof(codepage_arg), "%d", codepage);
     int speed = switch_modifier_speed(EUSHULLY_SD_ROOT, name);
     snprintf(speed_arg, sizeof(speed_arg), "%d.%02d", speed / 100, speed % 100);
+    for (int bus = 0; bus < SWITCH_AUDIO_BUSES; ++bus) {
+        int vol = switch_get_audio_volume(EUSHULLY_SD_ROOT, bus);
+        int muted = switch_get_audio_muted(EUSHULLY_SD_ROOT, bus);
+        eushully_audio_set_user_bus_volume(bus, (float)vol / 100.0f);
+        eushully_audio_set_user_bus_muted(bus, muted);
+    }
+    char remote_id[64] = {0};
+    SwitchWebDavConfig dav_cfg;
+    bool auto_dav = switch_webdav_config_load(EUSHULLY_SD_ROOT, &dav_cfg) &&
+        dav_cfg.enabled && dav_cfg.auto_sync && switch_webdav_validate_url(dav_cfg.url);
+    if (auto_dav) {
+        switch_modifier_profile(game_path, remote_id, (int)sizeof(remote_id));
+        char dav_status[160] = {0};
+        (void)switch_webdav_sync_game(EUSHULLY_SD_ROOT, name, remote_id[0] ? remote_id : name,
+                                      NULL, dav_status, (int)sizeof(dav_status));
+    }
     char *args[] = {"EushullyHub", "--game-root", game_path, "--save-dir", save_path,
                     "--codepage", codepage_arg, "--font-dir", EUSHULLY_FONTS,
                     "--crash-log", log_path, "--speed", speed_arg};
-    if (eushully_switch_engine_main(sizeof(args) / sizeof(*args), args))
+    int engine_rc = eushully_switch_engine_main(sizeof(args) / sizeof(*args), args);
+    if (auto_dav) {
+        char dav_status[160] = {0};
+        (void)switch_webdav_sync_game(EUSHULLY_SD_ROOT, name, remote_id[0] ? remote_id : name,
+                                      NULL, dav_status, (int)sizeof(dav_status));
+    }
+    if (engine_rc)
         return (SwitchPickerNotice){"The AGE engine could not run this game.",
                                     "Check the game's files and crash.log in its save folder."};
     return (SwitchPickerNotice){0};

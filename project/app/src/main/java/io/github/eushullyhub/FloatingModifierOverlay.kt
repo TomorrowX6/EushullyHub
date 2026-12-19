@@ -47,7 +47,9 @@ class FloatingModifierOverlay(
     private val onOpenGamepadConfig: () -> Unit,
     private val onRightClick: () -> Unit,
     private val onReturnToTitle: () -> Unit,
-    private val onExitGame: () -> Unit
+    private val onExitGame: () -> Unit,
+    private val onCaptureScreenshot: () -> Unit = {},
+    private val onQuickCloseGame: () -> Unit = {}
 ) {
     companion object {
         private const val MAX_JNI_BATCH = 16384
@@ -63,6 +65,7 @@ class FloatingModifierOverlay(
     private var speedBadgeBg: GradientDrawable? = null
     private var ctrlBtn: TextView? = null
     private var ctrlBg: GradientDrawable? = null
+    private var cameraBtn: ImageView? = null
     private var ctrlLatched: Boolean = false
     private val trackedDialogs = mutableListOf<android.app.Dialog>()
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -133,6 +136,7 @@ class FloatingModifierOverlay(
     }
 
     private fun trackDialog(dlg: android.app.Dialog) {
+        HighRefreshRate.apply(dlg)
         trackedDialogs.removeAll { !it.isShowing }
         if (!trackedDialogs.contains(dlg)) trackedDialogs.add(dlg)
     }
@@ -151,6 +155,10 @@ class FloatingModifierOverlay(
         val ctrl = buildCtrlButton()
         ctrlBtn = ctrl
         container.addView(ctrl)
+
+        val cam = buildCameraButton()
+        cameraBtn = cam
+        container.addView(cam)
 
         parent.addView(
             container,
@@ -174,6 +182,7 @@ class FloatingModifierOverlay(
         floatingBtn = null
         ctrlBtn = null
         ctrlBg = null
+        cameraBtn = null
         rootOverlay = null
         scannerHasActiveScan = false
         scannerLastQuery = ""
@@ -187,6 +196,7 @@ class FloatingModifierOverlay(
     fun syncVisibility() {
         floatingBtn?.visibility = if (AppSettings.isFloatingModifierEnabled(activity)) View.VISIBLE else View.GONE
         ctrlBtn?.visibility = if (AppSettings.isCtrlOverlayEnabled(activity)) View.VISIBLE else View.GONE
+        cameraBtn?.visibility = if (AppSettings.isScreenshotOverlayEnabled(activity)) View.VISIBLE else View.GONE
     }
 
     fun setCtrlLatched(latched: Boolean) {
@@ -309,6 +319,33 @@ class FloatingModifierOverlay(
         return btn
     }
 
+    private fun buildCameraButton(): ImageView {
+        val sizePx = dp(38)
+        val padPx = dp(8)
+        val btn = ImageView(activity).apply {
+            setImageResource(R.drawable.ic_camera)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(padPx, padPx, padPx, padPx)
+            alpha = 0.80f
+            contentDescription = tr("一键纯净截图", "ワンタップクリーンショット", "One-Tap Clean Screenshot")
+            background = GradientDrawable().apply {
+                cornerRadius = dp(19).toFloat()
+                setColor(0x88000000.toInt())
+                setStroke(dp(1), 0x55FFFFFF)
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                sizePx,
+                sizePx,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                leftMargin = dp(126)
+                topMargin = dp(12)
+            }
+        }
+        attachDraggableClick(btn) { onCaptureScreenshot() }
+        return btn
+    }
+
     private fun attachDraggableClick(target: View, onClick: () -> Unit) {
         val touchSlopPx = dp(6)
         var downRawX = 0f
@@ -386,7 +423,7 @@ class FloatingModifierOverlay(
         val curSpeed = AppSettings.formatGameSpeed(AppSettings.getGameSpeedPercent(activity, gameId))
         val euAct = activity as? EushullyActivity
         val aiCfg = euAct?.currentAiTranslateEffectiveConfig()
-            ?: AiTranslateConfig.load(activity).effectiveForGame(gameId)
+            ?: AiTranslateConfig.load(activity).effectiveForGame(activity, gameId)
         val aiModeShort = if (aiCfg.isInjectMode) {
             tr("注入", "注入", "Inject")
         } else {
@@ -463,9 +500,27 @@ class FloatingModifierOverlay(
         if (showOverlayControls || aiCfg.overlayLocked) {
             entries.add(lockLabel to lockAction)
         }
+        val keepScreenOn = GameScreenOn.isEnabled(activity)
+        val keepScreenOnLabel = if (keepScreenOn) {
+            tr("屏幕常亮 · 开", "画面点灯 · ON", "Keep Screen On · ON")
+        } else {
+            tr("屏幕常亮 · 关", "画面点灯 · OFF", "Keep Screen On · OFF")
+        }
+        val shotOverlayEnabled = AppSettings.isScreenshotOverlayEnabled(activity)
+        val shotOverlayLabel = if (shotOverlayEnabled) {
+            tr("纯净截图悬浮窗 · 开", "スクショ浮遊ボタン · ON", "Screenshot Overlay · ON")
+        } else {
+            tr("纯净截图悬浮窗 · 关", "スクショ浮遊ボタン · OFF", "Screenshot Overlay · OFF")
+        }
         entries.addAll(
             listOf(
                 activity.getString(R.string.ingame_modifier) to { showLiveModifierDialog() },
+                tr("独立混音器", "オーディオミキサー", "Audio Mixer") to { showAudioMixerDialog() },
+                tr("一键纯净截图", "ワンタップクリーンショット", "One-Tap Clean Screenshot") to {
+                    activity.window?.decorView?.postDelayed({ onCaptureScreenshot() }, 120L) ?: onCaptureScreenshot()
+                },
+                shotOverlayLabel to { toggleScreenshotOverlay() },
+                keepScreenOnLabel to { toggleKeepScreenOn() },
                 activity.getString(R.string.ingame_gamepad) to { onOpenGamepadConfig() },
                 activity.getString(R.string.ingame_right_click) to { onRightClick() },
                 activity.getString(R.string.settings_touch_guide) to {
@@ -475,6 +530,7 @@ class FloatingModifierOverlay(
                     )
                 },
                 activity.getString(R.string.ingame_return_title) to { onReturnToTitle() },
+                tr("快速关闭游戏", "ゲームを強制終了", "Quick Close Game") to { confirmQuickCloseGame() },
                 activity.getString(R.string.ingame_exit) to { onExitGame() }
             )
         )
@@ -484,6 +540,85 @@ class FloatingModifierOverlay(
                 .setTitle("${desc.localizedTitle(activity)} · ${activity.getString(R.string.ingame_menu_title)}")
                 .setItems(items) { _, which ->
                     entries.getOrNull(which)?.second?.invoke()
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun showAudioMixerDialog() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val initial = AudioMixerDialog.load(activity, gameId)
+        AudioMixerDialog.show(
+            activity = activity,
+            accentColor = gameAccent(),
+            initialConfig = initial,
+            isLiveSession = true,
+            dialogBuilder = { dialogBuilder() },
+            onLivePreview = { cfg -> AudioMixerDialog.applyToNative(cfg) },
+            onSave = { cfg, isReset ->
+                val saved = if (isReset) {
+                    AudioMixerDialog.reset(activity, gameId)
+                } else {
+                    AudioMixerDialog.save(activity, gameId, cfg)
+                }
+                AudioMixerDialog.applyToNative(saved)
+                Toast.makeText(
+                    activity,
+                    if (isReset) {
+                        tr("混音器已恢复默认", "ミキサーを標準に戻しました", "Audio mixer reset to defaults")
+                    } else {
+                        tr("混音器设置已保存", "ミキサー設定を保存しました", "Audio mixer saved")
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+
+    private fun toggleScreenshotOverlay() {
+        val next = !AppSettings.isScreenshotOverlayEnabled(activity)
+        AppSettings.setScreenshotOverlayEnabled(activity, next)
+        syncVisibility()
+        Toast.makeText(
+            activity,
+            if (next) {
+                tr("纯净截图悬浮窗已开启", "スクショ浮遊ボタンを表示しました", "Screenshot Overlay ON")
+            } else {
+                tr("纯净截图悬浮窗已关闭", "スクショ浮遊ボタンを非表示にしました", "Screenshot Overlay OFF")
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun toggleKeepScreenOn() {
+        val saved = DeveloperConfig.update(activity) { current ->
+            current.copy(keepScreenOn = !current.keepScreenOn)
+        }
+        activity.window?.let { GameScreenOn.apply(it, saved.keepScreenOn) }
+        Toast.makeText(
+            activity,
+            if (saved.keepScreenOn) {
+                tr("已开启屏幕常亮", "画面を常時点灯にしました", "Screen will stay on")
+            } else {
+                tr("已关闭屏幕常亮", "画面の常時点灯をオフにしました", "Screen may turn off")
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun confirmQuickCloseGame() {
+        showDialogSafely(
+            dialogBuilder()
+                .setTitle(tr("快速关闭游戏", "ゲームを強制終了", "Quick Close Game"))
+                .setMessage(
+                    tr(
+                        "将立即结束当前游戏进程并返回启动页。未保存的进度将会丢失，确定继续？",
+                        "実行中のゲームプロセスを即座に終了します。未保存の進行状況は失われます。続行しますか？",
+                        "Immediately terminate the running game process and return to the hub. Unsaved progress will be lost. Continue?"
+                    )
+                )
+                .setPositiveButton(tr("立即关闭", "終了する", "Close Now")) { _, _ ->
+                    onQuickCloseGame()
                 }
                 .setNegativeButton(R.string.cancel, null)
         )

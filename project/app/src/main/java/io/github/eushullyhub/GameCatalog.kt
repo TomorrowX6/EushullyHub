@@ -26,6 +26,26 @@ data class ModifierPreset(
     }
 }
 
+enum class EngineSeries(val badgeLabel: String) {
+    SYS3("SYS3"),
+    SYS4("SYS4"),
+    SYS5("SYS5")
+}
+
+enum class LauncherHomeFilter(val key: String) {
+    ALL("all"),
+    FAVORITES("favorites"),
+    INSTALLED("installed"),
+    SYS5("sys5"),
+    SYS4("sys4"),
+    SYS3("sys3");
+
+    companion object {
+        fun fromKey(raw: String?): LauncherHomeFilter =
+            values().firstOrNull { it.key == raw } ?: ALL
+    }
+}
+
 data class GameDescriptor(
     val id: String,
     val titleZh: String,
@@ -49,6 +69,17 @@ data class GameDescriptor(
             "zh" -> titleZh
             "ja" -> titleJa
             else -> titleEn
+        }
+    }
+
+    fun engineSeries(): EngineSeries? {
+        val rev = catalogRevision.trim().uppercase(Locale.ROOT)
+        val build = engineBuild.trim().uppercase(Locale.ROOT)
+        return when {
+            rev.startsWith("S5") || build.startsWith("AGE 5") || build.startsWith("SYS5") -> EngineSeries.SYS5
+            rev.startsWith("S4") || build.startsWith("AGE 4") || build.startsWith("SYS4") -> EngineSeries.SYS4
+            rev.startsWith("S3") || build.startsWith("AGE 3") || build.startsWith("SYS3") -> EngineSeries.SYS3
+            else -> null
         }
     }
 }
@@ -1010,16 +1041,8 @@ object GameCatalog {
                 }
                 when (which) {
                     0 -> {
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        try {
-                            @Suppress("DEPRECATION")
-                            activity.startActivityForResult(intent, archiveReqCode)
-                        } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(activity, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+                        if (!DocumentPickerLauncher.launch(activity, archiveReqCode, allowMultiple = false)) {
+                            DocumentPickerLauncher.showUnavailable(activity)
                         }
                     }
                     1 -> {
@@ -1039,6 +1062,33 @@ object GameCatalog {
             .show()
         UiKit.tintAlertDialog(dlg, accentColor)
         return dlg
+    }
+
+    const val ACTION_GAME_PROCESS_EXITED = "io.github.eushullyhub.ACTION_GAME_PROCESS_EXITED"
+
+    internal fun removeGameTasks(context: Context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val gameClassName = EushullyActivity::class.java.name
+        try {
+            for (task in am.appTasks.orEmpty()) {
+                val info = try {
+                    task.taskInfo
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val matchesGameTask =
+                    info.baseIntent.component?.className == gameClassName ||
+                        info.baseActivity?.className == gameClassName ||
+                        info.topActivity?.className == gameClassName
+                if (matchesGameTask) {
+                    try {
+                        task.finishAndRemoveTask()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     fun isGameProcessRunning(context: Context): Boolean {
@@ -1063,6 +1113,8 @@ object GameCatalog {
                     killed = true
                 }
             }
+            AppSettings.clearRunningGameIdSync(context)
+            removeGameTasks(context)
             killed
         } catch (_: Throwable) {
             false

@@ -64,6 +64,8 @@ struct LauncherView: View {
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
     @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
     @AppStorage("hub.onboardingComplete") private var onboardingComplete = false
+    @AppStorage(UpdateCheck.storageKey) private var checkUpdatesOnStartup = true
+    @AppStorage(UpdateCheck.dismissedTagKey) private var dismissedUpdateTag = ""
     @StateObject private var onlineInstall = OnlineInstallModel()
     @State private var games: [InstalledGame] = []
     @State private var isImporting = false
@@ -79,6 +81,9 @@ struct LauncherView: View {
     @State private var requestsPassword = false
     @State private var password = ""
     @State private var onboarding = false
+    @State private var availableUpdate: UpdateCheck.ReleaseInfo?
+    @State private var showingUpdateSheet = false
+    @State private var startupUpdateChecked = false
     private let storage = LibraryStorage(documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
 
     private var visibleGames: [HubLibraryEntry] {
@@ -116,6 +121,36 @@ struct LauncherView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if let update = availableUpdate, update.tag != dismissedUpdateTag {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.title3)
+                                .foregroundColor(HubTheme.primary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Update available")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(HubTheme.text)
+                                Text(update.tag)
+                                    .font(.caption)
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("View") { showingUpdateSheet = true }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(HubTheme.primary)
+                            Button {
+                                dismissedUpdateTag = update.tag
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.bold())
+                                    .foregroundColor(HubTheme.secondary)
+                                    .frame(width: 28, height: 28)
+                            }
+                            .accessibilityLabel("Dismiss")
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(HubTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass").foregroundColor(HubTheme.secondary)
                         TextField("Search games", text: $query)
@@ -216,6 +251,12 @@ struct LauncherView: View {
             .task {
                 await reload()
                 onboarding = !onboardingComplete
+                if checkUpdatesOnStartup && !startupUpdateChecked {
+                    startupUpdateChecked = true
+                    if case .updateAvailable(let rel) = await UpdateCheck.checkForUpdate() {
+                        availableUpdate = rel
+                    }
+                }
             }
             .onChange(of: onlineEnabled) { enabled in
                 if !enabled { onlineInstall.pause() }
@@ -233,6 +274,11 @@ struct LauncherView: View {
             }
             .sheet(isPresented: $settings) { HubSettingsView() }
             .sheet(isPresented: $onboarding, onDismiss: { onboardingComplete = true }) { HubOnboardingView() }
+            .sheet(isPresented: $showingUpdateSheet) {
+                if let update = availableUpdate {
+                    HubUpdateSheet(release: update)
+                }
+            }
             .alert("Couldn’t open the game library", isPresented: showing($error)) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -369,7 +415,12 @@ struct LauncherView: View {
             }
         }
         working = true
-        defer { working = false }
+        let activity = BackgroundActivity(title: source.lastPathComponent)
+        var outcome: BackgroundActivity.Outcome = .paused
+        defer {
+            activity.end(outcome)
+            working = false
+        }
         do {
             let storage = storage
             games = try await Task.detached(priority: .userInitiated) {
@@ -377,6 +428,7 @@ struct LauncherView: View {
                 return try storage.installed()
             }.value
             try await onlineInstall.reconcile(games, storage: storage)
+            outcome = .succeeded
         } catch LibraryError.archivePassword {
             if password == nil {
                 releasePasswordAccess()
@@ -385,9 +437,13 @@ struct LauncherView: View {
                 keepAccess = true
                 requestsPassword = true
             } else {
+                outcome = .failed(LibraryError.archivePassword.localizedDescription)
                 error = LibraryError.archivePassword.localizedDescription
             }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            outcome = .failed(error.localizedDescription)
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -440,9 +496,14 @@ struct HubSettingsView: View {
     @AppStorage("speed") private var speed = 1.0
     @AppStorage(OnlineInstallModel.enabledKey) private var online = false
     @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
+    @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
+    @AppStorage(UpdateCheck.storageKey) private var checkUpdatesOnStartup = true
     @State private var terms = false
     @State private var showingCustomPalette = false
     @State private var pendingCustomPaletteHex: String? = nil
+    @State private var checkingUpdate = false
+    @State private var updateRelease: UpdateCheck.ReleaseInfo?
+    @State private var updateStatusMessage: String?
 
     private var activeLocale: Locale {
         (HubLanguage(rawValue: language) ?? .system).locale
@@ -552,6 +613,7 @@ struct HubSettingsView: View {
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("Game") {
+                    Toggle("Keep screen awake", isOn: $keepScreenOn)
                     NavigationLink("Gamepad and touch controls") { GamepadSettingsView(gameID: nil) }
                     Picker("Text encoding", selection: $codepage) {
                         Text("Automatic").tag(0)
@@ -566,7 +628,64 @@ struct HubSettingsView: View {
                         Text("3×").tag(3.0)
                     }
                 }.listRowBackground(HubTheme.surface)
+                Section("Cloud saves") {
+                    NavigationLink { WebDavSettingsView() } label: {
+                        Label("WebDAV cloud saves", systemImage: "icloud")
+                    }
+                }.listRowBackground(HubTheme.surface)
+                Section("Tools") {
+                    NavigationLink { HubFontsView() } label: {
+                        Label("Custom fonts", systemImage: "textformat")
+                    }
+                    NavigationLink { HubCrashLogsView() } label: {
+                        Label("Crash & engine logs", systemImage: "doc.text.magnifyingglass")
+                    }
+                    NavigationLink { HubCacheView() } label: {
+                        Label("Storage & cache", systemImage: "internaldrive")
+                    }
+                    NavigationLink { HubLicensesView() } label: {
+                        Label("Open-source licenses", systemImage: "doc.plaintext")
+                    }
+                }.listRowBackground(HubTheme.surface)
                 Section("About") {
+                    Toggle("Check for updates on startup", isOn: $checkUpdatesOnStartup)
+                    Button {
+                        guard !checkingUpdate else { return }
+                        checkingUpdate = true
+                        updateStatusMessage = nil
+                        Task {
+                            let result = await UpdateCheck.checkForUpdate()
+                            await MainActor.run {
+                                checkingUpdate = false
+                                switch result {
+                                case .updateAvailable(let rel):
+                                    updateRelease = rel
+                                case .upToDate:
+                                    updateStatusMessage = HubLanguage.text("You’re already on the latest version.")
+                                case .failed:
+                                    updateStatusMessage = HubLanguage.text("Could not check for updates. Please try again later.")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label("Check for updates", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if checkingUpdate {
+                                ProgressView()
+                            } else {
+                                Text(UpdateCheck.currentVersionLabel)
+                                    .font(.caption)
+                                    .foregroundColor(HubTheme.secondary)
+                            }
+                        }
+                    }
+                    .disabled(checkingUpdate)
+                    if let updateStatusMessage {
+                        Text(updateStatusMessage)
+                            .font(.footnote)
+                            .foregroundColor(HubTheme.secondary)
+                    }
                     Link("Project on GitHub", destination: URL(string: "https://github.com/TomorrowX6/EushullyHub")!)
                 }.listRowBackground(HubTheme.surface)
             }
@@ -590,6 +709,10 @@ struct HubSettingsView: View {
             .modifier(HubAppearanceModifier())
         }
         .sheet(isPresented: $terms) { OnlineTermsView { online = true } }
+        .sheet(item: $updateRelease) { release in
+            HubUpdateSheet(release: release)
+                .environment(\.locale, activeLocale)
+        }
     }
 }
 
@@ -818,6 +941,8 @@ private struct GameDetailView: View {
     @State private var playing = false
     @State private var error: String?
     @State private var confirmingRemove = false
+    @State private var syncingWebDav = false
+    @State private var webDavNotice: String?
     private var favoriteKey: String { HubFavorites.key(catalog: game.catalog, game: game) }
     private var isFavorite: Bool { HubFavorites.contains(favoriteKey, in: favoriteIDsRaw) }
 
@@ -850,6 +975,26 @@ private struct GameDetailView: View {
                     NavigationLink(destination: GamepadSettingsView(gameID: game.id)) {
                         Label("Gamepad and touch controls", systemImage: "gamecontroller")
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    NavigationLink(destination: HubFontsView(gameID: game.id)) {
+                        Label("Custom fonts", systemImage: "textformat")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if WebDavSync.loadConfig().isActive {
+                        Button { syncSavesNow() } label: {
+                            HStack {
+                                Label("Sync saves now", systemImage: "icloud.and.arrow.up")
+                                Spacer()
+                                if syncingWebDav { ProgressView() }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .disabled(syncingWebDav || playing)
+                    }
+                    if let webDavNotice {
+                        Text(webDavNotice)
+                            .font(.footnote)
+                            .foregroundColor(HubTheme.secondary)
                     }
                     Button(role: .destructive) { confirmingRemove = true } label: {
                         Label("Uninstall game", systemImage: "trash")
@@ -894,14 +1039,50 @@ private struct GameDetailView: View {
         }
     }
 
+    private func syncSavesNow() {
+        guard !syncingWebDav else { return }
+        syncingWebDav = true
+        webDavNotice = nil
+        let targetGame = game
+        let targetStorage = storage
+        let activity = BackgroundActivity(title: targetGame.title(for: locale))
+        Task {
+            do {
+                let summary = try await WebDavSync.syncGame(game: targetGame, storage: targetStorage)
+                activity.end(.succeeded)
+                await MainActor.run {
+                    syncingWebDav = false
+                    webDavNotice = summary.formattedDescription
+                }
+            } catch {
+                activity.end(.failed(error.localizedDescription))
+                await MainActor.run {
+                    syncingWebDav = false
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
     private func play() {
         playing = true
         Task { @MainActor in
             do {
                 let storage = storage
+                let targetGame = game
                 try await Task.detached(priority: .userInitiated) {
-                    try storage.prepareLaunch(for: game)
+                    try storage.prepareLaunch(for: targetGame)
                 }.value
+                let davConfig = WebDavSync.loadConfig()
+                if davConfig.isActive && davConfig.autoSync {
+                    await WebDavSync.waitForPendingSync(for: targetGame)
+                    _ = try? await WebDavSync.syncGame(
+                        game: targetGame,
+                        storage: storage,
+                        config: davConfig,
+                        requestTimeout: 12
+                    )
+                }
                 // SDL pumps the run loop during play; start outside the main dispatch queue.
                 Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
                     MainActor.assumeIsolated { runGame() }
@@ -914,17 +1095,47 @@ private struct GameDetailView: View {
     }
 
     @MainActor private func runGame() {
-        defer { playing = false }
+        defer {
+            HubScreenAwake.endGame()
+            playing = false
+        }
+        HubScreenAwake.beginGame()
+        HubAudioMixer.applyAllToEngine()
         let fonts = Bundle.main.resourceURL!.appendingPathComponent("Fonts", isDirectory: true)
+        let fontDirs = HubFontManager.prepareEngineFontDirArg(
+            for: game.id,
+            documents: storage.documents,
+            bundleFontsDir: fonts
+        )
         let profile = game.profile.IdentityMatched ? game.profile.ProfileId : ""
         var runtime: RuntimeGamepad?
-        let status = eushully_ios_play(game.root.path, saves.path, profile, fonts.path,
+        let status = eushully_ios_play(game.root.path, saves.path, profile, fontDirs,
                                       Int32(GameOptions.encoding(game.id)), GameOptions.speed(game.id), { host in
             let overlay = RuntimeGamepad(host: host, game: game, language: HubLanguage(rawValue: language) ?? .system)
             host.view.addSubview(overlay)
             runtime = overlay
         }, { runtime?.tick() }, { x, y in runtime?.movePointer(x, y) })
         runtime?.finish()
+        let davConfig = WebDavSync.loadConfig()
+        if davConfig.isActive && davConfig.autoSync {
+            let targetGame = game
+            let targetStorage = storage
+            let title = targetGame.title(for: locale)
+            let activity = BackgroundActivity(title: title)
+            Task {
+                do {
+                    _ = try await WebDavSync.syncGame(
+                        game: targetGame,
+                        storage: targetStorage,
+                        config: davConfig,
+                        requestTimeout: 20
+                    )
+                    activity.end(.succeeded)
+                } catch {
+                    activity.end(.failed(error.localizedDescription))
+                }
+            }
+        }
         if status != 0 {
             var message = [CChar](repeating: 0, count: 4096)
             let capacity = Int32(message.count)
@@ -978,6 +1189,7 @@ private struct SaveFilesView: View {
     @State private var exportItem: ExportShareItem?
     @State private var cleanupDirectory: URL?
     @State private var error: String?
+    @State private var webDavStatus: String?
     private var archive: SaveArchive { SaveArchive(storage: storage, game: game) }
 
     var body: some View {
@@ -1011,6 +1223,16 @@ private struct SaveFilesView: View {
                 }.disabled(!canAccessSaves)
                 Button { showPath = true } label: { Label("Save folder", systemImage: "folder") }
                     .disabled(!canAccessSaves)
+                if WebDavSync.loadConfig().isActive {
+                    Button { syncWithWebDav() } label: {
+                        Label("Sync with WebDAV", systemImage: "icloud.and.arrow.up")
+                    }.disabled(!canAccessSaves || busy)
+                }
+                if let webDavStatus {
+                    Text(webDavStatus)
+                        .font(.footnote)
+                        .foregroundColor(HubTheme.secondary)
+                }
                 Button(role: .destructive) { clearing = true } label: {
                     Label("Clear saves", systemImage: "trash")
                 }.disabled(items.isEmpty)
@@ -1097,6 +1319,29 @@ private struct SaveFilesView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
+        }
+    }
+
+    private func syncWithWebDav() {
+        guard !busy else { return }
+        busy = true
+        webDavStatus = nil
+        let targetGame = game
+        let targetStorage = storage
+        Task {
+            do {
+                let summary = try await WebDavSync.syncGame(game: targetGame, storage: targetStorage)
+                await MainActor.run {
+                    webDavStatus = summary.formattedDescription
+                    busy = false
+                }
+                await refresh()
+            } catch {
+                await MainActor.run {
+                    busy = false
+                    self.error = error.localizedDescription
+                }
+            }
         }
     }
 

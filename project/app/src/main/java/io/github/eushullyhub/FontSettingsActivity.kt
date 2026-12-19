@@ -246,7 +246,9 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun applyFont(file: File?) {
-        GameFontSettings.setSelectedFont(this, gameKey, file?.name)
+        val previous = GameFontSettings.getSelectedFontName(this, gameKey)
+        val next = file?.name
+        GameFontSettings.setSelectedFont(this, gameKey, next)
         refreshList()
         val message = if (file == null) {
             getString(R.string.font_settings_reset_done)
@@ -254,8 +256,8 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             getString(R.string.font_settings_applied, file.name)
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        if (isCurrentGameRunning()) {
-            Toast.makeText(this, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
+        if (next != previous) {
+            GameRestartHint.showIfSameGameRunning(this, gameId ?: gameKey)
         }
     }
 
@@ -278,16 +280,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private fun startImportFonts() {
         if (importInProgress) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_IMPORT_FONTS)
-        } catch (_: Throwable) {
+        if (!DocumentPickerLauncher.launch(this, REQ_IMPORT_FONTS, allowMultiple = true)) {
             Toast.makeText(
                 this, getString(R.string.font_settings_import_failed, getString(R.string.font_import_unsupported)),
                 Toast.LENGTH_LONG

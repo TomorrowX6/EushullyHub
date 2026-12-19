@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true">
@@ -64,25 +65,26 @@
                         android:textSize="22sp"
                         android:textStyle="bold" />
 
-                    <LinearLayout
+                    <io.github.eushullyhub.ChipFlowLayout
                         android:id="@+id/hub_badge_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        app:chipHorizontalSpacing="4dp"
+                        app:chipVerticalSpacing="4dp">
 
                         <TextView
                             android:id="@+id/hub_status"
-                            style="@style/Widget.Launcher.Chip"
-                            android:textSize="12sp" />
+                            style="@style/Widget.Launcher.Chip.Compact" />
 
                         <TextView
                             android:id="@+id/hub_translation_badge"
-                            style="@style/Widget.Launcher.Chip"
-                            android:layout_marginStart="6dp"
-                            android:textSize="12sp" />
-                    </LinearLayout>
+                            style="@style/Widget.Launcher.Chip.Compact" />
+
+                        <TextView
+                            android:id="@+id/hub_engine_badge"
+                            style="@style/Widget.Launcher.Chip.Compact" />
+                    </io.github.eushullyhub.ChipFlowLayout>
                 </LinearLayout>
             </LinearLayout>
 

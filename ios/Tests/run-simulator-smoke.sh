@@ -19,6 +19,7 @@ test -d "$app"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/eushully-library.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 xcrun --sdk macosx swiftc "$ios/App/GameLibrary.swift" "$ios/App/GamepadProfile.swift" \
+    "$ios/App/Iso9660Extractor.swift" \
     "$ios/Tests/test_library_storage.swift" -o "$scratch/test-library"
 "$scratch/test-library" "$scratch"
 xcrun --sdk macosx swiftc "$ios/App/OnlineDownloadState.swift" \

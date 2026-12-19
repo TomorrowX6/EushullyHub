@@ -33,6 +33,29 @@
             <key>UTTypeTagSpecification</key>
             <dict><key>public.filename-extension</key><array><string>xz</string><string>txz</string></array></dict>
         </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>io.github.eushullyhub.disc-mdf</string>
+            <key>UTTypeDescription</key><string>Media Descriptor Disc Image</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.disk-image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>mdf</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>io.github.eushullyhub.disc-bin</string>
+            <key>UTTypeDescription</key><string>Raw CD/DVD Disc Image</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.disk-image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>bin</string><string>img</string></array></dict>
+        </dict>
+    </array>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>sidestore</string>
+        <string>altstore</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>io.github.eushullyhub.download.*</string>
     </array>
     <key>UIRequiresFullScreen</key><true/>
     <key>UIApplicationSupportsIndirectInputEvents</key><true/>

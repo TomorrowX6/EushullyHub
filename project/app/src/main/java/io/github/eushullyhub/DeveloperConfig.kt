@@ -36,9 +36,11 @@ object DeveloperConfig {
         val forceSoftwareRenderer: Boolean = false,
         val vsyncOverride: String = VSYNC_AUTO,
         val audioDriverOverride: String = AUDIO_AUTO,
-        val extraEngineArgs: String = ""
+        val extraEngineArgs: String = "",
+        /** Keep the display awake while a game is running (ordinary user setting). */
+        val keepScreenOn: Boolean = true
     ) {
-        fun hasAnyNonDefaultOption(): Boolean = this != Config()
+        fun hasAnyNonDefaultOption(): Boolean = this != Config(keepScreenOn = keepScreenOn)
 
         fun activeOverrideTags(): List<String> {
             val tags = ArrayList<String>()
@@ -174,7 +176,11 @@ object DeveloperConfig {
         save(context, transform(load(context)))
     }
 
-    fun reset(context: Context): Config = save(context, Config())
+    // Keep the user's ordinary display settings (keep-screen-on) in the original cross-process file.
+    // Resetting developer options must leave this ordinary setting intact.
+    fun reset(context: Context): Config = update(context) {
+        Config(keepScreenOn = it.keepScreenOn)
+    }
 
     internal fun toJson(config: Config): JSONObject = JSONObject().apply {
         put("full_log_enabled", config.fullLogEnabled)
@@ -185,6 +191,7 @@ object DeveloperConfig {
         put("vsync_override", config.vsyncOverride)
         put("audio_driver_override", config.audioDriverOverride)
         put("extra_engine_args", config.extraEngineArgs)
+        put("keep_screen_on", config.keepScreenOn)
     }
 
     internal fun fromJson(root: JSONObject): Config = Config(
@@ -195,6 +202,7 @@ object DeveloperConfig {
         forceSoftwareRenderer = root.optBoolean("force_software_renderer", false),
         vsyncOverride = normalizeVsync(root.optString("vsync_override", VSYNC_AUTO)),
         audioDriverOverride = normalizeAudioDriver(root.optString("audio_driver_override", AUDIO_AUTO)),
-        extraEngineArgs = root.optString("extra_engine_args", "").trim()
+        extraEngineArgs = root.optString("extra_engine_args", "").trim(),
+        keepScreenOn = root.optBoolean("keep_screen_on", true)
     )
 }

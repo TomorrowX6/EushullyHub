@@ -114,6 +114,17 @@ static int g_audio_global_paused = 0;
 static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
+static int g_user_bus_permille[AUDIO_MAX_BUSES] = { 1000, 1000, 1000, 1000 };
+static int g_user_bus_muted[AUDIO_MAX_BUSES] = { 0, 0, 0, 0 };
+
+static inline float user_bus_gain(int bus) {
+    if (bus < 0 || bus >= AUDIO_MAX_BUSES) return 1.0f;
+    if (__atomic_load_n(&g_user_bus_muted[bus], __ATOMIC_RELAXED)) return 0.0f;
+    int pm = __atomic_load_n(&g_user_bus_permille[bus], __ATOMIC_RELAXED);
+    if (pm <= 0) return 0.0f;
+    if (pm >= 1000) return 1.0f;
+    return (float)pm * 0.001f;
+}
 
 #ifdef EUSHULLY_IOS
 #define MOVIE_FRAMES 16384
@@ -278,7 +289,7 @@ static void mix_movies(float* mix, int frames, float master_gain) {
     for (MovieStream* s = g_movies; s; s = s->next) {
         if (!s->resumed) continue;
         double step = (double)s->sample_rate * s->rate / AUDIO_OUT_RATE;
-        float gain = s->muted || g_bus_muted[s->bus] ? 0 : master_gain * g_bus_gain[s->bus];
+        float gain = (s->muted || g_bus_muted[s->bus]) ? 0.0f : master_gain * g_bus_gain[s->bus] * user_bus_gain(s->bus);
         int i = 0;
         for (; i < frames && s->count; i++) {
             int next = s->count > 1 ? (s->head + 1) % MOVIE_FRAMES : s->head;
@@ -1710,7 +1721,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         return;
     }
 
-    float master_gain = g_bus_muted[0] ? 0.0f : g_bus_gain[0];
+    float master_gain = g_bus_muted[0] ? 0.0f : (g_bus_gain[0] * user_bus_gain(0));
     float mix[AUDIO_CALLBACK_FRAMES * 2];
     int offset = 0;
     while (offset < total_frames) {
@@ -1728,7 +1739,8 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
             if (!c->playing || c->paused || !c->source) continue;
 
             int b = (c->bus >= 0 && c->bus < AUDIO_MAX_BUSES) ? c->bus : 0;
-            float gain = master_gain * (g_bus_muted[b] ? 0.0f : g_bus_gain[b]) * c->gain;
+            float bus_user = (b == 0) ? 1.0f : user_bus_gain(b);
+            float gain = master_gain * (g_bus_muted[b] ? 0.0f : (g_bus_gain[b] * bus_user)) * c->gain;
 
             if (c->source->kind != SRC_PCM16) {
                 mix_stream_channel(c, ch, mix, slice, gain);
@@ -2180,6 +2192,29 @@ void eushully_audio_set_bus_muted(int bus, int muted) {
     SDL_LockMutex(g_mtx);
     if (g_audio_active) g_bus_muted[bus] = muted ? 1 : 0;
     SDL_UnlockMutex(g_mtx);
+}
+
+void eushully_audio_set_user_bus_volume(int bus, float linear_gain) {
+    if (bus < 0 || bus >= AUDIO_MAX_BUSES) return;
+    if (linear_gain < 0.0f) linear_gain = 0.0f;
+    if (linear_gain > 1.0f) linear_gain = 1.0f;
+    int pm = (int)(linear_gain * 1000.0f + 0.5f);
+    __atomic_store_n(&g_user_bus_permille[bus], pm, __ATOMIC_RELAXED);
+}
+
+void eushully_audio_set_user_bus_muted(int bus, int muted) {
+    if (bus < 0 || bus >= AUDIO_MAX_BUSES) return;
+    __atomic_store_n(&g_user_bus_muted[bus], muted ? 1 : 0, __ATOMIC_RELAXED);
+}
+
+float eushully_audio_get_user_bus_volume(int bus) {
+    if (bus < 0 || bus >= AUDIO_MAX_BUSES) return 1.0f;
+    return (float)__atomic_load_n(&g_user_bus_permille[bus], __ATOMIC_RELAXED) * 0.001f;
+}
+
+int eushully_audio_get_user_bus_muted(int bus) {
+    if (bus < 0 || bus >= AUDIO_MAX_BUSES) return 0;
+    return __atomic_load_n(&g_user_bus_muted[bus], __ATOMIC_RELAXED) ? 1 : 0;
 }
 
 int eushully_audio_poll_ended(int* out_channel, int* out_play_id) {

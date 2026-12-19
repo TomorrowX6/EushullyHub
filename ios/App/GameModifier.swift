@@ -1545,6 +1545,7 @@ struct RuntimeGameMenu: View {
     let runtime: RuntimeGamepad
     let skipEnabled: Bool
     let touchEnabled: Bool
+    @State private var keepScreenOn = HubScreenAwake.isEnabled
 
     var body: some View {
         NavigationView {
@@ -1556,7 +1557,12 @@ struct RuntimeGameMenu: View {
                     NavigationLink {
                         GamepadSettingsView(gameID: game.id) { runtime.editedProfile() }
                     } label: { Label("Gamepad and touch controls", systemImage: "gamecontroller") }
+                    Toggle("Keep screen awake", isOn: $keepScreenOn)
+                        .onChange(of: keepScreenOn) { enabled in
+                            HubScreenAwake.apply(enabled)
+                        }
                 }
+                RuntimeAudioMixerSection()
                 Section {
                     Button {
                         runtime.dismissMenu { runtime.toggleSkip() }

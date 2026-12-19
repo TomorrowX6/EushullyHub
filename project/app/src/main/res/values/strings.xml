@@ -188,7 +188,7 @@
     <string name="onboarding_finish">Start using EushullyHub</string>
     <string name="onboarding_storage_intro">Choose where to store games and saves. You can change this later in Settings.</string>
     <string name="public_storage_option">Use Shared Storage\n<small>Requires extra storage permission</small></string>
-    <string name="public_storage_benefits">• Keeps data in the EushullyHub folder even if the app is uninstalled\n• Easier to back up, transfer, or copy from a PC</string>
+    <string name="public_storage_benefits">• Tap the path above to change the public storage directory\n• Keeps data in the EushullyHub folder even if the app is uninstalled\n• Easier to back up, transfer, or copy from a PC</string>
     <string name="private_storage_option">Skip (Use App-Private Storage)\n<small>No extra storage permission required</small></string>
     <string name="private_storage_drawbacks">• Uninstalling EushullyHub deletes games and saves stored here\n• Harder to back up or transfer via PC or file managers</string>
     <string name="storage_option_shared_directory">Shared Storage Directory</string>
@@ -198,6 +198,26 @@
     <string name="storage_location_pending">Pending</string>
     <string name="storage_path_directory">Path: %1$s</string>
     <string name="storage_path_games_and_saves">Games: %1$s\nSaves: %2$s</string>
+    <string name="settings_public_storage_directory">Public storage directory</string>
+    <string name="public_storage_directory_restore_default">Restore default directory</string>
+    <string name="public_storage_directory_use_selected">Use the selected folder</string>
+    <string name="public_storage_directory_use_child">Create and use an \"EushullyHub\" folder inside it</string>
+    <string name="public_storage_directory_mode_title">How to use the selected folder</string>
+    <string name="public_storage_directory_manual_title">Enter public storage directory path</string>
+    <string name="public_storage_directory_manual_hint">Enter the absolute path of the folder used for games, saves and backups. EushullyHub will create and manage subfolders such as games and saves inside it.</string>
+    <string name="public_storage_directory_manual_placeholder">/storage/emulated/0/Games/EushullyHub</string>
+    <string name="public_storage_directory_manual_invalid">Enter an absolute path beginning with /</string>
+    <string name="public_storage_directory_append_eushullyhub">Add /EushullyHub after the current text</string>
+    <string name="manual_path_read_clipboard">Read clipboard contents</string>
+    <string name="manual_path_clipboard_empty">Clipboard has no readable content</string>
+    <string name="public_storage_directory_missing_folder">Folder %1$s does not exist. Check that it is correct. If you continue, this directory will be created under %2$s.</string>
+    <string name="manual_path_prefill_root">Pre-fill root (%1$s)</string>
+    <string name="public_storage_directory_continue">Continue</string>
+    <string name="public_storage_directory_invalid_directory">The selected path is not a writable folder</string>
+    <string name="public_storage_directory_unchanged">This is already the public storage directory</string>
+    <string name="public_storage_directory_enable_first">Choose Shared storage in Storage location first</string>
+    <string name="public_storage_directory_uri_unresolvable">The selected folder could not be resolved to a local path. Enter the path manually instead.</string>
+    <string name="public_storage_directory_busy">Finish active installs, downloads or save operations, or close the running game first</string>
     <string name="public_storage_settings_unavailable">Could not open file access settings.</string>
     <string name="onboarding_online_intro">Download games and updates directly in EushullyHub. You can toggle this anytime in Settings.</string>
 
@@ -270,6 +290,15 @@
     <string name="favorite_removed_toast">Removed from Favorites</string>
     <string name="launcher_section_favorites">My Favorites</string>
     <string name="launcher_section_all_games">All Games</string>
+    <string name="launcher_filter_all">All</string>
+    <string name="launcher_filter_favorites">Favorites</string>
+    <string name="launcher_filter_installed">Installed</string>
+    <string name="launcher_filter_engine">Engine</string>
+    <string name="launcher_filter_sys5" translatable="false">SYS5</string>
+    <string name="launcher_filter_sys4" translatable="false">SYS4</string>
+    <string name="launcher_filter_sys3" translatable="false">SYS3</string>
+    <string name="launcher_favorites_empty">No favorite games yet. Tap the star icon on any game to add it here.</string>
+    <string name="launcher_installed_empty">No installed games yet.</string>
 
     <!-- External Linked Game Paths -->
     <string name="game_opt_link_path">Load from Folder</string>
@@ -409,6 +438,7 @@
     <string name="font_settings_library_title">Font Files</string>
     <string name="font_settings_reset">Reset to Default</string>
     <string name="font_settings_reset_done">Switched back to the system default font</string>
+    <string name="game_restart_required_toast">The game is running. Restart the game to apply this change.</string>
     <string name="font_settings_restart_hint">The game is running. Quit the game and relaunch it from the hub to apply the font.</string>
     <string name="font_settings_summary">Current font: %1$s\nFont folder: %2$s</string>
     <string name="qq_group_copied">Copied QQ Group: %1$s</string>
@@ -422,6 +452,7 @@
     <string name="save_restore_backup_confirm_msg">Replace the current saves with the backup from %1$s? The current saves are backed up first.</string>
     <string name="save_restore_backup_done_msg">Restored %1$d save files from the backup</string>
     <string name="settings_check_update_now">Check for Update Now</string>
+    <string name="settings_keep_screen_on_title">Keep screen on during games</string>
     <string name="settings_touch_guide">Touch Controls Guide</string>
     <string name="settings_webdav_sync">WebDAV Save Sync</string>
     <string name="telegram_copied">Copied Telegram link: %1$s</string>
@@ -511,6 +542,10 @@
     <string name="ai_translate_model">Model</string>
     <string name="ai_translate_model_hint">deepseek-flash</string>
     <string name="ai_translate_target_lang">Target Language</string>
+    <string name="ai_translate_target_lang_follow_app">Follow app language (%1$s)</string>
+    <string name="ai_translate_target_lang_custom">Custom…</string>
+    <string name="ai_translate_target_lang_hint">Enter any language name. Leave blank to follow the app language (%1$s).</string>
+    <string name="ai_translate_target_lang_example">e.g. English, Français, 한국어</string>
     <string name="ai_translate_source_lang">Source Language</string>
     <string name="ai_translate_source_auto">Auto detect</string>
     <string name="ai_translate_context_turns_fmt">Context history: %1$d turns</string>

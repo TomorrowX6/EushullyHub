@@ -188,7 +188,7 @@
     <string name="onboarding_finish">EushullyHub をはじめる</string>
     <string name="onboarding_storage_intro">ゲームとセーブの保存先を選んでください。後から設定で変更できます。</string>
     <string name="public_storage_option">共有ストレージを使用\n<small>追加のストレージ権限が必要</small></string>
-    <string name="public_storage_benefits">• アプリをアンインストールしても EushullyHub フォルダー内のデータは残る\n• バックアップ、移行、パソコンへのコピーが簡単</string>
+    <string name="public_storage_benefits">• 上のパスをタップすると共有ストレージディレクトリを変更できます\n• アプリをアンインストールしても EushullyHub フォルダー内のデータは残る\n• バックアップ、移行、パソコンへのコピーが簡単</string>
     <string name="private_storage_option">スキップ（アプリ専用ストレージを使用）\n<small>追加のストレージ権限は不要</small></string>
     <string name="private_storage_drawbacks">• EushullyHub をアンインストールすると、ここにあるゲームとセーブデータが削除される\n• パソコンでのバックアップや移行がしにくい</string>
     <string name="storage_option_shared_directory">共有ストレージのフォルダー</string>
@@ -198,6 +198,26 @@
     <string name="storage_location_pending">許可待ち</string>
     <string name="storage_path_directory">パス: %1$s</string>
     <string name="storage_path_games_and_saves">ゲーム: %1$s\nセーブ: %2$s</string>
+    <string name="settings_public_storage_directory">共有ストレージディレクトリ</string>
+    <string name="public_storage_directory_restore_default">デフォルトのディレクトリに戻す</string>
+    <string name="public_storage_directory_use_selected">選択したフォルダーをそのまま使用</string>
+    <string name="public_storage_directory_use_child">そのフォルダー内に「EushullyHub」フォルダーを作成して使用</string>
+    <string name="public_storage_directory_mode_title">選択したフォルダーの使い方</string>
+    <string name="public_storage_directory_manual_title">共有ストレージディレクトリのパスを入力</string>
+    <string name="public_storage_directory_manual_hint">ゲーム、セーブ、バックアップを保存するフォルダーの絶対パスを入力してください。EushullyHub がその中に games、saves などの管理用サブフォルダーを作成します。</string>
+    <string name="public_storage_directory_manual_placeholder">/storage/emulated/0/Games/EushullyHub</string>
+    <string name="public_storage_directory_manual_invalid">/ で始まる絶対パスを入力してください</string>
+    <string name="public_storage_directory_append_eushullyhub">入力内容の末尾に/EushullyHubを追加</string>
+    <string name="manual_path_read_clipboard">クリップボードの内容を読み取る</string>
+    <string name="manual_path_clipboard_empty">クリップボードに読み取れる内容がありません</string>
+    <string name="public_storage_directory_missing_folder">フォルダー%1$sは存在しません。正しく入力されているか確認してください。続行すると、このディレクトリを%2$sの下に作成します。</string>
+    <string name="manual_path_prefill_root">ルートを事前入力(%1$s)</string>
+    <string name="public_storage_directory_continue">続行</string>
+    <string name="public_storage_directory_invalid_directory">指定したパスは書き込み可能なフォルダーではありません</string>
+    <string name="public_storage_directory_unchanged">このディレクトリはすでに共有ストレージディレクトリです</string>
+    <string name="public_storage_directory_enable_first">先に「保存先」で共有ストレージを選択してください</string>
+    <string name="public_storage_directory_uri_unresolvable">選択したフォルダーをローカルパスに解決できませんでした。手動でパスを入力してください。</string>
+    <string name="public_storage_directory_busy">進行中のインストール・ダウンロード・セーブ操作を完了するか、実行中のゲームを終了してください</string>
     <string name="public_storage_settings_unavailable">ファイルアクセス権限設定を開けません。</string>
     <string name="onboarding_online_intro">EushullyHub から直接ゲームや更新をダウンロードできます。設定でいつでも変更できます。</string>
 
@@ -270,6 +290,12 @@
     <string name="favorite_removed_toast">お気に入りから削除しました</string>
     <string name="launcher_section_favorites">お気に入り</string>
     <string name="launcher_section_all_games">すべてのゲーム</string>
+    <string name="launcher_filter_all">すべて</string>
+    <string name="launcher_filter_favorites">お気に入り</string>
+    <string name="launcher_filter_installed">導入済み</string>
+    <string name="launcher_filter_engine">エンジン</string>
+    <string name="launcher_favorites_empty">お気に入りのゲームはまだありません。ゲームの星アイコンをタップして追加できます。</string>
+    <string name="launcher_installed_empty">導入済みのゲームはまだありません。</string>
 
     <!-- External Linked Game Paths -->
     <string name="game_opt_link_path">フォルダから読込</string>
@@ -409,6 +435,7 @@
     <string name="font_settings_library_title">フォントファイル</string>
     <string name="font_settings_reset">標準に戻す</string>
     <string name="font_settings_reset_done">システム標準フォントに戻しました</string>
+    <string name="game_restart_required_toast">ゲーム実行中です。再起動すると反映されます</string>
     <string name="font_settings_restart_hint">ゲーム起動中です。ゲームを終了し、ランチャーから起動し直すとフォントが反映されます</string>
     <string name="font_settings_summary">現在のフォント：%1$s\nフォントフォルダ：%2$s</string>
     <string name="qq_group_copied">QQグループ番号をコピーしました：%1$s</string>
@@ -422,6 +449,7 @@
     <string name="save_restore_backup_confirm_msg">現在のセーブを %1$s のバックアップで置き換えますか？現在のセーブは先にバックアップされます。</string>
     <string name="save_restore_backup_done_msg">バックアップから %1$d 個のファイルを復元しました</string>
     <string name="settings_check_update_now">今すぐ更新を確認</string>
+    <string name="settings_keep_screen_on_title">ゲーム中は画面を常時点灯</string>
     <string name="settings_touch_guide">タッチ操作ガイド</string>
     <string name="settings_webdav_sync">WebDAV セーブ同期</string>
     <string name="telegram_copied">Telegram リンクをコピーしました：%1$s</string>
@@ -511,6 +539,10 @@
     <string name="ai_translate_model">モデル名</string>
     <string name="ai_translate_model_hint">deepseek-flash</string>
     <string name="ai_translate_target_lang">翻訳先言語</string>
+    <string name="ai_translate_target_lang_follow_app">アプリ言語に従う（%1$s）</string>
+    <string name="ai_translate_target_lang_custom">カスタム…</string>
+    <string name="ai_translate_target_lang_hint">任意の翻訳先言語を入力できます。空欄ならアプリ言語（%1$s）に従います。</string>
+    <string name="ai_translate_target_lang_example">例：日本語、English、Français</string>
     <string name="ai_translate_source_lang">原文言語</string>
     <string name="ai_translate_source_auto">自動判定</string>
     <string name="ai_translate_context_turns_fmt">文脈履歴：%1$d 件</string>

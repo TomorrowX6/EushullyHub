@@ -66,7 +66,7 @@ final class OnlineInstallModel: ObservableObject {
     @Published private(set) var finishing = false
     @Published private var failure: (gameID: String, message: String)?
     private var operation: Task<Void, Never>?
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundActivity: BackgroundActivity?
     private var shouldDiscard = false
     private var counts: [Int: Int64] = [:]
     private var staleIDs = Set(UserDefaults.standard.stringArray(forKey: OnlineInstallModel.staleKey) ?? []) {
@@ -92,27 +92,23 @@ final class OnlineInstallModel: ObservableObject {
         failure = nil
         counts = [:]
         let installer = OnlineGameInstaller(storage: storage)
+        let title = game.title(for: Locale.current)
+        let activity = BackgroundActivity(title: title) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.pause()
+            }
+        }
+        backgroundActivity?.end(.paused)
+        backgroundActivity = activity
         operation = Task {
             UIApplication.shared.isIdleTimerDisabled = true
-            endBackgroundTask()
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "EushullyHub install") { [weak self] in
-                if Thread.isMainThread {
-                    MainActor.assumeIsolated {
-                        self?.pause()
-                        self?.endBackgroundTask()
-                    }
-                } else {
-                    DispatchQueue.main.sync {
-                        MainActor.assumeIsolated {
-                            self?.pause()
-                            self?.endBackgroundTask()
-                        }
-                    }
-                }
-            }
+            var outcome: BackgroundActivity.Outcome = .paused
             defer {
                 UIApplication.shared.isIdleTimerDisabled = false
-                endBackgroundTask()
+                activity.end(outcome)
+                if backgroundActivity === activity {
+                    backgroundActivity = nil
+                }
                 operation = nil
                 downloads.stop()
                 finishing = false
@@ -124,6 +120,7 @@ final class OnlineInstallModel: ObservableObject {
                 try await installer.install(game, manifest: manifest, concurrency: concurrency) { [weak self] index, bytes in
                     await self?.advance(index: index, bytes: bytes, total: total)
                 }
+                outcome = .succeeded
                 downloads.removePending(game.id)
                 reload()
             } catch {
@@ -131,24 +128,26 @@ final class OnlineInstallModel: ObservableObject {
                     do {
                         try await Task.detached { try installer.discard(game) }.value
                         downloads.removePending(game.id)
-                    } catch { failure = (game.id, error.localizedDescription) }
+                    } catch {
+                        outcome = .failed(error.localizedDescription)
+                        failure = (game.id, error.localizedDescription)
+                    }
                 } else if !Task.isCancelled {
+                    outcome = .failed(error.localizedDescription)
                     failure = (game.id, error.localizedDescription)
                 }
             }
         }
     }
 
-    private func endBackgroundTask() {
-        guard backgroundTask != .invalid else { return }
-        let task = backgroundTask
-        backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(task)
-    }
-
     private func advance(index: Int, bytes: Int64, total: Int64) {
         counts[index] = bytes
-        progress = total == 0 ? 1 : Double(counts.values.reduce(0, +)) / Double(total)
+        let done = counts.values.reduce(0, +)
+        let fraction = total == 0 ? 1 : Double(done) / Double(total)
+        progress = fraction
+        let doneStr = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+        let totalStr = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        backgroundActivity?.update(fraction: fraction, detail: "\(doneStr) / \(totalStr)")
     }
 
     func pause() {

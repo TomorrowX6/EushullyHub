@@ -979,12 +979,103 @@ static int save_rgba_bmp(const char* path, const uint8_t* rgba, int w, int h) {
     return status;
 }
 
-#ifdef EUSHULLY_IOS
-static const uint8_t* last_software_frame;
+#ifdef EUSHULLY_HAVE_LIBPNG
+#include <png.h>
+#endif
 
+static const uint8_t* g_last_sw_frame = NULL;
+static int g_last_sw_w = 0;
+static int g_last_sw_h = 0;
+static char g_shot_req_path[1024] = { 0 };
+#if !defined(_WIN32)
+static _Atomic int g_shot_req_state = 0; // 0=idle, 1=pending, 2=ok, -1=err
+#else
+static volatile int g_shot_req_state = 0; // 0=idle, 1=pending, 2=ok, -1=err
+#endif
+
+#ifdef EUSHULLY_HAVE_LIBPNG
+static int save_rgba_png(const char* path, const uint8_t* rgba, int w, int h) {
+    if (!path || !rgba || w <= 0 || h <= 0) return -1;
+    FILE* fp = fopen(path, "wb");
+    if (!fp) return -1;
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png) { fclose(fp); return -1; }
+    png_infop info = png_create_info_struct(png);
+    if (!info) { png_destroy_write_struct(&png, NULL); fclose(fp); return -1; }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_write_struct(&png, &info);
+        fclose(fp);
+        return -1;
+    }
+    png_init_io(png, fp);
+    png_set_IHDR(png, info, (png_uint_32)w, (png_uint_32)h, 8,
+                 PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png, info);
+    for (int y = 0; y < h; y++) {
+        png_write_row(png, (png_const_bytep)(rgba + (size_t)y * (size_t)w * 4));
+    }
+    png_write_end(png, NULL);
+    png_destroy_write_struct(&png, &info);
+    fclose(fp);
+    return 0;
+}
+#endif
+
+static int save_rgba_image(const char* path, const uint8_t* rgba, int w, int h) {
+#ifdef EUSHULLY_HAVE_LIBPNG
+    size_t len = path ? strlen(path) : 0;
+    if (len >= 4 && (strcmp(path + len - 4, ".png") == 0 || strcmp(path + len - 4, ".PNG") == 0)) {
+        return save_rgba_png(path, rgba, w, h);
+    }
+#endif
+    return save_rgba_bmp(path, rgba, w, h);
+}
+
+int eushully_request_screenshot(const char* path) {
+    if (!path || !path[0] || strlen(path) >= sizeof(g_shot_req_path)) return -1;
+    if (ATOMIC_LOAD_ACQ(g_shot_req_state) == 1) return -1;
+    snprintf(g_shot_req_path, sizeof(g_shot_req_path), "%s", path);
+    ATOMIC_STORE_REL(g_shot_req_state, 1);
+    return 0;
+}
+
+int eushully_poll_screenshot_result(void) {
+    int st = ATOMIC_LOAD_ACQ(g_shot_req_state);
+    if (st == 2) {
+        ATOMIC_STORE_REL(g_shot_req_state, 0);
+        return 1;
+    }
+    if (st == -1) {
+        ATOMIC_STORE_REL(g_shot_req_state, 0);
+        return -1;
+    }
+    return 0;
+}
+
+static void service_pending_screenshot(void) {
+    if (ATOMIC_LOAD_ACQ(g_shot_req_state) != 1) return;
+    int status = -1;
+    if (g_canvas_w > 0 && g_canvas_h > 0) {
+        if (g_use_gpu) {
+            uint8_t* pixels = (uint8_t*)malloc((size_t)g_canvas_w * (size_t)g_canvas_h * 4);
+            if (pixels) {
+                if (gpu_gl_read_canvas(pixels, g_canvas_w, g_canvas_h) == 0) {
+                    status = save_rgba_image(g_shot_req_path, pixels, g_canvas_w, g_canvas_h);
+                }
+                free(pixels);
+            }
+        } else if (g_last_sw_frame && g_last_sw_w > 0 && g_last_sw_h > 0) {
+            status = save_rgba_image(g_shot_req_path, g_last_sw_frame, g_last_sw_w, g_last_sw_h);
+        }
+    }
+    ATOMIC_STORE_REL(g_shot_req_state, status == 0 ? 2 : -1);
+}
+
+#ifdef EUSHULLY_IOS
 int eushully_ios_screenshot(const char* path) {
     if (!g_window || g_canvas_w <= 0 || g_canvas_h <= 0) return -1;
-    if (!g_use_gpu) return save_rgba_bmp(path, last_software_frame, g_canvas_w, g_canvas_h);
+    if (!g_use_gpu) return save_rgba_bmp(path, g_last_sw_frame, g_last_sw_w > 0 ? g_last_sw_w : g_canvas_w, g_last_sw_h > 0 ? g_last_sw_h : g_canvas_h);
     uint8_t* pixels = malloc((size_t)g_canvas_w * (size_t)g_canvas_h * 4);
     if (!pixels) return -1;
     int status = gpu_gl_read_canvas(pixels, g_canvas_w, g_canvas_h);
@@ -1974,7 +2065,9 @@ int eushully_sdl_main(int argc, char** argv) {
     g_use_gpu = 0;
     g_canvas_w = 800;
     g_canvas_h = 600;
-    last_software_frame = NULL;
+    g_last_sw_frame = NULL;
+    g_last_sw_w = 0;
+    g_last_sw_h = 0;
 #else
 int main(int argc, char** argv) {
     g_use_gpu = 0;
@@ -2499,6 +2592,9 @@ int main(int argc, char** argv) {
             }
 
             if (!g_headless && !g_use_gpu && pixels) {
+                g_last_sw_frame = pixels;
+                g_last_sw_w = fw;
+                g_last_sw_h = fh;
 #ifdef __SWITCH__
                 switch_last_pixels = pixels;
                 switch_last_w = fw;
@@ -2507,9 +2603,6 @@ int main(int argc, char** argv) {
                 if (g_renderer && g_texture) {
                     SDL_UpdateTexture(g_texture, NULL, pixels, fw * 4);
                 }
-#ifdef EUSHULLY_IOS
-                last_software_frame = pixels;
-#endif
 #endif
             }
             ATOMIC_STORE_REL(g_needs_present, 1);
@@ -2528,6 +2621,9 @@ int main(int argc, char** argv) {
             break;
         }
 
+        if (!g_headless && !ATOMIC_LOAD_ACQ(g_app_paused)) {
+            service_pending_screenshot();
+        }
         if (!g_headless && !ATOMIC_LOAD_ACQ(g_app_paused) && ATOMIC_LOAD_ACQ(g_needs_present)) {
             int skip_clear_present = 0;
 #ifdef __SWITCH__
@@ -2741,9 +2837,9 @@ int main(int argc, char** argv) {
 #ifdef __SWITCH__
     switch_text_entry_cancel_all();
 #endif
-#ifdef EUSHULLY_IOS
-    last_software_frame = NULL;
-#endif
+    g_last_sw_frame = NULL;
+    g_last_sw_w = 0;
+    g_last_sw_h = 0;
 #if !defined(_WIN32)
     atomic_store_explicit(&g_session_active, 0, memory_order_seq_cst);
 #else

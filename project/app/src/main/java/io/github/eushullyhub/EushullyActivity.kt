@@ -1,20 +1,29 @@
 package io.github.eushullyhub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.hardware.input.InputManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -40,9 +49,13 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.libsdl.app.SDLActivity
 import java.io.File
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -76,6 +89,60 @@ class EushullyActivity : SDLActivity() {
         @Volatile
         private var activeInstance: WeakReference<EushullyActivity>? = null
 
+        private val screenshotExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "EushullyScreenshot").apply { isDaemon = true }
+        }
+
+        private val INVALID_FILENAME_CHARS = Regex("[/\\\\:*?\"<>|\\x00-\\x1F]+")
+        private val WHITESPACE_RUN = Regex("\\s+")
+
+        @JvmStatic
+        internal fun sanitizeScreenshotGameName(raw: String?): String {
+            if (raw.isNullOrBlank()) return "Game"
+            val cleaned = raw
+                .trim()
+                .replace(INVALID_FILENAME_CHARS, "_")
+                .replace(WHITESPACE_RUN, "_")
+                .replace(Regex("_+"), "_")
+                .trim('_', '.')
+            if (cleaned.isEmpty()) return "Game"
+            return if (cleaned.length > 48) cleaned.substring(0, 48).trimEnd('_', '.') else cleaned
+        }
+
+        @JvmStatic
+        internal fun buildCleanScreenshotFileName(
+            gameName: String?,
+            timestampMs: Long = System.currentTimeMillis()
+        ): String {
+            val safeName = sanitizeScreenshotGameName(gameName)
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(timestampMs))
+            return "EushullyHub_${safeName}_${stamp}.png"
+        }
+
+        @JvmStatic
+        internal fun formatCleanScreenshotSavedMessage(
+            context: Context,
+            displayName: String,
+            savedToGallery: Boolean,
+            locationLabel: String
+        ): String {
+            return if (savedToGallery) {
+                GamepadBridge.tr(
+                    context,
+                    "纯净截图已保存至相册 ($locationLabel)：$displayName",
+                    "クリーンショットをアルバム ($locationLabel) に保存：$displayName",
+                    "Clean screenshot saved to $locationLabel: $displayName"
+                )
+            } else {
+                GamepadBridge.tr(
+                    context,
+                    "纯净截图已保存至 $locationLabel：$displayName",
+                    "クリーンショットを $locationLabel に保存：$displayName",
+                    "Clean screenshot saved to $locationLabel: $displayName"
+                )
+            }
+        }
+
         fun showTextEntryDialog(title: String, prompt: String, initial: String, maxChars: Int): String? {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 Log.w(TAG, "showTextEntryDialog called on main thread; refusing to block")
@@ -88,6 +155,7 @@ class EushullyActivity : SDLActivity() {
     }
 
     private var gameId: String = GameCatalog.ID_BG0
+    private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var gamepadView: VirtualGamepadView? = null
     private var cursorOverlay: VirtualCursorOverlayView? = null
@@ -109,6 +177,7 @@ class EushullyActivity : SDLActivity() {
     private var backHandledInCurrentGesture = false
     private var lastBackDispatchMs = 0L
     @Volatile private var exitRequested = false
+    private val screenshotInFlight = AtomicBoolean(false)
     private val fallbackFinishRunnable = Runnable {
         if (!isFinishing && !isDestroyed) {
             finish()
@@ -176,6 +245,7 @@ class EushullyActivity : SDLActivity() {
     }
 
     private fun applyDeveloperEnvironment(devCfg: DeveloperConfig.Config) {
+        SDLActivity.nativeSetenv("SDL_VIDEO_ALLOW_SCREENSAVER", if (devCfg.keepScreenOn) "0" else "1")
         if (devCfg.sdlVerboseLog) {
             SDLActivity.nativeSetenv("SDL_EVENT_LOGGING", "1")
         }
@@ -188,21 +258,49 @@ class EushullyActivity : SDLActivity() {
         }
     }
 
+    override fun applyKeepScreenOnCommand(enabled: Boolean) {
+        val win = window ?: return
+        GameScreenOn.applyFromSettings(this, win)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         ErrorReportKit.installUncaughtExceptionHandler(this)
         ErrorReportKit.ensureSeenBaselineInitialized(this, offsetMs = -1000L)
         gameId = intent?.getStringExtra(EXTRA_GAME_ID)?.takeIf { it.isNotBlank() } ?: GameCatalog.ID_BG0
         activeInstance = WeakReference(this)
         super.onCreate(savedInstanceState)
+        highRefreshRate.apply()
         EushullyBridge.ensureLoaded()
+        AudioMixerDialog.applySavedToNative(this, gameId)
         GamepadBridge.invalidateCanvasSizeCache()
         applyImmersiveFullscreen()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        GameScreenOn.applyFromSettings(this, window)
         AppSettings.setRunningGameIdSync(this, gameId)
 
         attachOverlays()
         registerModernBackCallback()
         registerControllerDisconnectListener()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        highRefreshRate.startListening()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        highRefreshRate.apply()
+        GameScreenOn.applyFromSettings(this, window)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        highRefreshRate.apply()
+    }
+
+    override fun onStop() {
+        highRefreshRate.stopListening()
+        super.onStop()
     }
 
     private fun registerControllerDisconnectListener() {
@@ -252,8 +350,20 @@ class EushullyActivity : SDLActivity() {
 
     override fun onResume() {
         super.onResume()
+        highRefreshRate.apply()
+        try {
+            val enabled = GameScreenOn.isEnabled(this)
+            GameScreenOn.apply(window, enabled)
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    GameScreenOn.apply(window, enabled)
+                }
+            }
+        } catch (_: Throwable) {
+        }
         isActivityResumed = true
         AppSettings.invalidateGamePrefCache()
+        AudioMixerDialog.applySavedToNative(this, gameId)
         aiTranslatorOverlay?.onActivityResume()
         floatingOverlay?.syncVisibility()
         floatingOverlay?.refreshSpeedBadge()
@@ -275,7 +385,7 @@ class EushullyActivity : SDLActivity() {
         AiTranslateConfig.normalizeGameKey(gameId)
 
     fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
-        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        AiTranslateConfig.load(this).effectiveForGame(this, currentAiTranslateGameKey())
 
     fun isAiTranslateEnabled(): Boolean =
         currentAiTranslateEffectiveConfig().enabled
@@ -302,29 +412,29 @@ class EushullyActivity : SDLActivity() {
 
     fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     @Suppress("DEPRECATION")
@@ -344,7 +454,15 @@ class EushullyActivity : SDLActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             if (!isFinishing && !isDestroyed) {
+                highRefreshRate.apply()
+                val enabled = GameScreenOn.isEnabled(this)
+                GameScreenOn.apply(window, enabled)
                 applyImmersiveFullscreen()
+                window.decorView.post {
+                    if (!isFinishing && !isDestroyed) {
+                        GameScreenOn.apply(window, enabled)
+                    }
+                }
             }
         } else {
             pendingRightClickRelease?.let { mainHandler.removeCallbacks(it) }
@@ -428,6 +546,10 @@ class EushullyActivity : SDLActivity() {
         // Synchronously clear runningGameId marker file and flush any queued gamepad profile write before killing :game.
         AppSettings.clearRunningGameIdSync(this)
         GamepadBridge.flushPendingProfileWrites()
+        try {
+            sendBroadcast(Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED).setPackage(packageName))
+        } catch (_: Throwable) {
+        }
         exitRequested = true
         runCatching { EushullyBridge.nativeRequestQuit() }
         if (!mBrokenLibraries) {
@@ -813,7 +935,9 @@ class EushullyActivity : SDLActivity() {
             onOpenGamepadConfig = { openGamepadConfigDialog() },
             onRightClick = { triggerOverlayRightClick() },
             onReturnToTitle = { runCatching { EushullyBridge.nativeReturnToTitle() } },
-            onExitGame = { showExitConfirmDialog() }
+            onExitGame = { showExitConfirmDialog() },
+            onCaptureScreenshot = { captureCleanScreenshot() },
+            onQuickCloseGame = { quickCloseGame() }
         )
         floatingOverlay = overlay
         overlay.attach(root)
@@ -841,6 +965,8 @@ class EushullyActivity : SDLActivity() {
                     gamepadView?.setProfile(toggled)
                 }
                 GamepadBridge.EMU_TOGGLE_CURSOR -> GamepadBridge.toggleGamepadCursor()
+                GamepadBridge.EMU_SCREENSHOT -> captureCleanScreenshot()
+                GamepadBridge.EMU_TOGGLE_ABXY_SWAP -> gamepadView?.toggleAbxySwap()
             }
         }
         GamepadBridge.onCtrlToggleChanged = { latched ->
@@ -849,6 +975,282 @@ class EushullyActivity : SDLActivity() {
         }
 
         reloadGamepadProfile()
+    }
+
+    private data class SavedScreenshotResult(
+        val displayName: String,
+        val savedToGallery: Boolean,
+        val locationLabel: String,
+        val contentUri: Uri? = null
+    )
+
+    private fun saveCleanScreenshotBitmap(
+        appCtx: Context,
+        bmp: Bitmap,
+        fileName: String
+    ): SavedScreenshotResult? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val resolver = appCtx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/EushullyHub")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    val compressed = try {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            val ok = bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            out.flush()
+                            ok
+                        } ?: false
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (compressed) {
+                        try {
+                            val publish = ContentValues().apply {
+                                put(MediaStore.Images.Media.IS_PENDING, 0)
+                            }
+                            resolver.update(uri, publish, null, null)
+                        } catch (_: Throwable) {
+                        }
+                        return SavedScreenshotResult(
+                            displayName = fileName,
+                            savedToGallery = true,
+                            locationLabel = "Pictures/EushullyHub",
+                            contentUri = uri
+                        )
+                    } else {
+                        try {
+                            resolver.delete(uri, null, null)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        try {
+            @Suppress("DEPRECATION")
+            val publicPictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            if (publicPictures != null) {
+                val publicDir = File(publicPictures, "EushullyHub")
+                if (publicDir.isDirectory || publicDir.mkdirs()) {
+                    val outFile = File(publicDir, fileName)
+                    val ok = FileOutputStream(outFile).use { fos ->
+                        val c = bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                        fos.flush()
+                        c
+                    }
+                    if (ok) {
+                        try {
+                            MediaScannerConnection.scanFile(
+                                appCtx,
+                                arrayOf(outFile.absolutePath),
+                                arrayOf("image/png"),
+                                null
+                            )
+                        } catch (_: Throwable) {
+                        }
+                        return SavedScreenshotResult(
+                            displayName = outFile.name,
+                            savedToGallery = true,
+                            locationLabel = "Pictures/EushullyHub",
+                            contentUri = null
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        try {
+            val fallbackDir = appCtx.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                ?: File(appCtx.filesDir, "screenshots")
+            if (fallbackDir.isDirectory || fallbackDir.mkdirs()) {
+                val outFile = File(fallbackDir, fileName)
+                val ok = FileOutputStream(outFile).use { fos ->
+                    val c = bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    fos.flush()
+                    c
+                }
+                if (ok) {
+                    return SavedScreenshotResult(
+                        displayName = outFile.name,
+                        savedToGallery = false,
+                        locationLabel = fallbackDir.name,
+                        contentUri = null
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return null
+    }
+
+    private fun playScreenshotShutterFlash() {
+        if (isFinishing || isDestroyed) return
+        val decor = window?.decorView as? ViewGroup ?: return
+        val flashView = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            alpha = 0.42f
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        decor.addView(
+            flashView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        flashView.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .setListener(object : AnimatorListenerAdapter() {
+                private var removed = false
+                private fun cleanup() {
+                    if (removed) return
+                    removed = true
+                    try {
+                        (flashView.parent as? ViewGroup)?.removeView(flashView)
+                    } catch (_: Throwable) {
+                    }
+                }
+                override fun onAnimationEnd(animation: Animator) = cleanup()
+                override fun onAnimationCancel(animation: Animator) = cleanup()
+            })
+            .start()
+    }
+
+    private fun showScreenshotErrorToast(appCtx: Context) {
+        Toast.makeText(
+            appCtx,
+            GamepadBridge.tr(
+                appCtx,
+                "纯净截图失败，请重试",
+                "スクリーンショットの保存に失敗しました",
+                "Clean screenshot failed"
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun captureCleanScreenshot() {
+        if (exitRequested || isFinishing || isDestroyed) return
+        if (!screenshotInFlight.compareAndSet(false, true)) return
+        val appCtx = applicationContext
+        val gameName = GameCatalog.descriptorFor(this, gameId).localizedTitle(this)
+        val tmpDir = File(cacheDir, "screenshots_tmp").apply { mkdirs() }
+        val tmpBmp = File(tmpDir, "shot_${System.currentTimeMillis()}.bmp")
+        val requested = try {
+            EushullyBridge.ensureLoaded() && EushullyBridge.nativeRequestScreenshot(tmpBmp.absolutePath) == 0
+        } catch (_: Throwable) {
+            false
+        }
+        if (!requested) {
+            screenshotInFlight.set(false)
+            runCatching { tmpBmp.delete() }
+            showScreenshotErrorToast(appCtx)
+            return
+        }
+        runCatching { EushullyBridge.nativeRequestRedraw() }
+        playScreenshotShutterFlash()
+
+        try {
+            screenshotExecutor.execute {
+                var saved: SavedScreenshotResult? = null
+                try {
+                    val deadline = SystemClock.uptimeMillis() + 2000L
+                    var pollResult = 0
+                    while (SystemClock.uptimeMillis() < deadline && !exitRequested) {
+                        pollResult = try {
+                            EushullyBridge.nativePollScreenshotResult()
+                        } catch (_: Throwable) {
+                            -1
+                        }
+                        if (pollResult != 0) break
+                        try {
+                            Thread.sleep(15L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    if (pollResult == 1 && tmpBmp.isFile && tmpBmp.length() > 0L) {
+                        val bmp = BitmapFactory.decodeFile(tmpBmp.absolutePath)
+                        if (bmp != null) {
+                            try {
+                                val fileName = buildCleanScreenshotFileName(gameName)
+                                saved = saveCleanScreenshotBitmap(appCtx, bmp, fileName)
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Clean screenshot failed", t)
+                } finally {
+                    runCatching { if (tmpBmp.exists()) tmpBmp.delete() }
+                    screenshotInFlight.set(false)
+                    mainHandler.post {
+                        val res = saved
+                        if (res != null) {
+                            Toast.makeText(
+                                appCtx,
+                                formatCleanScreenshotSavedMessage(
+                                    appCtx,
+                                    res.displayName,
+                                    res.savedToGallery,
+                                    res.locationLabel
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            showScreenshotErrorToast(appCtx)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            runCatching { tmpBmp.delete() }
+            screenshotInFlight.set(false)
+            showScreenshotErrorToast(appCtx)
+        }
+    }
+
+    fun quickCloseGame() {
+        if (exitRequested) return
+        exitRequested = true
+        GamepadBridge.setCtrlSkipLatched(false)
+        floatingOverlay?.setCtrlLatched(false)
+        gamepadView?.setCtrlToggleLatched(false)
+        releaseAllRuntimeInputs()
+        AppSettings.clearRunningGameIdSync(this)
+        GamepadBridge.flushPendingProfileWrites()
+        try {
+            sendBroadcast(Intent(GameCatalog.ACTION_GAME_PROCESS_EXITED).setPackage(packageName))
+        } catch (_: Throwable) {
+        }
+        runCatching { EushullyBridge.nativeRequestQuit() }
+        if (!mBrokenLibraries) {
+            runCatching { SDLActivity.nativeSendQuit() }
+        }
+        try {
+            finishAndRemoveTask()
+        } catch (_: Throwable) {
+            try {
+                finish()
+            } catch (_: Throwable) {
+            }
+        }
+        Process.killProcess(Process.myPid())
     }
 
     private fun triggerOverlayRightClick() {
