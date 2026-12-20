@@ -721,7 +721,7 @@ object GameCatalog {
             monogram = "苍海1",
             releaseYear = 2008,
             supportsOnlineBaseInstall = true,
-            hasOnlineChinesePack = false,
+            hasOnlineChinesePack = true,
             hasChinese = false,
             modifierPresets = listOf(
                 ModifierPreset("斯蒂娅 好感度", "スティア 好感度", "Stia Affection", 0x1030, 1, longArrayOf(10, 50, 99)),
