@@ -19,6 +19,21 @@ public sealed class ResourceMap
     private readonly object _diagnosticLock = new();
     private readonly ConcurrentDictionary<long, PictureLoadFailure?> _pictureCheckCache = new();
     private readonly ConcurrentDictionary<long, (int Width, int Height)> _pictureSizeCache = new();
+    private readonly ConcurrentDictionary<long, AssetEntry> _textureEntryCache = new();
+
+    private static readonly Func<AssetEntry, bool> IsAgfPredicate =
+        static entry => entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase);
+    private static readonly Func<AssetEntry, bool> IsAciPredicate =
+        static entry => entry.Name.EndsWith(".ACI", StringComparison.OrdinalIgnoreCase);
+    private static readonly Func<AssetEntry, bool> IsXMeshPredicate =
+        static entry => entry.Name.EndsWith(".X", StringComparison.OrdinalIgnoreCase);
+    private static readonly Func<AssetEntry, bool> IsLive2DModelPredicate =
+        static entry => entry.Name.EndsWith(".MOC", StringComparison.OrdinalIgnoreCase)
+                     || entry.Name.EndsWith(".MOC3", StringComparison.OrdinalIgnoreCase);
+    private static readonly Func<AssetEntry, bool> IsLive2DMotionPredicate =
+        static entry => entry.Name.EndsWith(".MTN", StringComparison.OrdinalIgnoreCase)
+                     || entry.Name.EndsWith(".MOTION3.JSON", StringComparison.OrdinalIgnoreCase)
+                     || entry.Name.EndsWith(".JSON", StringComparison.OrdinalIgnoreCase);
 
     public ResourceMap(Sys4AssetCatalog catalog, IAssetStore? store = null,
                        Action<string>? diagnostic = null, bool allowBmpAsAgf = false)
@@ -34,13 +49,18 @@ public sealed class ResourceMap
 
     /// <summary>Resolve a universal packed SYS4INI/AAI id to an AGF texture record.</summary>
     public AssetEntry? ResolveTexture(long resourceId)
-        => ResolveTypedPacked(resourceId, "texture", "an AGF record",
-            entry => entry.Name.EndsWith(".AGF", StringComparison.OrdinalIgnoreCase));
+    {
+        if (_textureEntryCache.TryGetValue(resourceId, out AssetEntry? cached))
+            return cached;
+        AssetEntry? resolved = ResolveTypedPacked(resourceId, "texture", "an AGF record", IsAgfPredicate);
+        if (resolved != null)
+            _textureEntryCache[resourceId] = resolved;
+        return resolved;
+    }
 
     /// <summary>Resolve a universal packed SYS4INI/SYS3INI/AAI id to a standalone ACIF alpha mask (<c>.ACI</c>).</summary>
     public AssetEntry? ResolveAlphaMask(long resourceId)
-        => ResolveTypedPacked(resourceId, "alpha mask", "an ACI record",
-            entry => entry.Name.EndsWith(".ACI", StringComparison.OrdinalIgnoreCase));
+        => ResolveTypedPacked(resourceId, "alpha mask", "an ACI record", IsAciPredicate);
 
     /// <summary>Decode a standalone ACIF alpha mask (<c>.ACI</c>).</summary>
     public AciMask DecodeAlphaMask(AssetEntry entry)
@@ -58,8 +78,7 @@ public sealed class ResourceMap
     /// <summary>Resolve a universal packed SYS4INI/AAI id to a Direct3D .X mesh record (AGE 4.38D, op 0x329).
     /// </summary>
     public AssetEntry? ResolveMesh(long resourceId)
-        => ResolveTypedPacked(resourceId, "mesh", "an X record",
-            entry => entry.Name.EndsWith(".X", StringComparison.OrdinalIgnoreCase));
+        => ResolveTypedPacked(resourceId, "mesh", "an X record", IsXMeshPredicate);
 
     /// <summary>AGE 4.60B's Live2D files: op 0x341's <c>.MOC</c>, op 0x345's <c>.PNG</c> and op 0x34e's <c>.MTN</c>, by
     /// <paramref name="extension"/>.</summary>
@@ -69,16 +88,11 @@ public sealed class ResourceMap
 
     /// <summary>AGE 4.60B / 4.85S Live2D model file: accepts Cubism 2 (<c>.MOC</c>) and Cubism 3/4 (<c>.MOC3</c>).</summary>
     public AssetEntry? ResolveLive2DModelFile(long resourceId)
-        => ResolveTypedPacked(resourceId, "Live2D", "a .MOC/.MOC3 record",
-            entry => entry.Name.EndsWith(".MOC", StringComparison.OrdinalIgnoreCase)
-                  || entry.Name.EndsWith(".MOC3", StringComparison.OrdinalIgnoreCase));
+        => ResolveTypedPacked(resourceId, "Live2D", "a .MOC/.MOC3 record", IsLive2DModelPredicate);
 
     /// <summary>AGE 4.60B / 4.85S Live2D motion file: accepts Cubism 2 (<c>.MTN</c>) and Cubism 3/4 (<c>.MOTION3.JSON</c> / <c>.JSON</c>).</summary>
     public AssetEntry? ResolveLive2DMotionFile(long resourceId)
-        => ResolveTypedPacked(resourceId, "Live2D", "a .MTN/.MOTION3.JSON record",
-            entry => entry.Name.EndsWith(".MTN", StringComparison.OrdinalIgnoreCase)
-                  || entry.Name.EndsWith(".MOTION3.JSON", StringComparison.OrdinalIgnoreCase)
-                  || entry.Name.EndsWith(".JSON", StringComparison.OrdinalIgnoreCase));
+        => ResolveTypedPacked(resourceId, "Live2D", "a .MTN/.MOTION3.JSON record", IsLive2DMotionPredicate);
 
     /// <summary>Read a Live2D model record (<see cref="Moc.MocReader"/> or <see cref="Moc.Moc3Reader"/>). Throws
     /// <see cref="Moc.MocFormatException"/> for bytes that do not read to their end, where native's load fails.</summary>
@@ -145,6 +159,7 @@ public sealed class ResourceMap
     {
         _pictureCheckCache.Clear();
         _pictureSizeCache.Clear();
+        _textureEntryCache.Clear();
     }
 
     public PictureLoadFailure? CheckPictureLoad(long resourceId)

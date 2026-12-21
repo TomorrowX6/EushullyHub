@@ -2774,7 +2774,12 @@ int main(int argc, char** argv) {
                 last_present_ticks = now;
             }
 #endif
-        } else if (rc == 0) {
+        } else if (rc == 0 || rc == 2) {
+            if (rc == 2) {
+                // Engine thread is actively executing a script burst (or retrying a GPU resident-miss redraw):
+                // keep consecutive_idle reset so the next explicit present is caught without a 16 ms stall.
+                consecutive_idle = 0;
+            }
             // Adaptive active/idle sleep: keep wait tiny during brief engine stalls/loads
             // so active animations never drop to 30/20 FPS, then ramp up to 16 ms when truly idle.
             int idle_wait_ms;

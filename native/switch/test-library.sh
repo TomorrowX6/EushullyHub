@@ -2342,6 +2342,86 @@ int main(void)
         free(s_src);
     }
 
+    // 6. Arterial dense map hot paths: narrow 4x13 subpixel-translated sprites with alternating tints
+    // (exercises 4-entry TLS ChannelLuts LRU cache & ilen<8 NEON skip) + consecutive polygons with
+    // alternating flat colors (exercises TLS PolyFlatLuts cache) — must be 0-diff vs scalar reference!
+    {
+        uint8_t *dot_src = malloc(64 * 64 * 4);
+        assert(dot_src);
+        fill_pattern(dot_src, 64, 64, 0x727272u);
+        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+        memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+        const int64_t tints[6] = { 0x808080, 0x404040, 0xffffff, 0xff8040, 0x2060a0, 0x404040 };
+        for (int i = 0; i < 60; i++) {
+            double tx = -1.75 + (double)((i * 7) % (DW - 4)) + 0.25 * (double)(i & 3);
+            double ty = -0.5 + (double)((i * 5) % (DH - 12)) + 0.125 * (double)(i & 7);
+            int64_t tint = tints[i % 6];
+            switch_raster_blit_rgba(d_neon, DW, DH, dot_src, 64, 64, 8, 8, 4, 13,
+                1.0, 0.0, 0.0, 1.0, tx, ty, tint, 0.0f, 1.0f, 1, SWITCH_BLEND_ALPHA);
+            ref_switch_raster_blit_rgba(d_ref, DW, DH, dot_src, 64, 64, 8, 8, 4, 13,
+                1.0, 0.0, 0.0, 1.0, tx, ty, tint, 0.0f, 1.0f, 1, SWITCH_BLEND_ALPHA);
+        }
+        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
+
+        const uint32_t poly_colors[4] = { 0xffffffffu, 0xc080a0ffu, 0xffffffffu, 0x80404040u };
+        for (int p = 0; p < 8; p++) {
+            float ox = (float)((p * 7) % (DW - 18));
+            float oy = (float)((p * 5) % (DH - 14));
+            uint32_t c = poly_colors[p & 3];
+            SwitchPolygonVertex pv[3] = {
+                { ox, oy, c, 0.0f, 0.0f },
+                { ox + 16.0f, oy + 2.0f, c, 1.0f, 0.0f },
+                { ox + 2.0f, oy + 12.0f, c, 0.0f, 1.0f },
+            };
+            SwitchPolygonArgs pa = {
+                .dst = d_neon, .dst_w = DW, .dst_h = DH,
+                .vertices = pv, .vertex_count = 3,
+                .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = (p & 1) ? 0.75f : 1.0f,
+                .first = dot_src, .first_w = 64, .first_h = 64,
+                .second = (p & 2) ? dot_src : NULL, .second_w = 64, .second_h = 64,
+            };
+            switch_accel_draw_polygon(&pa);
+            pa.dst = d_ref;
+            ref_switch_accel_draw_polygon(&pa);
+        }
+        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= 2);
+        // Verify TLS PolyFlatLuts cache produces 0-diff when the same flat color repeats across draws
+        uint8_t *d_poly_repeat = malloc((size_t)DW * DH * 4);
+        assert(d_poly_repeat);
+        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+        memcpy(d_poly_repeat, bg0, (size_t)DW * DH * 4);
+        SwitchPolygonVertex pv_rep[3] = {
+            { 4.0f, 4.0f, 0xc080a0ffu, 0.0f, 0.0f },
+            { 28.0f, 6.0f, 0xc080a0ffu, 1.0f, 0.0f },
+            { 6.0f, 24.0f, 0xc080a0ffu, 0.0f, 1.0f },
+        };
+        SwitchPolygonVertex pv_flush[3] = {
+            { 0.0f, 0.0f, 0x40102030u, 0.0f, 0.0f },
+            { 2.0f, 0.0f, 0x40102030u, 1.0f, 0.0f },
+            { 0.0f, 2.0f, 0x40102030u, 0.0f, 1.0f },
+        };
+        uint8_t *scratch_flush = calloc((size_t)DW * DH * 4, 1);
+        assert(scratch_flush);
+        SwitchPolygonArgs pa_rep = {
+            .dst = d_neon, .dst_w = DW, .dst_h = DH, .vertices = pv_rep, .vertex_count = 3,
+            .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 0.75f,
+            .first = dot_src, .first_w = 64, .first_h = 64,
+        };
+        SwitchPolygonArgs pa_flush = {
+            .dst = scratch_flush, .dst_w = DW, .dst_h = DH, .vertices = pv_flush, .vertex_count = 3,
+            .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 0.5f,
+            .first = dot_src, .first_w = 64, .first_h = 64,
+        };
+        switch_accel_draw_polygon(&pa_flush); // force cold TLS LUT rebuild
+        switch_accel_draw_polygon(&pa_rep);   // builds LUT for 0xc080a0ff @ 0.75f
+        pa_rep.dst = d_poly_repeat;
+        switch_accel_draw_polygon(&pa_rep);   // hits cached TLS LUT
+        assert(max_abs_diff(d_neon, d_poly_repeat, (size_t)DW * DH * 4) == 0);
+        free(scratch_flush);
+        free(d_poly_repeat);
+        free(dot_src);
+    }
+
     // 6. Multithreaded thread-safety stress test (verifies removal of global s_axis_cols + _Thread_local LUTs!)
     {
         uint8_t *tsrc = malloc(64 * 48 * 4);
@@ -3210,6 +3290,9 @@ assert "SwitchLeafArgs" in raster_h
 raster_c = Path("switch_raster.c").read_text()
 assert "s_axis_cols" not in raster_c
 assert "switch_accel_lower_leaf" in raster_c
+assert "CHANNEL_LUTS_CACHE_SIZE 4" in raster_c
+assert "tls_poly_flat_luts" in raster_c
+assert "rc == 0 || rc == 2" in main_sdl_c
 
 menu_c = Path("runtime_menu.c").read_text()
 assert '#include "switch_ui.h"' in menu_c

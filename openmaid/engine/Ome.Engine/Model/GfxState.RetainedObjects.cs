@@ -141,7 +141,13 @@ public sealed partial class GfxState
     /// as op 0x217 sets one; it makes none.</summary>
     public void SetObjectAnchorRange(long first, long count, (double X, double Y, double Z) anchor)
     {
-        foreach (GfxObject o in ObjectsInRange(first, count)) o.V18 = anchor;
+        if (TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx))
+        {
+            List<long> ordered = _scene.OrderedObjectHandles;
+            for (int i = startIdx; i < endIdx; i++)
+                if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+                    o.V18 = anchor;
+        }
         MarkRetainedMutation();
     }
 

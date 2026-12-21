@@ -21,11 +21,17 @@ public sealed partial class InputAndWaits
     /// <summary>A frame turn may present: no script runs, or a wait has suspended its burst.</summary>
     private bool Presentable => _scriptDepth == 0 || _burstSuspended;
 
+    /// <summary>Thread-safe check for the front end: true while the engine thread is actively running a script burst
+    /// (not parked at an input, sleep, or effect wait), so the SDL loop avoids ramping into a 16 ms idle sleep.</summary>
+    public bool IsScriptBurstActive
+        => System.Threading.Volatile.Read(ref _scriptDepth) > 0
+           && !System.Threading.Volatile.Read(ref _burstSuspended);
+
     /// <summary>The interpreter enters a script's frame: a burst is running, and --timeline-log records it. The VM's
     /// frames are the script stack; the waits keep no copy (engine layering plan §3.3).</summary>
     public void EnterScriptContext(string scriptName)
     {
-        _scriptDepth++;
+        System.Threading.Volatile.Write(ref _scriptDepth, _scriptDepth + 1);
         _timeline?.Event("script-context-enter", new() { ["scene"] = SceneOf(scriptName) });
     }
 
@@ -34,7 +40,7 @@ public sealed partial class InputAndWaits
     {
         _timeline?.Event("script-context-exit", new() { ["scene"] = SceneOf(scriptName) });
         if (_scriptDepth <= 0) throw new System.InvalidOperationException("No script burst is active.");
-        _scriptDepth--;
+        System.Threading.Volatile.Write(ref _scriptDepth, _scriptDepth - 1);
     }
 
     private static string SceneOf(string scriptName)
@@ -44,13 +50,13 @@ public sealed partial class InputAndWaits
     private bool SuspendScriptForPresentation()
     {
         if (_scriptDepth <= 0 || _burstSuspended) return false;
-        _burstSuspended = true;
+        System.Threading.Volatile.Write(ref _burstSuspended, true);
         return true;
     }
 
     private void ResumeScriptAfterPresentation(bool suspended)
     {
-        if (suspended) _burstSuspended = false;
+        if (suspended) System.Threading.Volatile.Write(ref _burstSuspended, false);
     }
 
     private long RequestPresentation()

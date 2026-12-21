@@ -20,7 +20,8 @@ public sealed class ReferenceRenderer
 {
     private readonly int _width;
     private readonly int _height;
-    private const int DynamicColorKeyCacheCapacity = 4;
+    private const int DynamicColorKeyCacheCapacity = 16;
+    private const int MinStaticPrefixItems = 16;
 
     private struct DynamicColorKeyEntry
     {
@@ -51,9 +52,47 @@ public sealed class ReferenceRenderer
     private ulong _dynamicColorKeyClock;
     private long _currentFrameSurfaceVersion = -1;
 
+    // Static prefix canvas cache: snapshots _pixels after drawing a recurring leading prefix of items so
+    // animations over dense static backgrounds (e.g. Arterial's 1,650+ map road/node sprites) copy the
+    // composited prefix in one BlockCopy and rasterize only the trailing dynamic layers.
+    private byte[] _cachedPrefixPixels = [];
+    private readonly List<FrameItem> _cachedPrefixItems = new();
+    private readonly List<int> _cachedPrefixDynamicIndices = new();
+    private long _cachedPrefixBgRgb;
+    private long _cachedPrefixSurfaceVersion = -1;
+    private long _cachedPrefixFastVersion;
+    private int _cachedPrefixFastCount;
+    private bool _cachedPrefixHasDynamic;
+    private bool _cachedPrefixOpaqueFirst;
+    private bool _cachedPrefixValid;
+
+    // Previous normal frame's items for common-prefix detection when StaticPrefixVersion == 0.
+    private readonly List<FrameItem> _prevFrameItems = new();
+    private long _prevFrameBgRgb;
+    private long _prevFrameSurfaceVersion = -1;
+    private bool _prevFrameOpaqueFirst;
+    private bool _prevFrameValid;
+
+    // Bounded cache of static full-opacity checks + 1-entry versioned dynamic check for FirstItemOpaquelyCoversCanvas.
+    private readonly Dictionary<int, (WeakReference<byte[]> Source, bool Opaque)> _opaqueImageCache = new();
+    private WeakReference<byte[]>? _lastDynOpaqueSource;
+    private long _lastDynOpaqueVersion = -1;
+    private bool _lastDynOpaqueResult;
+
+    // Per-Draw 1-entry fast path for PreparedPixels (dense sprites sharing one sheet, e.g. slot 72 road dots).
+    private byte[]? _lastPrepSrcPixels;
+    private int _lastPrepAssetId;
+    private long _lastPrepColorKey;
+    private bool _lastPrepDynamic;
+    private long _lastPrepContentVersion;
+    private byte[]? _lastPrepResult;
+    private int _lastPrepWidth;
+    private int _lastPrepHeight;
+
     internal int TransitionSourceRenderCount { get; private set; }
     internal int TransitionTargetRenderCount { get; private set; }
     internal int DynamicColorKeyBakeCount { get; private set; }
+    internal int PrefixCacheHitCount { get; private set; }
     // A static asset's pixels with its colour key baked in. Source: the decoded pixels the entry was prepared from,
     // held weakly so the cache does not keep an image the graphics native has let go. A static asset's decoded image is
     // one instance until the native drops it (past its budget, or a language switch), so another instance under the
@@ -102,6 +141,39 @@ public sealed class ReferenceRenderer
         _cachedTransTargetValid = false;
         _cachedTransSourceSurfaceVersion = -1;
         _cachedTransTargetSurfaceVersion = -1;
+        _cachedPrefixPixels = [];
+        _cachedPrefixItems.Clear();
+        _cachedPrefixDynamicIndices.Clear();
+        _cachedPrefixValid = false;
+        _cachedPrefixFastVersion = 0;
+        _cachedPrefixFastCount = 0;
+        _cachedPrefixHasDynamic = false;
+        _cachedPrefixOpaqueFirst = false;
+        _cachedPrefixSurfaceVersion = -1;
+        _prevFrameItems.Clear();
+        _prevFrameValid = false;
+        _prevFrameSurfaceVersion = -1;
+        _opaqueImageCache.Clear();
+        _lastDynOpaqueSource = null;
+        _lastDynOpaqueVersion = -1;
+        ClearPreparedFastCache();
+    }
+
+    private void ClearPreparedFastCache()
+    {
+        _lastPrepSrcPixels = null;
+        _lastPrepResult = null;
+    }
+
+    private void InvalidatePrefixCache()
+    {
+        _cachedPrefixValid = false;
+        _cachedPrefixFastVersion = 0;
+        _cachedPrefixFastCount = 0;
+        _cachedPrefixItems.Clear();
+        _cachedPrefixDynamicIndices.Clear();
+        _prevFrameValid = false;
+        _prevFrameItems.Clear();
     }
 
     /// <summary>Draw <paramref name="frame"/> into <see cref="Pixels"/>. A frame that starts clean clears to black and
@@ -110,9 +182,12 @@ public sealed class ReferenceRenderer
     public void Draw(FrameDescription frame)
     {
         _pixelCache.BeginFrame();
+        ClearPreparedFastCache();
         _currentFrameSurfaceVersion = frame.SurfaceVersion;
         if (_currentFrameSurfaceVersion < 0)
             InvalidateDynamicColorKeyEntries();
+        try
+        {
         long phase = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         FrameScreenTransition? screen = frame.ScreenTransition;
         if (screen == null)
@@ -125,21 +200,309 @@ public sealed class ReferenceRenderer
                 _cachedTransSourceItems.Clear();
                 _cachedTransTargetItems.Clear();
             }
-            if (!frame.PreserveExistingPixels)
-                ClearCanvas(frame.BackgroundRgb);
-            Perf?.RecordClear(PerformanceFrameLog.Timestamp() - phase);
-            long allocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-            DrawItems(frame.Items);
-            Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
+            DrawNormalFrame(frame, phase);
             _pixelCache.Trim();
             return;
         }
 
+        if (_cachedPrefixValid || _prevFrameValid)
+            InvalidatePrefixCache();
         Perf?.RecordClear(PerformanceFrameLog.Timestamp() - phase);
         long transAllocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         DrawScreenTransition(frame, screen);
         Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - transAllocated);
         _pixelCache.Trim();
+        }
+        finally
+        {
+            ClearPreparedFastCache();
+        }
+    }
+
+    private void DrawNormalFrame(FrameDescription frame, long clearPhaseStart)
+    {
+        List<FrameItem> items = frame.Items;
+        int itemCount = items.Count;
+        ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items);
+        long surfaceVersion = frame.SurfaceVersion;
+        // Only probe full-canvas opacity on item 0 when PreserveExistingPixels is set (or a cached prefix had a
+        // different BackgroundRgb), avoiding unnecessary work when !PreserveExistingPixels already starts clean.
+        bool opaqueFirst = !frame.AppendLayers && itemCount > 0
+            && (frame.PreserveExistingPixels || (_cachedPrefixValid && _cachedPrefixBgRgb != frame.BackgroundRgb))
+            && FirstItemOpaquelyCoversCanvas(in span[0], surfaceVersion);
+        bool cleanPrefixStart = !frame.PreserveExistingPixels || opaqueFirst;
+
+        if (!cleanPrefixStart)
+        {
+            Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
+            long uncachedAlloc = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+            DrawItemsRange(items, 0, itemCount);
+            Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - uncachedAlloc);
+            _prevFrameValid = false;
+            _prevFrameItems.Clear();
+            return;
+        }
+
+        // 1. O(1) fast-path hit via Graphics.LowerFrame StaticPrefixVersion tag.
+        if (_cachedPrefixValid
+            && _cachedPrefixPixels.Length == _pixels.Length
+            && (opaqueFirst || (!_cachedPrefixOpaqueFirst && _cachedPrefixBgRgb == frame.BackgroundRgb)))
+        {
+            bool hit = false;
+            int prefixLen = _cachedPrefixItems.Count;
+            if (frame.StaticPrefixVersion > 0
+                && frame.StaticPrefixVersion == _cachedPrefixFastVersion
+                && frame.StaticPrefixCount == _cachedPrefixFastCount
+                && prefixLen == _cachedPrefixFastCount
+                && itemCount >= prefixLen)
+            {
+                hit = !_cachedPrefixHasDynamic
+                    || (surfaceVersion >= 0 && surfaceVersion == _cachedPrefixSurfaceVersion)
+                    || DynamicPrefixIndicesMatch(span, surfaceVersion);
+            }
+            else if (prefixLen >= MinStaticPrefixItems && itemCount >= prefixLen
+                && FrameItemsPrefixMatch(items, _cachedPrefixItems, surfaceVersion, _cachedPrefixSurfaceVersion))
+            {
+                hit = true;
+                if (frame.StaticPrefixVersion > 0 && frame.StaticPrefixCount == prefixLen)
+                {
+                    _cachedPrefixFastVersion = frame.StaticPrefixVersion;
+                    _cachedPrefixFastCount = prefixLen;
+                }
+            }
+
+            if (hit)
+            {
+                PrefixCacheHitCount++;
+                System.Buffer.BlockCopy(_cachedPrefixPixels, 0, _pixels, 0, _pixels.Length);
+                Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
+                long hitAlloc = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+                DrawItemsRange(items, prefixLen, itemCount);
+                Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - hitAlloc);
+                return;
+            }
+        }
+
+        // 2. Miss: clear if needed, determine whether to capture a static prefix, and draw.
+        if (!frame.PreserveExistingPixels)
+            ClearCanvas(frame.BackgroundRgb);
+        Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
+        long allocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+
+        int captureLen = 0;
+        if (frame.StaticPrefixVersion > 0
+            && frame.StaticPrefixCount >= MinStaticPrefixItems
+            && frame.StaticPrefixCount <= itemCount
+            && CanCachePrefixItems(items, frame.StaticPrefixCount, surfaceVersion))
+        {
+            captureLen = frame.StaticPrefixCount;
+        }
+        else if (_cachedPrefixValid
+            && (opaqueFirst || (!_cachedPrefixOpaqueFirst && _cachedPrefixBgRgb == frame.BackgroundRgb)))
+        {
+            int common = CommonPrefixLength(items, _cachedPrefixItems, surfaceVersion, _cachedPrefixSurfaceVersion);
+            if (common >= MinStaticPrefixItems && CanCachePrefixItems(items, common, surfaceVersion))
+                captureLen = common;
+        }
+        else if (_prevFrameValid
+            && (opaqueFirst || (!_prevFrameOpaqueFirst && _prevFrameBgRgb == frame.BackgroundRgb)))
+        {
+            int common = CommonPrefixLength(items, _prevFrameItems, surfaceVersion, _prevFrameSurfaceVersion);
+            if (common >= MinStaticPrefixItems && CanCachePrefixItems(items, common, surfaceVersion))
+                captureLen = common;
+        }
+
+        if (captureLen >= MinStaticPrefixItems)
+        {
+            DrawItemsRange(items, 0, captureLen);
+            if (_cachedPrefixPixels.Length != _pixels.Length)
+                _cachedPrefixPixels = new byte[_pixels.Length];
+            System.Buffer.BlockCopy(_pixels, 0, _cachedPrefixPixels, 0, _pixels.Length);
+            CopyPrefixItems(items, captureLen, _cachedPrefixItems, _cachedPrefixDynamicIndices, out _cachedPrefixHasDynamic);
+            _cachedPrefixBgRgb = frame.BackgroundRgb;
+            _cachedPrefixSurfaceVersion = surfaceVersion;
+            _cachedPrefixOpaqueFirst = opaqueFirst;
+            _cachedPrefixFastVersion = (frame.StaticPrefixVersion > 0 && frame.StaticPrefixCount == captureLen)
+                ? frame.StaticPrefixVersion : 0;
+            _cachedPrefixFastCount = _cachedPrefixFastVersion > 0 ? captureLen : 0;
+            _cachedPrefixValid = true;
+            _prevFrameValid = false;
+            _prevFrameItems.Clear();
+            DrawItemsRange(items, captureLen, itemCount);
+        }
+        else
+        {
+            DrawItemsRange(items, 0, itemCount);
+            if (frame.StaticPrefixVersion == 0 && itemCount >= MinStaticPrefixItems)
+            {
+                CopyFrameItems(items, _prevFrameItems);
+                _prevFrameBgRgb = frame.BackgroundRgb;
+                _prevFrameSurfaceVersion = surfaceVersion;
+                _prevFrameOpaqueFirst = opaqueFirst;
+                _prevFrameValid = true;
+            }
+            else
+            {
+                _prevFrameValid = false;
+                _prevFrameItems.Clear();
+            }
+        }
+        Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
+    }
+
+    private bool DynamicPrefixIndicesMatch(ReadOnlySpan<FrameItem> currentSpan, long currentSurfaceVersion)
+    {
+        ReadOnlySpan<FrameItem> cachedSpan = CollectionsMarshal.AsSpan(_cachedPrefixItems);
+        for (int i = 0; i < _cachedPrefixDynamicIndices.Count; i++)
+        {
+            int idx = _cachedPrefixDynamicIndices[i];
+            if (!FrameItemMatches(in currentSpan[idx], in cachedSpan[idx],
+                                  currentSurfaceVersion, _cachedPrefixSurfaceVersion))
+                return false;
+        }
+        return true;
+    }
+
+    private bool FirstItemOpaquelyCoversCanvas(in FrameItem item, long surfaceVersion)
+    {
+        if (_width <= 0 || _height <= 0) return false;
+        if (item.Kind == FrameItemKind.Fill)
+        {
+            Affine2D fillMatrix = item.Matrix;
+            return item.Opacity >= 1f
+                && CoversCanvasAxisAligned(item.Width, item.Height, in fillMatrix, _width, _height);
+        }
+        if (item.Kind != FrameItemKind.Texture || item.Pixels is not { } pixels || item.Width <= 0 || item.Height <= 0)
+            return false;
+        int srcX = item.SourceX, srcY = item.SourceY, w = item.Width, h = item.Height;
+        Affine2D matrix = item.Matrix;
+        if (srcX < 0 || srcY < 0 || (long)srcX + w > pixels.Width || (long)srcY + h > pixels.Height)
+        {
+            if (!FrameItem.ClipSourceToImage(pixels.Width, pixels.Height, ref srcX, ref srcY, ref w, ref h, ref matrix))
+                return false;
+        }
+        if (!CoversCanvasAxisAligned(w, h, in matrix, _width, _height))
+            return false;
+        if (item.Blend == BlendKind.CopyAll)
+            return true;
+        if ((item.Blend == BlendKind.Alpha || item.Blend == BlendKind.Opaque)
+            && item.Opacity >= 1f
+            && !BlendMath.HasColorKey(item.ColorKey))
+        {
+            long dynVer = item.SurfaceContentVersion >= 0 ? item.SurfaceContentVersion : surfaceVersion;
+            return IsImageFullyOpaque(pixels, item.AssetId, item.Dynamic, dynVer);
+        }
+        return false;
+    }
+
+    private bool IsImageFullyOpaque(RgbaImage image, int assetId, bool dynamic, long dynVersion)
+    {
+        byte[] px = image.Pixels;
+        if (!dynamic && assetId != 0
+            && _opaqueImageCache.TryGetValue(assetId, out var cached)
+            && cached.Source.TryGetTarget(out byte[]? src)
+            && ReferenceEquals(src, px))
+        {
+            return cached.Opaque;
+        }
+        if (dynamic && dynVersion >= 0
+            && _lastDynOpaqueVersion == dynVersion
+            && _lastDynOpaqueSource != null
+            && _lastDynOpaqueSource.TryGetTarget(out byte[]? dynSrc)
+            && ReferenceEquals(dynSrc, px))
+        {
+            return _lastDynOpaqueResult;
+        }
+
+        bool opaque;
+        if (NativeAcceleration.HasNonOpaqueAlpha is { } nativeCheck)
+        {
+            opaque = !nativeCheck(px, px.Length);
+        }
+        else if (BitConverter.IsLittleEndian)
+        {
+            opaque = true;
+            ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(px.AsSpan(0, px.Length & ~3));
+            for (int i = 0; i < words.Length; i++)
+            {
+                if ((words[i] & 0xff00_0000u) != 0xff00_0000u)
+                {
+                    opaque = false;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            opaque = true;
+            for (int i = 3; i < px.Length; i += 4)
+            {
+                if (px[i] != 255)
+                {
+                    opaque = false;
+                    break;
+                }
+            }
+        }
+
+        if (!dynamic && assetId != 0)
+        {
+            if (_opaqueImageCache.Count >= 128) _opaqueImageCache.Clear();
+            _opaqueImageCache[assetId] = (new WeakReference<byte[]>(px), opaque);
+        }
+        else if (dynamic && dynVersion >= 0)
+        {
+            if (_lastDynOpaqueSource == null)
+                _lastDynOpaqueSource = new WeakReference<byte[]>(px);
+            else
+                _lastDynOpaqueSource.SetTarget(px);
+            _lastDynOpaqueVersion = dynVersion;
+            _lastDynOpaqueResult = opaque;
+        }
+        return opaque;
+    }
+
+    private static bool CoversCanvasAxisAligned(int w, int h, in Affine2D m, int cw, int ch)
+    {
+        if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return false;
+        if (m.XY != 0.0 || m.YX != 0.0) return false;
+        double x0 = m.TX;
+        double x1 = w * m.XX + m.TX;
+        double y0 = m.TY;
+        double y1 = h * m.YY + m.TY;
+        double minX = x0 < x1 ? x0 : x1;
+        double maxX = x0 > x1 ? x0 : x1;
+        double minY = y0 < y1 ? y0 : y1;
+        double maxY = y0 > y1 ? y0 : y1;
+        return minX <= 0.0 && minY <= 0.0 && maxX >= cw && maxY >= ch;
+    }
+
+    private static bool CanCachePrefixItems(List<FrameItem> items, int count, long surfaceVersion)
+    {
+        if (surfaceVersion >= 0) return true;
+        ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items).Slice(0, count);
+        for (int i = 0; i < span.Length; i++)
+        {
+            ref readonly FrameItem item = ref span[i];
+            if (item.Dynamic || item.SecondTexture is { Dynamic: true })
+                return false;
+        }
+        return true;
+    }
+
+    private static void CopyPrefixItems(List<FrameItem> source, int count, List<FrameItem> destination,
+                                        List<int> dynamicIndices, out bool hasDynamic)
+    {
+        CollectionsMarshal.SetCount(destination, count);
+        ReadOnlySpan<FrameItem> srcSpan = CollectionsMarshal.AsSpan(source).Slice(0, count);
+        srcSpan.CopyTo(CollectionsMarshal.AsSpan(destination));
+        dynamicIndices.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            if (srcSpan[i].Dynamic || srcSpan[i].SecondTexture is { Dynamic: true })
+                dynamicIndices.Add(i);
+        }
+        hasDynamic = dynamicIndices.Count > 0;
     }
 
     private void ClearCanvas(long backgroundRgb)
@@ -420,52 +783,43 @@ public sealed class ReferenceRenderer
             destination.Add(source[i]);
     }
 
-    private static bool FrameItemsMatch(List<FrameItem> current, List<FrameItem> cached,
-                                        long currentSurfaceVersion, long cachedSurfaceVersion)
+    private static bool FrameItemMatches(in FrameItem a, in FrameItem b,
+                                         long currentSurfaceVersion, long cachedSurfaceVersion)
     {
-        int count = current.Count;
-        if (count != cached.Count) return false;
-        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(current);
-        ReadOnlySpan<FrameItem> cacheSpan = CollectionsMarshal.AsSpan(cached);
-        for (int i = 0; i < count; i++)
+        if (a.Kind != b.Kind
+            || a.AssetId != b.AssetId
+            || a.Dynamic != b.Dynamic
+            || a.DynamicKey != b.DynamicKey
+            || a.ColorKey != b.ColorKey
+            || a.SourceX != b.SourceX
+            || a.SourceY != b.SourceY
+            || a.Width != b.Width
+            || a.Height != b.Height
+            || a.Tint != b.Tint
+            || a.TintStrength != b.TintStrength
+            || a.MultiplyTint != b.MultiplyTint
+            || a.Blend != b.Blend
+            || a.TextureWidth != b.TextureWidth
+            || a.TextureHeight != b.TextureHeight
+            || BitConverter.SingleToInt32Bits(a.Opacity) != BitConverter.SingleToInt32Bits(b.Opacity)
+            || !a.Matrix.Equals(b.Matrix)
+            || !ReferenceEquals(a.Polygon, b.Polygon)
+            || !SameImage(a.Pixels, b.Pixels)
+            || !SameSecondTexture(a.SecondTexture, b.SecondTexture))
         {
-            ref readonly FrameItem a = ref curSpan[i];
-            ref readonly FrameItem b = ref cacheSpan[i];
-            if (a.Kind != b.Kind
-                || a.AssetId != b.AssetId
-                || a.Dynamic != b.Dynamic
-                || a.DynamicKey != b.DynamicKey
-                || a.ColorKey != b.ColorKey
-                || a.SourceX != b.SourceX
-                || a.SourceY != b.SourceY
-                || a.Width != b.Width
-                || a.Height != b.Height
-                || a.Tint != b.Tint
-                || a.TintStrength != b.TintStrength
-                || a.MultiplyTint != b.MultiplyTint
-                || a.Blend != b.Blend
-                || a.TextureWidth != b.TextureWidth
-                || a.TextureHeight != b.TextureHeight
-                || BitConverter.SingleToInt32Bits(a.Opacity) != BitConverter.SingleToInt32Bits(b.Opacity)
-                || !a.Matrix.Equals(b.Matrix)
-                || !ReferenceEquals(a.Polygon, b.Polygon)
-                || !SameImage(a.Pixels, b.Pixels)
-                || !SameSecondTexture(a.SecondTexture, b.SecondTexture))
-            {
+            return false;
+        }
+        if (a.Dynamic)
+        {
+            long curVer = a.SurfaceContentVersion >= 0 ? a.SurfaceContentVersion : currentSurfaceVersion;
+            long oldVer = b.SurfaceContentVersion >= 0 ? b.SurfaceContentVersion : cachedSurfaceVersion;
+            if (curVer < 0 || curVer != oldVer)
                 return false;
-            }
-            if (a.Dynamic)
-            {
-                long curVer = a.SurfaceContentVersion >= 0 ? a.SurfaceContentVersion : currentSurfaceVersion;
-                long oldVer = b.SurfaceContentVersion >= 0 ? b.SurfaceContentVersion : cachedSurfaceVersion;
-                if (curVer < 0 || curVer != oldVer)
-                    return false;
-            }
-            if (a.SecondTexture is { Dynamic: true }
-                && (currentSurfaceVersion < 0 || currentSurfaceVersion != cachedSurfaceVersion))
-            {
-                return false;
-            }
+        }
+        if (a.SecondTexture is { Dynamic: true }
+            && (currentSurfaceVersion < 0 || currentSurfaceVersion != cachedSurfaceVersion))
+        {
+            return false;
         }
         return true;
 
@@ -490,10 +844,57 @@ public sealed class ReferenceRenderer
         }
     }
 
-    private void DrawItems(List<FrameItem> items)
+    private static bool FrameItemsMatch(List<FrameItem> current, List<FrameItem> cached,
+                                        long currentSurfaceVersion, long cachedSurfaceVersion)
+    {
+        int count = current.Count;
+        if (count != cached.Count) return false;
+        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(current);
+        ReadOnlySpan<FrameItem> cacheSpan = CollectionsMarshal.AsSpan(cached);
+        for (int i = 0; i < count; i++)
+        {
+            if (!FrameItemMatches(in curSpan[i], in cacheSpan[i], currentSurfaceVersion, cachedSurfaceVersion))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool FrameItemsPrefixMatch(List<FrameItem> current, List<FrameItem> cachedPrefix,
+                                              long currentSurfaceVersion, long cachedSurfaceVersion)
+    {
+        int count = cachedPrefix.Count;
+        if (current.Count < count) return false;
+        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(current);
+        ReadOnlySpan<FrameItem> cacheSpan = CollectionsMarshal.AsSpan(cachedPrefix);
+        for (int i = 0; i < count; i++)
+        {
+            if (!FrameItemMatches(in curSpan[i], in cacheSpan[i], currentSurfaceVersion, cachedSurfaceVersion))
+                return false;
+        }
+        return true;
+    }
+
+    private static int CommonPrefixLength(List<FrameItem> current, List<FrameItem> previous,
+                                          long currentSurfaceVersion, long previousSurfaceVersion)
+    {
+        int limit = System.Math.Min(current.Count, previous.Count);
+        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(current);
+        ReadOnlySpan<FrameItem> prevSpan = CollectionsMarshal.AsSpan(previous);
+        int i = 0;
+        for (; i < limit; i++)
+        {
+            if (!FrameItemMatches(in curSpan[i], in prevSpan[i], currentSurfaceVersion, previousSurfaceVersion))
+                break;
+        }
+        return i;
+    }
+
+    private void DrawItems(List<FrameItem> items) => DrawItemsRange(items, 0, items.Count);
+
+    private void DrawItemsRange(List<FrameItem> items, int startIndex, int endExclusive)
     {
         ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items);
-        for (int index = 0; index < span.Length; index++)
+        for (int index = startIndex; index < endExclusive; index++)
         {
             ref readonly FrameItem item = ref span[index];
             if (item.Kind == FrameItemKind.Fill)
@@ -564,6 +965,19 @@ public sealed class ReferenceRenderer
     private byte[] PreparedPixels(RgbaImage decoded, int assetId, bool dynamic, long colorKey, long contentVersion,
                                   bool useDynamicCache, out int width, out int height)
     {
+        byte[] source = decoded.Pixels;
+        if (useDynamicCache
+            && ReferenceEquals(source, _lastPrepSrcPixels)
+            && assetId == _lastPrepAssetId
+            && colorKey == _lastPrepColorKey
+            && dynamic == _lastPrepDynamic
+            && contentVersion == _lastPrepContentVersion
+            && _lastPrepResult != null)
+        {
+            width = _lastPrepWidth;
+            height = _lastPrepHeight;
+            return _lastPrepResult;
+        }
         if (dynamic || !BlendMath.HasColorKey(colorKey))
         {
             // Pixels without a key are drawn as decoded, so nothing is kept for them. Decoder samples replace the
@@ -571,7 +985,6 @@ public sealed class ReferenceRenderer
             // when applying a key so the decoder-owned newest-frame buffer remains untouched without LOH allocations.
             width = decoded.Width;
             height = decoded.Height;
-            byte[] source = decoded.Pixels;
             if (BlendMath.HasColorKey(colorKey))
             {
                 int byteLen = source.Length;
@@ -594,6 +1007,8 @@ public sealed class ReferenceRenderer
                                 && entry.BakedPixels.Length >= byteLen)
                             {
                                 entry.LastUsed = ++_dynamicColorKeyClock;
+                                RecordPreparedFastCache(source, assetId, colorKey, dynamic, contentVersion,
+                                                        entry.BakedPixels, width, height);
                                 return entry.BakedPixels;
                             }
                             if (entry.LastUsed < oldest)
@@ -626,6 +1041,7 @@ public sealed class ReferenceRenderer
                     slot.SurfaceVersion = version;
                     slot.BakedPixels = baked;
                     slot.LastUsed = ++_dynamicColorKeyClock;
+                    RecordPreparedFastCache(source, assetId, colorKey, dynamic, contentVersion, baked, width, height);
                     return baked;
                 }
                 if (_dynamicScratch2.Length < byteLen)
@@ -634,19 +1050,37 @@ public sealed class ReferenceRenderer
                 BakeColorKey(_dynamicScratch2, byteLen, colorKey);
                 return _dynamicScratch2;
             }
+            if (useDynamicCache)
+                RecordPreparedFastCache(source, assetId, colorKey, dynamic, contentVersion, source, width, height);
             return source;
         }
         var cacheKey = (assetId, colorKey);
-        if (!_pixelCache.TryGet(cacheKey, out var cached) || !cached.IsFrom(decoded.Pixels))
+        if (!_pixelCache.TryGet(cacheKey, out var cached) || !cached.IsFrom(source))
         {
-            byte[] pixels = (byte[])decoded.Pixels.Clone();
+            byte[] pixels = (byte[])source.Clone();
             BakeColorKey(pixels, pixels.Length, colorKey);
-            cached = new CachedPixels(decoded.Width, decoded.Height, pixels, new WeakReference<byte[]>(decoded.Pixels));
+            cached = new CachedPixels(decoded.Width, decoded.Height, pixels, new WeakReference<byte[]>(source));
             _pixelCache.Set(cacheKey, cached, pixels.LongLength);
         }
         width = cached.Width;
         height = cached.Height;
+        if (useDynamicCache)
+            RecordPreparedFastCache(source, assetId, colorKey, dynamic, contentVersion, cached.Rgba, width, height);
         return cached.Rgba;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void RecordPreparedFastCache(byte[] source, int assetId, long colorKey, bool dynamic,
+                                         long contentVersion, byte[] result, int width, int height)
+    {
+        _lastPrepSrcPixels = source;
+        _lastPrepAssetId = assetId;
+        _lastPrepColorKey = colorKey;
+        _lastPrepDynamic = dynamic;
+        _lastPrepContentVersion = contentVersion;
+        _lastPrepResult = result;
+        _lastPrepWidth = width;
+        _lastPrepHeight = height;
     }
 
     private void FillAffineQuad(int width, int height, Affine2D localToDest, long tint, float alpha)

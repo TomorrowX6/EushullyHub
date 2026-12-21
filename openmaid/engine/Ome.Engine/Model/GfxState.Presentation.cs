@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Ome.Engine.Model;
 
@@ -233,6 +234,7 @@ public sealed partial class GfxState
             if (t.StartMs < 0) { t.StartMs = nowMs; started++; }
         foreach (var t in _scene.DirectionalBlurTransitions.Values)
             if (t.StartMs < 0) { t.StartMs = nowMs; started++; }
+        if (started > 0) _scene.SnapshotCacheGen = -1;
         return started;
     }
 
@@ -302,6 +304,7 @@ public sealed partial class GfxState
             polygon.FadeStartMs = nowMs;
             seeded++;
         }
+        if (seeded > 0) _scene.SnapshotCacheGen = -1;
         return seeded;
     }
 
@@ -874,20 +877,24 @@ public sealed partial class GfxState
         SnapshotVisibleObjectsCore(nowMs, list, poolExtras: true);
     }
 
-    private void SnapshotVisibleObjectsCore(long nowMs, List<RenderObject> list, bool poolExtras)
+    /// <summary>Leading count of strictly static visible entries in the most recent reusable snapshot
+    /// (0 when no reusable snapshot cache is active).</summary>
+    internal int SnapshotStaticPrefixCount
+        => _scene.SnapshotCacheGen == _mutationGeneration && _scene.SnapshotCacheCanReuse
+            ? _scene.SnapshotStaticPrefixCount : 0;
+
+    /// <summary>Monotonic version identifying the current cached static snapshot prefix.</summary>
+    internal long SnapshotStaticPrefixVersion => _scene.SnapshotPrefixVersion;
+
+    /// <summary>Total entry count in the current reusable snapshot cache (-1 when inactive).</summary>
+    internal int SnapshotTotalCount
+        => _scene.SnapshotCacheGen == _mutationGeneration && _scene.SnapshotCacheCanReuse
+            ? _scene.CachedSnapshotObjects.Count : -1;
+
+    private bool SampleRangeTransform(long nowMs, out Affine2D? rangeAffine, out bool rangeTimeVarying)
     {
-        list.Clear();
-        bool enteredPool = false;
-        bool usingPool = false;
-        if (poolExtras)
-        {
-            enteredPool = true;
-            usingPool = _extrasPool.EnterPooled();
-        }
-        try
-        {
-        Affine2D? rangeAffine = null;
-        bool rangeTimeVarying = false;
+        rangeAffine = null;
+        rangeTimeVarying = false;
         var rangeObj = _scene.RangeTransform;
         bool hadRangeOneShot = rangeObj.ScaleEnabled || rangeObj.RotationChannelEnabled || rangeObj.TranslationEnabled;
         if (hadRangeOneShot || _scene.RangeTransformCount > 0)
@@ -922,279 +929,415 @@ public sealed partial class GfxState
                     rangeRotation.X, rangeRotation.Y, rangeRotation.Z, rangeRotation.Angle));
             }
         }
-        // gfx_render_frame walks the objects' map and the polygons' together: the object comes first while its handle
-        // is below the polygon's, so a polygon whose handle an object shares is drawn before that object. AGE 4.60B's
-        // walks (0x4b06d0) merge the Live2D map too, and a Live2D record comes before a polygon of its handle.
-        List<long> polygons = _scene.OrderedPolygonHandles;
-        int nextPolygon = 0;
-        List<long> live2D = OrderedLive2DHandles();
-        int nextLive2D = 0;
-        bool hasSurfTransitions = _scene.SurfaceTransitions.Count > 0;
-        bool hasPatternedTransitions = _scene.PatternedSurfaceTransitions.Count > 0;
-        bool hasRadialBlur = _scene.RadialBlurTransitions.Count > 0;
-        bool hasDirectionalBlur = _scene.DirectionalBlurTransitions.Count > 0;
-        foreach (long handle in _scene.OrderedObjectHandles)
+        return hadRangeOneShot;
+    }
+
+    private bool SampleVisibleObject(
+        long handle, GfxObject o, long nowMs,
+        Affine2D? rangeAffine, bool rangeTimeVarying, bool rangeHadOneShot,
+        bool hasSurfTransitions, bool hasPatternedTransitions,
+        bool hasRadialBlur, bool hasDirectionalBlur,
+        bool allowExtrasPool, bool unpoolStaticEntries,
+        out RenderObject rendered, out bool isDynamic, out bool hasSrcOneShot)
+    {
+        bool hadOneShot = o.OneShotColorEnabled || o.ScaleEnabled ||
+                          o.RotationChannelEnabled || o.TranslationEnabled || o.SrcOneShotEnabled;
+        hasSrcOneShot = o.SrcOneShotEnabled;
+        bool inRangeTransform = rangeAffine != null &&
+            handle >= _scene.RangeTransformFirst && handle - _scene.RangeTransformFirst < _scene.RangeTransformCount;
+        bool hasSurfTrans = hasSurfTransitions && _scene.SurfaceTransitions.ContainsKey(o.SourceSlot);
+        bool hasPatTrans = hasPatternedTransitions && _scene.PatternedSurfaceTransitions.ContainsKey(handle);
+        bool hasRadBlur = hasRadialBlur && _scene.RadialBlurTransitions.ContainsKey(handle);
+        bool hasDirBlur = hasDirectionalBlur && _scene.DirectionalBlurTransitions.ContainsKey(handle);
+        isDynamic = hadOneShot
+            || (o.SrcAnim && o.SrcPeriod > 0 && o.SrcFrameCount >= 1)
+            || o.ColorAnim
+            || (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0)
+            || (o.RotationEnabled && o.RotationPeriodMs > 0)
+            || (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)
+            || hasSurfTrans || hasPatTrans || hasRadBlur || hasDirBlur
+            || (inRangeTransform && rangeHadOneShot);
+
+        // Created/mutable surfaces have no file resource id but remain a distinct surface class.
+        // Zero is an active "key black" value, so created and absent slots both default to -1.
+        var (resId, ck) = _surfaces.TryGetValue(o.SourceSlot, out var s) ? s : (0L, -1L);
+        bool createdSurface = _createdSurfaces.Contains(o.SourceSlot);
+        bool externalLoadedSurface = _externalLoadedSurfaces.Contains(o.SourceSlot);
+
+        // ---- packed color: a static mode 0 treats alpha as tint/fill strength. Once op 0x202 has
+        // armed the one-shot channel, its current/target ARGB instead supplies opacity and D3D-style
+        // multiplicative RGB modulation (including after target commit). Mode 1 uses the same blend.
+        // Op 0x232 modifies this temporary packed color before the unchanged mode consumes it. ----
+        int alpha = 255; long tint = 0xFFFFFF; int strength = 0; var blend = BlendKind.Opaque;
+        bool multiplyTint = false;
+        long sampledColor = o.HasColor ? o.Color : 0xffffffff;
+        ColorTransitionState? colorTransition = null;
+        if (o.OneShotColorEnabled)
         {
-            SnapshotUpTo(handle);
-            var o = _scene.Objects[handle];
-            if (!o.Visible) continue;
-            bool hadOneShot = o.OneShotColorEnabled || o.ScaleEnabled ||
-                              o.RotationChannelEnabled || o.TranslationEnabled || o.SrcOneShotEnabled;
-            // Created/mutable surfaces have no file resource id but remain a distinct surface class.
-            // Zero is an active "key black" value, so created and absent slots both default to -1.
-            var (resId, ck) = _surfaces.TryGetValue(o.SourceSlot, out var s) ? s : (0L, -1L);
-            bool createdSurface = _createdSurfaces.Contains(o.SourceSlot);
-            bool externalLoadedSurface = _externalLoadedSurfaces.Contains(o.SourceSlot);
-
-            // ---- packed color: a static mode 0 treats alpha as tint/fill strength. Once op 0x202 has
-            // armed the one-shot channel, its current/target ARGB instead supplies opacity and D3D-style
-            // multiplicative RGB modulation (including after target commit). Mode 1 uses the same blend.
-            // Op 0x232 modifies this temporary packed color before the unchanged mode consumes it. ----
-            int alpha = 255; long tint = 0xFFFFFF; int strength = 0; var blend = BlendKind.Opaque;
-            bool multiplyTint = false;
-            long sampledColor = o.HasColor ? o.Color : 0xffffffff;
-            ColorTransitionState? colorTransition = null;
-            if (o.OneShotColorEnabled)
-            {
-                if (o.OneShotStartMs < 0) o.OneShotStartMs = nowMs;
-                (sampledColor, colorTransition) = SampleOneShotColor(o, nowMs);
-            }
-            if (o.ColorAnim)
-            {
-                if (o.ColorStart < 0) o.ColorStart = nowMs;
-                sampledColor = InterpolatePackedColor(sampledColor, o.ColorTarget,
-                    PingPongWeight(nowMs, o.ColorStart, o.ColorPeriod));
-            }
-            if (o.HasColor || o.ColorAnim)
-            {
-                var (a, r, g, b) = BlendMath.UnpackArgb(sampledColor);
-                tint = ((long)r << 16) | ((long)g << 8) | (long)b;
-                if (o.StaticColorMode == 1)
-                {
-                    // Native mode 1 enables SRCALPHA/ONE additive blending and passes packed ARGB as
-                    // D3D modulation. Black therefore contributes nothing (TITLE's SO022 flames),
-                    // while the high byte scales the additive source contribution.
-                    alpha = a; strength = 0; blend = BlendKind.Additive; multiplyTint = true;
-                }
-                else if (o.StaticColorMode == 3)
-                {
-                    // Native mode 3 adds the reverse-subtract operation to mode 1's SRCALPHA/ONE: the modulated
-                    // source, scaled by its alpha, is taken from what is under it (COUPANIME's movies, ATTACK).
-                    alpha = a; strength = 0; blend = BlendKind.Subtractive; multiplyTint = true;
-                }
-                else if (o.DefaultColorMode && o.OneShotColorBlend)
-                {
-                    alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
-                }
-                else if (o.DefaultColorMode && o.PostBindStaticColorBlend)
-                {
-                    // FIELD suppresses a still-bound idle unit while its clone moves; CALLBACK_SETTING
-                    // rebuilds the erased ADV backing and writes the configured opacity after binding it.
-                    // Native draws a mode other than 1, 2 and 3 as mode 0: Verita's DRAWMAP hides a map unit
-                    // with alpha 0 and mode 100.
-                    // Pre-bind static alpha-zero CG initialization remains the opaque mode-0 path.
-                    alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
-                }
-                else if (o.StaticColorMode == 2)
-                {
-                    // Native transition-source mode: 0xffffffff is opaque identity modulation,
-                    // not a request to replace every texel with white.
-                    alpha = a; strength = 0; blend = BlendKind.Alpha;
-                }
-                else if (createdSurface)
-                {
-                    // Native created/render-target surfaces use packed alpha as object opacity.
-                    // SYSTEM4/BUNKI relies on this for translucent panels; FIELD uses the same surface
-                    // at alpha 0x40 beneath the minimap so the paper chrome remains visible.
-                    alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
-                }
-                else if (resId != 0 || externalLoadedSurface)
-                {
-                    // Native mode 0 is the opaque textured path. RGB modulates the source and the
-                    // packed alpha byte does not become tint strength; in particular 0xffffffff is
-                    // identity after the foreground-transition cleanup write. Externally loaded images
-                    // (op 0x1af thumbnails) follow the same loaded-texture mode-0 semantics so pre-bind
-                    // 0x203(0, 0, white) renders opaque rather than invisible.
-                    alpha = 255; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
-                }
-                else
-                {
-                    // A surfaceless mode-0 object is a solid fill, whose high byte remains fill strength.
-                    strength = a; blend = BlendKind.Alpha;
-                }
-            }
-            // ---- src-rect: preserve cell dimensions and offset it row-major through the sheet ----
-            // One-shot channels share the start stamp, seeded on first sight.
-            if (hadOneShot
-                && o.OneShotStartMs < 0)
-                o.OneShotStartMs = nowMs;
-            int srcX = o.SrcRect.X, srcY = o.SrcRect.Y, w = o.SrcRect.W, h = o.SrcRect.H;
-            bool drawsNothing = o.SrcCollapsed;
-            if (o.SrcOneShotEnabled)
-                (srcX, srcY, w, h) = SampleSrcOneShot(o, nowMs, out drawsNothing);
-            else if (o.SrcAnim && o.SrcPeriod > 0 && o.SrcFrameCount >= 1)
-            {
-                if (o.SrcStart < 0) o.SrcStart = nowMs;
-                long cell = SourceCellAt(o, nowMs);   // a start later than now (a loaded save's) wraps
-                srcX = o.SrcRect.X + (int)(cell % o.SrcColumns) * o.SrcRect.W;
-                srcY = o.SrcRect.Y + (int)(cell / o.SrcColumns) * o.SrcRect.H;
-            }
-
-            // One-shot matrix channels: hold current through delay, then linearly sample current -> target.
-            var scale = o.ScaleEnabled
-                ? SampleMatrixChannel(ref o.ScaleCurrent, ref o.ScaleTarget, ref o.ScaleDelayMs,
-                                      ref o.ScaleDurationMs, o.OneShotStartMs, ref o.ScaleEnabled, nowMs,
-                                      IdentityScale)
-                : o.ScaleCurrent;
-            bool hadRotationChannel = o.RotationChannelEnabled;
-            var rotation = hadRotationChannel
-                ? SampleRotationChannel(ref o.RotationCurrent, ref o.RotationTarget,
-                                        ref o.RotationDelayMs, ref o.RotationDurationMs,
-                                        o.OneShotStartMs, ref o.RotationChannelEnabled, nowMs)
-                : o.RotationCurrent;
-            if (hadRotationChannel || rotation.Angle != 0.0 || o.EvaluatedRotationCache.HasValue)
-                o.EvaluatedRotationCache = RotationCache(rotation);
-            var translation = o.TranslationEnabled
-                ? SampleMatrixChannel(ref o.TranslationCurrent, ref o.TranslationTarget,
-                                      ref o.TranslationDelayMs, ref o.TranslationDurationMs,
-                                      o.OneShotStartMs, ref o.TranslationEnabled, nowMs,
-                                      IdentityTranslation)
-                : o.TranslationCurrent;
-            if (!o.OneShotColorEnabled && !o.ScaleEnabled && !o.RotationChannelEnabled && !o.TranslationEnabled
-                && !o.SrcOneShotEnabled)
-            {
-                if (hadOneShot)
-                {
-                    o.OneShotAnimationControlFlags &= ~1L;
-                    _scene.AnimSummaryGeneration = -1;
-                }
-                o.OneShotStartMs = -1;
-            }
-
-            double cycleAngle = 0;
-            double cycleScaleX = 1, cycleScaleY = 1, cycleScaleZ = 1;
-            double cycleTranslationX = 0, cycleTranslationY = 0, cycleTranslationZ = 0;
-            if (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0)
-            {
-                if (o.ScaleCycleStartMs < 0) o.ScaleCycleStartMs = nowMs;
-                double weight = ScaleCycleWeight(nowMs, o.ScaleCycleStartMs, o.ScaleCyclePeriodMs);
-                cycleScaleX += (o.ScaleCycleTarget.X - 1) * weight;
-                cycleScaleY += (o.ScaleCycleTarget.Y - 1) * weight;
-                cycleScaleZ += (o.ScaleCycleTarget.Z - 1) * weight;
-            }
-            if (o.RotationEnabled && o.RotationPeriodMs > 0)
-            {
-                if (o.RotationStartMs < 0) o.RotationStartMs = nowMs;
-                long elapsed = BlendMath.CycleElapsed(nowMs, o.RotationStartMs);
-                cycleAngle = ((elapsed % o.RotationPeriodMs) * 360) / o.RotationPeriodMs;
-            }
-            if (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)
-            {
-                if (o.TranslationCycleStartMs < 0) o.TranslationCycleStartMs = nowMs;
-                double weight = o.TranslationCycleSawtooth
-                    ? (double)(BlendMath.CycleElapsed(nowMs, o.TranslationCycleStartMs) % o.TranslationCyclePeriodMs)
-                      / o.TranslationCyclePeriodMs
-                    : ScaleCycleWeight(nowMs, o.TranslationCycleStartMs, o.TranslationCyclePeriodMs);
-                cycleTranslationX = o.TranslationCycleTarget.X * weight;
-                cycleTranslationY = o.TranslationCycleTarget.Y * weight;
-                cycleTranslationZ = o.TranslationCycleTarget.Z * weight;
-            }
-
-            SurfaceTransitionState? transition = hasSurfTransitions && _scene.SurfaceTransitions.TryGetValue(o.SourceSlot, out var st)
-                ? SampleTransition(st, nowMs) : null;
-            PatternedSurfaceTransitionState? patternedTransition =
-                hasPatternedTransitions && _scene.PatternedSurfaceTransitions.TryGetValue(handle, out var pt)
-                    ? SampleTransition(pt, nowMs) : null;
-            RadialBlurRangeTransitionState? radialBlur =
-                hasRadialBlur && _scene.RadialBlurTransitions.TryGetValue(handle, out var rb)
-                    ? SampleTransition(rb, nowMs) : null;
-            DirectionalBlurRangeTransitionState? directionalBlur =
-                hasDirectionalBlur && _scene.DirectionalBlurTransitions.TryGetValue(handle, out var db)
-                    ? SampleTransition(db, nowMs) : null;
-            Affine2D? objectRangeTransform = rangeAffine is { } ra &&
-                handle >= _scene.RangeTransformFirst && handle - _scene.RangeTransformFirst < _scene.RangeTransformCount
-                ? ra : null;
-            bool timeVarying =
-                o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
-                o.TranslationEnabled || o.SrcOneShotEnabled ||
-                (o.SrcAnim && o.SrcPeriod > 0) ||
-                (o.ColorAnim && o.ColorPeriod > 0) ||
-                (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
-                (o.RotationEnabled && o.RotationPeriodMs > 0) ||
-                (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0) ||
-                transition is { Progress: < 1.0 } ||
-                patternedTransition is { Progress: < 1.0 } ||
-                radialBlur is { Progress: < 1.0 } ||
-                directionalBlur is { Progress: < 1.0 } ||
-                (objectRangeTransform != null && rangeTimeVarying);
-            if (drawsNothing) continue;   // an empty native source rect draws no pixels
-            RotationCycleState rotCycle = o.RotationEnabled
-                ? new RotationCycleState(true, o.RotationPeriodMs,
-                                         o.RotationAxis.X, o.RotationAxis.Y,
-                                         o.RotationAxis.Z, cycleAngle)
-                : default;
-            ScaleCycleState scaleCycle = o.ScaleCycleEnabled
-                ? new ScaleCycleState(true, o.ScaleCyclePeriodMs,
-                                      cycleScaleX, cycleScaleY, cycleScaleZ)
-                : default;
-            TranslationCycleState transCycle = o.TranslationCycleEnabled
-                ? new TranslationCycleState(true, o.TranslationCyclePeriodMs,
-                                            cycleTranslationX, cycleTranslationY,
-                                            cycleTranslationZ)
-                : default;
-            RenderObjectExtras? extras = null;
-            if (transition != null || colorTransition != null || objectRangeTransform != null
-                || radialBlur != null || directionalBlur != null || patternedTransition != null
-                || o.RotationEnabled || o.ScaleCycleEnabled || o.TranslationCycleEnabled)
-            {
-                extras = usingPool
-                    ? _extrasPool.Rent(
-                        surfaceTransition: transition,
-                        colorTransition: colorTransition,
-                        rangeTransform: objectRangeTransform,
-                        radialBlurTransition: radialBlur,
-                        directionalBlurTransition: directionalBlur,
-                        patternedSurfaceTransition: patternedTransition,
-                        rotation: rotCycle,
-                        scaleCycle: scaleCycle,
-                        translationCycle: transCycle)
-                    : new RenderObjectExtras(
-                        SurfaceTransition: transition,
-                        ColorTransition: colorTransition,
-                        RangeTransform: objectRangeTransform,
-                        RadialBlurTransition: radialBlur,
-                        DirectionalBlurTransition: directionalBlur,
-                        PatternedSurfaceTransition: patternedTransition,
-                        Rotation: rotCycle,
-                        ScaleCycle: scaleCycle,
-                        TranslationCycle: transCycle);
-            }
-            list.Add(new RenderObject(handle, resId, ck, srcX, srcY, w, h,
-                                      o.V24.X, o.V24.Y,
-                                      new TransformState(scale.X, scale.Y, scale.Z,
-                                                         translation.X, translation.Y, translation.Z,
-                                                         o.V18.X, o.V18.Y, o.V18.Z,
-                                                         rotation.X, rotation.Y, rotation.Z, rotation.Angle),
-                                      alpha, tint, strength, blend, multiplyTint, timeVarying,
-                                      copiesIntoAlphaTarget: o.StaticColorMode == 2,
-                                      sourceSlot: o.SourceSlot,
-                                      extras: extras));
+            if (o.OneShotStartMs < 0) o.OneShotStartMs = nowMs;
+            (sampledColor, colorTransition) = SampleOneShotColor(o, nowMs);
         }
-        SnapshotUpTo(long.MaxValue);
-
-        // The polygons and Live2D records whose handles are at most handle, in the walk's order.
-        void SnapshotUpTo(long handle)
+        if (o.ColorAnim)
         {
-            while (true)
+            if (o.ColorStart < 0) o.ColorStart = nowMs;
+            sampledColor = InterpolatePackedColor(sampledColor, o.ColorTarget,
+                PingPongWeight(nowMs, o.ColorStart, o.ColorPeriod));
+        }
+        if (o.HasColor || o.ColorAnim)
+        {
+            var (a, r, g, b) = BlendMath.UnpackArgb(sampledColor);
+            tint = ((long)r << 16) | ((long)g << 8) | (long)b;
+            if (o.StaticColorMode == 1)
             {
-                bool model = nextLive2D < live2D.Count && live2D[nextLive2D] <= handle;
-                bool polygon = nextPolygon < polygons.Count && polygons[nextPolygon] <= handle;
-                if (model && (!polygon || live2D[nextLive2D] <= polygons[nextPolygon]))
-                    SnapshotLive2D(live2D[nextLive2D++], nowMs, list, usingPool);
-                else if (polygon) SnapshotPolygon(polygons[nextPolygon++], nowMs, list, usingPool);
-                else return;
+                // Native mode 1 enables SRCALPHA/ONE additive blending and passes packed ARGB as
+                // D3D modulation. Black therefore contributes nothing (TITLE's SO022 flames),
+                // while the high byte scales the additive source contribution.
+                alpha = a; strength = 0; blend = BlendKind.Additive; multiplyTint = true;
+            }
+            else if (o.StaticColorMode == 3)
+            {
+                // Native mode 3 adds the reverse-subtract operation to mode 1's SRCALPHA/ONE: the modulated
+                // source, scaled by its alpha, is taken from what is under it (COUPANIME's movies, ATTACK).
+                alpha = a; strength = 0; blend = BlendKind.Subtractive; multiplyTint = true;
+            }
+            else if (o.DefaultColorMode && o.OneShotColorBlend)
+            {
+                alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
+            }
+            else if (o.DefaultColorMode && o.PostBindStaticColorBlend)
+            {
+                // FIELD suppresses a still-bound idle unit while its clone moves; CALLBACK_SETTING
+                // rebuilds the erased ADV backing and writes the configured opacity after binding it.
+                // Native draws a mode other than 1, 2 and 3 as mode 0: Verita's DRAWMAP hides a map unit
+                // with alpha 0 and mode 100.
+                // Pre-bind static alpha-zero CG initialization remains the opaque mode-0 path.
+                alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
+            }
+            else if (o.StaticColorMode == 2)
+            {
+                // Native transition-source mode: 0xffffffff is opaque identity modulation,
+                // not a request to replace every texel with white.
+                alpha = a; strength = 0; blend = BlendKind.Alpha;
+            }
+            else if (createdSurface)
+            {
+                // Native created/render-target surfaces use packed alpha as object opacity.
+                // SYSTEM4/BUNKI relies on this for translucent panels; FIELD uses the same surface
+                // at alpha 0x40 beneath the minimap so the paper chrome remains visible.
+                alpha = a; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
+            }
+            else if (resId != 0 || externalLoadedSurface)
+            {
+                // Native mode 0 is the opaque textured path. RGB modulates the source and the
+                // packed alpha byte does not become tint strength; in particular 0xffffffff is
+                // identity after the foreground-transition cleanup write. Externally loaded images
+                // (op 0x1af thumbnails) follow the same loaded-texture mode-0 semantics so pre-bind
+                // 0x203(0, 0, white) renders opaque rather than invisible.
+                alpha = 255; strength = 0; blend = BlendKind.Alpha; multiplyTint = true;
+            }
+            else
+            {
+                // A surfaceless mode-0 object is a solid fill, whose high byte remains fill strength.
+                strength = a; blend = BlendKind.Alpha;
             }
         }
+        // ---- src-rect: preserve cell dimensions and offset it row-major through the sheet ----
+        // One-shot channels share the start stamp, seeded on first sight.
+        if (hadOneShot
+            && o.OneShotStartMs < 0)
+            o.OneShotStartMs = nowMs;
+        int srcX = o.SrcRect.X, srcY = o.SrcRect.Y, w = o.SrcRect.W, h = o.SrcRect.H;
+        bool drawsNothing = o.SrcCollapsed;
+        if (o.SrcOneShotEnabled)
+            (srcX, srcY, w, h) = SampleSrcOneShot(o, nowMs, out drawsNothing);
+        else if (o.SrcAnim && o.SrcPeriod > 0 && o.SrcFrameCount >= 1)
+        {
+            if (o.SrcStart < 0) o.SrcStart = nowMs;
+            long cell = SourceCellAt(o, nowMs);   // a start later than now (a loaded save's) wraps
+            srcX = o.SrcRect.X + (int)(cell % o.SrcColumns) * o.SrcRect.W;
+            srcY = o.SrcRect.Y + (int)(cell / o.SrcColumns) * o.SrcRect.H;
+        }
+
+        // One-shot matrix channels: hold current through delay, then linearly sample current -> target.
+        var scale = o.ScaleEnabled
+            ? SampleMatrixChannel(ref o.ScaleCurrent, ref o.ScaleTarget, ref o.ScaleDelayMs,
+                                  ref o.ScaleDurationMs, o.OneShotStartMs, ref o.ScaleEnabled, nowMs,
+                                  IdentityScale)
+            : o.ScaleCurrent;
+        bool hadRotationChannel = o.RotationChannelEnabled;
+        var rotation = hadRotationChannel
+            ? SampleRotationChannel(ref o.RotationCurrent, ref o.RotationTarget,
+                                    ref o.RotationDelayMs, ref o.RotationDurationMs,
+                                    o.OneShotStartMs, ref o.RotationChannelEnabled, nowMs)
+            : o.RotationCurrent;
+        if (hadRotationChannel || rotation.Angle != 0.0 || o.EvaluatedRotationCache.HasValue)
+            o.EvaluatedRotationCache = RotationCache(rotation);
+        var translation = o.TranslationEnabled
+            ? SampleMatrixChannel(ref o.TranslationCurrent, ref o.TranslationTarget,
+                                  ref o.TranslationDelayMs, ref o.TranslationDurationMs,
+                                  o.OneShotStartMs, ref o.TranslationEnabled, nowMs,
+                                  IdentityTranslation)
+            : o.TranslationCurrent;
+        if (!o.OneShotColorEnabled && !o.ScaleEnabled && !o.RotationChannelEnabled && !o.TranslationEnabled
+            && !o.SrcOneShotEnabled)
+        {
+            if (hadOneShot)
+            {
+                o.OneShotAnimationControlFlags &= ~1L;
+                _scene.AnimSummaryGeneration = -1;
+            }
+            o.OneShotStartMs = -1;
+        }
+
+        double cycleAngle = 0;
+        double cycleScaleX = 1, cycleScaleY = 1, cycleScaleZ = 1;
+        double cycleTranslationX = 0, cycleTranslationY = 0, cycleTranslationZ = 0;
+        if (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0)
+        {
+            if (o.ScaleCycleStartMs < 0) o.ScaleCycleStartMs = nowMs;
+            double weight = ScaleCycleWeight(nowMs, o.ScaleCycleStartMs, o.ScaleCyclePeriodMs);
+            cycleScaleX += (o.ScaleCycleTarget.X - 1) * weight;
+            cycleScaleY += (o.ScaleCycleTarget.Y - 1) * weight;
+            cycleScaleZ += (o.ScaleCycleTarget.Z - 1) * weight;
+        }
+        if (o.RotationEnabled && o.RotationPeriodMs > 0)
+        {
+            if (o.RotationStartMs < 0) o.RotationStartMs = nowMs;
+            long elapsed = BlendMath.CycleElapsed(nowMs, o.RotationStartMs);
+            cycleAngle = ((elapsed % o.RotationPeriodMs) * 360) / o.RotationPeriodMs;
+        }
+        if (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0)
+        {
+            if (o.TranslationCycleStartMs < 0) o.TranslationCycleStartMs = nowMs;
+            double weight = o.TranslationCycleSawtooth
+                ? (double)(BlendMath.CycleElapsed(nowMs, o.TranslationCycleStartMs) % o.TranslationCyclePeriodMs)
+                  / o.TranslationCyclePeriodMs
+                : ScaleCycleWeight(nowMs, o.TranslationCycleStartMs, o.TranslationCyclePeriodMs);
+            cycleTranslationX = o.TranslationCycleTarget.X * weight;
+            cycleTranslationY = o.TranslationCycleTarget.Y * weight;
+            cycleTranslationZ = o.TranslationCycleTarget.Z * weight;
+        }
+
+        SurfaceTransitionState? transition = hasSurfTrans
+            ? SampleTransition(_scene.SurfaceTransitions[o.SourceSlot], nowMs) : null;
+        PatternedSurfaceTransitionState? patternedTransition = hasPatTrans
+            ? SampleTransition(_scene.PatternedSurfaceTransitions[handle], nowMs) : null;
+        RadialBlurRangeTransitionState? radialBlur = hasRadBlur
+            ? SampleTransition(_scene.RadialBlurTransitions[handle], nowMs) : null;
+        DirectionalBlurRangeTransitionState? directionalBlur = hasDirBlur
+            ? SampleTransition(_scene.DirectionalBlurTransitions[handle], nowMs) : null;
+        Affine2D? objectRangeTransform = inRangeTransform ? rangeAffine : null;
+        bool timeVarying =
+            o.OneShotColorEnabled || o.ScaleEnabled || o.RotationChannelEnabled ||
+            o.TranslationEnabled || o.SrcOneShotEnabled ||
+            (o.SrcAnim && o.SrcPeriod > 0) ||
+            (o.ColorAnim && o.ColorPeriod > 0) ||
+            (o.ScaleCycleEnabled && o.ScaleCyclePeriodMs > 0) ||
+            (o.RotationEnabled && o.RotationPeriodMs > 0) ||
+            (o.TranslationCycleEnabled && o.TranslationCyclePeriodMs > 0) ||
+            transition is { Progress: < 1.0 } ||
+            patternedTransition is { Progress: < 1.0 } ||
+            radialBlur is { Progress: < 1.0 } ||
+            directionalBlur is { Progress: < 1.0 } ||
+            (objectRangeTransform != null && rangeTimeVarying);
+        if (drawsNothing)
+        {
+            rendered = default;
+            return false;   // an empty native source rect draws no pixels
+        }
+        RotationCycleState rotCycle = o.RotationEnabled
+            ? new RotationCycleState(true, o.RotationPeriodMs,
+                                     o.RotationAxis.X, o.RotationAxis.Y,
+                                     o.RotationAxis.Z, cycleAngle)
+            : default;
+        ScaleCycleState scaleCycle = o.ScaleCycleEnabled
+            ? new ScaleCycleState(true, o.ScaleCyclePeriodMs,
+                                  cycleScaleX, cycleScaleY, cycleScaleZ)
+            : default;
+        TranslationCycleState transCycle = o.TranslationCycleEnabled
+            ? new TranslationCycleState(true, o.TranslationCyclePeriodMs,
+                                        cycleTranslationX, cycleTranslationY,
+                                        cycleTranslationZ)
+            : default;
+        RenderObjectExtras? extras = null;
+        if (transition != null || colorTransition != null || objectRangeTransform != null
+            || radialBlur != null || directionalBlur != null || patternedTransition != null
+            || o.RotationEnabled || o.ScaleCycleEnabled || o.TranslationCycleEnabled)
+        {
+            bool usePool = allowExtrasPool && (!unpoolStaticEntries || isDynamic);
+            extras = usePool
+                ? _extrasPool.Rent(
+                    surfaceTransition: transition,
+                    colorTransition: colorTransition,
+                    rangeTransform: objectRangeTransform,
+                    radialBlurTransition: radialBlur,
+                    directionalBlurTransition: directionalBlur,
+                    patternedSurfaceTransition: patternedTransition,
+                    rotation: rotCycle,
+                    scaleCycle: scaleCycle,
+                    translationCycle: transCycle)
+                : new RenderObjectExtras(
+                    SurfaceTransition: transition,
+                    ColorTransition: colorTransition,
+                    RangeTransform: objectRangeTransform,
+                    RadialBlurTransition: radialBlur,
+                    DirectionalBlurTransition: directionalBlur,
+                    PatternedSurfaceTransition: patternedTransition,
+                    Rotation: rotCycle,
+                    ScaleCycle: scaleCycle,
+                    TranslationCycle: transCycle);
+        }
+        rendered = new RenderObject(handle, resId, ck, srcX, srcY, w, h,
+                                    o.V24.X, o.V24.Y,
+                                    new TransformState(scale.X, scale.Y, scale.Z,
+                                                       translation.X, translation.Y, translation.Z,
+                                                       o.V18.X, o.V18.Y, o.V18.Z,
+                                                       rotation.X, rotation.Y, rotation.Z, rotation.Angle),
+                                    alpha, tint, strength, blend, multiplyTint, timeVarying,
+                                    copiesIntoAlphaTarget: o.StaticColorMode == 2,
+                                    sourceSlot: o.SourceSlot,
+                                    extras: extras);
+        return true;
+    }
+
+    private void SnapshotVisibleObjectsCore(long nowMs, List<RenderObject> list, bool poolExtras)
+    {
+        list.Clear();
+        bool enteredPool = false;
+        bool usingPool = false;
+        if (poolExtras)
+        {
+            enteredPool = true;
+            usingPool = _extrasPool.EnterPooled();
+        }
+        try
+        {
+            bool rangeHadOneShot = SampleRangeTransform(nowMs, out Affine2D? rangeAffine, out bool rangeTimeVarying);
+            bool hasSurfTransitions = _scene.SurfaceTransitions.Count > 0;
+            bool hasPatternedTransitions = _scene.PatternedSurfaceTransitions.Count > 0;
+            bool hasRadialBlur = _scene.RadialBlurTransitions.Count > 0;
+            bool hasDirectionalBlur = _scene.DirectionalBlurTransitions.Count > 0;
+
+            // Fast path: when no retained mutation has occurred since the last snapshot build,
+            // re-sample only the dynamic slots in-place and copy the snapshot buffer in one block.
+            if (_scene.SnapshotCacheGen == _mutationGeneration && _scene.SnapshotCacheCanReuse)
+            {
+                List<RenderObject> cachedObjects = _scene.CachedSnapshotObjects;
+                List<DynamicSnapshotSlot> dynSlots = _scene.CachedDynamicSlots;
+                Span<RenderObject> cachedSpan = CollectionsMarshal.AsSpan(cachedObjects);
+                for (int i = 0; i < dynSlots.Count; i++)
+                {
+                    DynamicSnapshotSlot slot = dynSlots[i];
+                    if (slot.Obj != null)
+                    {
+                        SampleVisibleObject(
+                            slot.Handle, slot.Obj, nowMs,
+                            rangeAffine, rangeTimeVarying, rangeHadOneShot,
+                            hasSurfTransitions, hasPatternedTransitions,
+                            hasRadialBlur, hasDirectionalBlur,
+                            allowExtrasPool: usingPool, unpoolStaticEntries: false,
+                            out cachedSpan[slot.ListIndex], out _, out _);
+                    }
+                    else if (slot.Polygon != null)
+                    {
+                        cachedSpan[slot.ListIndex] = BuildPolygonRenderObject(
+                            slot.Handle, slot.Polygon, nowMs, poolExtras: usingPool);
+                    }
+                }
+                int count = cachedObjects.Count;
+                CollectionsMarshal.SetCount(list, count);
+                cachedSpan.CopyTo(CollectionsMarshal.AsSpan(list));
+                return;
+            }
+
+            // Full walk (cache miss or non-cacheable scene such as Live2D / active SrcOneShot).
+            bool canReuseCache = _scene.Live2DModels.Count == 0;
+            List<RenderObject> target = canReuseCache ? _scene.CachedSnapshotObjects : list;
+            List<DynamicSnapshotSlot> dynamicSlots = _scene.CachedDynamicSlots;
+            target.Clear();
+            dynamicSlots.Clear();
+
+            // gfx_render_frame walks the objects' map and the polygons' together: the object comes first while its handle
+            // is below the polygon's, so a polygon whose handle an object shares is drawn before that object. AGE 4.60B's
+            // walks (0x4b06d0) merge the Live2D map too, and a Live2D record comes before a polygon of its handle.
+            List<long> polygons = _scene.OrderedPolygonHandles;
+            int nextPolygon = 0;
+            List<long> live2D = OrderedLive2DHandles();
+            int nextLive2D = 0;
+
+            List<long> orderedHandles = _scene.OrderedObjectHandles;
+            for (int hi = 0; hi < orderedHandles.Count; hi++)
+            {
+                long handle = orderedHandles[hi];
+                SnapshotUpTo(handle);
+                var o = _scene.Objects[handle];
+                if (!o.Visible) continue;
+                // Static entries stored in CachedSnapshotObjects keep unpooled immutable extras so
+                // future frames never alias them through _extrasPool; dynamic entries pool normally.
+                bool emitted = SampleVisibleObject(
+                    handle, o, nowMs,
+                    rangeAffine, rangeTimeVarying, rangeHadOneShot,
+                    hasSurfTransitions, hasPatternedTransitions,
+                    hasRadialBlur, hasDirectionalBlur,
+                    allowExtrasPool: usingPool, unpoolStaticEntries: canReuseCache,
+                    out RenderObject rendered, out bool isDynamic, out bool hasSrcOneShot);
+                if (hasSrcOneShot)
+                    canReuseCache = false;
+                if (!emitted) continue;
+                if (canReuseCache && isDynamic)
+                    dynamicSlots.Add(new DynamicSnapshotSlot(target.Count, handle, o, null));
+                target.Add(rendered);
+            }
+            SnapshotUpTo(long.MaxValue);
+
+            if (canReuseCache)
+            {
+                _scene.SnapshotStaticPrefixCount = dynamicSlots.Count > 0 ? dynamicSlots[0].ListIndex : target.Count;
+                _scene.SnapshotPrefixVersion = System.Threading.Interlocked.Increment(ref s_snapshotPrefixVersionCounter);
+                _scene.SnapshotCacheGen = _mutationGeneration;
+                _scene.SnapshotCacheCanReuse = true;
+                int count = target.Count;
+                CollectionsMarshal.SetCount(list, count);
+                CollectionsMarshal.AsSpan(target).CopyTo(CollectionsMarshal.AsSpan(list));
+            }
+            else
+            {
+                if (!ReferenceEquals(target, list))
+                {
+                    int count = target.Count;
+                    CollectionsMarshal.SetCount(list, count);
+                    CollectionsMarshal.AsSpan(target).CopyTo(CollectionsMarshal.AsSpan(list));
+                    target.Clear();
+                }
+                dynamicSlots.Clear();
+                _scene.SnapshotCacheGen = -1;
+                _scene.SnapshotCacheCanReuse = false;
+                _scene.SnapshotStaticPrefixCount = 0;
+            }
+
+            // The polygons and Live2D records whose handles are at most handle, in the walk's order.
+            void SnapshotUpTo(long handle)
+            {
+                while (true)
+                {
+                    bool model = nextLive2D < live2D.Count && live2D[nextLive2D] <= handle;
+                    bool polygon = nextPolygon < polygons.Count && polygons[nextPolygon] <= handle;
+                    if (model && (!polygon || live2D[nextLive2D] <= polygons[nextPolygon]))
+                        SnapshotLive2D(live2D[nextLive2D++], nowMs, target, usingPool);
+                    else if (polygon)
+                    {
+                        long polyHandle = polygons[nextPolygon++];
+                        GfxPolygon poly = _scene.Polygons[polyHandle];
+                        if (!poly.Made) continue;
+                        bool polyDynamic = poly.FadeEnabled;
+                        bool polyPool = polyDynamic ? usingPool : (!canReuseCache && usingPool);
+                        if (canReuseCache && polyDynamic)
+                            dynamicSlots.Add(new DynamicSnapshotSlot(target.Count, polyHandle, null, poly));
+                        target.Add(BuildPolygonRenderObject(polyHandle, poly, nowMs, poolExtras: polyPool));
+                    }
+                    else return;
+                }
+            }
         }
         finally
         {

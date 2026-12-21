@@ -363,11 +363,15 @@ typedef struct {
     uint32_t strength_bits;
     uint32_t alpha_bits;
     int multiply_tint;
+    uint32_t last_used;
     ChannelLuts luts;
 } CachedChannelLuts;
 
-// Thread-local 1-entry cache avoids rebuilding 1024 floorf() entries per sprite (Core 0 + Core 1 safe).
-static _Thread_local CachedChannelLuts tls_luts_cache;
+// Thread-local 4-entry LRU cache avoids rebuilding 1024 floorf() entries when dense maps alternate tints
+// (e.g. Arterial DRAWMAP alternating 0x808080 and 0x404040 road dots). Safe on Core 0 + Core 1.
+#define CHANNEL_LUTS_CACHE_SIZE 4
+static _Thread_local CachedChannelLuts tls_luts_cache[CHANNEL_LUTS_CACHE_SIZE];
+static _Thread_local uint32_t tls_luts_clock;
 
 static const ChannelLuts *get_cached_channel_luts(
     int tr, int tg, int tb, float strength, float alpha_scale, int multiply_tint)
@@ -377,24 +381,40 @@ static const ChannelLuts *get_cached_channel_luts(
     if (!mul_key)
         memcpy(&str_bits, &strength, sizeof(uint32_t));
     memcpy(&alpha_bits, &alpha_scale, sizeof(uint32_t));
-    if (tls_luts_cache.valid &&
-        tls_luts_cache.tr == tr &&
-        tls_luts_cache.tg == tg &&
-        tls_luts_cache.tb == tb &&
-        tls_luts_cache.strength_bits == str_bits &&
-        tls_luts_cache.alpha_bits == alpha_bits &&
-        tls_luts_cache.multiply_tint == mul_key) {
-        return &tls_luts_cache.luts;
+    int victim = 0;
+    uint32_t oldest = UINT32_MAX;
+    for (int i = 0; i < CHANNEL_LUTS_CACHE_SIZE; i++) {
+        CachedChannelLuts *e = &tls_luts_cache[i];
+        if (e->valid) {
+            if (e->tr == tr &&
+                e->tg == tg &&
+                e->tb == tb &&
+                e->strength_bits == str_bits &&
+                e->alpha_bits == alpha_bits &&
+                e->multiply_tint == mul_key) {
+                e->last_used = ++tls_luts_clock;
+                return &e->luts;
+            }
+            if (e->last_used < oldest) {
+                oldest = e->last_used;
+                victim = i;
+            }
+        } else if (oldest != 0u) {
+            oldest = 0u;
+            victim = i;
+        }
     }
-    build_channel_luts(&tls_luts_cache.luts, tr, tg, tb, strength, alpha_scale, mul_key);
-    tls_luts_cache.valid = 1;
-    tls_luts_cache.tr = tr;
-    tls_luts_cache.tg = tg;
-    tls_luts_cache.tb = tb;
-    tls_luts_cache.strength_bits = str_bits;
-    tls_luts_cache.alpha_bits = alpha_bits;
-    tls_luts_cache.multiply_tint = mul_key;
-    return &tls_luts_cache.luts;
+    CachedChannelLuts *dst = &tls_luts_cache[victim];
+    build_channel_luts(&dst->luts, tr, tg, tb, strength, alpha_scale, mul_key);
+    dst->valid = 1;
+    dst->tr = tr;
+    dst->tg = tg;
+    dst->tb = tb;
+    dst->strength_bits = str_bits;
+    dst->alpha_bits = alpha_bits;
+    dst->multiply_tint = mul_key;
+    dst->last_used = ++tls_luts_clock;
+    return &dst->luts;
 }
 
 static inline ModParams make_mod_params(
@@ -1170,7 +1190,62 @@ static void blit_subpixel_translated(
     if (ix1 < ix0) ix1 = ix0;
 
     int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
+    int last_x = src_w - 1;
+    int last_y = src_h - 1;
 #if RASTER_USE_NEON
+    int ilen = ix1 - ix0;
+    if (ilen < 8) {
+        for (int y = vy0; y < vy1; y++) {
+            int sy0 = base_sy + y;
+            int ya = sy0 < 0 ? 0 : (sy0 > last_y ? last_y : sy0);
+            int sy1 = sy0 + 1;
+            int yb = sy1 < 0 ? 0 : (sy1 > last_y ? last_y : sy1);
+            const uint32_t *row_a = (const uint32_t *)(src + (size_t)ya * (size_t)src_w * 4u);
+            const uint32_t *row_b = (const uint32_t *)(src + (size_t)yb * (size_t)src_w * 4u);
+            uint8_t *drow = dst + (size_t)y * (size_t)dst_w * 4u;
+            for (int x = vx0; x < ix0; x++) {
+                int sx = base_sx + x;
+                int xa = sx < 0 ? 0 : (sx > last_x ? last_x : sx);
+                int xb = (sx + 1) < 0 ? 0 : ((sx + 1) > last_x ? last_x : (sx + 1));
+                uint8_t r, g, b, a;
+                sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+                if (unmodulated) {
+                    if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+                } else {
+                    uint8_t sa = luts->a[a];
+                    if (sa != 0u || !allow_zero_skip)
+                        blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+                }
+            }
+            for (int x = ix0; x < ix1; x++) {
+                int sx = base_sx + x;
+                uint8_t r, g, b, a;
+                sample_bilinear_rows(row_a, row_b, sx, sx + need_right, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+                if (unmodulated) {
+                    if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+                } else {
+                    uint8_t sa = luts->a[a];
+                    if (sa != 0u || !allow_zero_skip)
+                        blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+                }
+            }
+            for (int x = ix1; x < vx1; x++) {
+                int sx = base_sx + x;
+                int xa = sx < 0 ? 0 : (sx > last_x ? last_x : sx);
+                int xb = (sx + 1) < 0 ? 0 : ((sx + 1) > last_x ? last_x : (sx + 1));
+                uint8_t r, g, b, a;
+                sample_bilinear_rows(row_a, row_b, xa, xb, wx, wy, allow_zero_skip, &r, &g, &b, &a);
+                if (unmodulated) {
+                    if (a != 0u) blend_pixel_u8(drow + (size_t)x * 4u, r, g, b, a, SWITCH_BLEND_ALPHA);
+                } else {
+                    uint8_t sa = luts->a[a];
+                    if (sa != 0u || !allow_zero_skip)
+                        blend_pixel_u8(drow + (size_t)x * 4u, luts->r[r], luts->g[g], luts->b[b], sa, blend);
+                }
+            }
+        }
+        return;
+    }
     NeonModCtx ctx;
     if (!unmodulated)
         ctx = neon_mod_ctx_init(mp);
@@ -1185,8 +1260,6 @@ static void blit_subpixel_translated(
     (void)mp;
 #endif
 
-    int last_x = src_w - 1;
-    int last_y = src_h - 1;
     for (int y = vy0; y < vy1; y++) {
         int sy0 = base_sy + y;
         int ya = sy0 < 0 ? 0 : (sy0 > last_y ? last_y : sy0);
@@ -1215,7 +1288,6 @@ static void blit_subpixel_translated(
         // Interior span [ix0, ix1): sx and sx + need_right strictly in [0, src_w - 1].
         int x = ix0;
 #if RASTER_USE_NEON
-        int ilen = ix1 - ix0;
         if (ilen >= 8) {
             if (wx == 0 && (wy == 0 || ya == yb)) {
                 const uint8_t *sp = (const uint8_t *)(row_a + (base_sx + ix0));
@@ -1392,6 +1464,24 @@ void switch_raster_blit_rgba(
         return;
     }
 
+    // Fast NEON subpixel translation (smooth pans, directional blurs, camera sway, subpixel map dots):
+    // dispatch BEFORE 64-bit matrix inversion and 4-corner projection since the transform is pure translation.
+    if (m_xx == 1.0 && m_yy == 1.0 && m_xy == 0.0 && m_yx == 0.0 &&
+        isfinite(m_tx) && isfinite(m_ty) && fabs(m_tx) < 1e9 && fabs(m_ty) < 1e9) {
+        int x0 = (int)floor(m_tx);
+        int y0 = (int)floor(m_ty);
+        int x1 = (int)ceil(m_tx + (double)width);
+        int y1 = (int)ceil(m_ty + (double)height);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > dst_w) x1 = dst_w;
+        if (y1 > dst_h) y1 = dst_h;
+        if (x1 <= x0 || y1 <= y0) return;
+        blit_subpixel_translated(dst, dst_w, src, src_w, src_h, src_x, src_y, width, height,
+                                 m_tx, m_ty, x0, y0, x1, y1, unmodulated, luts, &mp, blend);
+        return;
+    }
+
     double ixx, ixy, iyx, iyy, itx, ity;
     if (!try_inverse(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, &ixx, &ixy, &iyx, &iyy, &itx, &ity))
         return;
@@ -1399,14 +1489,6 @@ void switch_raster_blit_rgba(
     int x0, y0, x1, y1;
     compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, dst_w, dst_h, &x0, &y0, &x1, &y1);
     if (x1 <= x0 || y1 <= y0) return;
-
-    // Fast NEON subpixel translation (smooth pans, directional blurs, camera sway).
-    if (m_xx == 1.0 && m_yy == 1.0 && m_xy == 0.0 && m_yx == 0.0 &&
-        isfinite(m_tx) && isfinite(m_ty) && fabs(m_tx) < 1e9 && fabs(m_ty) < 1e9) {
-        blit_subpixel_translated(dst, dst_w, src, src_w, src_h, src_x, src_y, width, height,
-                                 m_tx, m_ty, x0, y0, x1, y1, unmodulated, luts, &mp, blend);
-        return;
-    }
 
     int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
 
@@ -3574,9 +3656,8 @@ void switch_accel_draw_polygon(const SwitchPolygonArgs *args)
     if (second && (second_w <= 0 || second_h <= 0)) second = NULL;
     if (first && (first_w <= 0 || first_h <= 0)) first = NULL;
 
-    // Hoist & cache flat-color channel LUTs across all triangles in the mesh!
-    PolyFlatLuts flat_luts;
-    flat_luts.valid = 0;
+    // Reuse thread-local flat-color channel LUTs across consecutive polygon draws (e.g. 120 road polygons/frame).
+    static _Thread_local PolyFlatLuts tls_poly_flat_luts;
 
     for (int i = 0; i + 2 < args->vertex_count; i += 3) {
         draw_triangle(args->dst, args->dst_w, args->dst_h,
@@ -3584,7 +3665,7 @@ void switch_accel_draw_polygon(const SwitchPolygonArgs *args)
                       args->blend, alpha_scale,
                       first, first_w, first_h,
                       second, second_w, second_h,
-                      &flat_luts);
+                      &tls_poly_flat_luts);
     }
 }
 
