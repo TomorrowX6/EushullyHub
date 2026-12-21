@@ -90,8 +90,16 @@ public sealed partial class Audio
     private void LoadSoundEffectChannel(long resourceId, int channel)
     {
         if (!IsSoundEffectChannel(channel)) return;
-        _soundEffectResourceIds[channel] = resourceId;
         _scene.DelayedStarts[channel] = null;
+        if (_soundEffectNames[channel] is { } existingName && _soundEffectResourceIds[channel] == resourceId)
+        {
+            // Scripts like Arterial's ALLMAP.BIN issue 0xb4 <footstep>, ch before every 0xb5 step.
+            // Stop and rewind the already-loaded channel instead of destroying and re-decoding OGG/WAV under g_mtx.
+            StopChannel(channel);
+            _timeline?.Event("sfx-load", new() { ["resource"] = resourceId, ["channel"] = channel, ["file"] = existingName });
+            return;
+        }
+        _soundEffectResourceIds[channel] = resourceId;
         if (_device is IStreamedAudioDevice streamed && _assets.TryOpenLargeSoundEffectStream(resourceId) is { } assetStream)
         {
             bool ok;

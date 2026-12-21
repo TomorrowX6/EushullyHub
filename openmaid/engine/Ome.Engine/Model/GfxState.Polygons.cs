@@ -97,8 +97,10 @@ public sealed partial class GfxState
     /// (save_data_deserialize_and_begin_restore@0x40fe90), and a save holds none.</summary>
     public void ClearPolygons()
     {
+        if (_scene.Polygons.Count == 0) return;
         _scene.Polygons.Clear();
         _scene.OrderedPolygonHandles.Clear();
+        MarkRetainedMutation();
     }
 
     /// <summary>Op 0x320 (gfx_polygon_create@0x4965c0): build the handle's polygon from <paramref name="vertices"/>.
@@ -490,6 +492,11 @@ public sealed partial class GfxState
     {
         GfxPolygon polygon = _scene.Polygons[handle];
         if (!polygon.Made) return;
+        list.Add(BuildPolygonRenderObject(handle, polygon, nowMs, poolExtras));
+    }
+
+    private RenderObject BuildPolygonRenderObject(long handle, GfxPolygon polygon, long nowMs, bool poolExtras)
+    {
         SamplePolygonFade(polygon, nowMs);
         var state = new PolygonRenderState(LowerPolygon(polygon, CullMode, allowPingPong: poolExtras && _allowLive2DPingPong),
                                            Texture(polygon.TextureSlot0),
@@ -498,9 +505,9 @@ public sealed partial class GfxState
             ? _extrasPool.Rent(polygon: state)
             : new RenderObjectExtras(Polygon: state);
         // To code that knows no polygons this is an object that draws nothing: no surface, and opaque.
-        list.Add(new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, 255, 0xffffff, 0,
-                                  BlendKind.Opaque, false, timeVarying: polygon.FadeEnabled,
-                                  copiesIntoAlphaTarget: false, sourceSlot: null, extras: extras));
+        return new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, 255, 0xffffff, 0,
+                                BlendKind.Opaque, false, timeVarying: polygon.FadeEnabled,
+                                copiesIntoAlphaTarget: false, sourceSlot: null, extras: extras);
 
         PolygonTextureState Texture(int slot)
         {

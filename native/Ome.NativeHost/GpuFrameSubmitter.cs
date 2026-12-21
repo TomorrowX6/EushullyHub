@@ -238,6 +238,21 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     private int _frameHeight;
     private bool _firstDrawnCoversCanvas;
 
+    // Per-Submit 1-entry fast path for consecutive quads referencing the same texture (e.g. 1,526 road dots on slot 72).
+    private bool _lastTexValid;
+    private GpuTexKey _lastTexKey;
+    private byte[]? _lastTexSourcePixels;
+    private ulong _lastTexId;
+    private int _lastTexW;
+    private int _lastTexH;
+    private bool _lastTexOpaque;
+
+    private void ClearLastTexFastCache()
+    {
+        _lastTexValid = false;
+        _lastTexSourcePixels = null;
+    }
+
     private OmeGpuQuadVertex[] _quadVerts = new OmeGpuQuadVertex[1024];
     private int _quadVertCount;
 
@@ -296,6 +311,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 
     public void ForgetStaticTextures()
     {
+        ClearLastTexFastCache();
         long targetGen = Volatile.Read(ref _invalidateGen);
         _residentStaticTextures.Clear();
         _textures.RemoveWhere(key => !key.IsDynamic);
@@ -331,6 +347,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         }
 
         _hadResidentMiss = false;
+        ClearLastTexFastCache();
         // Always advance the cache frame boundary (even on AppendLayers frames) so VRAM never grows past budget.
         _textures.BeginFrame();
 
@@ -459,6 +476,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         }
         finally
         {
+            ClearLastTexFastCache();
             _textures.Trim();
             if (_trimScratchPending)
             {
@@ -759,12 +777,27 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     private bool TryResolveResidentStaticTexture(int assetId, long colorKey, out ulong texId, out int width, out int height, out bool isFullyOpaque)
     {
         var key = new GpuTexKey(assetId, colorKey, 0L, IsDynamic: false);
+        if (_lastTexValid && _lastTexKey == key && _lastTexId != 0)
+        {
+            texId = _lastTexId;
+            width = _lastTexW;
+            height = _lastTexH;
+            isFullyOpaque = _lastTexOpaque;
+            return true;
+        }
         if (_textures.TryGet(key, out CachedGpuTex? cached) && cached.TexId != 0 && cached.Width > 0 && cached.Height > 0)
         {
             texId = cached.TexId;
             width = cached.Width;
             height = cached.Height;
             isFullyOpaque = cached.IsFullyOpaque;
+            _lastTexValid = true;
+            _lastTexKey = key;
+            _lastTexSourcePixels = null;
+            _lastTexId = texId;
+            _lastTexW = width;
+            _lastTexH = height;
+            _lastTexOpaque = isFullyOpaque;
             return true;
         }
         _residentStaticTextures.TryRemove((assetId, colorKey), out _);
@@ -781,6 +814,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         if (UploadPixels(texId, source, colorKey, isUpdate, isRetry: false, out isFullyOpaque))
             return true;
         // GL_OUT_OF_MEMORY recovery: shrink budget dynamically (down to safe floor), evict 50% of LRU VRAM, retry ONCE.
+        ClearLastTexFastCache();
         long minBudget = Math.Min(_initialBudgetBytes, MinDynamicTextureBudgetBytes);
         _textures.BudgetBytes = Math.Max(minBudget, _textures.BudgetBytes / 2);
         long targetFree = Math.Max(_textures.Bytes / 2, texBytes);
@@ -795,6 +829,15 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     private ulong ResolveTexture(RgbaImage source, int assetId, long colorKey, bool dynamic, long dynamicKey, out bool isFullyOpaque)
     {
         var key = new GpuTexKey(assetId, colorKey, dynamic ? dynamicKey : 0L, dynamic);
+        if (_lastTexValid
+            && _lastTexKey == key
+            && _lastTexW == source.Width
+            && _lastTexH == source.Height
+            && (!dynamic || ReferenceEquals(_lastTexSourcePixels, source.Pixels)))
+        {
+            isFullyOpaque = _lastTexOpaque;
+            return _lastTexId;
+        }
         long texBytes = (long)source.Width * source.Height * 4;
 
         if (!_textures.TryGet(key, out CachedGpuTex? cached))
@@ -815,6 +858,13 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
                 _textures.Set(key, cached, texBytes);
                 if (!dynamic)
                     _residentStaticTextures[(assetId, colorKey)] = (source.Width, source.Height);
+                _lastTexValid = true;
+                _lastTexKey = key;
+                _lastTexSourcePixels = dynamic ? source.Pixels : null;
+                _lastTexId = texId;
+                _lastTexW = source.Width;
+                _lastTexH = source.Height;
+                _lastTexOpaque = isFullyOpaque;
                 return texId;
             }
             catch
@@ -832,6 +882,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         {
             if (!UploadPixelsWithVramRecovery(cached.TexId, source, colorKey, isUpdate: sameDims, texBytes, out bool updatedOpaque))
             {
+                ClearLastTexFastCache();
                 if (!dynamic)
                     _residentStaticTextures.TryRemove((assetId, colorKey), out _);
                 _textures.Remove(key);
@@ -851,6 +902,13 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
         }
 
         isFullyOpaque = cached.IsFullyOpaque;
+        _lastTexValid = true;
+        _lastTexKey = key;
+        _lastTexSourcePixels = dynamic ? source.Pixels : null;
+        _lastTexId = cached.TexId;
+        _lastTexW = cached.Width;
+        _lastTexH = cached.Height;
+        _lastTexOpaque = isFullyOpaque;
         return cached.TexId;
     }
 
@@ -1040,6 +1098,7 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
     {
         if (_disposed) return;
         _disposed = true;
+        ClearLastTexFastCache();
         _residentStaticTextures.Clear();
         Interlocked.Exchange(ref _colorKeyScratch, null);
         _textures.Clear();

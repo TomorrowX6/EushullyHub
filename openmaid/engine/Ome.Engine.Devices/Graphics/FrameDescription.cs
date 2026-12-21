@@ -196,6 +196,13 @@ public sealed class FrameDescription
     /// used by software renderers to safely cache dynamic color-keyed surfaces and static transition scenes.</summary>
     public long SurfaceVersion { get; set; } = -1;
 
+    /// <summary>Monotonic identifier of an immutable static lowered prefix at the start of <see cref="Items"/>
+    /// (<c>0</c> when no static prefix is tagged), allowing software renderers to skip per-item prefix comparisons.</summary>
+    public long StaticPrefixVersion { get; set; }
+
+    /// <summary>Number of leading elements in <see cref="Items"/> covered by <see cref="StaticPrefixVersion"/>.</summary>
+    public int StaticPrefixCount { get; set; }
+
     /// <summary>Drops all item and transition pixel references after the front end finishes submitting/drawing this
     /// frame so large decoded textures are not pinned across idle or subsequent frames.</summary>
     public void Clear()
@@ -209,6 +216,8 @@ public sealed class FrameDescription
         PreserveExistingPixels = false;
         AppendLayers = false;
         SurfaceVersion = -1;
+        StaticPrefixVersion = 0;
+        StaticPrefixCount = 0;
     }
 }
 

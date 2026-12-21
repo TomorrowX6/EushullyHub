@@ -687,6 +687,10 @@ internal sealed unsafe class EngineSession : IDisposable
             ProbeMode = false,
         };
 
+#if EUSHULLY_ANDROID || EUSHULLY_IOS
+        // Bound op 0xcf catch-up bursts on mobile so a heavy map/load frame never spirals into 127 catch-ups.
+        VirtualMachine.MaxQueuedCatchUpsLimit = 8;
+#endif
         _vm = new VirtualMachine(
             bootScript, opcodeTable, _waits, vmOptions, scripts,
             saves: _saves, shell: _shell, build: build,
@@ -912,7 +916,7 @@ internal sealed unsafe class EngineSession : IDisposable
                     if (++_consecutiveGpuResidentMisses <= MaxConsecutiveGpuResidentMisses)
                     {
                         RequestRedraw(clearBackbuffer: frameClearedBackbuffer);
-                        return 0;
+                        return 2;
                     }
                     Log(1, $"[render] GPU resident-miss redraw cap ({MaxConsecutiveGpuResidentMisses}) reached; presenting frame");
                 }
@@ -932,7 +936,7 @@ internal sealed unsafe class EngineSession : IDisposable
         }
 
         if (_done) return ResolveCompletedSessionStatus();
-        return 0;
+        return _waits.IsScriptBurstActive ? 2 : 0;
     }
 
     private int ResolveCompletedSessionStatus()

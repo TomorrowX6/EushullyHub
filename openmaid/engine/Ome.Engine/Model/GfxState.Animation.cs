@@ -277,44 +277,82 @@ public sealed partial class GfxState
     }
 
     // AGE 4.38D's range forms walk the object map from the first handle not below `first` to the first not below
-    // `first + count`: the objects that exist in the range, and no new one.
-    private List<GfxObject> ObjectsInRange(long first, long count)
+    // `first + count`: the objects that exist in the range, and no new one. Binary search over OrderedObjectHandles
+    // keeps range updates O(log N + K) with zero List<GfxObject> allocations.
+    private bool TryGetOrderedHandleRange(long first, long count, out int startIdx, out int endIdx)
     {
-        var objects = new List<GfxObject>();
         long end = unchecked(first + count);
-        foreach (long handle in _scene.OrderedObjectHandles)
-            if (handle >= first && handle < end && _scene.Objects.TryGetValue(handle, out GfxObject? o))
-                objects.Add(o);
-        return objects;
+        List<long> ordered = _scene.OrderedObjectHandles;
+        if (end <= first || ordered.Count == 0)
+        {
+            startIdx = 0;
+            endIdx = 0;
+            return false;
+        }
+        int idx = ordered.BinarySearch(first);
+        if (idx < 0) idx = ~idx;
+        startIdx = idx;
+        while (idx < ordered.Count && ordered[idx] < end)
+            idx++;
+        endIdx = idx;
+        return endIdx > startIdx;
     }
 
     /// <summary>Op 0x253 (AGE 4.38D): <see cref="ResetCurrentTransform(long)"/> for every object that exists in the
     /// range.</summary>
     public void ResetCurrentTransformRange(long first, long count)
     {
-        foreach (GfxObject o in ObjectsInRange(first, count)) ResetCurrentTransform(o);
+        if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        bool mutated = false;
+        List<long> ordered = _scene.OrderedObjectHandles;
+        for (int i = startIdx; i < endIdx; i++)
+        {
+            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            {
+                ResetCurrentTransform(o);
+                mutated = true;
+            }
+        }
+        if (mutated) MarkRetainedMutation();
     }
 
     /// <summary>Op 0x254 (AGE 4.38D): op 0x1fd's current scale for every object that exists in the range.</summary>
     public void SetCurrentScaleRange(long first, long count, (double X, double Y, double Z) percent)
     {
-        foreach (GfxObject o in ObjectsInRange(first, count))
+        if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        bool mutated = false;
+        List<long> ordered = _scene.OrderedObjectHandles;
+        (double sx, double sy, double sz) = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
+        for (int i = startIdx; i < endIdx; i++)
         {
-            o.TransformMarked = true;
-            o.ScaleCurrent = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
+            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            {
+                o.TransformMarked = true;
+                o.ScaleCurrent = (sx, sy, sz);
+                mutated = true;
+            }
         }
+        if (mutated) MarkRetainedMutation();
     }
 
     /// <summary>Op 0x256 (AGE 4.38D): op 0x1ff's current translation for every object that exists in the range.
     /// </summary>
     public void SetCurrentTranslationRange(long first, long count, (double X, double Y, double Z) translation)
     {
-        foreach (GfxObject o in ObjectsInRange(first, count))
+        if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        bool mutated = false;
+        List<long> ordered = _scene.OrderedObjectHandles;
+        for (int i = startIdx; i < endIdx; i++)
         {
-            o.TransformMarked = true;
-            o.V16c = translation;
-            o.TranslationCurrent = translation;
+            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            {
+                o.TransformMarked = true;
+                o.V16c = translation;
+                o.TranslationCurrent = translation;
+                mutated = true;
+            }
         }
+        if (mutated) MarkRetainedMutation();
     }
 
     /// <summary>Op 0x21e: normalized scale target (100 = identity), with independent delay/duration.</summary>

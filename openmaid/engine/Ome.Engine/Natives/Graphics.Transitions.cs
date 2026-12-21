@@ -571,6 +571,7 @@ public sealed partial class Graphics
     public void ResetScene()
     {
         _scene = new();
+        InvalidateLoweredPrefixCache();
         if (_drawMode == 0) EnsureDirectDrawSystemSurfaces();
         RequestPresentation();
     }

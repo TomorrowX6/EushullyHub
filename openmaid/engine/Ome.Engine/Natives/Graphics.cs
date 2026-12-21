@@ -73,6 +73,7 @@ public sealed partial class Graphics
             _surfaceCoW.CowBackBuffers.Clear();
             _surfaceCoW.FrameOnlyShared.Clear();
             _blurScratch.ClearBuffers();
+            InvalidateLoweredPrefixCache();
             _live2DModels.Clear();
             _live2DMotions.Clear();
             AgfDecoder.ReleaseScratchBuffers();
@@ -317,7 +318,11 @@ public sealed partial class Graphics
 
     /// <summary>Attaches a GPU-resident static texture index so display frame lowering can skip CPU RGBA decoding
     /// when an immutable catalog texture is already resident in GPU VRAM.</summary>
-    public void AttachGpuStaticTextureIndex(IGpuStaticTextureIndex? index) => _gpuStaticTextures = index;
+    public void AttachGpuStaticTextureIndex(IGpuStaticTextureIndex? index)
+    {
+        _gpuStaticTextures = index;
+        InvalidateLoweredPrefixCache();
+    }
 
     /// <summary>When true, <see cref="LoadSurface"/> and <see cref="ReloadSurface"/> verify headers and probe image
     /// dimensions (~1 KiB) without eagerly decoding full RGBA pixels into LOH; decoding happens lazily on first draw

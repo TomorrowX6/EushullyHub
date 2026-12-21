@@ -12,6 +12,9 @@ public sealed partial class GfxState
 {
     private long _mutationGeneration;
     private long _publishedMutationGeneration;
+    private static long s_snapshotPrefixVersionCounter;
+
+    private readonly record struct DynamicSnapshotSlot(int ListIndex, long Handle, GfxObject? Obj, GfxPolygon? Polygon);
 
     // Scene-lifetime state: op 0x9's reset rebuilds it (engine layering spec §5.1, rule 5). The live surface-record
     // table is the boot one at construction and a cleared one after a reset.
@@ -39,6 +42,15 @@ public sealed partial class GfxState
         public readonly List<GfxObject> ActiveContinuousObjects = new();
         public readonly List<GfxObject> ActiveOneShotObjects = new();
         public readonly List<GfxObject> ActiveSrcAnimObjects = new();
+        // Generation-cached visible snapshot: while _mutationGeneration is unchanged (e.g. smooth 60 Hz movement
+        // across dense static map geometry), only the dynamic slots are re-sampled into CachedSnapshotObjects and
+        // copied out, avoiding re-evaluating thousands of static objects every frame.
+        public long SnapshotCacheGen = -1;
+        public long SnapshotPrefixVersion;
+        public int SnapshotStaticPrefixCount;
+        public bool SnapshotCacheCanReuse;
+        public readonly List<RenderObject> CachedSnapshotObjects = new();
+        public readonly List<DynamicSnapshotSlot> CachedDynamicSlots = new();
         // AGE 4.38D's polygon objects: a second map keyed by the same handles (native owner +0x42c), with its own
         // ascending index. The frame walk merges the two (GfxState.Polygons.cs).
         public readonly Dictionary<long, GfxPolygon> Polygons = new();

@@ -176,6 +176,7 @@ int   ome_create_with_movies(const OmeCreateConfig* cfg, const OmeHostCallbacks*
                              const OmeMovieAudioCallbacks* audio, char* out_err, int out_err_cap);
 void  ome_get_canvas_size(int* out_w, int* out_h);
 int   ome_get_game_title(char* out_buf, int out_cap);
+/* Returns 1 if a new frame rendered, 2 if an active script burst/redraw retry is in progress, 0 if idle, <0 on exit/error. */
 int   ome_step_frame(int timeout_ms, const uint8_t** out_pixels, int* out_w, int* out_h);
 
 void  ome_input_pointer_move(int x, int y);

@@ -61,6 +61,43 @@ public sealed partial class Graphics
     private readonly long[] _live2DAtlasResIds = new long[16];
     private readonly ResolvedFrameTexture?[] _live2DAtlasTextures = new ResolvedFrameTexture?[16];
 
+    // Static lowered prefix cache: when a frame begins with >= 16 strictly static objects (e.g. Arterial's
+    // 1,650+ overworld background/road/node sprites under a moving unit), reuse the lowered FrameItems
+    // across frames after validating the handful of unique slots and catalog assets they reference.
+    private const int MinLoweredStaticPrefixObjects = 16;
+
+    private readonly record struct PrefixSlotDep(int Slot, bool WasDynamic, byte[]? Pixels, long SlotVersion);
+    private readonly record struct PrefixCpuAssetDep(int AssetId, long ColorKey, RgbaImage Image);
+    private readonly record struct PrefixGpuAssetDep(int AssetId, long ColorKey, int Width, int Height);
+
+    private sealed class LoweredPrefixCache
+    {
+        public readonly List<FrameItem> Items = new(256);
+        public readonly List<PrefixSlotDep> Slots = new(16);
+        public readonly List<PrefixCpuAssetDep> CpuAssets = new(16);
+        public readonly List<PrefixGpuAssetDep> GpuAssets = new(16);
+        public long InvalidationGen;
+        public long CapturedInvalidationGen = -1;
+        public long SnapshotVersion;
+        public int ObjectCount;
+        public long Version;
+        public bool Valid;
+
+        public void Invalidate()
+        {
+            InvalidationGen++;
+            Valid = false;
+            Items.Clear();
+            Slots.Clear();
+            CpuAssets.Clear();
+            GpuAssets.Clear();
+        }
+    }
+
+    private readonly LoweredPrefixCache _loweredPrefix = new();
+
+    internal void InvalidateLoweredPrefixCache() => _loweredPrefix.Invalidate();
+
     /// <summary>
     /// Lower the frame to present at <paramref name="nowMs"/>: the pending screen transition, or the backbuffer's
     /// published objects and whether they land over the current pixels. The description is valid until the call after
@@ -87,6 +124,8 @@ public sealed partial class Graphics
         FrameDescription frame = _frames[buffer] ??= new FrameDescription { Width = _screenWidth, Height = _screenHeight };
         frame.Items.Clear();
         frame.ScreenTransition = null;
+        frame.StaticPrefixVersion = 0;
+        frame.StaticPrefixCount = 0;
         _frameScreenTransitions[buffer].Clear();
 
         long phase = perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -174,9 +213,7 @@ public sealed partial class Graphics
         else if (DrawMode == 0 && _frameObjects.Count == 0)
             LowerDirectDrawPrimarySurface(frame.Items);
         else
-            LowerObjects(CollectionsMarshal.AsSpan(_frameObjects), frame.Items, perf, decisions, sceneEffects: true,
-                         walkEnd: WalkEnd(_scene.BackbufferRange.First, _scene.BackbufferRange.Count),
-                         checkBlurs: State.HasActiveBlurs);
+            LowerDisplayObjects(frame, perf, decisions);
         // Native draws the 3D effects in the walk, then steps them (display_scene_effects_step_60hz@0x44f6f0).
         StepSceneEffects(nowMs);
         perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
@@ -207,6 +244,255 @@ public sealed partial class Graphics
     // A walk with sceneEffects draws the 3D effects where native's walk does (SceneEffectWalk), ending with walkEnd: a
     // range present's first handle plus its count, or every object's. A screen transition's source walk draws none
     // (docs/backlog.md, "The 3D scene's other cases are not drawn").
+    private void LowerDisplayObjects(FrameDescription frame, PerformanceFrameLog? perf,
+                                     Dictionary<long, string>? decisions)
+    {
+        ReadOnlySpan<RenderObject> visible = CollectionsMarshal.AsSpan(_frameObjects);
+        long walkEnd = WalkEnd(_scene.BackbufferRange.First, _scene.BackbufferRange.Count);
+        bool checkBlurs = State.HasActiveBlurs;
+        int prefixObjCount = State.SnapshotStaticPrefixCount;
+        bool eligible = perf == null && decisions == null && !checkBlurs
+            && _scene.BackbufferRange == GfxHandleRange.All
+            && State.SnapshotTotalCount == visible.Length
+            && prefixObjCount >= MinLoweredStaticPrefixObjects
+            && prefixObjCount <= visible.Length;
+        if (eligible && (HasFirstHandleEffects || HasSecondHandleEffects))
+        {
+            long lastPrefixHandle = visible[prefixObjCount - 1].Handle;
+            (long first3D, long second3D) = _scene3D.EffectHandles;
+            if ((HasFirstHandleEffects && first3D <= lastPrefixHandle)
+                || (HasSecondHandleEffects && second3D <= lastPrefixHandle))
+                eligible = false;
+        }
+        if (!eligible)
+        {
+            LowerObjects(visible, frame.Items, perf, decisions, sceneEffects: true,
+                         walkEnd: walkEnd, checkBlurs: checkBlurs);
+            return;
+        }
+
+        long snapVersion = State.SnapshotStaticPrefixVersion;
+        LoweredPrefixCache cache = _loweredPrefix;
+        if (cache.Valid
+            && cache.CapturedInvalidationGen == cache.InvalidationGen
+            && cache.SnapshotVersion == snapVersion
+            && cache.ObjectCount == prefixObjCount
+            && ValidateLoweredPrefixDependencies())
+        {
+            int itemCount = cache.Items.Count;
+            CollectionsMarshal.SetCount(frame.Items, itemCount);
+            CollectionsMarshal.AsSpan(cache.Items).CopyTo(CollectionsMarshal.AsSpan(frame.Items));
+            frame.StaticPrefixVersion = cache.Version;
+            frame.StaticPrefixCount = itemCount;
+            if (prefixObjCount < visible.Length)
+            {
+                LowerObjects(visible.Slice(prefixObjCount), frame.Items, perf: null, decisions: null,
+                             sceneEffects: true, walkEnd: walkEnd, checkBlurs: false);
+            }
+            else if (HasFirstHandleEffects || HasSecondHandleEffects)
+            {
+                var effects = new SceneEffectWalk(this, draws: true, _screenWidth, _screenHeight, allowGpuResident: true);
+                effects.End(walkEnd, frame.Items);
+            }
+            return;
+        }
+
+        // Prefix cache miss: lower the static prefix cleanly, record its dependencies, then lower the trailing objects.
+        LowerObjects(visible.Slice(0, prefixObjCount), frame.Items, perf: null, decisions: null,
+                     sceneEffects: false, walkEnd: walkEnd, checkBlurs: false);
+        int prefixItemCount = frame.Items.Count;
+        if (TryCaptureLoweredPrefix(visible.Slice(0, prefixObjCount), frame.Items, prefixItemCount, snapVersion))
+        {
+            frame.StaticPrefixVersion = cache.Version;
+            frame.StaticPrefixCount = prefixItemCount;
+        }
+        if (prefixObjCount < visible.Length)
+        {
+            LowerObjects(visible.Slice(prefixObjCount), frame.Items, perf: null, decisions: null,
+                         sceneEffects: true, walkEnd: walkEnd, checkBlurs: false);
+        }
+        else if (HasFirstHandleEffects || HasSecondHandleEffects)
+        {
+            var effects = new SceneEffectWalk(this, draws: true, _screenWidth, _screenHeight, allowGpuResident: true);
+            effects.End(walkEnd, frame.Items);
+        }
+    }
+
+    private bool ValidateLoweredPrefixDependencies()
+    {
+        LoweredPrefixCache cache = _loweredPrefix;
+        for (int i = 0; i < cache.Slots.Count; i++)
+        {
+            PrefixSlotDep dep = cache.Slots[i];
+            if (_movies.IsBound(dep.Slot) || _movies.IsMaskedSurface(dep.Slot))
+                return false;
+            if (dep.WasDynamic)
+            {
+                if (!_surfaceImages.TryGetValue(dep.Slot, out RgbaImage? img)
+                    || !ReferenceEquals(img.Pixels, dep.Pixels)
+                    || _surfaceCoW.GetSlotVersion(dep.Slot) != dep.SlotVersion)
+                    return false;
+                MarkDisplayFrameExposed(dep.Slot, img.Pixels);
+            }
+            else if (_surfaceImages.ContainsKey(dep.Slot))
+            {
+                return false;
+            }
+        }
+        IGpuStaticTextureIndex? gpu = _gpuStaticTextures;
+        for (int i = 0; i < cache.CpuAssets.Count; i++)
+        {
+            PrefixCpuAssetDep dep = cache.CpuAssets[i];
+            // Once a static asset finishes uploading to GPU VRAM, rebuild the prefix once so future
+            // frames emit zero-copy GPU-resident items without pinning CPU RGBA buffers.
+            if (gpu != null && gpu.TryGetResidentStaticTexture(dep.AssetId, dep.ColorKey, out _, out _))
+                return false;
+            // Calling _images.TryGet also marks the asset used in the current BeginFrame window so Trim keeps it.
+            if (!_images.TryGet(dep.AssetId, out RgbaImage? cached) || !ReferenceEquals(cached, dep.Image))
+                return false;
+        }
+        for (int i = 0; i < cache.GpuAssets.Count; i++)
+        {
+            PrefixGpuAssetDep dep = cache.GpuAssets[i];
+            if (gpu == null
+                || !gpu.TryGetResidentStaticTexture(dep.AssetId, dep.ColorKey, out int gw, out int gh)
+                || gw != dep.Width || gh != dep.Height)
+                return false;
+        }
+        return true;
+    }
+
+    private bool TryCaptureLoweredPrefix(ReadOnlySpan<RenderObject> prefixObjects, List<FrameItem> frameItems,
+                                         int prefixItemCount, long snapVersion)
+    {
+        LoweredPrefixCache cache = _loweredPrefix;
+        cache.Valid = false;
+        cache.Slots.Clear();
+        cache.CpuAssets.Clear();
+        cache.GpuAssets.Clear();
+        if (prefixItemCount < MinLoweredStaticPrefixObjects)
+        {
+            cache.Items.Clear();
+            return false;
+        }
+
+        for (int i = 0; i < prefixObjects.Length; i++)
+        {
+            ref readonly RenderObject v = ref prefixObjects[i];
+            if (v.Extras is { } extras)
+            {
+                if (extras.Live2D != null
+                    || extras.SurfaceTransition != null
+                    || extras.PatternedSurfaceTransition != null
+                    || extras.RadialBlurTransition != null
+                    || extras.DirectionalBlurTransition != null)
+                {
+                    cache.Items.Clear();
+                    return false;
+                }
+                if (extras.Polygon is { } poly)
+                {
+                    if (!RecordSlotDep(poly.Texture0.Slot, poly.Texture0.ResourceId)
+                        || !RecordSlotDep(poly.Texture1.Slot, poly.Texture1.ResourceId))
+                    {
+                        cache.Items.Clear();
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            int? rawSlot = v.SourceSlot
+                ?? (State.TryGetSourceSlot(v.Handle, out int slot) ? slot
+                    : v.Handle <= DirectDrawSyntheticHandleBase ? checked((int)(DirectDrawSyntheticHandleBase - v.Handle))
+                    : null);
+            if (rawSlot is { } s)
+            {
+                if (!RecordSlotDep(s, v.SurfaceResId))
+                {
+                    cache.Items.Clear();
+                    return false;
+                }
+            }
+            else if (v.SurfaceResId != 0)
+            {
+                if (_movies.IsKnownMovieResource(v.SurfaceResId) || _movies.TryResolveResource(v.SurfaceResId, out _))
+                {
+                    cache.Items.Clear();
+                    return false;
+                }
+            }
+        }
+
+        ReadOnlySpan<FrameItem> itemSpan = CollectionsMarshal.AsSpan(frameItems).Slice(0, prefixItemCount);
+        for (int i = 0; i < itemSpan.Length; i++)
+        {
+            ref readonly FrameItem item = ref itemSpan[i];
+            if (item.Kind == FrameItemKind.Fill) continue;
+            if (!item.Dynamic && item.AssetId != 0)
+            {
+                if (item.Pixels is { } img)
+                    RecordCpuAssetDep(item.AssetId, item.ColorKey, img);
+                else if (item.TextureWidth > 0 && item.TextureHeight > 0)
+                    RecordGpuAssetDep(item.AssetId, item.ColorKey, item.TextureWidth, item.TextureHeight);
+            }
+            if (item.SecondTexture is { } sec && !sec.Dynamic && sec.AssetId != 0)
+            {
+                if (sec.Pixels is { } secImg)
+                    RecordCpuAssetDep(sec.AssetId, sec.ColorKey, secImg);
+                else if (sec.TextureWidth > 0 && sec.TextureHeight > 0)
+                    RecordGpuAssetDep(sec.AssetId, sec.ColorKey, sec.TextureWidth, sec.TextureHeight);
+            }
+        }
+
+        CollectionsMarshal.SetCount(cache.Items, prefixItemCount);
+        itemSpan.CopyTo(CollectionsMarshal.AsSpan(cache.Items));
+        cache.SnapshotVersion = snapVersion;
+        cache.ObjectCount = prefixObjects.Length;
+        cache.CapturedInvalidationGen = cache.InvalidationGen;
+        cache.Version++;
+        cache.Valid = true;
+        return true;
+
+        bool RecordSlotDep(int slot, long resId)
+        {
+            if (slot < 0) return true;
+            if (slot == DirectDrawTransitionSnapshotSlot
+                || _movies.IsBound(slot)
+                || _movies.IsMaskedSurface(slot)
+                || (resId != 0 && (_movies.IsKnownMovieResource(resId) || _movies.TryResolveResource(resId, out _))))
+                return false;
+            for (int k = 0; k < cache.Slots.Count; k++)
+                if (cache.Slots[k].Slot == slot) return true;
+            if (_surfaceImages.TryGetValue(slot, out RgbaImage? img))
+                cache.Slots.Add(new PrefixSlotDep(slot, WasDynamic: true, img.Pixels, _surfaceCoW.GetSlotVersion(slot)));
+            else
+                cache.Slots.Add(new PrefixSlotDep(slot, WasDynamic: false, Pixels: null, SlotVersion: -1));
+            return true;
+        }
+
+        void RecordCpuAssetDep(int assetId, long colorKey, RgbaImage img)
+        {
+            for (int k = 0; k < cache.CpuAssets.Count; k++)
+            {
+                PrefixCpuAssetDep existing = cache.CpuAssets[k];
+                if (existing.AssetId == assetId && existing.ColorKey == colorKey && ReferenceEquals(existing.Image, img))
+                    return;
+            }
+            cache.CpuAssets.Add(new PrefixCpuAssetDep(assetId, colorKey, img));
+        }
+
+        void RecordGpuAssetDep(int assetId, long colorKey, int w, int h)
+        {
+            for (int k = 0; k < cache.GpuAssets.Count; k++)
+            {
+                PrefixGpuAssetDep existing = cache.GpuAssets[k];
+                if (existing.AssetId == assetId && existing.ColorKey == colorKey)
+                    return;
+            }
+            cache.GpuAssets.Add(new PrefixGpuAssetDep(assetId, colorKey, w, h));
+        }
+    }
+
     private void LowerObjects(ReadOnlySpan<RenderObject> visible, List<FrameItem> items,
                               PerformanceFrameLog? perf, Dictionary<long, string>? decisions, bool sceneEffects = false,
                               long walkEnd = long.MaxValue, bool checkBlurs = true)
@@ -222,6 +508,13 @@ public sealed partial class Graphics
             perf?.RecordGpuBlurScan(PerformanceFrameLog.Timestamp() - blurStarted,
                 PerformanceFrameLog.AllocatedBytes() - blurAllocated);
         }
+        // Per-walk 1-entry fast cache: dense maps draw hundreds/thousands of consecutive sprites from the same
+        // surface slot (e.g. Arterial's 1,526 road dots on slot 72), skipping repeated catalog/LRU lookups.
+        int lastTexSlot = int.MinValue;
+        long lastTexResId = long.MinValue;
+        long lastTexColorKey = long.MinValue;
+        ResolvedFrameTexture? lastSurfaceTex = null;
+        bool lastMovieBound = false;
         int z = 0;
         for (int index = 0; index < visible.Length; index++)
         {
@@ -284,11 +577,32 @@ public sealed partial class Graphics
             perf?.RecordGpuObjectLookup(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
             long resolveStarted = perf != null ? PerformanceFrameLog.Timestamp() : 0;
-            ResolvedFrameTexture? surfaceTexture = rawSlot != null
-                ? ResolveDisplaySurfaceTexture(rawSlot.Value, v.SurfaceResId, v.ColorKey)
-                : null;
+            ResolvedFrameTexture? surfaceTexture;
+            bool movieSurfaceBound;
+            if (rawSlot is { } s)
+            {
+                if (s == lastTexSlot && v.SurfaceResId == lastTexResId && v.ColorKey == lastTexColorKey)
+                {
+                    surfaceTexture = lastSurfaceTex;
+                    movieSurfaceBound = lastMovieBound;
+                }
+                else
+                {
+                    surfaceTexture = ResolveDisplaySurfaceTexture(s, v.SurfaceResId, v.ColorKey);
+                    movieSurfaceBound = _movies.IsBound(s);
+                    lastTexSlot = s;
+                    lastTexResId = v.SurfaceResId;
+                    lastTexColorKey = v.ColorKey;
+                    lastSurfaceTex = surfaceTexture;
+                    lastMovieBound = movieSurfaceBound;
+                }
+            }
+            else
+            {
+                surfaceTexture = null;
+                movieSurfaceBound = false;
+            }
             perf?.RecordResolve(PerformanceFrameLog.Timestamp() - resolveStarted);
-            bool movieSurfaceBound = rawSlot != null && _movies.IsBound(rawSlot.Value);
             string? outcome = null;
             if (extras?.DirectionalBlurTransition is { } directionalBlur)
             {

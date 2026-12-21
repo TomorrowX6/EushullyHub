@@ -1991,6 +1991,7 @@ public sealed partial class Graphics
     /// language assets apply from the next load (localization spec §12).</summary>
     public void ForgetDecodedImages()
     {
+        InvalidateLoweredPrefixCache();
         _images.Clear();
         _surfaceCoW.DecodedHasEmbeddedAlpha.Clear();
         _oomDecodeRetryAfterMs.Clear();
