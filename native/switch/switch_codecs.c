@@ -210,6 +210,15 @@ int32_t switch_accel_buffer_op(const SwitchBufferOpArgs *args)
             args->dst, args->src, args->byte_len,
             args->arg0, args->arg1, args->arg2,
             (const int32_t *)(uintptr_t)(uint64_t)args->arg64);
+    case SWITCH_BUF_SET_CLIP_RECT:
+        if (args->arg2) {
+            int32_t x0 = (int32_t)(uint32_t)((uint64_t)args->arg64 & 0xffffffffULL);
+            int32_t y0 = (int32_t)(uint32_t)((uint64_t)args->arg64 >> 32);
+            switch_raster_set_clip_rect(1, x0, y0, args->arg0, args->arg1);
+        } else {
+            switch_raster_set_clip_rect(0, 0, 0, 0, 0);
+        }
+        return 1;
     default:
         return 0;
     }

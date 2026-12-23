@@ -32,6 +32,48 @@ public static partial class SoftwareAffineRasterizer
     public static BlitOverride? NativeBlit;
     public static FillOverride? NativeFill;
 
+    /// <summary>Optional native clip-rect hook paired with <see cref="NativeBlit"/>/<see cref="NativeFill"/>/<see cref="NativeDrawPolygon"/>.</summary>
+    public static System.Action<int, int, int, int, bool>? NativeSetClipRect;
+
+    [System.ThreadStatic] private static bool s_clipEnabled;
+    [System.ThreadStatic] private static int s_clipX0;
+    [System.ThreadStatic] private static int s_clipY0;
+    [System.ThreadStatic] private static int s_clipX1;
+    [System.ThreadStatic] private static int s_clipY1;
+
+    internal static bool NativeClipRectSupported
+        => (NativeBlit == null && NativeFill == null && NativeDrawPolygon == null) || NativeSetClipRect != null;
+
+    internal static void SetClipRect(int x0, int y0, int x1, int y1)
+    {
+        s_clipEnabled = true;
+        s_clipX0 = x0;
+        s_clipY0 = y0;
+        s_clipX1 = x1;
+        s_clipY1 = y1;
+        NativeSetClipRect?.Invoke(x0, y0, x1, y1, true);
+    }
+
+    internal static void ClearClipRect()
+    {
+        s_clipEnabled = false;
+        NativeSetClipRect?.Invoke(0, 0, 0, 0, false);
+    }
+
+    private static bool TryGetClipBounds(int dstW, int dstH, out int cx0, out int cy0, out int cx1, out int cy1)
+    {
+        if (!s_clipEnabled)
+        {
+            cx0 = 0; cy0 = 0; cx1 = dstW; cy1 = dstH;
+            return dstW > 0 && dstH > 0;
+        }
+        cx0 = System.Math.Max(0, s_clipX0);
+        cy0 = System.Math.Max(0, s_clipY0);
+        cx1 = System.Math.Min(dstW, s_clipX1);
+        cy1 = System.Math.Min(dstH, s_clipY1);
+        return cx1 > cx0 && cy1 > cy0;
+    }
+
     public static void BlitRgba(byte[] dst, int dstW, int dstH, byte[] src, int srcW, int srcH,
                                 int srcX, int srcY, int width, int height, Affine2D localToDest,
                                 long tint, float tintStrength, float opacity, bool multiplyTint = false,
@@ -59,7 +101,8 @@ public static partial class SoftwareAffineRasterizer
             return;
         }
         if (!localToDest.TryInverse(out var inv)) return;
-        Bounds(localToDest, width, height, dstW, dstH, out int x0, out int y0, out int x1, out int y1);
+        if (!TryGetClipBounds(dstW, dstH, out int cx0, out int cy0, out int cx1, out int cy1)) return;
+        Bounds(localToDest, width, height, cx0, cy0, cx1, cy1, out int x0, out int y0, out int x1, out int y1);
         if (x1 <= x0 || y1 <= y0) return;
         if (localToDest.XY == 0 && localToDest.YX == 0 && x1 - x0 <= 4096)
         {
@@ -97,7 +140,8 @@ public static partial class SoftwareAffineRasterizer
             return;
         }
         if (!localToDest.TryInverse(out var inv)) return;
-        Bounds(localToDest,width,height,dstW,dstH,out int x0,out int y0,out int x1,out int y1);
+        if (!TryGetClipBounds(dstW, dstH, out int cx0, out int cy0, out int cx1, out int cy1)) return;
+        Bounds(localToDest, width, height, cx0, cy0, cx1, cy1, out int x0, out int y0, out int x1, out int y1);
         if (x1 <= x0 || y1 <= y0) return;
         if (localToDest.XY == 0 && localToDest.YX == 0 && x1 - x0 <= 4096)
         {
@@ -183,9 +227,10 @@ public static partial class SoftwareAffineRasterizer
                                        int tr, int tg, int tb, float strength, float alphaScale, bool multiplyTint,
                                        BlendKind blend, bool unmodulatedSourceOver)
     {
-        int x0 = System.Math.Max(0, tx), y0 = System.Math.Max(0, ty);
-        int x1 = (int)System.Math.Min(dstW, (long)tx + width);
-        int y1 = (int)System.Math.Min(dstH, (long)ty + height);
+        if (!TryGetClipBounds(dstW, dstH, out int cx0, out int cy0, out int cx1, out int cy1)) return;
+        int x0 = System.Math.Max(cx0, tx), y0 = System.Math.Max(cy0, ty);
+        int x1 = (int)System.Math.Min(cx1, (long)tx + width);
+        int y1 = (int)System.Math.Min(cy1, (long)ty + height);
         if (unmodulatedSourceOver)
         {
             BlitTranslatedUnmodulated(dst, dstW, src, srcW, srcX, srcY, tx, ty, x0, y0, x1, y1);
@@ -263,9 +308,10 @@ public static partial class SoftwareAffineRasterizer
     private static void FillTranslated(byte[] dst, int dstW, int dstH, int width, int height,
                                        int tx, int ty, int r, int g, int b, float a)
     {
-        int x0 = System.Math.Max(0, tx), y0 = System.Math.Max(0, ty);
-        int x1 = (int)System.Math.Min(dstW, (long)tx + width);
-        int y1 = (int)System.Math.Min(dstH, (long)ty + height);
+        if (!TryGetClipBounds(dstW, dstH, out int cx0, out int cy0, out int cx1, out int cy1)) return;
+        int x0 = System.Math.Max(cx0, tx), y0 = System.Math.Max(cy0, ty);
+        int x1 = (int)System.Math.Min(cx1, (long)tx + width);
+        int y1 = (int)System.Math.Min(cy1, (long)ty + height);
         int spanWidth = x1 - x0;
         if (spanWidth <= 0 || y1 <= y0) return;
         if (a == 255f && System.BitConverter.IsLittleEndian)
@@ -370,13 +416,14 @@ public static partial class SoftwareAffineRasterizer
         finally { System.Buffers.ArrayPool<bool>.Shared.Return(includedColumns); }
     }
 
-    private static void Bounds(Affine2D m,int w,int h,int dw,int dh,out int x0,out int y0,out int x1,out int y1)
+    private static void Bounds(Affine2D m, int w, int h, int cx0, int cy0, int cx1, int cy1,
+                               out int x0, out int y0, out int x1, out int y1)
     {
-        var a=m.Apply(0,0);var b=m.Apply(w,0);var c=m.Apply(0,h);var d=m.Apply(w,h);
-        x0=System.Math.Max(0,(int)System.Math.Floor(System.Math.Min(System.Math.Min(a.X,b.X),System.Math.Min(c.X,d.X))));
-        y0=System.Math.Max(0,(int)System.Math.Floor(System.Math.Min(System.Math.Min(a.Y,b.Y),System.Math.Min(c.Y,d.Y))));
-        x1=System.Math.Min(dw,(int)System.Math.Ceiling(System.Math.Max(System.Math.Max(a.X,b.X),System.Math.Max(c.X,d.X))));
-        y1=System.Math.Min(dh,(int)System.Math.Ceiling(System.Math.Max(System.Math.Max(a.Y,b.Y),System.Math.Max(c.Y,d.Y))));
+        var a = m.Apply(0, 0); var b = m.Apply(w, 0); var c = m.Apply(0, h); var d = m.Apply(w, h);
+        x0 = System.Math.Max(cx0, (int)System.Math.Floor(System.Math.Min(System.Math.Min(a.X, b.X), System.Math.Min(c.X, d.X))));
+        y0 = System.Math.Max(cy0, (int)System.Math.Floor(System.Math.Min(System.Math.Min(a.Y, b.Y), System.Math.Min(c.Y, d.Y))));
+        x1 = System.Math.Min(cx1, (int)System.Math.Ceiling(System.Math.Max(System.Math.Max(a.X, b.X), System.Math.Max(c.X, d.X))));
+        y1 = System.Math.Min(cy1, (int)System.Math.Ceiling(System.Math.Max(System.Math.Max(a.Y, b.Y), System.Math.Max(c.Y, d.Y))));
     }
     // Copy and CopyAll write the source, alpha included (ONE/ZERO); their callers have already left out what the alpha
     // test keeps out. The others blend the alpha by the colour's factors, as Direct3D 9 does with no separate alpha

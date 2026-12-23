@@ -113,7 +113,7 @@ public sealed partial class GfxState
         _createdSurfaces.Remove(slot);
         _externalLoadedSurfaces.Remove(slot);
         _scene.MovieStopTimesMs.Remove(slot);
-        MarkRetainedMutation();
+        MarkSurfaceSlotMutation(slot);
     }
 
     /// <summary>Op 0x258 (gfx_surface_set_persistence_flags@0x4159c0): bit 0 replaces the record +0x08
@@ -169,6 +169,7 @@ public sealed partial class GfxState
     {
         if (count <= 0) return;
         long end = Math.Min((long)int.MaxValue, (long)firstSlot + count);
+        bool removedTransition = false;
         for (long slotLong = firstSlot; slotLong < end; slotLong++)
         {
             int slot = (int)slotLong;
@@ -178,13 +179,14 @@ public sealed partial class GfxState
             _createdSurfaces.Remove(slot);
             _externalLoadedSurfaces.Remove(slot);
             _scene.MovieStopTimesMs.Remove(slot);
-            _scene.SurfaceTransitions.Remove(slot);
+            removedTransition |= _scene.SurfaceTransitions.Remove(slot);
             _scene.MovieMaskTransitions.Remove(slot);
         }
         if (CurrentRenderTargetSlot >= firstSlot && CurrentRenderTargetSlot < end
             && guarded?.Invoke(CurrentRenderTargetSlot) != true)
             CurrentRenderTargetSlot = -1;
-        MarkRetainedMutation();
+        if (removedTransition) MarkRetainedMutation();
+        else MarkSurfaceSlotRangeMutation(firstSlot, end);
     }
 
     public void CreateSurface(int slot)
@@ -195,7 +197,7 @@ public sealed partial class GfxState
         _createdSurfaces.Add(slot);
         _externalLoadedSurfaces.Remove(slot);
         _scene.MovieStopTimesMs.Remove(slot);
-        MarkRetainedMutation();
+        MarkSurfaceSlotMutation(slot);
     }
 
     /// <summary>Externally decoded image loaded into <paramref name="slot"/> (op 0x1af thumbnail; native
@@ -210,7 +212,7 @@ public sealed partial class GfxState
         _createdSurfaces.Remove(slot);
         _externalLoadedSurfaces.Add(slot);
         _scene.MovieStopTimesMs.Remove(slot);
-        MarkRetainedMutation();
+        MarkSurfaceSlotMutation(slot);
     }
 
     /// <summary>Op 0x1fa. retained_gfx_release_surface resets only the record's resource id; the color key
@@ -222,8 +224,9 @@ public sealed partial class GfxState
         _createdSurfaces.Remove(slot);
         _externalLoadedSurfaces.Remove(slot);
         _scene.MovieStopTimesMs.Remove(slot);
-        _scene.SurfaceTransitions.Remove(slot);
+        bool removedTransition = _scene.SurfaceTransitions.Remove(slot);
         _scene.MovieMaskTransitions.Remove(slot);
-        MarkRetainedMutation();
+        if (removedTransition) MarkRetainedMutation();
+        else MarkSurfaceSlotMutation(slot);
     }
 }

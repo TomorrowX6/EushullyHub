@@ -12,30 +12,39 @@ namespace Ome.Engine.Natives;
 // a render-target publication lowers its range here too.
 public sealed partial class Graphics
 {
+    private sealed class BlurScratchEntry
+    {
+        public required RgbaImage Image;
+        public int DirtyX0;
+        public int DirtyY0;
+        public int DirtyX1;
+        public int DirtyY1;
+    }
+
     private sealed class BlurScratchPool
     {
         public readonly List<FrameItem> SourceItems = new(64);
         // 3 buffer slots: [0],[1] match _frames[0],[1]; [2] for synchronous offscreen publishes.
         // Each slot holds a list so multiple blur ranges in a single frame never alias each other.
-        public readonly List<RgbaImage>[] ScratchBuffers = [new(), new(), new()];
+        public readonly List<BlurScratchEntry>[] ScratchBuffers = [new(), new(), new()];
         public int UsedInCurrentFrame;
         public long Version;
 
-        public RgbaImage Acquire(int bufIdx, int width, int height, Func<int, byte[]> allocateBytes, out int scratchIndex)
+        public BlurScratchEntry Acquire(int bufIdx, int width, int height, Func<int, byte[]> allocateBytes, out int scratchIndex)
         {
             scratchIndex = UsedInCurrentFrame++;
-            List<RgbaImage> slotList = ScratchBuffers[bufIdx];
+            List<BlurScratchEntry> slotList = ScratchBuffers[bufIdx];
             int byteCount = checked(width * height * 4);
             if (scratchIndex < slotList.Count)
             {
-                RgbaImage existing = slotList[scratchIndex];
-                if (existing.Width == width && existing.Height == height && existing.Pixels.Length == byteCount)
+                BlurScratchEntry existing = slotList[scratchIndex];
+                if (existing.Image.Width == width && existing.Image.Height == height && existing.Image.Pixels.Length == byteCount)
                     return existing;
-                var resized = new RgbaImage(width, height, allocateBytes(byteCount));
+                var resized = new BlurScratchEntry { Image = new RgbaImage(width, height, allocateBytes(byteCount)) };
                 slotList[scratchIndex] = resized;
                 return resized;
             }
-            var created = new RgbaImage(width, height, allocateBytes(byteCount));
+            var created = new BlurScratchEntry { Image = new RgbaImage(width, height, allocateBytes(byteCount)) };
             slotList.Add(created);
             return created;
         }
@@ -859,12 +868,30 @@ public sealed partial class Graphics
 
                 if (sourceItems.Count > 1 && canFlatten)
                 {
+                    if (!TryComputeItemsBounds(sourceItems, _screenWidth, _screenHeight,
+                                               out int bx0, out int by0, out int bx1, out int by1))
+                        return 0;
+
                     int bufIdx = ActiveScene3DBufferIndex;
-                    RgbaImage scratch = _blurScratch.Acquire(
+                    BlurScratchEntry entry = _blurScratch.Acquire(
                         bufIdx, _screenWidth, _screenHeight, AllocatePixelBytes, out int scratchIdx);
-                    ZeroPixelBytes(scratch.Pixels);
+                    RgbaImage scratch = entry.Image;
+                    ClearScratchDirtyRect(scratch, entry.DirtyX0, entry.DirtyY0, entry.DirtyX1, entry.DirtyY1);
                     ReferenceRenderer.DrawItems(scratch, sourceItems, ResolveColorKeyedImage);
-                    var identity = new Affine2D(1, 0, 0, 1, 0, 0);
+                    entry.DirtyX0 = bx0;
+                    entry.DirtyY0 = by0;
+                    entry.DirtyX1 = bx1;
+                    entry.DirtyY1 = by1;
+
+                    // Pad by 1px (clamped to canvas) so bilinear edge sampling into surrounding transparent
+                    // zeroed texels matches a full-canvas scratch blit bit-for-bit.
+                    int rx0 = System.Math.Max(0, bx0 - 1);
+                    int ry0 = System.Math.Max(0, by0 - 1);
+                    int rx1 = System.Math.Min(_screenWidth, bx1 + 1);
+                    int ry1 = System.Math.Min(_screenHeight, by1 + 1);
+                    int rw = rx1 - rx0;
+                    int rh = ry1 - ry0;
+                    var sourceOffset = new Affine2D(1, 0, 0, 1, rx0, ry0);
                     float sampleOpacity = 1f / samples;
                     long dynamicKey = BlurScratchDynamicKeyBase - (bufIdx * 64L + scratchIdx);
                     long version = ++_blurScratch.Version;
@@ -874,8 +901,8 @@ public sealed partial class Graphics
                             FrameItemKind.Texture, scratch,
                             AssetId: int.MinValue + (int)(dynamicKey & 0x7fff_ffffL),
                             Dynamic: true, DynamicKey: dynamicKey, ColorKey: -1,
-                            SourceX: 0, SourceY: 0, Width: _screenWidth, Height: _screenHeight,
-                            Matrix: BlurSampleMatrix(identity, directional, radial, sample, samples),
+                            SourceX: rx0, SourceY: ry0, Width: rw, Height: rh,
+                            Matrix: BlurSampleMatrix(sourceOffset, directional, radial, sample, samples),
                             Opacity: sampleOpacity, Tint: 0xffffff, TintStrength: 0,
                             MultiplyTint: false, Blend: BlendKind.Alpha,
                             TextureWidth: _screenWidth, TextureHeight: _screenHeight,
@@ -985,6 +1012,108 @@ public sealed partial class Graphics
         var zoom = new Affine2D(scale, 0, 0, scale,
             effect.CenterX * (1 - scale), effect.CenterY * (1 - scale));
         return source.Then(zoom);
+    }
+
+    private void ClearScratchDirtyRect(RgbaImage scratch, int x0, int y0, int x1, int y1)
+    {
+        if (x1 <= x0 || y1 <= y0) return;
+        int w = scratch.Width, h = scratch.Height;
+        if (x0 <= 0 && y0 <= 0 && x1 >= w && y1 >= h)
+        {
+            ZeroPixelBytes(scratch.Pixels);
+            return;
+        }
+        int cx0 = System.Math.Max(0, x0), cy0 = System.Math.Max(0, y0);
+        int cx1 = System.Math.Min(w, x1), cy1 = System.Math.Min(h, y1);
+        if (cx1 <= cx0 || cy1 <= cy0) return;
+        byte[] px = scratch.Pixels;
+        int stride = w * 4;
+        if (cx0 == 0 && cx1 == w)
+        {
+            System.Array.Clear(px, cy0 * stride, (cy1 - cy0) * stride);
+            return;
+        }
+        int rowBytes = (cx1 - cx0) * 4;
+        int xOff = cx0 * 4;
+        for (int y = cy0; y < cy1; y++)
+            System.Array.Clear(px, y * stride + xOff, rowBytes);
+    }
+
+    private static bool TryComputeItemsBounds(List<FrameItem> items, int canvasW, int canvasH,
+                                              out int minX, out int minY, out int maxX, out int maxY)
+    {
+        minX = canvasW; minY = canvasH; maxX = 0; maxY = 0;
+        ReadOnlySpan<FrameItem> span = CollectionsMarshal.AsSpan(items);
+        for (int i = 0; i < span.Length; i++)
+        {
+            ref readonly FrameItem item = ref span[i];
+            if (item.Kind == FrameItemKind.Fill)
+            {
+                if (item.Width <= 0 || item.Height <= 0 || item.Opacity <= 0f) continue;
+                UnionQuadBounds(item.Matrix, item.Width, item.Height, canvasW, canvasH,
+                                ref minX, ref minY, ref maxX, ref maxY);
+            }
+            else if (item.Kind == FrameItemKind.Texture)
+            {
+                if (item.Pixels is not { } pixels || item.Width <= 0 || item.Height <= 0) continue;
+                if (item.Opacity <= 0f && item.Blend != BlendKind.CopyAll) continue;
+                int sx = item.SourceX, sy = item.SourceY, w = item.Width, h = item.Height;
+                Affine2D m = item.Matrix;
+                if (sx < 0 || sy < 0 || (long)sx + w > pixels.Width || (long)sy + h > pixels.Height)
+                {
+                    if (!FrameItem.ClipSourceToImage(pixels.Width, pixels.Height, ref sx, ref sy, ref w, ref h, ref m))
+                        continue;
+                }
+                UnionQuadBounds(m, w, h, canvasW, canvasH, ref minX, ref minY, ref maxX, ref maxY);
+            }
+            else if (item.Kind == FrameItemKind.Polygon && item.Polygon is { VertexCount: >= 3 } poly)
+            {
+                if (item.Opacity <= 0f && poly.Blend != FramePolygonBlend.Replace) continue;
+                ReadOnlySpan<FramePolygonVertex> verts = poly.VertexSpan;
+                float vx0 = float.PositiveInfinity, vy0 = float.PositiveInfinity;
+                float vx1 = float.NegativeInfinity, vy1 = float.NegativeInfinity;
+                for (int v = 0; v < verts.Length; v++)
+                {
+                    float x = verts[v].X, y = verts[v].Y;
+                    if (x < vx0) vx0 = x;
+                    if (x > vx1) vx1 = x;
+                    if (y < vy0) vy0 = y;
+                    if (y > vy1) vy1 = y;
+                }
+                int x0 = System.Math.Max(0, (int)System.Math.Floor(vx0) - 1);
+                int y0 = System.Math.Max(0, (int)System.Math.Floor(vy0) - 1);
+                int x1 = System.Math.Min(canvasW, (int)System.Math.Ceiling(vx1) + 1);
+                int y1 = System.Math.Min(canvasH, (int)System.Math.Ceiling(vy1) + 1);
+                if (x1 > x0 && y1 > y0)
+                {
+                    if (x0 < minX) minX = x0;
+                    if (y0 < minY) minY = y0;
+                    if (x1 > maxX) maxX = x1;
+                    if (y1 > maxY) maxY = y1;
+                }
+            }
+        }
+        return maxX > minX && maxY > minY;
+
+        static void UnionQuadBounds(in Affine2D m, int w, int h, int cw, int ch,
+                                    ref int bMinX, ref int bMinY, ref int bMaxX, ref int bMaxY)
+        {
+            var a = m.Apply(0, 0); var b = m.Apply(w, 0);
+            var c = m.Apply(0, h); var d = m.Apply(w, h);
+            double lx = System.Math.Min(System.Math.Min(a.X, b.X), System.Math.Min(c.X, d.X));
+            double ly = System.Math.Min(System.Math.Min(a.Y, b.Y), System.Math.Min(c.Y, d.Y));
+            double rx = System.Math.Max(System.Math.Max(a.X, b.X), System.Math.Max(c.X, d.X));
+            double ry = System.Math.Max(System.Math.Max(a.Y, b.Y), System.Math.Max(c.Y, d.Y));
+            int x0 = System.Math.Max(0, (int)System.Math.Floor(lx));
+            int y0 = System.Math.Max(0, (int)System.Math.Floor(ly));
+            int x1 = System.Math.Min(cw, (int)System.Math.Ceiling(rx));
+            int y1 = System.Math.Min(ch, (int)System.Math.Ceiling(ry));
+            if (x1 <= x0 || y1 <= y0) return;
+            if (x0 < bMinX) bMinX = x0;
+            if (y0 < bMinY) bMinY = y0;
+            if (x1 > bMaxX) bMaxX = x1;
+            if (y1 > bMaxY) bMaxY = y1;
+        }
     }
 
     // ---- a published range (ops 0x222 and 0x20c into a render target, and a movie mask's capture) ----

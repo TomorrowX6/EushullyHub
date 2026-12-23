@@ -39,15 +39,24 @@ public sealed partial class GfxState
         // Generation-cached animation indices so 60 Hz ConsumePresentationReasons / presentation polls skip
         // scanning all Objects.Values when zero animated objects exist.
         public long AnimSummaryGeneration = -1;
+        public long AnimMutationGen;
         public readonly List<GfxObject> ActiveContinuousObjects = new();
         public readonly List<GfxObject> ActiveOneShotObjects = new();
         public readonly List<GfxObject> ActiveSrcAnimObjects = new();
         // Generation-cached visible snapshot: while _mutationGeneration is unchanged (e.g. smooth 60 Hz movement
         // across dense static map geometry), only the dynamic slots are re-sampled into CachedSnapshotObjects and
-        // copied out, avoiding re-evaluating thousands of static objects every frame.
+        // copied out, avoiding re-evaluating thousands of static objects every frame. When mutations only touch
+        // handles strictly above SnapshotPrefixMaxHandle and surface slots outside SnapshotPrefixSlotMask, the
+        // static prefix [0..SnapshotStaticPrefixCount) and SnapshotPrefixVersion survive intact.
         public long SnapshotCacheGen = -1;
         public long SnapshotPrefixVersion;
         public int SnapshotStaticPrefixCount;
+        public long SnapshotPrefixMaxHandle = long.MinValue;
+        public long SnapshotDirtyMinHandle = long.MaxValue;
+        public bool SnapshotPrefixInvalidated = true;
+        public readonly ulong[] SnapshotPrefixSlotMask = new ulong[16];
+        public bool SnapshotPrefixUsesOutOfRangeSlot;
+        public bool SnapshotHasSrcOneShot;
         public bool SnapshotCacheCanReuse;
         public readonly List<RenderObject> CachedSnapshotObjects = new();
         public readonly List<DynamicSnapshotSlot> CachedDynamicSlots = new();
@@ -108,7 +117,82 @@ public sealed partial class GfxState
     /// <summary>Monotonically incremented whenever retained graphics state mutates.</summary>
     public long MutationGeneration => _mutationGeneration;
 
-    private void MarkRetainedMutation() => _mutationGeneration++;
+    private void MarkRetainedMutation()
+    {
+        _mutationGeneration++;
+        _scene.AnimMutationGen++;
+        _scene.SnapshotPrefixInvalidated = true;
+        _scene.SnapshotDirtyMinHandle = long.MinValue;
+    }
+
+    private void MarkFrameDirtyOnly()
+    {
+        _mutationGeneration++;
+    }
+
+    private void MarkHandleMutation(long handle, bool animFlagsMayChange = true)
+    {
+        _mutationGeneration++;
+        if (animFlagsMayChange)
+            _scene.AnimMutationGen++;
+        if (handle < _scene.SnapshotDirtyMinHandle)
+            _scene.SnapshotDirtyMinHandle = handle;
+        if (!_scene.SnapshotPrefixInvalidated && handle <= _scene.SnapshotPrefixMaxHandle)
+            _scene.SnapshotPrefixInvalidated = true;
+    }
+
+    private void MarkSurfaceSlotMutation(int slot)
+    {
+        _mutationGeneration++;
+        if (_scene.SnapshotPrefixInvalidated) return;
+        bool hitsPrefix = (uint)slot < 1024u
+            ? (_scene.SnapshotPrefixSlotMask[slot >> 6] & (1UL << (slot & 63))) != 0
+            : _scene.SnapshotPrefixUsesOutOfRangeSlot;
+        if (hitsPrefix)
+        {
+            _scene.SnapshotPrefixInvalidated = true;
+            _scene.SnapshotDirtyMinHandle = long.MinValue;
+            return;
+        }
+        long tailStart = _scene.SnapshotPrefixMaxHandle == long.MaxValue
+            ? long.MaxValue
+            : _scene.SnapshotPrefixMaxHandle + 1;
+        if (tailStart < _scene.SnapshotDirtyMinHandle)
+            _scene.SnapshotDirtyMinHandle = tailStart;
+    }
+
+    private void MarkSurfaceSlotRangeMutation(int firstSlot, long endExclusive)
+    {
+        _mutationGeneration++;
+        if (_scene.SnapshotPrefixInvalidated) return;
+        bool hitsPrefix = false;
+        if (firstSlot < 1024 && endExclusive > 0)
+        {
+            int lo = System.Math.Max(0, firstSlot);
+            int hi = (int)System.Math.Min(1024L, endExclusive);
+            for (int s = lo; s < hi; s++)
+            {
+                if ((_scene.SnapshotPrefixSlotMask[s >> 6] & (1UL << (s & 63))) != 0)
+                {
+                    hitsPrefix = true;
+                    break;
+                }
+            }
+        }
+        if (!hitsPrefix && _scene.SnapshotPrefixUsesOutOfRangeSlot && (firstSlot < 0 || endExclusive > 1024))
+            hitsPrefix = true;
+        if (hitsPrefix)
+        {
+            _scene.SnapshotPrefixInvalidated = true;
+            _scene.SnapshotDirtyMinHandle = long.MinValue;
+            return;
+        }
+        long tailStart = _scene.SnapshotPrefixMaxHandle == long.MaxValue
+            ? long.MaxValue
+            : _scene.SnapshotPrefixMaxHandle + 1;
+        if (tailStart < _scene.SnapshotDirtyMinHandle)
+            _scene.SnapshotDirtyMinHandle = tailStart;
+    }
 
     /// <summary>Native scene_context_init_reset ownership boundary used by opcode 0x9: discard retained objects,
     /// command/query state, both surface-record tables, movie objects, transitions, render-target selection and the

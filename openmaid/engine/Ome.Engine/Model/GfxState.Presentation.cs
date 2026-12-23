@@ -245,8 +245,8 @@ public sealed partial class GfxState
     /// those.</summary>
     private void EnsureObjectAnimationSummary()
     {
-        if (_scene.AnimSummaryGeneration == _mutationGeneration) return;
-        _scene.AnimSummaryGeneration = _mutationGeneration;
+        if (_scene.AnimSummaryGeneration == _scene.AnimMutationGen) return;
+        _scene.AnimSummaryGeneration = _scene.AnimMutationGen;
         _scene.ActiveContinuousObjects.Clear();
         _scene.ActiveOneShotObjects.Clear();
         _scene.ActiveSrcAnimObjects.Clear();
@@ -1218,9 +1218,11 @@ public sealed partial class GfxState
             bool hasRadialBlur = _scene.RadialBlurTransitions.Count > 0;
             bool hasDirectionalBlur = _scene.DirectionalBlurTransitions.Count > 0;
 
-            // Fast path: when no retained mutation has occurred since the last snapshot build,
-            // re-sample only the dynamic slots in-place and copy the snapshot buffer in one block.
-            if (_scene.SnapshotCacheGen == _mutationGeneration && _scene.SnapshotCacheCanReuse)
+            // Fast path 1: when no retained object/slot mutation has occurred since the last snapshot build
+            // and no SrcOneShot can change visibility, re-sample only the dynamic slots in-place.
+            bool noRetainedChanges = _scene.SnapshotCacheGen == _mutationGeneration
+                || (!_scene.SnapshotPrefixInvalidated && _scene.SnapshotDirtyMinHandle == long.MaxValue);
+            if (noRetainedChanges && _scene.SnapshotCacheCanReuse && !_scene.SnapshotHasSrcOneShot)
             {
                 List<RenderObject> cachedObjects = _scene.CachedSnapshotObjects;
                 List<DynamicSnapshotSlot> dynSlots = _scene.CachedDynamicSlots;
@@ -1244,13 +1246,82 @@ public sealed partial class GfxState
                             slot.Handle, slot.Polygon, nowMs, poolExtras: usingPool);
                     }
                 }
+                _scene.SnapshotCacheGen = _mutationGeneration;
                 int count = cachedObjects.Count;
                 CollectionsMarshal.SetCount(list, count);
                 cachedSpan.CopyTo(CollectionsMarshal.AsSpan(list));
                 return;
             }
 
-            // Full walk (cache miss or non-cacheable scene such as Live2D / active SrcOneShot).
+            // Fast path 2: when all mutations since the last snapshot only touched handles strictly above
+            // SnapshotPrefixMaxHandle (and surface slots unused by the prefix), or a high-handle SrcOneShot
+            // requires tail re-evaluation, preserve CachedSnapshotObjects[0..SnapshotStaticPrefixCount) and
+            // SnapshotPrefixVersion intact and re-walk only the trailing handles.
+            if (!_scene.SnapshotPrefixInvalidated
+                && _scene.SnapshotCacheCanReuse
+                && _scene.SnapshotStaticPrefixCount > 0
+                && _scene.Live2DModels.Count == 0)
+            {
+                int prefixCount = _scene.SnapshotStaticPrefixCount;
+                long prefixMaxHandle = _scene.SnapshotPrefixMaxHandle;
+                List<RenderObject> cachedObjects = _scene.CachedSnapshotObjects;
+                List<DynamicSnapshotSlot> dynSlots = _scene.CachedDynamicSlots;
+                if (cachedObjects.Count > prefixCount)
+                    cachedObjects.RemoveRange(prefixCount, cachedObjects.Count - prefixCount);
+                dynSlots.Clear();
+
+                List<long> tailPolygons = _scene.OrderedPolygonHandles;
+                int nextTailPolygon = FirstHandleIndexGreaterThan(tailPolygons, prefixMaxHandle);
+                List<long> tailHandles = _scene.OrderedObjectHandles;
+                int tailHi = FirstHandleIndexGreaterThan(tailHandles, prefixMaxHandle);
+                bool tailHasSrcOneShot = false;
+
+                for (; tailHi < tailHandles.Count; tailHi++)
+                {
+                    long handle = tailHandles[tailHi];
+                    SnapshotTailPolygonsUpTo(handle);
+                    var o = _scene.Objects[handle];
+                    if (!o.Visible) continue;
+                    bool emitted = SampleVisibleObject(
+                        handle, o, nowMs,
+                        rangeAffine, rangeTimeVarying, rangeHadOneShot,
+                        hasSurfTransitions, hasPatternedTransitions,
+                        hasRadialBlur, hasDirectionalBlur,
+                        allowExtrasPool: usingPool, unpoolStaticEntries: true,
+                        out RenderObject rendered, out bool isDynamic, out bool hasSrcOneShot);
+                    if (hasSrcOneShot)
+                        tailHasSrcOneShot = true;
+                    if (!emitted) continue;
+                    if (isDynamic)
+                        dynSlots.Add(new DynamicSnapshotSlot(cachedObjects.Count, handle, o, null));
+                    cachedObjects.Add(rendered);
+                }
+                SnapshotTailPolygonsUpTo(long.MaxValue);
+
+                _scene.SnapshotHasSrcOneShot = tailHasSrcOneShot;
+                _scene.SnapshotCacheGen = _mutationGeneration;
+                _scene.SnapshotDirtyMinHandle = long.MaxValue;
+                int count = cachedObjects.Count;
+                CollectionsMarshal.SetCount(list, count);
+                CollectionsMarshal.AsSpan(cachedObjects).CopyTo(CollectionsMarshal.AsSpan(list));
+                return;
+
+                void SnapshotTailPolygonsUpTo(long handle)
+                {
+                    while (nextTailPolygon < tailPolygons.Count && tailPolygons[nextTailPolygon] <= handle)
+                    {
+                        long polyHandle = tailPolygons[nextTailPolygon++];
+                        GfxPolygon poly = _scene.Polygons[polyHandle];
+                        if (!poly.Made) continue;
+                        bool polyDynamic = poly.FadeEnabled;
+                        if (polyDynamic)
+                            dynSlots.Add(new DynamicSnapshotSlot(cachedObjects.Count, polyHandle, null, poly));
+                        cachedObjects.Add(BuildPolygonRenderObject(polyHandle, poly, nowMs, poolExtras: polyDynamic && usingPool));
+                    }
+                }
+            }
+
+            // Full walk (cache miss or Live2D scene).
             bool canReuseCache = _scene.Live2DModels.Count == 0;
             List<RenderObject> target = canReuseCache ? _scene.CachedSnapshotObjects : list;
             List<DynamicSnapshotSlot> dynamicSlots = _scene.CachedDynamicSlots;
@@ -1264,6 +1335,8 @@ public sealed partial class GfxState
             int nextPolygon = 0;
             List<long> live2D = OrderedLive2DHandles();
             int nextLive2D = 0;
+            long firstDynamicHandle = long.MaxValue;
+            bool anySrcOneShot = false;
 
             List<long> orderedHandles = _scene.OrderedObjectHandles;
             for (int hi = 0; hi < orderedHandles.Count; hi++)
@@ -1282,7 +1355,9 @@ public sealed partial class GfxState
                     allowExtrasPool: usingPool, unpoolStaticEntries: canReuseCache,
                     out RenderObject rendered, out bool isDynamic, out bool hasSrcOneShot);
                 if (hasSrcOneShot)
-                    canReuseCache = false;
+                    anySrcOneShot = true;
+                if ((isDynamic || hasSrcOneShot) && handle < firstDynamicHandle)
+                    firstDynamicHandle = handle;
                 if (!emitted) continue;
                 if (canReuseCache && isDynamic)
                     dynamicSlots.Add(new DynamicSnapshotSlot(target.Count, handle, o, null));
@@ -1292,13 +1367,36 @@ public sealed partial class GfxState
 
             if (canReuseCache)
             {
-                _scene.SnapshotStaticPrefixCount = dynamicSlots.Count > 0 ? dynamicSlots[0].ListIndex : target.Count;
+                int prefixCount = dynamicSlots.Count > 0 ? dynamicSlots[0].ListIndex : target.Count;
+                ReadOnlySpan<RenderObject> targetSpan = CollectionsMarshal.AsSpan(target);
+                while (prefixCount > 0 && targetSpan[prefixCount - 1].Handle >= firstDynamicHandle)
+                    prefixCount--;
+                System.Array.Clear(_scene.SnapshotPrefixSlotMask);
+                _scene.SnapshotPrefixUsesOutOfRangeSlot = false;
+                for (int i = 0; i < prefixCount; i++)
+                {
+                    ref readonly RenderObject ro = ref targetSpan[i];
+                    if (ro.Extras?.Polygon is { } polyState)
+                    {
+                        RecordPrefixSlot(polyState.Texture0.Slot);
+                        RecordPrefixSlot(polyState.Texture1.Slot);
+                    }
+                    else if (ro.SourceSlot is { } slot)
+                    {
+                        RecordPrefixSlot(slot);
+                    }
+                }
+                _scene.SnapshotStaticPrefixCount = prefixCount;
+                _scene.SnapshotPrefixMaxHandle = prefixCount > 0 ? targetSpan[prefixCount - 1].Handle : long.MinValue;
+                _scene.SnapshotPrefixInvalidated = prefixCount == 0;
+                _scene.SnapshotDirtyMinHandle = long.MaxValue;
+                _scene.SnapshotHasSrcOneShot = anySrcOneShot;
                 _scene.SnapshotPrefixVersion = System.Threading.Interlocked.Increment(ref s_snapshotPrefixVersionCounter);
                 _scene.SnapshotCacheGen = _mutationGeneration;
                 _scene.SnapshotCacheCanReuse = true;
                 int count = target.Count;
                 CollectionsMarshal.SetCount(list, count);
-                CollectionsMarshal.AsSpan(target).CopyTo(CollectionsMarshal.AsSpan(list));
+                targetSpan.CopyTo(CollectionsMarshal.AsSpan(list));
             }
             else
             {
@@ -1313,6 +1411,10 @@ public sealed partial class GfxState
                 _scene.SnapshotCacheGen = -1;
                 _scene.SnapshotCacheCanReuse = false;
                 _scene.SnapshotStaticPrefixCount = 0;
+                _scene.SnapshotPrefixMaxHandle = long.MinValue;
+                _scene.SnapshotPrefixInvalidated = true;
+                _scene.SnapshotDirtyMinHandle = long.MaxValue;
+                _scene.SnapshotHasSrcOneShot = false;
             }
 
             // The polygons and Live2D records whose handles are at most handle, in the walk's order.
@@ -1330,6 +1432,8 @@ public sealed partial class GfxState
                         GfxPolygon poly = _scene.Polygons[polyHandle];
                         if (!poly.Made) continue;
                         bool polyDynamic = poly.FadeEnabled;
+                        if (polyDynamic && polyHandle < firstDynamicHandle)
+                            firstDynamicHandle = polyHandle;
                         bool polyPool = polyDynamic ? usingPool : (!canReuseCache && usingPool);
                         if (canReuseCache && polyDynamic)
                             dynamicSlots.Add(new DynamicSnapshotSlot(target.Count, polyHandle, null, poly));
@@ -1344,5 +1448,21 @@ public sealed partial class GfxState
             if (usingPool) _extrasPool.ClearTrailingReferences();
             if (enteredPool) _extrasPool.ExitPooled();
         }
+    }
+
+    private void RecordPrefixSlot(int slot)
+    {
+        if (slot < 0) return;
+        if ((uint)slot < 1024u)
+            _scene.SnapshotPrefixSlotMask[slot >> 6] |= 1UL << (slot & 63);
+        else
+            _scene.SnapshotPrefixUsesOutOfRangeSlot = true;
+    }
+
+    private static int FirstHandleIndexGreaterThan(List<long> sorted, long handle)
+    {
+        if (sorted.Count == 0 || handle == long.MaxValue) return sorted.Count;
+        int idx = sorted.BinarySearch(handle);
+        return idx >= 0 ? idx + 1 : ~idx;
     }
 }

@@ -537,4 +537,309 @@ public sealed class MapPerformanceParityTests
         Assert.Equal(1, vm443.Globals[4]);
         Assert.Equal(1, vm443.Globals[5]);
     }
+
+    [Fact]
+    public void HighHandleMutationAndNonPrefixSurfaceSlot_PreserveStaticPrefixVersionAndMatchFullWalk()
+    {
+        var (gfx, clock, canvas) = BuildArterialMapScene(canvasW: 256, canvasH: 144, opaqueBg: true);
+        var cachedRenderer = new ReferenceRenderer(canvas);
+        var uncachedRenderer = new ReferenceRenderer(canvas);
+
+        // Bind a trailing range above the static prefix and dynamic objects
+        for (int i = 0; i < 8; i++)
+            gfx.State.BindDraw(26500 + i, 300, 0, 0, 16, 16, 40 + i * 18, 90);
+
+        FrameDescription frame0 = gfx.LowerFrame(clock.NowMs);
+        cachedRenderer.Draw(frame0);
+        uncachedRenderer.Draw(CloneWithoutPrefixTag(frame0));
+        AssertPixelsEqual(uncachedRenderer.Pixels, cachedRenderer.Pixels);
+
+        int prefixCount0 = gfx.State.SnapshotStaticPrefixCount;
+        long snapVer0 = gfx.State.SnapshotStaticPrefixVersion;
+        long loweredVer0 = frame0.StaticPrefixVersion;
+        Assert.True(prefixCount0 >= 100);
+        Assert.True(loweredVer0 > 0);
+
+        // Mutate high handles (> prefix max handle), non-prefix surface slot 81, high polygon, and PollEffectService
+        gfx.State.SetAnimClock(500);
+        for (int step = 1; step <= 6; step++)
+        {
+            clock.Advance(16);
+            gfx.State.PollEffectService(clock.NowMs);
+            gfx.CreateSurface(81, 64, 16);
+            gfx.FillSurfaceRect(new SurfaceRectFill(81, 0, 0, 64, 16, 255, 0x102030 + step * 0x050301));
+            for (int i = 0; i < 8; i++)
+            {
+                gfx.State.SetCurrentTranslation(26500 + i, (step * 3, -step, 0));
+                gfx.State.SetStaticObjectColorResolved(26500 + i, 0, 255, 0xffe0c0);
+            }
+            if (step == 3)
+            {
+                gfx.State.CreatePolygon(27000, [
+                    new(10, 10, 0, 0x80ff0000u, 0, 0),
+                    new(40, 10, 0, 0x80ff0000u, 1, 0),
+                    new(10, 40, 0, 0x80ff0000u, 0, 1),
+                ], 0);
+            }
+            else if (step == 5)
+            {
+                gfx.State.EraseRange(27000, 1);
+            }
+
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            Assert.Equal(prefixCount0, gfx.State.SnapshotStaticPrefixCount);
+            Assert.Equal(snapVer0, gfx.State.SnapshotStaticPrefixVersion);
+            Assert.Equal(loweredVer0, fr.StaticPrefixVersion);
+
+            cachedRenderer.Draw(fr);
+            var freshRr = new ReferenceRenderer(canvas);
+            freshRr.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(freshRr.Pixels, cachedRenderer.Pixels);
+        }
+
+        // Mutating a surface slot referenced by the static prefix (slot 72) MUST invalidate SnapshotStaticPrefixVersion!
+        clock.Advance(16);
+        FillPattern(gfx, 72, 64, 64, 99, transparentBorder: true);
+        FrameDescription afterPrefixSlot = gfx.LowerFrame(clock.NowMs);
+        Assert.NotEqual(snapVer0, gfx.State.SnapshotStaticPrefixVersion);
+        long snapVer1 = gfx.State.SnapshotStaticPrefixVersion;
+        cachedRenderer.Draw(afterPrefixSlot);
+        var freshAfterSlot = new ReferenceRenderer(canvas);
+        freshAfterSlot.Draw(CloneWithoutPrefixTag(afterPrefixSlot));
+        AssertPixelsEqual(freshAfterSlot.Pixels, cachedRenderer.Pixels);
+
+        // Mutating a handle inside the static prefix (handle 1010) MUST also invalidate SnapshotStaticPrefixVersion!
+        clock.Advance(16);
+        gfx.State.SetCurrentTranslation(1010, (50, 50, 0));
+        FrameDescription afterPrefixHandle = gfx.LowerFrame(clock.NowMs);
+        Assert.NotEqual(snapVer1, gfx.State.SnapshotStaticPrefixVersion);
+        cachedRenderer.Draw(afterPrefixHandle);
+        var freshAfterHandle = new ReferenceRenderer(canvas);
+        freshAfterHandle.Draw(CloneWithoutPrefixTag(afterPrefixHandle));
+        AssertPixelsEqual(freshAfterHandle.Pixels, cachedRenderer.Pixels);
+    }
+
+    [Theory]
+    [InlineData(0)] // collapses at end (drawsNothing == true)
+    [InlineData(1)] // commits last cell at end
+    public void HighHandleSrcOneShot_PreservesStaticPrefixAcrossDelayActiveAndCollapse(long flags)
+    {
+        var (gfx, clock, canvas) = BuildArterialMapScene(canvasW: 256, canvasH: 144, opaqueBg: true);
+        var cachedRenderer = new ReferenceRenderer(canvas);
+
+        // High-handle 0x239 SrcOneShot (like Arterial map handle 29000 and battle hit spark 30502)
+        gfx.State.BindDraw(29000, 300, 0, 0, 16, 16, 110, 60);
+        gfx.State.SetSrcRectOneShot(29000, delayMs: 32, durationMs: 96, frameCount: 4, columns: 2, flags: flags);
+
+        FrameDescription frame0 = gfx.LowerFrame(clock.NowMs);
+        cachedRenderer.Draw(frame0);
+        int prefixCount0 = gfx.State.SnapshotStaticPrefixCount;
+        long snapVer0 = gfx.State.SnapshotStaticPrefixVersion;
+        long loweredVer0 = frame0.StaticPrefixVersion;
+        Assert.True(prefixCount0 >= 100);
+        Assert.True(loweredVer0 > 0);
+
+        for (int step = 1; step <= 12; step++)
+        {
+            clock.Advance(16);
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            Assert.Equal(prefixCount0, gfx.State.SnapshotStaticPrefixCount);
+            Assert.Equal(snapVer0, gfx.State.SnapshotStaticPrefixVersion);
+            Assert.Equal(loweredVer0, fr.StaticPrefixVersion);
+
+            cachedRenderer.Draw(fr);
+            var freshRr = new ReferenceRenderer(canvas);
+            freshRr.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(freshRr.Pixels, cachedRenderer.Pixels);
+        }
+    }
+
+    [Fact]
+    public void ReferenceRendererDirtyRectMidCache_BitExactAcrossRotatingCornerOverLargeStaticLayers()
+    {
+        const int W = 256, H = 144;
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(W, H);
+        var gfx = new Graphics(null, clock, canvas);
+        FillPattern(gfx, 1, W, H, 10, transparentBorder: false);
+        FillPattern(gfx, 2, 48, 48, 25, transparentBorder: true);
+        FillPattern(gfx, 3, 64, 64, 40, transparentBorder: true);
+        FillPattern(gfx, 4, 64, 96, 55, transparentBorder: false);
+        FillPattern(gfx, 5, 256, 80, 70, transparentBorder: true);
+
+        GfxState st = gfx.State;
+        // 10000..10025: static prefix (26 items >= MinStaticPrefixItems)
+        st.BindDraw(10000, 1, 0, 0, W, H, 0, 0);
+        for (int i = 1; i <= 25; i++)
+            st.BindDraw(10000 + i, 2, 0, 0, 16, 16, (i * 19) % 230, (i * 13) % 120);
+
+        // 20030: rotating top-right gear (9000ms period -> steps 1 deg every 25ms)
+        st.BindDraw(20030, 2, 0, 0, 48, 48, W - 36, -12);
+        st.SetObjectAnchor(20030, (24, 24, 0));
+        st.SetRotationCycle(20030, 9000, (0, 0, 1));
+
+        // 21080, 21081: two disjoint additive 0x231 auras on left & right (50ms period)
+        st.BindDraw(21080, 3, 0, 0, 32, 32, 20, 30);
+        st.SetStaticObjectColorResolved(21080, 1, 200, 0xffffff);
+        st.SetSrcRect(21080, 4, 2, 50);
+
+        st.BindDraw(21081, 3, 0, 0, 32, 32, W - 56, 36);
+        st.SetStaticObjectColorResolved(21081, 1, 200, 0xffffff);
+        st.SetSrcRect(21081, 4, 2, 50);
+
+        // 30000: full-screen semi-transparent black polygon (100% of canvas, static!)
+        st.CreatePolygon(30000, [
+            new(0, 0, 0.5f, 0x80000000u, 0, 0),
+            new(W, 0, 0.5f, 0x80000000u, 1, 0),
+            new(0, H, 0.5f, 0x80000000u, 0, 1),
+            new(W, H, 0.5f, 0x80000000u, 1, 1),
+        ], 0);
+
+        // 30001: wide banner (55% of canvas, static!)
+        st.BindDraw(30001, 5, 0, 0, W, 80, 0, 32);
+
+        // 30500, 30520: two tilted textured card polygons (static!)
+        st.CreatePolygon(30500, [
+            new(44, 20, 0.5f, 0xffffffffu, 0, 0),
+            new(112, 20, 0.5f, 0xffffffffu, 1, 0),
+            new(38, 120, 0.5f, 0xffffffffu, 0, 1),
+            new(106, 120, 0.5f, 0xffffffffu, 1, 1),
+        ], 0);
+        st.SetPolygonTexture(30500, 0, 4);
+
+        st.CreatePolygon(30520, [
+            new(150, 20, 0.5f, 0xffc0c0c0u, 0, 0),
+            new(218, 20, 0.5f, 0xffc0c0c0u, 1, 0),
+            new(144, 120, 0.5f, 0xffc0c0c0u, 0, 1),
+            new(212, 120, 0.5f, 0xffc0c0c0u, 1, 1),
+        ], 0);
+        st.SetPolygonTexture(30520, 0, 4);
+
+        // 30502: SrcOneShot spark that collapses midway
+        st.BindDraw(30502, 3, 0, 0, 32, 32, 60, 50);
+        st.SetStaticObjectColorResolved(30502, 1, 255, 0xffffff);
+        st.SetSrcRectOneShot(30502, 0, 160, 4, 2, flags: 0);
+
+        // 31500..31504: moving damage digits at the tail
+        for (int i = 0; i < 5; i++)
+            st.BindDraw(31500 + i, 2, 0, 0, 12, 16, 55 + i * 10, 60);
+
+        var cachedRenderer = new ReferenceRenderer(canvas);
+        for (int f = 0; f < 30; f++)
+        {
+            clock.Advance(16);
+            for (int i = 0; i < 5; i++)
+                st.SetCurrentTranslation(31500 + i, (0, -(f % 10), 0));
+
+            // On frame 25, change full-screen polygon 30000 alpha -> must cleanly invalidate mid-cache & match!
+            if (f == 25)
+                st.SetPolygonColor(30000, 0, 0x40000000u);
+
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            cachedRenderer.Draw(fr);
+
+            var uncachedRenderer = new ReferenceRenderer(canvas);
+            uncachedRenderer.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(uncachedRenderer.Pixels, cachedRenderer.Pixels);
+        }
+
+        Assert.True(cachedRenderer.PrefixCacheHitCount >= 28);
+        Assert.True(cachedRenderer.MidCacheHitCount >= 20);
+    }
+
+    [Theory]
+    [InlineData(true)]  // radial blur (0x251)
+    [InlineData(false)] // directional blur (0x250)
+    public void LowerBlurRange_TightBoundsFlattening_MatchesFullCanvasScratchBitForBit(bool radial)
+    {
+        const int W = 256, H = 144;
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(W, H);
+        var gfx = new Graphics(null, clock, canvas);
+        FillPattern(gfx, 1, W, H, 15, transparentBorder: false);
+        FillPattern(gfx, 2, 64, 80, 45, transparentBorder: false);
+
+        GfxState st = gfx.State;
+        st.BindDraw(0, 1, 0, 0, W, H, 0, 0);
+        // Small blurred cluster in the center (handles 1..4)
+        for (int i = 1; i <= 4; i++)
+            st.BindDraw(i, 2, 0, 0, 56, 72, 90 + (i - 1) * 4, 30 + (i - 1) * 2);
+        st.BindDraw(10, 2, 0, 0, 1, 1, 0, 0);
+        if (radial)
+            st.QueueRadialBlurRangeTransition(10, 99, 1, 4, 40.0, 128.0, 72.0, 4.0, 128.0, 72.0, 0, 200);
+        else
+            st.QueueDirectionalBlurRangeTransition(10, 99, 1, 4, 36.0, 35.0, 4.0, 35.0, 0, 200);
+
+        Action<byte[], int, uint>? prevFill = NativeAcceleration.FillU32;
+        NativeAcceleration.FillU32 = static (dst, len, packed) =>
+            System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(dst.AsSpan(0, len & ~3)).Fill(packed);
+        try
+        {
+            var actualRenderer = new ReferenceRenderer(canvas);
+            var refRenderer = new ReferenceRenderer(canvas);
+
+            for (int f = 0; f < 6; f++)
+            {
+                clock.Advance(25);
+                // Move the blurred range on frame 3 (including touching canvas edge x=0,y=0) to test dirty-rect clear!
+                if (f == 3)
+                {
+                    for (int i = 1; i <= 4; i++)
+                        st.SetCurrentTranslation(i, (-90, -30, 0));
+                }
+
+                FrameDescription tightFrame = gfx.LowerFrame(clock.NowMs);
+                // Verify tight-bbox emitted blur items are strictly smaller than full canvas
+                int blurItemCount = 0;
+                foreach (FrameItem item in tightFrame.Items)
+                {
+                    if (item.DynamicKey <= -20_000_000L)
+                    {
+                        blurItemCount++;
+                        Assert.True(item.Width < W && item.Height < H,
+                            $"Expected tight blur source rect smaller than {W}x{H}, got {item.Width}x{item.Height}");
+                    }
+                }
+                Assert.Equal(4, blurItemCount);
+
+                actualRenderer.Draw(tightFrame);
+
+                // Build exact full-canvas-scratch reference frame using the same flattened scratch image!
+                var fullFrame = new FrameDescription
+                {
+                    Width = tightFrame.Width,
+                    Height = tightFrame.Height,
+                    BackgroundRgb = tightFrame.BackgroundRgb,
+                    PreserveExistingPixels = tightFrame.PreserveExistingPixels,
+                    SurfaceVersion = tightFrame.SurfaceVersion,
+                };
+                foreach (FrameItem item in tightFrame.Items)
+                {
+                    if (item.DynamicKey <= -20_000_000L)
+                    {
+                        // Undo the local sourceOffset(rx0, ry0) so the matrix maps full-canvas [0..W)x[0..H) identically
+                        var unshift = new Affine2D(1, 0, 0, 1, -item.SourceX, -item.SourceY);
+                        fullFrame.Items.Add(item with
+                        {
+                            SourceX = 0,
+                            SourceY = 0,
+                            Width = W,
+                            Height = H,
+                            Matrix = unshift.Then(item.Matrix),
+                        });
+                    }
+                    else
+                    {
+                        fullFrame.Items.Add(item);
+                    }
+                }
+                refRenderer.Draw(fullFrame);
+                AssertPixelsEqual(refRenderer.Pixels, actualRenderer.Pixels);
+            }
+        }
+        finally
+        {
+            NativeAcceleration.FillU32 = prevFill;
+        }
+    }
 }

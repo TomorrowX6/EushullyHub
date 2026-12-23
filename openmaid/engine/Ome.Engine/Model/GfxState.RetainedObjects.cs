@@ -117,23 +117,27 @@ public sealed partial class GfxState
         get { foreach (var kv in _scene.Objects) yield return (kv.Key, kv.Value.SourceSlot); }
     }
 
-    public GfxObject GetOrCreate(long handle)
+    public GfxObject GetOrCreate(long handle) => GetOrCreate(handle, animFlagsMayChange: true);
+
+    private GfxObject GetOrCreate(long handle, bool animFlagsMayChange)
     {
+        bool created = false;
         if (!_scene.Objects.TryGetValue(handle, out var o))
         {
             o = new GfxObject();
             _scene.Objects[handle] = o;
             InsertOrderedHandle(handle);
+            created = true;
         }
         CurrentObject = handle;
-        MarkRetainedMutation();
+        MarkHandleMutation(handle, animFlagsMayChange || created);
         return o;
     }
 
 
     public void SetObjectAnchor(long handle, (double X, double Y, double Z) anchor)
     {
-        GetOrCreate(handle).V18 = anchor;
+        GetOrCreate(handle, animFlagsMayChange: false).V18 = anchor;
     }
 
     /// <summary>Op 0x257 (gfx_object_range_set_anchor@0x49de80 in AGE 4.48I, the same code since 4.38D): the anchor
@@ -147,13 +151,15 @@ public sealed partial class GfxState
             for (int i = startIdx; i < endIdx; i++)
                 if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
                     o.V18 = anchor;
+            MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
+            return;
         }
-        MarkRetainedMutation();
+        MarkFrameDirtyOnly();
     }
 
     public void SetObjectPosition(long handle, (double X, double Y, double Z) position)
     {
-        GetOrCreate(handle).V24 = position;
+        GetOrCreate(handle, animFlagsMayChange: false).V24 = position;
     }
 
     /// <summary>Op 0x229: reset the embedded range transform, select [first, first+count), and set its
@@ -243,12 +249,15 @@ public sealed partial class GfxState
             _scene.Polygons[destinationHandle] = polygon.Clone();
             cloned = true;
         }
+        bool clonedLive2D = false;
         if (_scene.Live2DModels.TryGetValue(sourceHandle, out GfxModel? live2D))
         {
             _scene.Live2DModels[destinationHandle] = live2D.Clone();
             cloned = true;
+            clonedLive2D = true;
         }
-        if (cloned) MarkRetainedMutation();
+        if (clonedLive2D) MarkRetainedMutation();
+        else if (cloned) MarkHandleMutation(destinationHandle);
         return cloned;
     }
 
@@ -258,7 +267,7 @@ public sealed partial class GfxState
     {
         if (firstHandle == secondHandle)
         {
-            MarkRetainedMutation();
+            MarkFrameDirtyOnly();
             return;
         }
 
@@ -283,7 +292,7 @@ public sealed partial class GfxState
             RemoveOrderedHandle(secondHandle);
             InsertOrderedHandle(firstHandle);
         }
-        MarkRetainedMutation();
+        MarkHandleMutation(System.Math.Min(firstHandle, secondHandle));
     }
 
     /// <summary>The live object.</summary>
@@ -348,9 +357,11 @@ public sealed partial class GfxState
         {
             int index = _scene.OrderedObjectHandles.BinarySearch(handle);
             if (index >= 0) _scene.OrderedObjectHandles.RemoveAt(index);
-            MarkRetainedMutation();
+            if (removedTransition || removedModel) MarkRetainedMutation();
+            else MarkHandleMutation(handle);
         }
-        else if (removedTransition || removedPolygon || removedModel) MarkRetainedMutation();
+        else if (removedTransition || removedModel) MarkRetainedMutation();
+        else if (removedPolygon) MarkHandleMutation(handle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x1f7 semantics (native gfx_object_erase_range @0x47d8b0): erase handles in
@@ -369,15 +380,16 @@ public sealed partial class GfxState
         bool includesMax = handle > long.MaxValue - count;
         long endExclusive = includesMax ? long.MaxValue : handle + count;
 
-        bool mutated = RemoveSortedRange(_scene.Objects, _scene.OrderedObjectHandles, handle, endExclusive, includesMax);
-        mutated |= RemoveSortedRange(_scene.Polygons, _scene.OrderedPolygonHandles, handle, endExclusive, includesMax);
-        mutated |= RemoveSurfaceTransitionsByCommandKey(handle, endExclusive, includesMax);
-        mutated |= RemoveDictionaryRange(_scene.RadialBlurTransitions, handle, endExclusive, includesMax);
-        mutated |= RemoveDictionaryRange(_scene.DirectionalBlurTransitions, handle, endExclusive, includesMax);
-        mutated |= RemoveDictionaryRange(_scene.PatternedSurfaceTransitions, handle, endExclusive, includesMax);
-        mutated |= RemoveDictionaryRange(_scene.Models, handle, endExclusive, includesMax);
-        mutated |= RemoveDictionaryRange(_scene.Live2DModels, handle, endExclusive, includesMax);
-        if (mutated) MarkRetainedMutation();
+        bool removedObj = RemoveSortedRange(_scene.Objects, _scene.OrderedObjectHandles, handle, endExclusive, includesMax);
+        bool removedPoly = RemoveSortedRange(_scene.Polygons, _scene.OrderedPolygonHandles, handle, endExclusive, includesMax);
+        bool removedGlobal = RemoveSurfaceTransitionsByCommandKey(handle, endExclusive, includesMax);
+        removedGlobal |= RemoveDictionaryRange(_scene.RadialBlurTransitions, handle, endExclusive, includesMax);
+        removedGlobal |= RemoveDictionaryRange(_scene.DirectionalBlurTransitions, handle, endExclusive, includesMax);
+        removedGlobal |= RemoveDictionaryRange(_scene.PatternedSurfaceTransitions, handle, endExclusive, includesMax);
+        removedGlobal |= RemoveDictionaryRange(_scene.Models, handle, endExclusive, includesMax);
+        removedGlobal |= RemoveDictionaryRange(_scene.Live2DModels, handle, endExclusive, includesMax);
+        if (removedGlobal) MarkRetainedMutation();
+        else if (removedObj || removedPoly) MarkHandleMutation(handle, animFlagsMayChange: removedObj);
     }
 
     private static bool RemoveSortedRange<TValue>(

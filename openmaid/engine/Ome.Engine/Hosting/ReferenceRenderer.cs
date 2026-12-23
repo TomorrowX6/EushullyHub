@@ -22,6 +22,16 @@ public sealed class ReferenceRenderer
     private readonly int _height;
     private const int DynamicColorKeyCacheCapacity = 16;
     private const int MinStaticPrefixItems = 16;
+    private const int MaxMidDirtyAreaPercent = 40;
+    private const int MaxMidDirtyRects = 4;
+
+    private readonly record struct ItemBounds(int X0, int Y0, int X1, int Y1)
+    {
+        public bool IsEmpty => X1 <= X0 || Y1 <= Y0;
+        public long Area => IsEmpty ? 0L : (long)(X1 - X0) * (Y1 - Y0);
+        public bool Intersects(int rx0, int ry0, int rx1, int ry1)
+            => !IsEmpty && X0 < rx1 && X1 > rx0 && Y0 < ry1 && Y1 > ry0;
+    }
 
     private struct DynamicColorKeyEntry
     {
@@ -62,9 +72,33 @@ public sealed class ReferenceRenderer
     private long _cachedPrefixSurfaceVersion = -1;
     private long _cachedPrefixFastVersion;
     private int _cachedPrefixFastCount;
+    private long _cachedPrefixGen;
     private bool _cachedPrefixHasDynamic;
     private bool _cachedPrefixOpaqueFirst;
     private bool _cachedPrefixValid;
+
+    // Dirty-rect middle-layer cache: extends _cachedPrefixPixels across [prefixLen..midEnd) when
+    // sparse low-handle animations (e.g. Arterial's rotating corner gear 20030) sit beneath large
+    // static layers (battle dim overlay 30000, banners, and card polygons 30500..30521). When only
+    // small items inside [prefixLen..midEnd) change, we restore _cachedPrefixPixels inside their
+    // dirty bounding rect and re-composite only intersecting middle items clipped to that rect.
+    private byte[] _cachedMidPixels = [];
+    private readonly List<FrameItem> _cachedMidItems = new();
+    private readonly List<ItemBounds> _cachedMidBounds = new();
+    private readonly List<int> _midChangedIndices = new();
+    private readonly List<ItemBounds> _midChangedBounds = new();
+    private readonly ItemBounds[] _midDirtyRects = new ItemBounds[MaxMidDirtyRects];
+    private int _cachedMidPrefixLen;
+    private long _cachedMidPrefixGen = -1;
+    private long _cachedMidSurfaceVersion = -1;
+    private bool _cachedMidValid;
+
+    // Previous frame's tail [prefixLen..itemCount) used to discover a stable middle region on the next frame.
+    private readonly List<FrameItem> _prevTailItems = new();
+    private int _prevTailPrefixLen;
+    private long _prevTailPrefixGen = -1;
+    private long _prevTailSurfaceVersion = -1;
+    private bool _prevTailValid;
 
     // Previous normal frame's items for common-prefix detection when StaticPrefixVersion == 0.
     private readonly List<FrameItem> _prevFrameItems = new();
@@ -93,6 +127,8 @@ public sealed class ReferenceRenderer
     internal int TransitionTargetRenderCount { get; private set; }
     internal int DynamicColorKeyBakeCount { get; private set; }
     internal int PrefixCacheHitCount { get; private set; }
+    internal int MidCacheHitCount { get; private set; }
+    internal int MidCacheRedrawItemCount { get; private set; }
     // A static asset's pixels with its colour key baked in. Source: the decoded pixels the entry was prepared from,
     // held weakly so the cache does not keep an image the graphics native has let go. A static asset's decoded image is
     // one instance until the native drops it (past its budget, or a language switch), so another instance under the
@@ -147,9 +183,22 @@ public sealed class ReferenceRenderer
         _cachedPrefixValid = false;
         _cachedPrefixFastVersion = 0;
         _cachedPrefixFastCount = 0;
+        _cachedPrefixGen++;
         _cachedPrefixHasDynamic = false;
         _cachedPrefixOpaqueFirst = false;
         _cachedPrefixSurfaceVersion = -1;
+        _cachedMidPixels = [];
+        _cachedMidItems.Clear();
+        _cachedMidBounds.Clear();
+        _midChangedIndices.Clear();
+        _midChangedBounds.Clear();
+        _cachedMidValid = false;
+        _cachedMidPrefixGen = -1;
+        _cachedMidSurfaceVersion = -1;
+        _prevTailItems.Clear();
+        _prevTailValid = false;
+        _prevTailPrefixGen = -1;
+        _prevTailSurfaceVersion = -1;
         _prevFrameItems.Clear();
         _prevFrameValid = false;
         _prevFrameSurfaceVersion = -1;
@@ -165,13 +214,24 @@ public sealed class ReferenceRenderer
         _lastPrepResult = null;
     }
 
+    private void InvalidateMidCache()
+    {
+        _cachedMidValid = false;
+        _cachedMidItems.Clear();
+        _cachedMidBounds.Clear();
+        _prevTailValid = false;
+        _prevTailItems.Clear();
+    }
+
     private void InvalidatePrefixCache()
     {
         _cachedPrefixValid = false;
         _cachedPrefixFastVersion = 0;
         _cachedPrefixFastCount = 0;
+        _cachedPrefixGen++;
         _cachedPrefixItems.Clear();
         _cachedPrefixDynamicIndices.Clear();
+        InvalidateMidCache();
         _prevFrameValid = false;
         _prevFrameItems.Clear();
     }
@@ -274,10 +334,12 @@ public sealed class ReferenceRenderer
             if (hit)
             {
                 PrefixCacheHitCount++;
+                if (TryDrawWithMidCache(items, prefixLen, itemCount, surfaceVersion, clearPhaseStart))
+                    return;
                 System.Buffer.BlockCopy(_cachedPrefixPixels, 0, _pixels, 0, _pixels.Length);
                 Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
                 long hitAlloc = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
-                DrawItemsRange(items, prefixLen, itemCount);
+                DrawTailOrCaptureMidCache(items, prefixLen, itemCount, surfaceVersion);
                 Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - hitAlloc);
                 return;
             }
@@ -325,10 +387,20 @@ public sealed class ReferenceRenderer
             _cachedPrefixFastVersion = (frame.StaticPrefixVersion > 0 && frame.StaticPrefixCount == captureLen)
                 ? frame.StaticPrefixVersion : 0;
             _cachedPrefixFastCount = _cachedPrefixFastVersion > 0 ? captureLen : 0;
+            _cachedPrefixGen++;
             _cachedPrefixValid = true;
+            InvalidateMidCache();
             _prevFrameValid = false;
             _prevFrameItems.Clear();
             DrawItemsRange(items, captureLen, itemCount);
+            if (itemCount > captureLen && SoftwareAffineRasterizer.NativeClipRectSupported && _width > 0 && _height > 0)
+            {
+                CopyFrameItemsRange(items, captureLen, itemCount, _prevTailItems);
+                _prevTailPrefixLen = captureLen;
+                _prevTailPrefixGen = _cachedPrefixGen;
+                _prevTailSurfaceVersion = surfaceVersion;
+                _prevTailValid = true;
+            }
         }
         else
         {
@@ -348,6 +420,372 @@ public sealed class ReferenceRenderer
             }
         }
         Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - allocated);
+    }
+
+    private bool TryDrawWithMidCache(List<FrameItem> items, int prefixLen, int itemCount,
+                                     long surfaceVersion, long clearPhaseStart)
+    {
+        if (!_cachedMidValid
+            || _cachedMidPrefixLen != prefixLen
+            || _cachedMidPrefixGen != _cachedPrefixGen
+            || _cachedMidPixels.Length != _pixels.Length
+            || !SoftwareAffineRasterizer.NativeClipRectSupported)
+            return false;
+
+        int midLen = _cachedMidItems.Count;
+        if (midLen <= 0 || itemCount < prefixLen + midLen)
+        {
+            _cachedMidValid = false;
+            _cachedMidItems.Clear();
+            _cachedMidBounds.Clear();
+            return false;
+        }
+
+        ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(items);
+        ReadOnlySpan<FrameItem> midSpan = CollectionsMarshal.AsSpan(_cachedMidItems);
+        ReadOnlySpan<ItemBounds> boundsSpan = CollectionsMarshal.AsSpan(_cachedMidBounds);
+        long canvasArea = (long)_width * _height;
+        long maxDirtyArea = canvasArea * MaxMidDirtyAreaPercent / 100L;
+
+        int rectCount = 0;
+        _midChangedIndices.Clear();
+        _midChangedBounds.Clear();
+
+        for (int k = 0; k < midLen; k++)
+        {
+            ref readonly FrameItem cur = ref curSpan[prefixLen + k];
+            if (FrameItemMatches(in cur, in midSpan[k], surfaceVersion, _cachedMidSurfaceVersion))
+                continue;
+            if (surfaceVersion < 0 && (cur.Dynamic || cur.SecondTexture is { Dynamic: true }))
+            {
+                _cachedMidValid = false;
+                _cachedMidItems.Clear();
+                _cachedMidBounds.Clear();
+                return false;
+            }
+            ItemBounds oldB = boundsSpan[k];
+            ItemBounds newB = ComputeItemBounds(in cur);
+            AddDirtyRect(_midDirtyRects, ref rectCount, oldB);
+            AddDirtyRect(_midDirtyRects, ref rectCount, newB);
+            if (TotalRectsArea(_midDirtyRects, rectCount) > maxDirtyArea)
+            {
+                _cachedMidValid = false;
+                _cachedMidItems.Clear();
+                _cachedMidBounds.Clear();
+                return false;
+            }
+            _midChangedIndices.Add(k);
+            _midChangedBounds.Add(newB);
+        }
+
+        MidCacheHitCount++;
+        System.Buffer.BlockCopy(_cachedMidPixels, 0, _pixels, 0, _pixels.Length);
+        Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
+        long hitAlloc = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+
+        int changedCount = _midChangedIndices.Count;
+        if (changedCount > 0)
+        {
+            for (int c = 0; c < changedCount; c++)
+            {
+                int k = _midChangedIndices[c];
+                _cachedMidItems[k] = curSpan[prefixLen + k];
+                _cachedMidBounds[k] = _midChangedBounds[c];
+            }
+            _cachedMidSurfaceVersion = surfaceVersion;
+
+            if (rectCount > 0)
+            {
+                ReadOnlySpan<ItemBounds> updatedBounds = CollectionsMarshal.AsSpan(_cachedMidBounds);
+                try
+                {
+                    for (int ri = 0; ri < rectCount; ri++)
+                    {
+                        ItemBounds r = _midDirtyRects[ri];
+                        if (r.IsEmpty) continue;
+                        CopyRect(_cachedPrefixPixels, _pixels, _width, _height, r.X0, r.Y0, r.X1, r.Y1);
+                        SoftwareAffineRasterizer.SetClipRect(r.X0, r.Y0, r.X1, r.Y1);
+                        for (int k = 0; k < midLen; k++)
+                        {
+                            if (!updatedBounds[k].Intersects(r.X0, r.Y0, r.X1, r.Y1))
+                                continue;
+                            MidCacheRedrawItemCount++;
+                            DrawSingleItem(in curSpan[prefixLen + k]);
+                        }
+                        CopyRect(_pixels, _cachedMidPixels, _width, _height, r.X0, r.Y0, r.X1, r.Y1);
+                    }
+                }
+                finally
+                {
+                    SoftwareAffineRasterizer.ClearClipRect();
+                }
+            }
+        }
+
+        DrawItemsRange(items, prefixLen + midLen, itemCount);
+        Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - hitAlloc);
+        return true;
+    }
+
+    private void DrawTailOrCaptureMidCache(List<FrameItem> items, int prefixLen, int itemCount, long surfaceVersion)
+    {
+        int tailLen = itemCount - prefixLen;
+        if (tailLen <= 0 || _width <= 0 || _height <= 0 || !SoftwareAffineRasterizer.NativeClipRectSupported)
+        {
+            DrawItemsRange(items, prefixLen, itemCount);
+            return;
+        }
+
+        if (_prevTailValid
+            && _prevTailPrefixLen == prefixLen
+            && _prevTailPrefixGen == _cachedPrefixGen)
+        {
+            int limit = System.Math.Min(tailLen, _prevTailItems.Count);
+            ReadOnlySpan<FrameItem> curSpan = CollectionsMarshal.AsSpan(items);
+            ReadOnlySpan<FrameItem> prevSpan = CollectionsMarshal.AsSpan(_prevTailItems);
+
+            // Scan forward to pick the prefix [prefixLen..prefixLen + bestMidLen) that maximizes
+            // net cached static pixel area while keeping the dirty rects within maxDirtyArea.
+            // Stopping early when dirtyArea > maxDirtyArea prevents huge moving objects (e.g.
+            // clashing battle cards) from getting pulled into the middle cache just because a
+            // small static widget sits behind them.
+            long canvasArea = (long)_width * _height;
+            long minStaticArea = canvasArea / 2L;
+            long maxDirtyArea = canvasArea * MaxMidDirtyAreaPercent / 100L;
+            long staticArea = 0;
+            int rectCount = 0;
+            int bestMidLen = 0;
+            long bestScore = 0;
+
+            for (int k = 0; k < limit; k++)
+            {
+                ref readonly FrameItem cur = ref curSpan[prefixLen + k];
+                if (surfaceVersion < 0 && (cur.Dynamic || cur.SecondTexture is { Dynamic: true }))
+                    break;
+                if (FrameItemMatches(in cur, in prevSpan[k], surfaceVersion, _prevTailSurfaceVersion))
+                {
+                    staticArea += ComputeItemBounds(in cur).Area;
+                    if (staticArea >= minStaticArea)
+                    {
+                        long dirtyArea = TotalRectsArea(_midDirtyRects, rectCount);
+                        long score = staticArea - dirtyArea * 3L;
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            bestMidLen = k + 1;
+                        }
+                    }
+                }
+                else
+                {
+                    AddDirtyRect(_midDirtyRects, ref rectCount, ComputeItemBounds(in prevSpan[k]));
+                    AddDirtyRect(_midDirtyRects, ref rectCount, ComputeItemBounds(in cur));
+                    if (TotalRectsArea(_midDirtyRects, rectCount) > maxDirtyArea)
+                        break;
+                }
+            }
+
+            int midLen = bestMidLen;
+            if (midLen >= 1)
+            {
+                DrawItemsRange(items, prefixLen, prefixLen + midLen);
+                if (_cachedMidPixels.Length != _pixels.Length)
+                    _cachedMidPixels = new byte[_pixels.Length];
+                System.Buffer.BlockCopy(_pixels, 0, _cachedMidPixels, 0, _pixels.Length);
+                CopyFrameItemsRange(items, prefixLen, prefixLen + midLen, _cachedMidItems);
+                _cachedMidBounds.Clear();
+                if (_cachedMidBounds.Capacity < midLen)
+                    _cachedMidBounds.Capacity = midLen;
+                for (int k = 0; k < midLen; k++)
+                    _cachedMidBounds.Add(ComputeItemBounds(in curSpan[prefixLen + k]));
+                _cachedMidPrefixLen = prefixLen;
+                _cachedMidPrefixGen = _cachedPrefixGen;
+                _cachedMidSurfaceVersion = surfaceVersion;
+                _cachedMidValid = true;
+                _prevTailValid = false;
+                _prevTailItems.Clear();
+                DrawItemsRange(items, prefixLen + midLen, itemCount);
+                return;
+            }
+        }
+
+        DrawItemsRange(items, prefixLen, itemCount);
+        CopyFrameItemsRange(items, prefixLen, itemCount, _prevTailItems);
+        _prevTailPrefixLen = prefixLen;
+        _prevTailPrefixGen = _cachedPrefixGen;
+        _prevTailSurfaceVersion = surfaceVersion;
+        _prevTailValid = true;
+    }
+
+    private ItemBounds ComputeItemBounds(in FrameItem item)
+    {
+        if (item.Kind == FrameItemKind.Fill)
+        {
+            if (item.Width <= 0 || item.Height <= 0 || item.Opacity <= 0f)
+                return default;
+            return QuadBounds(item.Matrix, item.Width, item.Height);
+        }
+        if (item.Kind == FrameItemKind.Texture)
+        {
+            if (item.Pixels is not { } pixels || item.Width <= 0 || item.Height <= 0)
+                return default;
+            if (item.Opacity <= 0f && item.Blend != BlendKind.CopyAll)
+                return default;
+            int sx = item.SourceX, sy = item.SourceY, w = item.Width, h = item.Height;
+            Affine2D m = item.Matrix;
+            if (sx < 0 || sy < 0 || (long)sx + w > pixels.Width || (long)sy + h > pixels.Height)
+            {
+                if (!FrameItem.ClipSourceToImage(pixels.Width, pixels.Height, ref sx, ref sy, ref w, ref h, ref m))
+                    return default;
+            }
+            return QuadBounds(m, w, h);
+        }
+        if (item.Kind == FrameItemKind.Polygon && item.Polygon is { VertexCount: >= 3 } poly)
+        {
+            if (item.Opacity <= 0f && poly.Blend != FramePolygonBlend.Replace)
+                return default;
+            ReadOnlySpan<FramePolygonVertex> verts = poly.VertexSpan;
+            float vx0 = float.PositiveInfinity, vy0 = float.PositiveInfinity;
+            float vx1 = float.NegativeInfinity, vy1 = float.NegativeInfinity;
+            for (int v = 0; v < verts.Length; v++)
+            {
+                float x = verts[v].X, y = verts[v].Y;
+                if (x < vx0) vx0 = x;
+                if (x > vx1) vx1 = x;
+                if (y < vy0) vy0 = y;
+                if (y > vy1) vy1 = y;
+            }
+            int x0 = System.Math.Max(0, (int)System.Math.Floor(vx0) - 1);
+            int y0 = System.Math.Max(0, (int)System.Math.Floor(vy0) - 1);
+            int x1 = System.Math.Min(_width, (int)System.Math.Ceiling(vx1) + 1);
+            int y1 = System.Math.Min(_height, (int)System.Math.Ceiling(vy1) + 1);
+            return x1 > x0 && y1 > y0 ? new ItemBounds(x0, y0, x1, y1) : default;
+        }
+        return default;
+    }
+
+    private ItemBounds QuadBounds(in Affine2D m, int w, int h)
+    {
+        if (m.XY == 0.0 && m.YX == 0.0)
+        {
+            double ax = m.TX, bx = w * m.XX + m.TX;
+            double ay = m.TY, by = h * m.YY + m.TY;
+            double lx = ax < bx ? ax : bx, rx = ax > bx ? ax : bx;
+            double ly = ay < by ? ay : by, ry = ay > by ? ay : by;
+            int x0 = System.Math.Max(0, (int)System.Math.Floor(lx));
+            int y0 = System.Math.Max(0, (int)System.Math.Floor(ly));
+            int x1 = System.Math.Min(_width, (int)System.Math.Ceiling(rx));
+            int y1 = System.Math.Min(_height, (int)System.Math.Ceiling(ry));
+            return x1 > x0 && y1 > y0 ? new ItemBounds(x0, y0, x1, y1) : default;
+        }
+        var a = m.Apply(0, 0); var b = m.Apply(w, 0);
+        var c = m.Apply(0, h); var d = m.Apply(w, h);
+        double minX = System.Math.Min(System.Math.Min(a.X, b.X), System.Math.Min(c.X, d.X));
+        double minY = System.Math.Min(System.Math.Min(a.Y, b.Y), System.Math.Min(c.Y, d.Y));
+        double maxX = System.Math.Max(System.Math.Max(a.X, b.X), System.Math.Max(c.X, d.X));
+        double maxY = System.Math.Max(System.Math.Max(a.Y, b.Y), System.Math.Max(c.Y, d.Y));
+        int rx0 = System.Math.Max(0, (int)System.Math.Floor(minX));
+        int ry0 = System.Math.Max(0, (int)System.Math.Floor(minY));
+        int rx1 = System.Math.Min(_width, (int)System.Math.Ceiling(maxX));
+        int ry1 = System.Math.Min(_height, (int)System.Math.Ceiling(maxY));
+        return rx1 > rx0 && ry1 > ry0 ? new ItemBounds(rx0, ry0, rx1, ry1) : default;
+    }
+
+    private static ItemBounds CombineBounds(ItemBounds a, ItemBounds b)
+        => new(System.Math.Min(a.X0, b.X0), System.Math.Min(a.Y0, b.Y0),
+               System.Math.Max(a.X1, b.X1), System.Math.Max(a.Y1, b.Y1));
+
+    // Inserts a dirty rect while keeping all active rects strictly disjoint (merging any overlapping rects,
+    // or the pair with smallest area growth once MaxMidDirtyRects is full).
+    private static void AddDirtyRect(ItemBounds[] rects, ref int count, ItemBounds added)
+    {
+        if (added.IsEmpty) return;
+        bool merged = true;
+        while (merged)
+        {
+            merged = false;
+            for (int i = 0; i < count; i++)
+            {
+                ItemBounds r = rects[i];
+                if (added.X0 <= r.X1 && added.X1 >= r.X0 && added.Y0 <= r.Y1 && added.Y1 >= r.Y0)
+                {
+                    added = CombineBounds(r, added);
+                    rects[i] = rects[--count];
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if (count < rects.Length)
+        {
+            rects[count++] = added;
+            return;
+        }
+        int bestIdx = 0;
+        long bestGrowth = long.MaxValue;
+        for (int i = 0; i < count; i++)
+        {
+            long growth = CombineBounds(rects[i], added).Area - rects[i].Area;
+            if (growth < bestGrowth)
+            {
+                bestGrowth = growth;
+                bestIdx = i;
+            }
+        }
+        ItemBounds combined = CombineBounds(rects[bestIdx], added);
+        rects[bestIdx] = rects[--count];
+        AddDirtyRect(rects, ref count, combined);
+    }
+
+    private static long TotalRectsArea(ItemBounds[] rects, int count)
+    {
+        long total = 0;
+        for (int i = 0; i < count; i++)
+            total += rects[i].Area;
+        return total;
+    }
+
+    private static void CopyRect(byte[] src, byte[] dst, int width, int height, int x0, int y0, int x1, int y1)
+    {
+        if (x1 <= x0 || y1 <= y0) return;
+        if (x0 == 0 && x1 == width)
+        {
+            int rowBytes = width * 4;
+            System.Buffer.BlockCopy(src, y0 * rowBytes, dst, y0 * rowBytes, (y1 - y0) * rowBytes);
+            return;
+        }
+        if (NativeAcceleration.RevealRects is { } nativeCopy)
+        {
+            ReadOnlySpan<FrameRect> rect = [new FrameRect(x0, y0, x1, y1)];
+            if (nativeCopy(dst, src, width, height, rect))
+                return;
+        }
+        int stride = width * 4;
+        int xOff = x0 * 4;
+        int copyBytes = (x1 - x0) * 4;
+        for (int y = y0; y < y1; y++)
+        {
+            int off = y * stride + xOff;
+            System.Buffer.BlockCopy(src, off, dst, off, copyBytes);
+        }
+    }
+
+    private static void CopyFrameItemsRange(List<FrameItem> source, int start, int endExclusive, List<FrameItem> destination)
+    {
+        int count = endExclusive - start;
+        CollectionsMarshal.SetCount(destination, count);
+        if (count > 0)
+            CollectionsMarshal.AsSpan(source).Slice(start, count).CopyTo(CollectionsMarshal.AsSpan(destination));
+    }
+
+    private void DrawSingleItem(in FrameItem item)
+    {
+        if (item.Kind == FrameItemKind.Fill)
+            FillAffineQuad(item.Width, item.Height, item.Matrix, item.Tint, item.Opacity);
+        else if (item.Kind == FrameItemKind.Polygon)
+            DrawPolygon(in item);
+        else
+            BlitLayer(in item);
     }
 
     private bool DynamicPrefixIndicesMatch(ReadOnlySpan<FrameItem> currentSpan, long currentSurfaceVersion)

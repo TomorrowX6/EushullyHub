@@ -19,14 +19,14 @@ public sealed partial class GfxState
     /// HasColor so the compositor applies alpha+tint (vs the opaque default).</summary>
     public void SetObjectColor(long handle, long packed)
     {
-        var o = GetOrCreate(handle); o.Color = packed; o.HasColor = true;
+        var o = GetOrCreate(handle, animFlagsMayChange: false); o.Color = packed; o.HasColor = true;
     }
 
     /// <summary>Resolve 0x202/0x203's native negative sentinels against obj+0x60 (the current static
     /// packed color): negative alpha preserves its alpha byte; negative RGB preserves its RGB bytes.</summary>
     public void SetObjectColorResolved(long handle, long alpha, long rgb)
     {
-        var o = GetOrCreate(handle);
+        var o = GetOrCreate(handle, animFlagsMayChange: false);
         long current = o.HasColor ? o.Color : 0xffffffff;
         long resolvedAlpha = alpha < 0 ? (current >> 24) & 0xff : System.Math.Min(alpha, 0xff);
         long resolvedRgb = rgb < 0 ? current & 0xffffff : rgb & 0xffffff;
@@ -56,8 +56,12 @@ public sealed partial class GfxState
 
     public void SetStaticObjectColorResolved(long handle, long mode, long alpha, long rgb)
     {
-        SetObjectColorResolved(handle, alpha, rgb);
-        var o = GetOrCreate(handle);
+        var o = GetOrCreate(handle, animFlagsMayChange: false);
+        long current = o.HasColor ? o.Color : 0xffffffff;
+        long resolvedAlpha = alpha < 0 ? (current >> 24) & 0xff : System.Math.Min(alpha, 0xff);
+        long resolvedRgb = rgb < 0 ? current & 0xffffff : rgb & 0xffffff;
+        o.Color = PackColor(resolvedAlpha, resolvedRgb);
+        o.HasColor = true;
         o.StaticColorMode = mode;
         o.PostBindStaticColorBlend = o.DefaultColorMode && o.Visible;
     }
@@ -236,7 +240,7 @@ public sealed partial class GfxState
     /// obj+0x6c.</summary>
     public void SetCurrentScale(long handle, (double X, double Y, double Z) percent)
     {
-        var o = GetOrCreate(handle);
+        var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
         o.ScaleCurrent = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
     }
@@ -245,7 +249,7 @@ public sealed partial class GfxState
     /// obj+0xec. Axis components and angle are retained as native floating-point values.</summary>
     public void SetCurrentRotation(long handle, (double X, double Y, double Z) axis, double angleDegrees)
     {
-        var o = GetOrCreate(handle);
+        var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
         o.RotationCurrent = (axis.X, axis.Y, axis.Z, angleDegrees);
         o.EvaluatedRotationCache = RotationCache(o.RotationCurrent);
@@ -254,7 +258,7 @@ public sealed partial class GfxState
     /// <summary>Op 0x1ff: immediately replace the object's current translation matrix at obj+0x16c.</summary>
     public void SetCurrentTranslation(long handle, (double X, double Y, double Z) translation)
     {
-        var o = GetOrCreate(handle);
+        var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
         o.V16c = translation;
         o.TranslationCurrent = translation;
@@ -264,7 +268,7 @@ public sealed partial class GfxState
     /// translation matrices (obj+0x6c, +0xec, +0x16c) to identity. Native leaves the axis and angle floats
     /// (obj+0x1ec..0x204) and the channel targets as they are; the port keeps a rotation as its axis and angle, so it
     /// keeps the axis and sets the angle to 0, which is the identity matrix.</summary>
-    public void ResetCurrentTransform(long handle) => ResetCurrentTransform(GetOrCreate(handle));
+    public void ResetCurrentTransform(long handle) => ResetCurrentTransform(GetOrCreate(handle, animFlagsMayChange: false));
 
     private static void ResetCurrentTransform(GfxObject o)
     {
@@ -313,7 +317,7 @@ public sealed partial class GfxState
                 mutated = true;
             }
         }
-        if (mutated) MarkRetainedMutation();
+        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x254 (AGE 4.38D): op 0x1fd's current scale for every object that exists in the range.</summary>
@@ -332,7 +336,7 @@ public sealed partial class GfxState
                 mutated = true;
             }
         }
-        if (mutated) MarkRetainedMutation();
+        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x256 (AGE 4.38D): op 0x1ff's current translation for every object that exists in the range.
@@ -352,7 +356,7 @@ public sealed partial class GfxState
                 mutated = true;
             }
         }
-        if (mutated) MarkRetainedMutation();
+        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x21e: normalized scale target (100 = identity), with independent delay/duration.</summary>
@@ -511,7 +515,7 @@ public sealed partial class GfxState
         AnimClockDurationTicks = durationTicks;
         _animClockStartMs = -1;
         AnimClockGeneration++;
-        MarkRetainedMutation();
+        MarkFrameDirtyOnly();
     }
 
     /// <summary>One poll of the op-0x21c effect wait (run-state 0x400), as gfx_animation_service_poll (SYS4422
@@ -529,7 +533,7 @@ public sealed partial class GfxState
     {
         if (AnimClockDurationTicks != 0)
         {
-            MarkRetainedMutation();
+            MarkFrameDirtyOnly();
             if (_animClockStartMs < 0) _animClockStartMs = nowMs;
             if (nowMs - _animClockStartMs <= AnimClockDurationTicks) return true;
             _animClockStartMs = -1;

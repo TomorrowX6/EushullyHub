@@ -81,10 +81,11 @@ public static partial class SoftwareAffineRasterizer
             area = -area;
         }
 
-        int x0 = (int)System.Math.Max(0, System.Math.Min(ax, System.Math.Min(bx, cx)) >> SubpixelBits);
-        int y0 = (int)System.Math.Max(0, System.Math.Min(ay, System.Math.Min(by, cy)) >> SubpixelBits);
-        int x1 = (int)System.Math.Min(dstW - 1L, System.Math.Max(ax, System.Math.Max(bx, cx)) >> SubpixelBits);
-        int y1 = (int)System.Math.Min(dstH - 1L, System.Math.Max(ay, System.Math.Max(by, cy)) >> SubpixelBits);
+        if (!TryGetClipBounds(dstW, dstH, out int cx0, out int cy0, out int cx1, out int cy1)) return;
+        int x0 = (int)System.Math.Max(cx0, System.Math.Min(ax, System.Math.Min(bx, cx)) >> SubpixelBits);
+        int y0 = (int)System.Math.Max(cy0, System.Math.Min(ay, System.Math.Min(by, cy)) >> SubpixelBits);
+        int x1 = (int)System.Math.Min(cx1 - 1L, System.Math.Max(ax, System.Math.Max(bx, cx)) >> SubpixelBits);
+        int y1 = (int)System.Math.Min(cy1 - 1L, System.Math.Max(ay, System.Math.Max(by, cy)) >> SubpixelBits);
         if (x1 < x0 || y1 < y0) return;
 
         // Edge functions, each zero on its edge and positive inside. A pixel centre on an edge belongs to the
