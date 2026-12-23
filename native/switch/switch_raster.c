@@ -45,11 +45,56 @@ static inline int64_t fast_llround(double x)
     return (int64_t)(x + (x >= 0.0 ? 0.5 : -0.5));
 }
 
+typedef struct {
+    int enabled;
+    int x0, y0, x1, y1;
+} SwitchClipRect;
+
+static _Thread_local SwitchClipRect tls_clip;
+
+void switch_raster_set_clip_rect(int enabled, int x0, int y0, int x1, int y1)
+{
+    tls_clip.enabled = enabled ? 1 : 0;
+    tls_clip.x0 = x0;
+    tls_clip.y0 = y0;
+    tls_clip.x1 = x1;
+    tls_clip.y1 = y1;
+}
+
+static inline int get_clip_bounds(int dst_w, int dst_h, int *cx0, int *cy0, int *cx1, int *cy1)
+{
+    if (!tls_clip.enabled) {
+        *cx0 = 0; *cy0 = 0; *cx1 = dst_w; *cy1 = dst_h;
+        return dst_w > 0 && dst_h > 0;
+    }
+    int x0 = tls_clip.x0 > 0 ? tls_clip.x0 : 0;
+    int y0 = tls_clip.y0 > 0 ? tls_clip.y0 : 0;
+    int x1 = tls_clip.x1 < dst_w ? tls_clip.x1 : dst_w;
+    int y1 = tls_clip.y1 < dst_h ? tls_clip.y1 : dst_h;
+    *cx0 = x0; *cy0 = y0; *cx1 = x1; *cy1 = y1;
+    return x1 > x0 && y1 > y0;
+}
+
 static inline int try_integer_translation(
     double xx, double xy, double yx, double yy, double tx, double ty,
     int *out_tx, int *out_ty)
 {
     if (xx != 1.0 || xy != 0.0 || yx != 0.0 || yy != 1.0 ||
+        tx != trunc(tx) || ty != trunc(ty) ||
+        tx < (double)INT_MIN || tx > (double)INT_MAX ||
+        ty < (double)INT_MIN || ty > (double)INT_MAX) {
+        return 0;
+    }
+    *out_tx = (int)tx;
+    *out_ty = (int)ty;
+    return 1;
+}
+
+static inline int try_integer_hflip(
+    double xx, double xy, double yx, double yy, double tx, double ty,
+    int *out_tx, int *out_ty)
+{
+    if (xx != -1.0 || xy != 0.0 || yx != 0.0 || yy != 1.0 ||
         tx != trunc(tx) || ty != trunc(ty) ||
         tx < (double)INT_MIN || tx > (double)INT_MAX ||
         ty < (double)INT_MIN || ty > (double)INT_MAX) {
@@ -82,7 +127,7 @@ static inline int try_inverse(
 
 static inline void compute_bounds(
     double xx, double xy, double yx, double yy, double tx, double ty,
-    int w, int h, int dw, int dh,
+    int w, int h, int cx0, int cy0, int cx1, int cy1,
     int *x0, int *y0, int *x1, int *y1)
 {
     double ax = tx, ay = ty;
@@ -100,10 +145,10 @@ static inline void compute_bounds(
     int rx = (int)ceil(max_x);
     int ry = (int)ceil(max_y);
 
-    *x0 = lx > 0 ? lx : 0;
-    *y0 = ly > 0 ? ly : 0;
-    *x1 = rx < dw ? rx : dw;
-    *y1 = ry < dh ? ry : dh;
+    *x0 = lx > cx0 ? lx : cx0;
+    *y0 = ly > cy0 ? ly : cy0;
+    *x1 = rx < cx1 ? rx : cx1;
+    *y1 = ry < cy1 ? ry : cy1;
 }
 
 static inline void compute_tap(double position, int size, int *first, int *second, int *weight)
@@ -442,6 +487,11 @@ static inline int neon_all_zero_u8x8(uint8x8_t v)
     return vget_lane_u64(vreinterpret_u64_u8(v), 0) == 0ULL;
 }
 
+static inline int neon_all_255_u8x8(uint8x8_t v)
+{
+    return vget_lane_u64(vreinterpret_u64_u8(v), 0) == 0xffffffffffffffffULL;
+}
+
 static inline uint8x8_t neon_div255_round_u16(uint16x8_t x)
 {
     uint16x8_t t = vaddq_u16(x, vdupq_n_u16(128));
@@ -528,6 +578,36 @@ static inline uint32x4_t neon_bilerp_2d_4x_vec(
     return vreinterpretq_u32_u8(vcombine_u8(out_lo, out_hi));
 }
 
+// Constant-wy variant of neon_bilerp_2d_4x_vec (bit-exact 0-diff): used on dv_fp == 0 scanlines.
+static inline uint32x4_t neon_bilerp_2d_4x_const_wy(
+    uint32x4_t u00, uint32x4_t u10, uint32x4_t u01, uint32x4_t u11,
+    uint8x16_t vwx, uint16_t uy, uint16_t wy)
+{
+    uint8x16_t p00 = vreinterpretq_u8_u32(u00);
+    uint8x16_t p10 = vreinterpretq_u8_u32(u10);
+    uint8x16_t p01 = vreinterpretq_u8_u32(u01);
+    uint8x16_t p11 = vreinterpretq_u8_u32(u11);
+
+    uint8x8_t wx_lo = vget_low_u8(vwx), wx_hi = vget_high_u8(vwx);
+    uint8x8_t ux_lo = vmvn_u8(wx_lo),   ux_hi = vmvn_u8(wx_hi);
+
+    uint8x8_t a0 = vget_low_u8(p00), a1 = vget_high_u8(p00);
+    uint8x8_t b0 = vget_low_u8(p01), b1 = vget_high_u8(p01);
+    uint16x8_t h0_lo = vaddw_u8(vmlal_u8(vmull_u8(a0, ux_lo), vget_low_u8(p10),  wx_lo), a0);
+    uint16x8_t h0_hi = vaddw_u8(vmlal_u8(vmull_u8(a1, ux_hi), vget_high_u8(p10), wx_hi), a1);
+    uint16x8_t h1_lo = vaddw_u8(vmlal_u8(vmull_u8(b0, ux_lo), vget_low_u8(p11),  wx_lo), b0);
+    uint16x8_t h1_hi = vaddw_u8(vmlal_u8(vmull_u8(b1, ux_hi), vget_high_u8(p11), wx_hi), b1);
+
+    uint32x4_t v0 = vmlal_n_u16(vmull_n_u16(vget_low_u16(h0_lo),  uy), vget_low_u16(h1_lo),  wy);
+    uint32x4_t v1 = vmlal_n_u16(vmull_n_u16(vget_high_u16(h0_lo), uy), vget_high_u16(h1_lo), wy);
+    uint32x4_t v2 = vmlal_n_u16(vmull_n_u16(vget_low_u16(h0_hi),  uy), vget_low_u16(h1_hi),  wy);
+    uint32x4_t v3 = vmlal_n_u16(vmull_n_u16(vget_high_u16(h0_hi), uy), vget_high_u16(h1_hi), wy);
+
+    uint8x8_t out_lo = vmovn_u16(vcombine_u16(vrshrn_n_u32(v0, 16), vrshrn_n_u32(v1, 16)));
+    uint8x8_t out_hi = vmovn_u16(vcombine_u16(vrshrn_n_u32(v2, 16), vrshrn_n_u32(v3, 16)));
+    return vreinterpretq_u32_u8(vcombine_u8(out_lo, out_hi));
+}
+
 static inline uint32_t neon_sample_1tex_chunk_fp24(
     uint32_t *restrict chunk32, int len,
     const uint32_t *restrict tex32, int tex_w, int last_w, int last_h,
@@ -585,7 +665,33 @@ static inline uint32_t neon_sample_1tex_chunk_fp24(
             }
         } else {
             const uint32_t *rb = tex32 + (size_t)yb * (size_t)tex_w;
-            uint16x4_t vwy = vdup_n_u16((uint16_t)wy);
+            uint16_t uy16 = (uint16_t)(WEIGHT_ONE - wy);
+            uint16_t wy16 = (uint16_t)wy;
+#if defined(__aarch64__)
+            int64_t t0 = u_fp + FP_HALF_TAP;
+            int64_t t_end = t0 + (int64_t)(len - 1) * du_fp;
+            int64_t max_t = (int64_t)last_w << FP_SHIFT;
+            if (len >= 4 && t0 > 0 && t0 < max_t && t_end > 0 && t_end < max_t) {
+                int64_t t = t0;
+                for (; k + 4 <= len; k += 4) {
+                    int i0 = (int)(t >> FP_SHIFT); uint32_t wx_pack = (uint32_t)((t >> (FP_SHIFT - 8)) & 0xff); t += du_fp;
+                    int i1 = (int)(t >> FP_SHIFT); wx_pack |= (uint32_t)((t >> (FP_SHIFT - 8)) & 0xff) << 8;  t += du_fp;
+                    int i2 = (int)(t >> FP_SHIFT); wx_pack |= (uint32_t)((t >> (FP_SHIFT - 8)) & 0xff) << 16; t += du_fp;
+                    int i3 = (int)(t >> FP_SHIFT); wx_pack |= (uint32_t)((t >> (FP_SHIFT - 8)) & 0xff) << 24; t += du_fp;
+                    uint32x4_t a01 = vcombine_u32(vld1_u32(ra + i0), vld1_u32(ra + i1));
+                    uint32x4_t a23 = vcombine_u32(vld1_u32(ra + i2), vld1_u32(ra + i3));
+                    uint32x4_t b01 = vcombine_u32(vld1_u32(rb + i0), vld1_u32(rb + i1));
+                    uint32x4_t b23 = vcombine_u32(vld1_u32(rb + i2), vld1_u32(rb + i3));
+                    uint32x4_t px4 = neon_bilerp_2d_4x_const_wy(
+                        vuzp1q_u32(a01, a23), vuzp2q_u32(a01, a23),
+                        vuzp1q_u32(b01, b23), vuzp2q_u32(b01, b23),
+                        neon_splat_wx4_packed(wx_pack), uy16, wy16);
+                    vst1q_u32(chunk32 + k, px4);
+                    v_any = vorrq_u32(v_any, px4);
+                }
+                u_fp = t - FP_HALF_TAP;
+            }
+#endif
             for (; k + 4 <= len; k += 4) {
                 int xa, xb, wx;
                 uint32x4_t u00 = vdupq_n_u32(0), u10 = vdupq_n_u32(0);
@@ -607,7 +713,7 @@ static inline uint32_t neon_sample_1tex_chunk_fp24(
                 u00 = vld1q_lane_u32(ra + xa, u00, 3); u10 = vld1q_lane_u32(ra + xb, u10, 3);
                 u01 = vld1q_lane_u32(rb + xa, u01, 3); u11 = vld1q_lane_u32(rb + xb, u11, 3);
                 wx_pack |= (uint32_t)wx << 24;
-                uint32x4_t px4 = neon_bilerp_2d_4x_vec(u00, u10, u01, u11, neon_splat_wx4_packed(wx_pack), vwy);
+                uint32x4_t px4 = neon_bilerp_2d_4x_const_wy(u00, u10, u01, u11, neon_splat_wx4_packed(wx_pack), uy16, wy16);
                 vst1q_u32(chunk32 + k, px4);
                 v_any = vorrq_u32(v_any, px4);
             }
@@ -684,10 +790,29 @@ static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *r
     int i = 0;
     const uint8x8_t v255 = vdup_n_u8(255);
     for (; i + 8 <= count; i += 8) {
-        uint8x8x4_t s = vld4_u8(src + (size_t)i * 4u);
+        const uint32_t *sp32 = (const uint32_t *)(src + (size_t)i * 4u);
+#if defined(__aarch64__)
+        uint32x4_t p0 = vld1q_u32(sp32);
+        uint32x4_t p1 = vld1q_u32(sp32 + 4);
+        if (vminvq_u32(vandq_u32(p0, p1)) >= 0xff000000u) {
+            uint32_t *dp32 = (uint32_t *)(dst + (size_t)i * 4u);
+            vst1q_u32(dp32, p0);
+            vst1q_u32(dp32 + 4, p1);
+            continue;
+        }
+        if (vmaxvq_u32(vorrq_u32(p0, p1)) < 0x01000000u)
+            continue;
+#endif
+        uint8x8x4_t s = vld4_u8((const uint8_t *)sp32);
         uint8x8_t a = s.val[3];
+#if !defined(__aarch64__)
         if (neon_all_zero_u8x8(a))
             continue;
+        if (neon_all_255_u8x8(a)) {
+            vst4_u8(dst + (size_t)i * 4u, s);
+            continue;
+        }
+#endif
         uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
         uint8x8_t inv = vsub_u8(v255, a);
         d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
@@ -698,8 +823,12 @@ static inline void neon_blend_span_alpha(uint8_t *restrict dst, const uint8_t *r
     }
     for (; i < count; i++) {
         const uint8_t *sp = src + (size_t)i * 4u;
-        if (sp[3] != 0u)
-            blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], sp[3], SWITCH_BLEND_ALPHA);
+        uint8_t a = sp[3];
+        if (a == 255u) {
+            memcpy(dst + (size_t)i * 4u, sp, 4u);
+        } else if (a != 0u) {
+            blend_pixel_u8(dst + (size_t)i * 4u, sp[0], sp[1], sp[2], a, SWITCH_BLEND_ALPHA);
+        }
     }
 }
 
@@ -731,8 +860,12 @@ static inline void neon_blend_span_scaled_alpha(
     const uint8x8_t va = vdup_n_u8(alpha_u8);
     for (; i + 8 <= count; i += 8) {
         uint8x8x4_t s = vld4_u8(src + (size_t)i * 4u);
-        uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+        if (neon_all_zero_u8x8(s.val[3]))
+            continue;
         uint8x8_t eff_a = neon_div255_round_u16(vmull_u8(s.val[3], va));
+        if (neon_all_zero_u8x8(eff_a))
+            continue;
+        uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
         uint8x8_t inv = vsub_u8(v255, eff_a);
         d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], eff_a), d.val[0], inv));
         d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], eff_a), d.val[1], inv));
@@ -803,6 +936,10 @@ static inline void neon_store_blended_8(uint8_t *restrict dst, uint8x8x4_t s, co
     uint8x8_t a = s.val[3];
     if (neon_all_zero_u8x8(a))
         return;
+    if ((blend == SWITCH_BLEND_ALPHA || blend == SWITCH_BLEND_OPAQUE) && neon_all_255_u8x8(a)) {
+        vst4_u8(dst, s);
+        return;
+    }
     uint8x8x4_t d = vld4_u8(dst);
     if (blend == SWITCH_BLEND_COPY) {
         uint8x8_t mask = vcgt_u8(a, ctx->vzero);
@@ -839,6 +976,10 @@ static inline void neon_store_poly_8(uint8_t *restrict dst, uint8x8x4_t s, int b
     uint8x8_t a = s.val[3];
     if (neon_all_zero_u8x8(a))
         return;
+    if (blend == SWITCH_POLY_BLEND_ALPHA && neon_all_255_u8x8(a)) {
+        vst4_u8(dst, s);
+        return;
+    }
     uint8x8x4_t d = vld4_u8(dst);
     if (blend == SWITCH_POLY_BLEND_ADDITIVE) {
         d.val[0] = vqadd_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
@@ -877,20 +1018,35 @@ static void neon_blend_span_mod(
         }
     } else if (blend == SWITCH_BLEND_COPY) {
         for (; i + 8 <= count; i += 8) {
-            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
+            uint8x8x4_t raw = vld4_u8(src + (size_t)i * 4u);
+            if (neon_all_zero_u8x8(raw.val[3]))
+                continue;
+            uint8x8x4_t s = neon_modulate_8(raw, &ctx);
+            uint8x8_t a = s.val[3];
+            if (!ctx.unit_alpha && neon_all_zero_u8x8(a))
+                continue;
+            if (neon_all_255_u8x8(a)) {
+                vst4_u8(dst + (size_t)i * 4u, s);
+                continue;
+            }
             uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
-            uint8x8_t mask = vcgt_u8(s.val[3], ctx.vzero);
+            uint8x8_t mask = vcgt_u8(a, ctx.vzero);
             d.val[0] = vbsl_u8(mask, s.val[0], d.val[0]);
             d.val[1] = vbsl_u8(mask, s.val[1], d.val[1]);
             d.val[2] = vbsl_u8(mask, s.val[2], d.val[2]);
-            d.val[3] = vbsl_u8(mask, s.val[3], d.val[3]);
+            d.val[3] = vbsl_u8(mask, a, d.val[3]);
             vst4_u8(dst + (size_t)i * 4u, d);
         }
     } else if (blend == SWITCH_BLEND_ADDITIVE) {
         for (; i + 8 <= count; i += 8) {
-            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
-            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8x4_t raw = vld4_u8(src + (size_t)i * 4u);
+            if (neon_all_zero_u8x8(raw.val[3]))
+                continue;
+            uint8x8x4_t s = neon_modulate_8(raw, &ctx);
             uint8x8_t a = s.val[3];
+            if (!ctx.unit_alpha && neon_all_zero_u8x8(a))
+                continue;
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
             d.val[0] = vqadd_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
             d.val[1] = vqadd_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
             d.val[2] = vqadd_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
@@ -899,9 +1055,14 @@ static void neon_blend_span_mod(
         }
     } else if (blend == SWITCH_BLEND_SUBTRACTIVE) {
         for (; i + 8 <= count; i += 8) {
-            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
-            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8x4_t raw = vld4_u8(src + (size_t)i * 4u);
+            if (neon_all_zero_u8x8(raw.val[3]))
+                continue;
+            uint8x8x4_t s = neon_modulate_8(raw, &ctx);
             uint8x8_t a = s.val[3];
+            if (!ctx.unit_alpha && neon_all_zero_u8x8(a))
+                continue;
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
             d.val[0] = vqsub_u8(d.val[0], neon_div255_round_u16(vmull_u8(s.val[0], a)));
             d.val[1] = vqsub_u8(d.val[1], neon_div255_round_u16(vmull_u8(s.val[1], a)));
             d.val[2] = vqsub_u8(d.val[2], neon_div255_round_u16(vmull_u8(s.val[2], a)));
@@ -910,9 +1071,18 @@ static void neon_blend_span_mod(
         }
     } else {
         for (; i + 8 <= count; i += 8) {
-            uint8x8x4_t s = neon_modulate_8(vld4_u8(src + (size_t)i * 4u), &ctx);
-            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
+            uint8x8x4_t raw = vld4_u8(src + (size_t)i * 4u);
+            if (neon_all_zero_u8x8(raw.val[3]))
+                continue;
+            uint8x8x4_t s = neon_modulate_8(raw, &ctx);
             uint8x8_t a = s.val[3];
+            if (!ctx.unit_alpha && neon_all_zero_u8x8(a))
+                continue;
+            if (neon_all_255_u8x8(a)) {
+                vst4_u8(dst + (size_t)i * 4u, s);
+                continue;
+            }
+            uint8x8x4_t d = vld4_u8(dst + (size_t)i * 4u);
             uint8x8_t inv = vsub_u8(ctx.v255, a);
             d.val[0] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[0], a), d.val[0], inv));
             d.val[1] = neon_div255_round_u16(vmlal_u8(vmull_u8(s.val[1], a), d.val[1], inv));
@@ -1407,6 +1577,84 @@ static void blit_subpixel_translated(
     }
 }
 
+static void blit_integer_hflip(
+    uint8_t *restrict dst, int dst_w,
+    const uint8_t *restrict src, int src_w,
+    int src_x, int src_y, int tx, int ty,
+    int x0, int y0, int x1, int y1,
+    int unmodulated, const ChannelLuts *luts, const ModParams *mp, int blend)
+{
+    int span_w = x1 - x0;
+    if (span_w <= 0 || y1 <= y0) return;
+
+    int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
+#if !RASTER_USE_NEON
+    (void)mp;
+#endif
+    int64_t sx_base_hi = (int64_t)src_x + (int64_t)tx - (int64_t)x0 - 1;
+    uint32_t rev[64];
+
+    for (int y = y0; y < y1; y++) {
+        const uint32_t *srow = (const uint32_t *)(src + (size_t)(src_y + (y - ty)) * (size_t)src_w * 4u);
+        uint8_t *drow = dst + ((size_t)y * (size_t)dst_w + (size_t)x0) * 4u;
+        for (int base = 0; base < span_w; base += 64) {
+            int len = span_w - base;
+            if (len > 64) len = 64;
+            int64_t sx_hi = sx_base_hi - (int64_t)base;
+            int k = 0;
+#if RASTER_USE_NEON
+            uint32x4_t v_any = vdupq_n_u32(0);
+            for (; k + 4 <= len; k += 4) {
+                uint32x4_t v = vld1q_u32(srow + (sx_hi - k - 3));
+                uint32x4_t r64 = vrev64q_u32(v);
+                uint32x4_t r = vextq_u32(r64, r64, 2);
+                vst1q_u32(rev + k, r);
+                v_any = vorrq_u32(v_any, r);
+            }
+            uint32_t any_alpha = vgetq_lane_u32(v_any, 0) | vgetq_lane_u32(v_any, 1)
+                               | vgetq_lane_u32(v_any, 2) | vgetq_lane_u32(v_any, 3);
+#else
+            uint32_t any_alpha = 0u;
+#endif
+            for (; k < len; k++) {
+                uint32_t px = srow[sx_hi - k];
+                rev[k] = px;
+                any_alpha |= px;
+            }
+            if (allow_zero_skip && (any_alpha & 0xff000000u) == 0u)
+                continue;
+            uint8_t *dp = drow + (size_t)base * 4u;
+#if RASTER_USE_NEON
+            if (unmodulated) {
+                neon_blend_span_alpha(dp, (const uint8_t *)rev, len);
+            } else {
+                neon_blend_span_mod(dp, (const uint8_t *)rev, len, mp, luts, blend);
+            }
+#else
+            if (unmodulated) {
+                for (int j = 0; j < len; j++) {
+                    uint32_t p = rev[j];
+                    uint8_t a = (uint8_t)(p >> 24);
+                    if (a == 255u) {
+                        memcpy(dp + (size_t)j * 4u, &p, 4u);
+                    } else if (a != 0u) {
+                        blend_pixel_u8(dp + (size_t)j * 4u, (uint8_t)p, (uint8_t)(p >> 8),
+                                       (uint8_t)(p >> 16), a, SWITCH_BLEND_ALPHA);
+                    }
+                }
+            } else {
+                for (int j = 0; j < len; j++) {
+                    const uint8_t *sp = (const uint8_t *)(rev + j);
+                    uint8_t sa = luts->a[sp[3]];
+                    if (sa != 0u || !allow_zero_skip)
+                        blend_pixel_u8(dp + (size_t)j * 4u, luts->r[sp[0]], luts->g[sp[1]], luts->b[sp[2]], sa, blend);
+                }
+            }
+#endif
+        }
+    }
+}
+
 void switch_raster_blit_rgba(
     uint8_t *dst, int dst_w, int dst_h,
     const uint8_t *src, int src_w, int src_h,
@@ -1419,6 +1667,10 @@ void switch_raster_blit_rgba(
         return;
     if (src_x < 0 || src_y < 0 || (int64_t)src_x + (int64_t)width > src_w ||
         (int64_t)src_y + (int64_t)height > src_h)
+        return;
+
+    int cx0, cy0, cx1, cy1;
+    if (!get_clip_bounds(dst_w, dst_h, &cx0, &cy0, &cx1, &cy1))
         return;
 
     float strength = tint_strength < 0.0f ? 0.0f : (tint_strength > 1.0f ? 1.0f : tint_strength);
@@ -1444,12 +1696,12 @@ void switch_raster_blit_rgba(
 
     int tx = 0, ty = 0;
     if (try_integer_translation(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, &tx, &ty)) {
-        int x0 = tx > 0 ? tx : 0;
-        int y0 = ty > 0 ? ty : 0;
+        int x0 = tx > cx0 ? tx : cx0;
+        int y0 = ty > cy0 ? ty : cy0;
         int64_t ex = (int64_t)tx + (int64_t)width;
         int64_t ey = (int64_t)ty + (int64_t)height;
-        int x1 = ex < (int64_t)dst_w ? (int)ex : dst_w;
-        int y1 = ey < (int64_t)dst_h ? (int)ey : dst_h;
+        int x1 = ex < (int64_t)cx1 ? (int)ex : cx1;
+        int y1 = ey < (int64_t)cy1 ? (int)ey : cy1;
         if (x1 <= x0 || y1 <= y0) return;
 
         if (unmodulated) {
@@ -1464,6 +1716,21 @@ void switch_raster_blit_rgba(
         return;
     }
 
+    if (try_integer_hflip(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, &tx, &ty)) {
+        int64_t sx0 = (int64_t)tx - (int64_t)width;
+        int64_t ex = (int64_t)tx;
+        int64_t sy0 = (int64_t)ty;
+        int64_t ey = (int64_t)ty + (int64_t)height;
+        int x0 = sx0 > (int64_t)cx0 ? (int)sx0 : cx0;
+        int x1 = ex < (int64_t)cx1 ? (int)ex : cx1;
+        int y0 = sy0 > (int64_t)cy0 ? (int)sy0 : cy0;
+        int y1 = ey < (int64_t)cy1 ? (int)ey : cy1;
+        if (x1 <= x0 || y1 <= y0) return;
+        blit_integer_hflip(dst, dst_w, src, src_w, src_x, src_y, tx, ty, x0, y0, x1, y1,
+                           unmodulated, luts, &mp, blend);
+        return;
+    }
+
     // Fast NEON subpixel translation (smooth pans, directional blurs, camera sway, subpixel map dots):
     // dispatch BEFORE 64-bit matrix inversion and 4-corner projection since the transform is pure translation.
     if (m_xx == 1.0 && m_yy == 1.0 && m_xy == 0.0 && m_yx == 0.0 &&
@@ -1472,10 +1739,10 @@ void switch_raster_blit_rgba(
         int y0 = (int)floor(m_ty);
         int x1 = (int)ceil(m_tx + (double)width);
         int y1 = (int)ceil(m_ty + (double)height);
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 > dst_w) x1 = dst_w;
-        if (y1 > dst_h) y1 = dst_h;
+        if (x0 < cx0) x0 = cx0;
+        if (y0 < cy0) y0 = cy0;
+        if (x1 > cx1) x1 = cx1;
+        if (y1 > cy1) y1 = cy1;
         if (x1 <= x0 || y1 <= y0) return;
         blit_subpixel_translated(dst, dst_w, src, src_w, src_h, src_x, src_y, width, height,
                                  m_tx, m_ty, x0, y0, x1, y1, unmodulated, luts, &mp, blend);
@@ -1487,7 +1754,7 @@ void switch_raster_blit_rgba(
         return;
 
     int x0, y0, x1, y1;
-    compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, dst_w, dst_h, &x0, &y0, &x1, &y1);
+    compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, cx0, cy0, cx1, cy1, &x0, &y0, &x1, &y1);
     if (x1 <= x0 || y1 <= y0) return;
 
     int allow_zero_skip = (blend != SWITCH_BLEND_COPY_ALL);
@@ -1849,6 +2116,9 @@ void switch_raster_fill_rgba(
 {
     if (!dst || dst_w <= 0 || dst_h <= 0 || width <= 0 || height <= 0)
         return;
+    int cx0, cy0, cx1, cy1;
+    if (!get_clip_bounds(dst_w, dst_h, &cx0, &cy0, &cx1, &cy1))
+        return;
     float op = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
     uint8_t a = fragment_unorm(op * 255.0f);
     if (a == 0u) return;
@@ -1859,12 +2129,12 @@ void switch_raster_fill_rgba(
 
     int tx = 0, ty = 0;
     if (try_integer_translation(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, &tx, &ty)) {
-        int x0 = tx > 0 ? tx : 0;
-        int y0 = ty > 0 ? ty : 0;
+        int x0 = tx > cx0 ? tx : cx0;
+        int y0 = ty > cy0 ? ty : cy0;
         int64_t ex = (int64_t)tx + (int64_t)width;
         int64_t ey = (int64_t)ty + (int64_t)height;
-        int x1 = ex < (int64_t)dst_w ? (int)ex : dst_w;
-        int y1 = ey < (int64_t)dst_h ? (int)ey : dst_h;
+        int x1 = ex < (int64_t)cx1 ? (int)ex : cx1;
+        int y1 = ey < (int64_t)cy1 ? (int)ey : cy1;
         fill_rect_rgba_alpha(dst, dst_w, x0, y0, x1, y1, r, g, b, a);
         return;
     }
@@ -1874,7 +2144,7 @@ void switch_raster_fill_rgba(
         return;
 
     int x0, y0, x1, y1;
-    compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, dst_w, dst_h, &x0, &y0, &x1, &y1);
+    compute_bounds(m_xx, m_xy, m_yx, m_yy, m_tx, m_ty, width, height, cx0, cy0, cx1, cy1, &x0, &y0, &x1, &y1);
     if (x1 <= x0 || y1 <= y0) return;
 
     // Axis-aligned fill: compute single contiguous [fx0, fx1) x [fy0, fy1) analytically and reuse NEON span fill!
@@ -2555,16 +2825,20 @@ static void draw_triangle(
     int64_t max_x = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
     int64_t max_y = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
 
+    int cx0, cy0, cx1, cy1;
+    if (!get_clip_bounds(dst_w, dst_h, &cx0, &cy0, &cx1, &cy1)) return;
+
     const int64_t half_sub = POLY_SUBPIXEL_ONE / 2;
     if (max_x < half_sub || max_y < half_sub) return;
     int64_t x0l = (min_x > half_sub) ? ((min_x + half_sub - 1) >> POLY_SUBPIXEL_BITS) : 0;
     int64_t y0l = (min_y > half_sub) ? ((min_y + half_sub - 1) >> POLY_SUBPIXEL_BITS) : 0;
     int64_t x1l = (max_x - half_sub) >> POLY_SUBPIXEL_BITS;
     int64_t y1l = (max_y - half_sub) >> POLY_SUBPIXEL_BITS;
-    int x0 = (int)x0l;
-    int y0 = (int)y0l;
-    int x1 = x1l < (int64_t)(dst_w - 1) ? (int)x1l : (dst_w - 1);
-    int y1 = y1l < (int64_t)(dst_h - 1) ? (int)y1l : (dst_h - 1);
+    if (x0l >= (int64_t)cx1 || y0l >= (int64_t)cy1 || x1l < (int64_t)cx0 || y1l < (int64_t)cy0) return;
+    int x0 = x0l > (int64_t)cx0 ? (int)x0l : cx0;
+    int y0 = y0l > (int64_t)cy0 ? (int)y0l : cy0;
+    int x1 = x1l < (int64_t)(cx1 - 1) ? (int)x1l : (cx1 - 1);
+    int y1 = y1l < (int64_t)(cy1 - 1) ? (int)y1l : (cy1 - 1);
     if (x1 < x0 || y1 < y0) return;
 
     int64_t min_ab = poly_top_left(bx - ax, by - ay) ? 0 : 1;

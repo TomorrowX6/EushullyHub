@@ -57,6 +57,10 @@ public sealed partial class GfxState
         internal FramePolygonVertex[]?[]? PingPongModulatedVertices;
         internal int PingPongIndex;
         internal long LastPingPongFrameId = -1;
+        internal RenderObjectExtras? CachedStaticExtras;
+        internal FramePolygonGeometry? CachedStaticGeometry;
+        internal PolygonTextureState CachedStaticTex0;
+        internal PolygonTextureState CachedStaticTex1;
 
         internal GfxPolygon Clone() => new()
         {
@@ -120,7 +124,8 @@ public sealed partial class GfxState
         polygon.Geometry = null;
         polygon.GeometryIsPooled = false;
         polygon.PingPongModulatedVertices = null;
-        MarkRetainedMutation();
+        polygon.CachedStaticExtras = null;
+        MarkHandleMutation(handle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x321 (gfx_polygon_set_texture@0x496860): the surface slot of texture stage 0 or 1. The caller
@@ -130,7 +135,7 @@ public sealed partial class GfxState
         GfxPolygon polygon = GetOrCreatePolygon(handle);
         if (stage == 0) polygon.TextureSlot0 = surfaceSlot;
         else polygon.TextureSlot1 = surfaceSlot;
-        MarkRetainedMutation();
+        MarkHandleMutation(handle, animFlagsMayChange: false);
     }
 
     /// <summary>The colour ops 0x322 and 0x323 build from their alpha and RGB operands: an alpha of 0x100 or more is
@@ -154,7 +159,7 @@ public sealed partial class GfxState
         polygon.BlendMode = blendMode;
         polygon.Color = argb;
         polygon.ShownColor = argb;
-        MarkRetainedMutation();
+        MarkHandleMutation(handle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x323 (gfx_polygon_fade_color@0x496910): fade the polygon's colour to <paramref name="target"/>
@@ -168,7 +173,7 @@ public sealed partial class GfxState
         polygon.FadeDelayMs = delayMs;
         polygon.FadeDurationMs = durationMs;
         polygon.FadeTarget = target;
-        MarkRetainedMutation();
+        MarkHandleMutation(handle, animFlagsMayChange: false);
     }
 
     // gfx_render_polygon@0x496d10's fade, at a draw: the start is the frame time of the first draw; a duration below 1
@@ -498,12 +503,35 @@ public sealed partial class GfxState
     private RenderObject BuildPolygonRenderObject(long handle, GfxPolygon polygon, long nowMs, bool poolExtras)
     {
         SamplePolygonFade(polygon, nowMs);
-        var state = new PolygonRenderState(LowerPolygon(polygon, CullMode, allowPingPong: poolExtras && _allowLive2DPingPong),
-                                           Texture(polygon.TextureSlot0),
-                                           Texture(polygon.TextureSlot1));
-        RenderObjectExtras extras = poolExtras
-            ? _extrasPool.Rent(polygon: state)
-            : new RenderObjectExtras(Polygon: state);
+        bool allowPingPong = poolExtras && _allowLive2DPingPong;
+        FramePolygonGeometry geom = LowerPolygon(polygon, CullMode, allowPingPong: allowPingPong);
+        PolygonTextureState tex0 = Texture(polygon.TextureSlot0);
+        PolygonTextureState tex1 = Texture(polygon.TextureSlot1);
+        RenderObjectExtras extras;
+        if (poolExtras)
+        {
+            extras = _extrasPool.Rent(polygon: new PolygonRenderState(geom, tex0, tex1));
+        }
+        else if (!polygon.FadeEnabled
+            && !polygon.GeometryIsPooled
+            && polygon.CachedStaticExtras is { } cachedExtras
+            && ReferenceEquals(polygon.CachedStaticGeometry, geom)
+            && polygon.CachedStaticTex0 == tex0
+            && polygon.CachedStaticTex1 == tex1)
+        {
+            extras = cachedExtras;
+        }
+        else
+        {
+            extras = new RenderObjectExtras(Polygon: new PolygonRenderState(geom, tex0, tex1));
+            if (!polygon.FadeEnabled && !polygon.GeometryIsPooled)
+            {
+                polygon.CachedStaticExtras = extras;
+                polygon.CachedStaticGeometry = geom;
+                polygon.CachedStaticTex0 = tex0;
+                polygon.CachedStaticTex1 = tex1;
+            }
+        }
         // To code that knows no polygons this is an object that draws nothing: no surface, and opaque.
         return new RenderObject(handle, 0, -1, 0, 0, 0, 0, 0, 0, default, 255, 0xffffff, 0,
                                 BlendKind.Opaque, false, timeVarying: polygon.FadeEnabled,

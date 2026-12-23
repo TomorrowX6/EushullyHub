@@ -33,6 +33,7 @@ enum {
     SWITCH_BUF_CRC32_MSB = 6,
     SWITCH_BUF_CRC32_REFLECTED = 7,
     SWITCH_BUF_REVEAL_RECTS = 8,
+    SWITCH_BUF_SET_CLIP_RECT = 9,
 };
 
 // Surface opcodes for SwitchSurfaceOpArgs.op.
@@ -284,6 +285,8 @@ int32_t switch_accel_surface_op(const SwitchSurfaceOpArgs *args);
 int32_t switch_accel_lower_leaf(const SwitchLeafArgs *args);
 
 // Direct functions retained for C callers & unit tests.
+void switch_raster_set_clip_rect(int enabled, int x0, int y0, int x1, int y1);
+
 void switch_raster_blit_rgba(
     uint8_t *dst, int dst_w, int dst_h,
     const uint8_t *src, int src_w, int src_h,

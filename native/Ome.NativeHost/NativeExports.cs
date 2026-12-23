@@ -1084,6 +1084,7 @@ public static unsafe class NativeExports
     private const int SwitchBufCrc32Msb = 6;
     private const int SwitchBufCrc32Reflected = 7;
     private const int SwitchBufRevealRects = 8;
+    private const int SwitchBufSetClipRect = 9;
 
     private const int SwitchSurfFillRect = 0;
     private const int SwitchSurfBlitAlphaKey = 1;
@@ -1426,6 +1427,22 @@ public static unsafe class NativeExports
                 }
             };
 
+            Ome.Engine.Model.SoftwareAffineRasterizer.NativeSetClipRect = (x0, y0, x1, y1, enabled) =>
+            {
+                long packedOrigin = enabled
+                    ? unchecked((long)(((ulong)(uint)y0 << 32) | (uint)x0))
+                    : 0L;
+                SwitchBufferOpArgs args = new()
+                {
+                    Op = SwitchBufSetClipRect,
+                    Arg0 = enabled ? x1 : 0,
+                    Arg1 = enabled ? y1 : 0,
+                    Arg2 = enabled ? 1 : 0,
+                    Arg64 = packedOrigin,
+                };
+                bufferOp(&args);
+            };
+
             mask |= 0x008;
         }
         else
@@ -1438,6 +1455,7 @@ public static unsafe class NativeExports
             Ome.Engine.Hosting.NativeAcceleration.Mosaic = null;
             Ome.Engine.Hosting.NativeAcceleration.Crc32Msb = null;
             Ome.Engine.Hosting.NativeAcceleration.Crc32Reflected = null;
+            Ome.Engine.Model.SoftwareAffineRasterizer.NativeSetClipRect = null;
         }
 
         // Bit 4 (0x010): DrawGlyph

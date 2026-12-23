@@ -480,6 +480,7 @@ _Static_assert(sizeof(SwitchLeafArgs) == 136, "SwitchLeafArgs size mismatch");
 _Static_assert(sizeof(SwitchNativeAccelTable) == 96, "SwitchNativeAccelTable size mismatch");
 _Static_assert(SWITCH_NATIVE_ACCEL_ABI_VERSION == 4, "SWITCH_NATIVE_ACCEL_ABI_VERSION must be 4");
 _Static_assert(SWITCH_BUF_REVEAL_RECTS == 8, "SWITCH_BUF_REVEAL_RECTS must be 8");
+_Static_assert(SWITCH_BUF_SET_CLIP_RECT == 9, "SWITCH_BUF_SET_CLIP_RECT must be 9");
 _Static_assert(SWITCH_SURF_MOSAIC_RECT == 10, "SWITCH_SURF_MOSAIC_RECT must be 10");
 
 // Pin SWITCH_BLEND_* enum values to match C# Ome.Engine.Devices/Model/BlendKind.cs EXACTLY!
@@ -1626,6 +1627,7 @@ from pathlib import Path
 
 tmp = Path(sys.argv[1])
 syms = [
+    "switch_raster_set_clip_rect",
     "switch_raster_blit_rgba", "switch_accel_blit_rgba",
     "switch_raster_fill_rgba", "switch_accel_fill_rgba",
     "switch_accel_draw_polygon", "switch_raster_bake_colorkey",
@@ -1650,6 +1652,7 @@ for sym in syms:
 decls = "\n".join(line for line in hdr.splitlines() if "ref_switch_" in line and not line.strip().startswith("//"))
 (tmp / "ref_decls.h").write_text(
     "#ifndef REF_DECLS_H\n#define REF_DECLS_H\n#include \"switch_raster.h\"\n"
+    "void ref_switch_raster_set_clip_rect(int,int,int,int,int);\n"
     "void ref_switch_raster_blit_rgba(uint8_t*,int,int,const uint8_t*,int,int,int,int,int,int,"
     "double,double,double,double,double,double,int64_t,float,float,int,int);\n"
     "void ref_switch_accel_blit_rgba(const SwitchBlitArgs*);\n"
@@ -2120,6 +2123,131 @@ int main(void)
         assert(ref_switch_accel_buffer_op(&ra) == 1);
         assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) == 0);
         free(rsrc);
+
+        // 4d. Integer H-flip (-1, 1), opaque/transparent span fast paths, dv_fp==0 textured poly, and SWITCH_BUF_SET_CLIP_RECT parity
+        uint8_t *hsrc = malloc(64 * 48 * 4);
+        assert(hsrc);
+        for (int y = 0; y < 48; y++) {
+            for (int x = 0; x < 64; x++) {
+                size_t p = ((size_t)y * 64u + (size_t)x) * 4u;
+                hsrc[p + 0] = (uint8_t)((x * 7 + y * 3) & 255);
+                hsrc[p + 1] = (uint8_t)((x * 5 + y * 11) & 255);
+                hsrc[p + 2] = (uint8_t)((x * 13 + y * 2) & 255);
+                // Mix full-transparent 8px blocks, full-opaque 8px blocks, and partial-alpha blocks
+                hsrc[p + 3] = (x < 16) ? 0u : (x < 40 ? 255u : (uint8_t)((x * 19 + y * 23) & 255));
+            }
+        }
+        int hblends[] = { SWITCH_BLEND_ALPHA, SWITCH_BLEND_ADDITIVE, SWITCH_BLEND_SUBTRACTIVE, SWITCH_BLEND_COPY, SWITCH_BLEND_COPY_ALL };
+        double htxs[] = { 60.0, 20.0, (double)DW + 12.0 };
+        double htys[] = { 4.0, -10.0, (double)DH - 20.0 };
+        for (int bi = 0; bi < 5; bi++) {
+            for (int ti = 0; ti < 3; ti++) {
+                for (int mod = 0; mod < 3; mod++) {
+                    int64_t tint = (mod == 0) ? 0xffffff : (mod == 1 ? 0x80a0c0 : 0x40c080);
+                    float tstr = (mod == 2) ? 0.4f : 0.0f;
+                    float op = (mod == 0) ? 1.0f : (mod == 1 ? 1.0f : 0.65f);
+                    int mult = (mod == 1) ? 1 : 0;
+                    memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                    memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                    switch_raster_blit_rgba(d_neon, DW, DH, hsrc, 64, 48, 2, 3, 58, 42,
+                        -1.0, 0.0, 0.0, 1.0, htxs[ti], htys[ti], tint, tstr, op, mult, hblends[bi]);
+                    ref_switch_raster_blit_rgba(d_ref, DW, DH, hsrc, 64, 48, 2, 3, 58, 42,
+                        -1.0, 0.0, 0.0, 1.0, htxs[ti], htys[ti], tint, tstr, op, mult, hblends[bi]);
+                    assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= (mod == 0 ? 0 : (mod == 1 ? 1 : 2)));
+                }
+            }
+        }
+
+        // Tilted dv_fp==0 textured card polygon (opaque & dimmed & additive) NEON vs scalar parity
+        SwitchPolygonVertex card_v[6] = {
+            { 12.0f, 5.25f, 0xffffffffu, 0.0f, 0.0f }, { 58.0f, 5.25f, 0xffffffffu, 1.0f, 0.0f }, { 6.0f, 44.75f, 0xffffffffu, 0.0f, 1.0f },
+            { 58.0f, 5.25f, 0xffffffffu, 1.0f, 0.0f }, { 52.0f, 44.75f, 0xffffffffu, 1.0f, 1.0f }, { 6.0f, 44.75f, 0xffffffffu, 0.0f, 1.0f },
+        };
+        uint32_t card_cols[3] = { 0xffffffffu, 0xff808080u, 0xb0d0e0f0u };
+        int pblends[3] = { SWITCH_POLY_BLEND_ALPHA, SWITCH_POLY_BLEND_ADDITIVE, SWITCH_POLY_BLEND_SUBTRACTIVE };
+        for (int ci = 0; ci < 3; ci++) {
+            for (int v = 0; v < 6; v++) card_v[v].argb = card_cols[ci];
+            for (int pi = 0; pi < 3; pi++) {
+                memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                SwitchPolygonArgs cpa = {
+                    .dst = d_neon, .vertices = card_v, .first = hsrc, .second = NULL,
+                    .dst_w = DW, .dst_h = DH, .vertex_count = 6,
+                    .blend = pblends[pi], .opacity = (ci == 2 ? 0.8f : 1.0f),
+                    .first_w = 64, .first_h = 48
+                };
+                switch_accel_draw_polygon(&cpa);
+                cpa.dst = d_ref;
+                ref_switch_accel_draw_polygon(&cpa);
+                assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= (ci == 0 ? 0 : 1));
+            }
+        }
+
+        // SWITCH_BUF_SET_CLIP_RECT parity: clipped blit/fill/polygon matches unclipped inside rect (0-diff!) and preserves outside
+        {
+            const int CX0 = 13, CY0 = 9, CX1 = 49, CY1 = 37;
+            uint8_t *d_full_neon = malloc((size_t)DW * DH * 4);
+            uint8_t *d_full_ref  = malloc((size_t)DW * DH * 4);
+            assert(d_full_neon && d_full_ref);
+            memcpy(d_full_neon, bg0, (size_t)DW * DH * 4);
+            memcpy(d_full_ref,  bg0, (size_t)DW * DH * 4);
+            memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+            memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+
+            // Unclipped reference sequences (NEON and scalar separately)
+            for (int v = 0; v < 6; v++) card_v[v].argb = 0xffffffffu;
+            SwitchPolygonArgs cpa = { .dst = d_full_neon, .vertices = card_v, .first = hsrc, .dst_w = DW, .dst_h = DH, .vertex_count = 6, .blend = SWITCH_POLY_BLEND_ALPHA, .opacity = 1.0f, .first_w = 64, .first_h = 48 };
+            switch_raster_fill_rgba(d_full_neon, DW, DH, 50, 40, 1.0, 0.0, 0.0, 1.0, 5.0, 5.0, 0x204060, 0.5f);
+            switch_raster_blit_rgba(d_full_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 0xffffff, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+            switch_raster_blit_rgba(d_full_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, -1.0, 0.0, 0.0, 1.0, 62.0, 3.0, 0x80a0ff, 0.0f, 0.7f, 1, SWITCH_BLEND_ALPHA);
+            switch_raster_blit_rgba(d_full_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 0.9, 0.25, -0.25, 0.9, 12.0, 4.0, 0xffffff, 0.0f, 0.8f, 0, SWITCH_BLEND_ALPHA);
+            switch_accel_draw_polygon(&cpa);
+
+            ref_switch_raster_fill_rgba(d_full_ref, DW, DH, 50, 40, 1.0, 0.0, 0.0, 1.0, 5.0, 5.0, 0x204060, 0.5f);
+            ref_switch_raster_blit_rgba(d_full_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 0xffffff, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+            ref_switch_raster_blit_rgba(d_full_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, -1.0, 0.0, 0.0, 1.0, 62.0, 3.0, 0x80a0ff, 0.0f, 0.7f, 1, SWITCH_BLEND_ALPHA);
+            ref_switch_raster_blit_rgba(d_full_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 0.9, 0.25, -0.25, 0.9, 12.0, 4.0, 0xffffff, 0.0f, 0.8f, 0, SWITCH_BLEND_ALPHA);
+            cpa.dst = d_full_ref;
+            ref_switch_accel_draw_polygon(&cpa);
+
+            // Clipped via SWITCH_BUF_SET_CLIP_RECT (NEON and scalar ref)
+            SwitchBufferOpArgs clip_on = {
+                .op = SWITCH_BUF_SET_CLIP_RECT, .arg0 = CX1, .arg1 = CY1, .arg2 = 1,
+                .arg64 = (int64_t)(((uint64_t)(uint32_t)CY0 << 32) | (uint32_t)CX0)
+            };
+            SwitchBufferOpArgs clip_off = { .op = SWITCH_BUF_SET_CLIP_RECT, .arg2 = 0 };
+            assert(switch_accel_buffer_op(&clip_on) == 1);
+            assert(ref_switch_accel_buffer_op(&clip_on) == 1);
+
+            switch_raster_fill_rgba(d_neon, DW, DH, 50, 40, 1.0, 0.0, 0.0, 1.0, 5.0, 5.0, 0x204060, 0.5f);
+            switch_raster_blit_rgba(d_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 0xffffff, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+            switch_raster_blit_rgba(d_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, -1.0, 0.0, 0.0, 1.0, 62.0, 3.0, 0x80a0ff, 0.0f, 0.7f, 1, SWITCH_BLEND_ALPHA);
+            switch_raster_blit_rgba(d_neon, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 0.9, 0.25, -0.25, 0.9, 12.0, 4.0, 0xffffff, 0.0f, 0.8f, 0, SWITCH_BLEND_ALPHA);
+            cpa.dst = d_neon;
+            switch_accel_draw_polygon(&cpa);
+
+            ref_switch_raster_fill_rgba(d_ref, DW, DH, 50, 40, 1.0, 0.0, 0.0, 1.0, 5.0, 5.0, 0x204060, 0.5f);
+            ref_switch_raster_blit_rgba(d_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 1.0, 0.0, 0.0, 1.0, 2.0, 2.0, 0xffffff, 0.0f, 1.0f, 0, SWITCH_BLEND_ALPHA);
+            ref_switch_raster_blit_rgba(d_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, -1.0, 0.0, 0.0, 1.0, 62.0, 3.0, 0x80a0ff, 0.0f, 0.7f, 1, SWITCH_BLEND_ALPHA);
+            ref_switch_raster_blit_rgba(d_ref, DW, DH, hsrc, 64, 48, 0, 0, 64, 48, 0.9, 0.25, -0.25, 0.9, 12.0, 4.0, 0xffffff, 0.0f, 0.8f, 0, SWITCH_BLEND_ALPHA);
+            cpa.dst = d_ref;
+            ref_switch_accel_draw_polygon(&cpa);
+
+            assert(switch_accel_buffer_op(&clip_off) == 1);
+            assert(ref_switch_accel_buffer_op(&clip_off) == 1);
+
+            for (int y = 0; y < DH; y++) {
+                for (int x = 0; x < DW; x++) {
+                    size_t off = ((size_t)y * (size_t)DW + (size_t)x) * 4u;
+                    int inside = (x >= CX0 && x < CX1 && y >= CY0 && y < CY1);
+                    assert(memcmp(d_neon + off, (inside ? d_full_neon : bg0) + off, 4) == 0);
+                    assert(memcmp(d_ref  + off, (inside ? d_full_ref  : bg0) + off, 4) == 0);
+                }
+            }
+            free(d_full_neon);
+            free(d_full_ref);
+        }
+        free(hsrc);
     }
 
     // 5. Codecs surface ops parity: surf_blit_alpha_key, surf_scale_blit_alpha_key, surf_blend_over (0-diff!)
@@ -3230,6 +3358,7 @@ assert "png_bytep *volatile rows = NULL;" in codecs_c
 # SW-03: reject signed negative out_cap
 assert "args->out_cap <= 0" in codecs_c
 assert "SWITCH_BUF_REVEAL_RECTS" in codecs_c
+assert "SWITCH_BUF_SET_CLIP_RECT" in codecs_c
 assert "SWITCH_SURF_MOSAIC_RECT" in codecs_c
 
 bridge_c = Path("mono_bridge.c").read_text()
@@ -3285,6 +3414,7 @@ assert "SWITCH_BLEND_COPY = 4," in raster_h
 assert "SWITCH_BLEND_COPY_ALL = 5," in raster_h
 assert "SWITCH_NATIVE_ACCEL_ABI_VERSION 4" in raster_h
 assert "SWITCH_BUF_REVEAL_RECTS = 8," in raster_h
+assert "SWITCH_BUF_SET_CLIP_RECT = 9," in raster_h
 assert "SWITCH_SURF_MOSAIC_RECT = 10," in raster_h
 assert "SwitchLeafArgs" in raster_h
 raster_c = Path("switch_raster.c").read_text()
