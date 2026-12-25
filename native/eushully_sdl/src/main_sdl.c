@@ -1324,6 +1324,9 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         case SDL_APP_WILLENTERBACKGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 1);
             cancel_touch_state(touch);
+#ifndef __SWITCH__
+            ome_set_movies_paused(1);
+#endif
             if (ATOMIC_XCHG_ACQREL(g_pending_save_flush, 0) != 0) {
                 ome_flush_saves();
             }
@@ -1347,6 +1350,9 @@ static int handle_sdl_event(const SDL_Event* ev, TouchState* touch) {
         }
         case SDL_APP_DIDENTERFOREGROUND: {
             ATOMIC_STORE_REL(g_app_paused, 0);
+#ifndef __SWITCH__
+            ome_set_movies_paused(0);
+#endif
             ATOMIC_STORE_REL(g_metrics_dirty, 0);
             refresh_window_metrics();
             if (g_use_gpu) {
@@ -2243,11 +2249,23 @@ int main(int argc, char** argv) {
 #endif
 
     char err_buf[4096] = { 0 };
-#ifdef EUSHULLY_IOS
+#ifndef __SWITCH__
     int create_status = ome_create_with_movies(&cfg, &cbs, g_headless ? NULL : &eushully_movie_audio,
                                               err_buf, (int)sizeof(err_buf));
 #else
     int create_status = ome_create(&cfg, &cbs, err_buf, (int)sizeof(err_buf));
+#endif
+#ifdef __ANDROID__
+    if (create_status == 0) {
+        uint32_t movie_abi = ome_movie_backend_version();
+        if (movie_abi == 3) {
+            LOGI("FFmpeg movie backend ready (ABI v%u)", movie_abi);
+        } else {
+            char movie_err[1024] = { 0 };
+            ome_get_last_error(movie_err, (int)sizeof(movie_err));
+            LOGE("FFmpeg movie backend unavailable (ABI=%u): %s", movie_abi, movie_err);
+        }
+    }
 #endif
     if (create_status != 0) {
         char last_err[4096] = { 0 };

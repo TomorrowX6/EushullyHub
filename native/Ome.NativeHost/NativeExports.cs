@@ -462,6 +462,17 @@ public static unsafe class NativeExports
         finally { ReleaseSession(); }
     }
 
+#if !EUSHULLY_SWITCH
+    [UnmanagedCallersOnly(EntryPoint = "ome_set_movies_paused")]
+    public static void SetMoviesPaused(int paused)
+    {
+        EngineSession? s = TryAcquireSession();
+        if (s == null) return;
+        try { s.SetMoviesPaused(paused != 0); } catch { }
+        finally { ReleaseSession(); }
+    }
+#endif
+
     [UnmanagedCallersOnly(EntryPoint = "ome_get_step_count")]
     public static int GetStepCount(long* outSteps)
     {

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
   cmake_policy(SET CMP0135 NEW)
@@ -154,16 +154,21 @@ elseif(CMAKE_ANDROID_ARCH_ABI STREQUAL "x86_64")
   set(FFMPEG_ARCH "x86_64")
   set(FFMPEG_TRIPLE "x86_64-linux-android")
 else()
-  message(FATAL_ERROR "Unsupported ABI for ffmpeg_wma: ${CMAKE_ANDROID_ARCH_ABI}")
+  message(FATAL_ERROR "Unsupported ABI for ffmpeg: ${CMAKE_ANDROID_ARCH_ABI}")
 endif()
 
 set(FFMPEG_CC "${NDK_LLVM_BIN}/${FFMPEG_TRIPLE}${FFMPEG_ANDROID_API}-clang")
 set(FFMPEG_SYSROOT "${NDK_LLVM_ROOT}/sysroot")
 
+set(OME_MOVIE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/openmaid/native/ome_movie_ffmpeg")
+file(READ "${OME_MOVIE_SOURCE_DIR}/ffmpeg-source.json" FFMPEG_SOURCE_PIN)
+string(JSON FFMPEG_URL GET "${FFMPEG_SOURCE_PIN}" url)
+string(JSON FFMPEG_SHA256 GET "${FFMPEG_SOURCE_PIN}" sha256)
+
 ExternalProject_Add(
-  ffmpeg_wma
-  URL https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
-  URL_HASH SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+  ffmpeg
+  URL "${FFMPEG_URL}"
+  URL_HASH "SHA256=${FFMPEG_SHA256}"
   CONFIGURE_COMMAND <SOURCE_DIR>/configure
     --prefix=${stagingDir}
     --enable-cross-compile
@@ -184,10 +189,8 @@ ExternalProject_Add(
     --disable-programs
     --disable-doc
     --disable-avdevice
-    --disable-avformat
     --disable-avfilter
-    --disable-swscale
-    --disable-swresample
+    --disable-debug
     --disable-network
     --disable-autodetect
     --disable-zlib
@@ -195,15 +198,26 @@ ExternalProject_Add(
     --disable-lzma
     --disable-iconv
     --disable-vulkan
+    --enable-avformat
     --enable-avcodec
     --enable-avutil
-    --enable-decoder=wmav2
-    --enable-decoder=wmav1
-    --enable-decoder=wmapro
+    --enable-swscale
+    --enable-swresample
+    --enable-demuxer=mpegps,mpegvideo
+    --enable-parser=mpegvideo,mpegaudio
+    --enable-decoder=mpeg1video,mpeg2video,mp1,mp1float,mp2,mp2float,mp3,mp3float,wmav1,wmav2,wmapro
     "--extra-cflags=-fPIC -O2 -ffunction-sections -fdata-sections"
   BUILD_COMMAND make -j${BUILD_NPROC}
   INSTALL_COMMAND make install
 )
+
+ExternalProject_Add(
+  ome_movie_ffmpeg
+  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/native/ome_movie_ffmpeg
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+  BUILD_ALWAYS YES
+)
+ExternalProject_Add_StepDependencies(ome_movie_ffmpeg configure ffmpeg)
 
 ExternalProject_Add(
   eushully_sdl
@@ -212,11 +226,12 @@ ExternalProject_Add(
              -DOME_ENGINE_LIB=${OME_ENGINE_LIB}
   BUILD_ALWAYS YES
 )
-ExternalProject_Add_StepDependencies(eushully_sdl configure SDL2 freetype libvorbis ffmpeg_wma)
+ExternalProject_Add_StepDependencies(eushully_sdl configure SDL2 freetype libvorbis ffmpeg)
 
 install(
   FILES ${stagingDir}/lib/libeushully_sdl.so
         ${stagingDir}/lib/libSDL2.so
         ${stagingDir}/lib/libarchive_jni.so
+        ${stagingDir}/lib/libome_movie_ffmpeg.so
         ${OME_ENGINE_LIB}
   DESTINATION ${androidProjectDir}/app/src/main/jniLibs/${CMAKE_ANDROID_ARCH_ABI})

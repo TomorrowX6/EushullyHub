@@ -158,6 +158,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private volatile bool _disposed;
     private int _redrawPending;
     private int _redrawClearPending;
+    private long _renderFrameCount;
     private int _pendingTrimLevel;
     private int _lastLowerUs;
     private int _lastDrawUs;
@@ -843,7 +844,7 @@ internal sealed unsafe class EngineSession : IDisposable
         }
         _aiTranslateFilter?.FlushPendingHudPrefetchIfDue();
 
-        _movies.ServiceFrame(0);
+        _movies.ServiceFrame(++_renderFrameCount);
         long lowerT0 = Stopwatch.GetTimestamp();
         FrameDescription? frame = _waits.RunFrameTurn(null, null, null, Math.Clamp(timeoutMs, 1, 32), out _);
         Volatile.Write(ref _lastLowerUs, ElapsedMicroseconds(lowerT0));
@@ -1151,6 +1152,7 @@ internal sealed unsafe class EngineSession : IDisposable
 
     public bool IsWaiting => _waits.IsWaiting;
     public bool IsModalMoviePlaying => _waits.IsModalMovieWaiting;
+    public void SetMoviesPaused(bool paused) => _movies.SetPaused(paused);
     public long Steps => _vm.Steps;
     public string LastError => _lastError;
 

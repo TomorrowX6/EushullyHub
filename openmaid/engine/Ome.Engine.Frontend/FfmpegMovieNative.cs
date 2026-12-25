@@ -223,19 +223,36 @@ internal static class FfmpegMovieNative
             RuntimeInformation.ProcessArchitecture);
         // A JIT runtime's base directory is Godot's data folder; a NativeAOT engine's is the executable's, and the
         // data folder is the engine library's own (OwnLibrary).
+        string? ownLibraryDir = OwnLibrary.Directory;
         string[] candidates =
         {
             configured == null ? "" : Path.Combine(configured, fileName),
             Path.Combine(AppContext.BaseDirectory, fileName),
-            OwnLibrary.Directory is { } library ? Path.Combine(library, fileName) : "",
+            ownLibraryDir is { } library ? Path.Combine(library, fileName) : "",
             Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", fileName),
         };
         foreach (string candidate in candidates)
             if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
                 return NativeLibrary.Load(candidate);
+        // On Android with useLegacyPackaging=false (extractNativeLibs=false), native .so files live uncompressed
+        // inside base.apk!/lib/<abi>/ and are mapped directly into the app's linker namespace via
+        // System.loadLibrary("ome_movie_ffmpeg"). File.Exists cannot see zip-backed apk!/ entries, so try
+        // loading the sibling apk!/ path and the linker-namespace library name directly.
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
+        {
+            if (IsApkBackedDirectory(ownLibraryDir)
+                && NativeLibrary.TryLoad(Path.Combine(ownLibraryDir!, fileName), out nint apkHandle))
+                return apkHandle;
+            if (NativeLibrary.TryLoad(fileName, assembly, searchPath, out nint nsHandle))
+                return nsHandle;
+        }
         throw new DllNotFoundException(
             $"{fileName} was not found; set OME_FFMPEG_NATIVE_DIR or package runtimes/{rid}/native");
     }
+
+    internal static bool IsApkBackedDirectory(string? directory)
+        => !string.IsNullOrEmpty(directory)
+           && directory.Contains(".apk!/", StringComparison.OrdinalIgnoreCase);
 
     internal static string RuntimeIdentifierFor(
         bool isWindows,

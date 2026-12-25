@@ -36,7 +36,32 @@ internal static class OwnLibrary
     }
 
     private static string? UnixPath(nint address)
-        => dladdr(address, out DlInfo info) != 0 && info.FileName != 0 ? Marshal.PtrToStringUTF8(info.FileName) : null;
+    {
+        try
+        {
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+                return dladdr_darwin(address, out DlInfo darwinInfo) != 0 && darwinInfo.FileName != 0
+                    ? Marshal.PtrToStringUTF8(darwinInfo.FileName)
+                    : null;
+            try
+            {
+                return dladdr_glibc(address, out DlInfo info) != 0 && info.FileName != 0
+                    ? Marshal.PtrToStringUTF8(info.FileName)
+                    : null;
+            }
+            catch (DllNotFoundException)
+            {
+                // Android Bionic (and musl/non-glibc Unixes) expose dladdr in libdl.so rather than libdl.so.2.
+                return dladdr_bionic(address, out DlInfo info) != 0 && info.FileName != 0
+                    ? Marshal.PtrToStringUTF8(info.FileName)
+                    : null;
+            }
+        }
+        catch (DllNotFoundException)
+        {
+            return null;
+        }
+    }
 
     [DllImport("kernel32.dll")]
     private static extern int GetModuleHandleExW(uint flags, nint address, out nint module);
@@ -51,7 +76,13 @@ internal static class OwnLibrary
     }
 
     // glibc keeps libdl.so.2 and its dladdr after 2.34 moved them into libc, so this name serves the 2.28 floor and
-    // newer releases alike.
-    [DllImport("libdl.so.2")]
-    private static extern int dladdr(nint address, out DlInfo info);
+    // newer releases alike. Android Bionic uses libdl.so and Apple platforms use libSystem.dylib.
+    [DllImport("libdl.so.2", EntryPoint = "dladdr")]
+    private static extern int dladdr_glibc(nint address, out DlInfo info);
+
+    [DllImport("libdl.so", EntryPoint = "dladdr")]
+    private static extern int dladdr_bionic(nint address, out DlInfo info);
+
+    [DllImport("libSystem.dylib", EntryPoint = "dladdr")]
+    private static extern int dladdr_darwin(nint address, out DlInfo info);
 }
