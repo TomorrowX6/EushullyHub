@@ -53,7 +53,7 @@ for abi in ${ABI_NAMES}; do
         exit 1
     fi
 
-    echo "==> Building SDL2, FreeType2, Ogg/Vorbis, libarchive, archive_jni, and eushully_sdl..."
+    echo "==> Building SDL2, FreeType2, Ogg/Vorbis, libarchive, archive_jni, FFmpeg/ome_movie_ffmpeg, and eushully_sdl..."
     cmake -B "${ROOT_DIR}/build/android-${abi}/native" \
         -S "${ROOT_DIR}" \
         -GNinja \
@@ -69,6 +69,22 @@ for abi in ${ABI_NAMES}; do
 
     if [ -x "${LLVM_STRIP}" ] && [ -d "${ROOT_DIR}/project/app/src/main/jniLibs/${abi}" ]; then
         "${LLVM_STRIP}" --strip-unneeded "${ROOT_DIR}/project/app/src/main/jniLibs/${abi}"/*.so
+    fi
+
+    MOVIE_SO="${ROOT_DIR}/project/app/src/main/jniLibs/${abi}/libome_movie_ffmpeg.so"
+    if [ ! -f "${MOVIE_SO}" ]; then
+        echo "Expected ${MOVIE_SO} after Android native install!" >&2
+        exit 1
+    fi
+    LLVM_NM="${NDK_LLVM_BIN}/llvm-nm"
+    if [ -x "${LLVM_NM}" ]; then
+        EXPORTED_SYMS="$("${LLVM_NM}" -D --defined-only "${MOVIE_SO}")"
+        for sym in ome_movie_abi_version ome_movie_open ome_movie_seek ome_movie_decode_video ome_movie_decode_audio ome_movie_last_error ome_movie_close; do
+            if ! printf '%s\n' "${EXPORTED_SYMS}" | grep -Eq "[[:space:]]${sym}\$"; then
+                echo "Missing exported symbol '${sym}' in ${MOVIE_SO}" >&2
+                exit 1
+            fi
+        done
     fi
 done
 

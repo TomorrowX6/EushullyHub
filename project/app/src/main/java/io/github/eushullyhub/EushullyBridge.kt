@@ -9,6 +9,7 @@ object EushullyBridge {
         if (loaded) return true
         return try {
             System.loadLibrary("SDL2")
+            System.loadLibrary("ome_movie_ffmpeg")
             System.loadLibrary("ome_engine")
             System.loadLibrary("eushully_sdl")
             loaded = true

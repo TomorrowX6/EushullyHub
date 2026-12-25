@@ -86,6 +86,6 @@ ExternalProject_Add(ffmpeg
         --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network
         --disable-avdevice --disable-avfilter --disable-debug --enable-static --disable-shared --enable-pic
         --enable-demuxer=mpegps,mpegvideo --enable-parser=mpegvideo,mpegaudio
-        --enable-decoder=mpeg1video,mp1,mp1float,mp2,mp2float,wmav1,wmav2,wmapro
+        --enable-decoder=mpeg1video,mpeg2video,mp1,mp1float,mp2,mp2float,mp3,mp3float,wmav1,wmav2,wmapro
     BUILD_COMMAND "${FFMPEG_MAKE}" -j4
     INSTALL_COMMAND "${FFMPEG_MAKE}" install)

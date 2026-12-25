@@ -114,8 +114,8 @@ static int g_audio_global_paused = 0;
 static AudioChannel g_ch[AUDIO_MAX_CHANNELS];
 static float g_bus_gain[AUDIO_MAX_BUSES];
 static int g_bus_muted[AUDIO_MAX_BUSES];
-static int g_user_bus_permille[AUDIO_MAX_BUSES] = { 1000, 1000, 1000, 1000 };
-static int g_user_bus_muted[AUDIO_MAX_BUSES] = { 0, 0, 0, 0 };
+static int g_user_bus_permille[AUDIO_MAX_BUSES] = { 1000, 1000, 1000, 1000, 1000 };
+static int g_user_bus_muted[AUDIO_MAX_BUSES] = { 0, 0, 0, 0, 0 };
 
 static inline float user_bus_gain(int bus) {
     if (bus < 0 || bus >= AUDIO_MAX_BUSES) return 1.0f;
@@ -126,7 +126,7 @@ static inline float user_bus_gain(int bus) {
     return (float)pm * 0.001f;
 }
 
-#ifdef EUSHULLY_IOS
+#ifndef __SWITCH__
 #define MOVIE_FRAMES 16384
 typedef struct MovieStream {
     struct MovieStream* next;
@@ -253,7 +253,9 @@ static double movie_heard(void* stream) {
     }
     if (!g_dev && s->resumed) {
         Uint64 now = SDL_GetPerformanceCounter();
-        movie_consume(s, (double)(now - s->last_tick) / SDL_GetPerformanceFrequency() * s->sample_rate * s->rate);
+        double dt = (double)(now - s->last_tick) / SDL_GetPerformanceFrequency();
+        if (dt > 0.25) dt = 0.25;
+        if (dt > 0.0) movie_consume(s, dt * s->sample_rate * s->rate);
         s->last_tick = now;
     }
     double heard = s->elapsed / s->sample_rate;
@@ -289,7 +291,9 @@ static void mix_movies(float* mix, int frames, float master_gain) {
     for (MovieStream* s = g_movies; s; s = s->next) {
         if (!s->resumed) continue;
         double step = (double)s->sample_rate * s->rate / AUDIO_OUT_RATE;
-        float gain = (s->muted || g_bus_muted[s->bus]) ? 0.0f : master_gain * g_bus_gain[s->bus] * user_bus_gain(s->bus);
+        float bus_user = (s->bus == 0) ? 1.0f : user_bus_gain(s->bus);
+        float bus_gain = (s->bus == 0) ? 1.0f : (g_bus_muted[s->bus] ? 0.0f : (g_bus_gain[s->bus] * bus_user));
+        float gain = s->muted ? 0.0f : master_gain * bus_gain;
         int i = 0;
         for (; i < frames && s->count; i++) {
             int next = s->count > 1 ? (s->head + 1) % MOVIE_FRAMES : s->head;
@@ -1711,7 +1715,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         }
     }
 
-#ifdef EUSHULLY_IOS
+#ifndef __SWITCH__
     if (active_cnt == 0 && !g_movies) {
 #else
     if (active_cnt == 0) {
@@ -1729,7 +1733,7 @@ static void audio_callback(void* userdata, Uint8* stream, int len) {
         if (slice > AUDIO_CALLBACK_FRAMES) slice = AUDIO_CALLBACK_FRAMES;
 
         memset(mix, 0, (size_t)slice * 2 * sizeof(float));
-#ifdef EUSHULLY_IOS
+#ifndef __SWITCH__
         mix_movies(mix, slice, master_gain);
 #endif
 
@@ -1960,7 +1964,7 @@ void eushully_audio_shutdown(void) {
         AudioSource* to_free[AUDIO_MAX_CHANNELS];
         SDL_LockMutex(g_mtx);
         __atomic_store_n(&g_audio_active, 0, __ATOMIC_RELEASE);
-#ifdef EUSHULLY_IOS
+#ifndef __SWITCH__
         while (g_movies) {
             MovieStream* next = g_movies->next;
             free(g_movies);

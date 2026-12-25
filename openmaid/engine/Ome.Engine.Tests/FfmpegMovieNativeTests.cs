@@ -28,4 +28,23 @@ public class FfmpegMovieNativeTests
 
         Assert.Contains("Linux/Wasm", error.Message);
     }
+
+    [Theory]
+    [InlineData("/data/app/~~abc/io.github.eushullyhub-xyz/base.apk!/lib/arm64-v8a", true)]
+    [InlineData("/data/app/io.github.eushullyhub/split_config.arm64_v8a.APK!/lib/arm64-v8a", true)]
+    [InlineData("/data/app/io.github.eushullyhub/lib/arm64", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsApkBackedDirectoryDetectsAndroidUnextractedNativeLibs(string? directory, bool expected)
+    {
+        Assert.Equal(expected, FfmpegMovieNative.IsApkBackedDirectory(directory));
+    }
+
+    [Fact]
+    public void OwnLibraryDirectoryDoesNotThrow()
+    {
+        // Under JIT OwnLibrary.Directory is null; under NativeAOT it resolves via dladdr/GetModuleHandleExW
+        // without crashing if libdl.so.2 is absent (e.g. Android Bionic uses libdl.so).
+        _ = OwnLibrary.Directory;
+    }
 }

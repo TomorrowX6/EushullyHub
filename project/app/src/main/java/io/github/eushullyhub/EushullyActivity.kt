@@ -190,6 +190,7 @@ class EushullyActivity : SDLActivity() {
 
     override fun getLibraries(): Array<String> = arrayOf(
         "SDL2",
+        "ome_movie_ffmpeg",
         "ome_engine",
         "eushully_sdl"
     )
