@@ -91,7 +91,7 @@ enum UpdateCheck {
     }
 
     static var currentMarketingVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.23"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.5.24"
     }
 
     static var currentVersionLabel: String {
