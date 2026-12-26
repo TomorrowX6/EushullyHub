@@ -399,16 +399,20 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
 
         val transView = findViewById<TextView>(R.id.hub_translation_badge)
-        val hasChinese = desc.hasChinese || desc.hasOnlineChinesePack
-        transView.text = getString(
-            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-        )
-        UiKit.styleChip(
-            transView,
-            if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
-            dot = false
-        )
-        transView.visibility = View.VISIBLE
+        if (AppSettings.isOnlineInstallEnabled(this)) {
+            val hasChinese = desc.hasChinese || desc.hasOnlineChinesePack
+            transView.text = getString(
+                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+            )
+            UiKit.styleChip(
+                transView,
+                if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
+                dot = false
+            )
+            transView.visibility = View.VISIBLE
+        } else {
+            transView.visibility = View.GONE
+        }
         bindEngineBadge(desc)
 
         findViewById<View>(R.id.hub_linked_path_row).visibility = View.GONE
@@ -441,16 +445,20 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         statusView.visibility = View.VISIBLE
 
         val transView = findViewById<TextView>(R.id.hub_translation_badge)
-        val hasChinese = GameCatalog.hasChineseTranslation(this, g)
-        transView.text = getString(
-            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-        )
-        UiKit.styleChip(
-            transView,
-            if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
-            dot = false
-        )
-        transView.visibility = View.VISIBLE
+        if (AppSettings.isOnlineInstallEnabled(this)) {
+            val hasChinese = GameCatalog.hasChineseTranslation(this, g)
+            transView.text = getString(
+                if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+            )
+            UiKit.styleChip(
+                transView,
+                if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING,
+                dot = false
+            )
+            transView.visibility = View.VISIBLE
+        } else {
+            transView.visibility = View.GONE
+        }
         bindEngineBadge(desc)
 
         val linkedPathRow = findViewById<View>(R.id.hub_linked_path_row)
@@ -583,16 +591,24 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         return true
     }
 
-    private fun launchGame(g: InstalledGame) {
+    internal fun launchGame(g: InstalledGame) {
         val root = g.gameRoot ?: return
         if (!root.isDirectory || root.list() == null) {
             Toast.makeText(this, R.string.link_error_not_readable, Toast.LENGTH_LONG).show()
             refreshState()
             return
         }
+        val running = GameCatalog.isGameProcessRunning(this)
         val runningId = AppSettings.getRunningGameId(this)
-        if (GameCatalog.isGameProcessRunning(this) && runningId != null && runningId != g.descriptor.id) {
-            showOtherGameRunningDialog(runningId, g, root)
+        if (running && runningId == null) {
+            // A marker-less :game process is either in final teardown or is a stale process
+            // left behind after its task was dismissed. Never just ignore it: actively kill it
+            // before relaunching so a stale process cannot block relaunch.
+            forceCloseAndLaunchGame(g, root)
+            return
+        }
+        if (running && runningId != g.descriptor.id) {
+            showOtherGameRunningDialog(runningId!!, g, root)
             return
         }
         startGameActivityNow(g, root)

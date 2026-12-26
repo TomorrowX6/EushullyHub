@@ -9,4 +9,5 @@
     <dimen name="ui_radius_popup">12dp</dimen>
     <dimen name="ui_card_gap">12dp</dimen>
     <dimen name="ui_row_gap">8dp</dimen>
+    <dimen name="launcher_icon_size">64dp</dimen>
 </resources>

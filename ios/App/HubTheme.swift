@@ -65,11 +65,11 @@ enum HubPalette: String, CaseIterable, Identifiable {
                 ? HubPaletteTokens(
                     background: Self.rgb(0x0E1014), surface: Self.rgb(0x181B21), variant: Self.rgb(0x242832),
                     primary: Self.rgb(0xA9B6FF), onPrimary: Self.rgb(0x0F1A5C),
-                    primaryChip: Self.rgb(0xC3CCFF), primaryChipBackground: Self.rgb(0x2B3568))
+                    primaryChip: Self.rgb(0xC5CEFF), primaryChipBackground: Self.rgb(0x283263))
                 : HubPaletteTokens(
                     background: Self.rgb(0xF3F4F8), surface: Self.rgb(0xFFFFFF), variant: Self.rgb(0xECEEF5),
                     primary: Self.rgb(0x3F51B5), onPrimary: Self.rgb(0xFFFFFF),
-                    primaryChip: Self.rgb(0x2F3FA6), primaryChipBackground: Self.rgb(0xE4E7F8))
+                    primaryChip: Self.rgb(0x3041A6), primaryChipBackground: Self.rgb(0xE6E9FB))
         case .sakura:
             return isDark
                 ? HubPaletteTokens(
@@ -276,15 +276,25 @@ enum HubTheme {
     static var primary: Color { dynamicPalette { $0.primary } }
     static var onPrimary: Color { dynamicPalette { $0.onPrimary } }
     static let text = adaptive(0x171A21, 0xECEEF4)
-    static let secondary = adaptive(0x5B6170, 0xA4AAB8)
-    static let success = adaptive(0x1F7A3D, 0x7FD79A)
-    static let successBackground = adaptive(0xE0F4E6, 0x12301D)
+    static let secondary = adaptive(0x505666, 0xA4AAB8)
+    static let neutral = adaptive(0x535B6B, 0xA8AFBF)
+    static let neutralBackground = adaptive(0xEFF1F6, 0x242832)
+    static let info = adaptive(0x1560BC, 0x85C2FF)
+    static let infoBackground = adaptive(0xE6F2FE, 0x122B47)
+    static let success = adaptive(0x17743E, 0x6EE0A0)
+    static let successBackground = adaptive(0xE7F7ED, 0x112E1F)
     static let badge = success
     static let badgeBackground = successBackground
     static var primaryChip: Color { dynamicPalette { $0.primaryChip } }
     static var primaryChipBackground: Color { dynamicPalette { $0.primaryChipBackground } }
-    static let warning = adaptive(0x9A5B00, 0xFFCB6B)
-    static let warningBackground = adaptive(0xFFF0D1, 0x3A2A0A)
+    static let warning = adaptive(0xAB5405, 0xFFC870)
+    static let warningBackground = adaptive(0xFFF1DD, 0x36250E)
+    static let engineSystem4 = adaptive(0x0A698A, 0x74D9F2)
+    static let engineSystem4Background = adaptive(0xE2F4FA, 0x0F2E3A)
+    static let engineSystem35 = adaptive(0x5D3CC2, 0xC8B6FF)
+    static let engineSystem35Background = adaptive(0xF0ECFD, 0x261E46)
+    static let engineSystem13 = adaptive(0xA32F65, 0xF5A4CA)
+    static let engineSystem13Background = adaptive(0xFCEBF2, 0x3B1B2B)
 
     private static func dynamicPalette(_ pick: @escaping (HubPaletteTokens) -> UIColor) -> Color {
         Color(UIColor { traits in
@@ -346,8 +356,9 @@ struct HubPrimaryButton: ButtonStyle {
 
 struct HubBadge: View {
     @Environment(\.hubThemeRevision) private var themeRevision
+    @Environment(\.colorScheme) private var colorScheme
     enum Tone {
-        case neutral, success, primary, warning
+        case neutral, info, success, primary, warning, engineSystem4, engineSystem35, engineSystem13
     }
 
     let title: String
@@ -365,19 +376,27 @@ struct HubBadge: View {
 
     private var foreground: Color {
         switch tone {
-        case .neutral: return HubTheme.secondary
+        case .neutral: return HubTheme.neutral
+        case .info: return HubTheme.info
         case .success: return HubTheme.success
         case .primary: return HubTheme.primaryChip
         case .warning: return HubTheme.warning
+        case .engineSystem4: return HubTheme.engineSystem4
+        case .engineSystem35: return HubTheme.engineSystem35
+        case .engineSystem13: return HubTheme.engineSystem13
         }
     }
 
     private var background: Color {
         switch tone {
-        case .neutral: return HubTheme.variant
+        case .neutral: return HubTheme.neutralBackground
+        case .info: return HubTheme.infoBackground
         case .success: return HubTheme.successBackground
         case .primary: return HubTheme.primaryChipBackground
         case .warning: return HubTheme.warningBackground
+        case .engineSystem4: return HubTheme.engineSystem4Background
+        case .engineSystem35: return HubTheme.engineSystem35Background
+        case .engineSystem13: return HubTheme.engineSystem13Background
         }
     }
 
@@ -389,6 +408,10 @@ struct HubBadge: View {
             .foregroundColor(foreground)
             .background(background)
             .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(foreground.opacity(colorScheme == .dark ? 0.26 : 0.16), lineWidth: 0.75)
+            )
     }
 }
 

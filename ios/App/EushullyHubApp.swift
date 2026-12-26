@@ -1,10 +1,22 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+final class EushullyAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if !args.contains("--openmaid-selftest") && !args.contains("--openmaid-windowed-selftest") {
+            HubPrivacyWindowController.shared.install()
+        }
+        return true
+    }
+}
+
 @main
 struct EushullyHubApp: App {
-    @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
+    @UIApplicationDelegateAdaptor(EushullyAppDelegate.self) private var appDelegate
     @State private var windowedSelftestStarted = false
 
     var body: some Scene {
@@ -22,9 +34,7 @@ struct EushullyHubApp: App {
                         }
                     }
             } else {
-                LauncherView()
-                    .environment(\.locale, (HubLanguage(rawValue: language) ?? .system).locale)
-                    .modifier(HubAppearanceModifier())
+                EushullyHubRootView()
             }
         }
     }
@@ -53,6 +63,23 @@ struct EushullyHubApp: App {
                 catch { NSLog("Cannot publish the windowed self-test bitmap: %@", error.localizedDescription) }
             }
         }
+    }
+}
+
+private struct EushullyHubRootView: View {
+    @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
+    @ObservedObject private var privacyStore = HubPrivacyStore.shared
+
+    var body: some View {
+        let locale = (HubLanguage(rawValue: language) ?? .system).locale
+        HubSecureRootContainer(isSecure: privacyStore.secureScreenEnabled) {
+            LauncherView()
+                .environment(\.locale, locale)
+                .modifier(HubAppearanceModifier())
+        }
+        .ignoresSafeArea()
+        .environment(\.locale, locale)
+        .modifier(HubAppearanceModifier())
     }
 }
 
@@ -352,11 +379,11 @@ struct LauncherView: View {
                     if game.isInstalled {
                         HubBadge(title: "Installed", success: true)
                     } else if let id = game.catalog?.id, onlineInstall.isDownloading(id) {
-                        HubBadge(title: "Downloading game", tone: .primary)
+                        HubBadge(title: "Downloading game", tone: .info)
                     } else {
                         HubBadge(title: "Not installed")
                     }
-                    if game.catalog?.hasChinese == true || game.catalog?.hasOnlineChinesePack == true {
+                    if onlineEnabled && (game.catalog?.hasChinese == true || game.catalog?.hasOnlineChinesePack == true) {
                         HubBadge(title: "Chinese available", tone: .primary)
                     }
                 }
@@ -447,41 +474,250 @@ struct LauncherView: View {
     }
 }
 
-struct GameArtwork: View {
-    @Environment(\.hubThemeRevision) private var themeRevision
-    private static let cache: NSCache<NSString, UIImage> = {
+private enum GameArtworkStore {
+    private static let imageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 64
+        cache.countLimit = 256
+        cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
 
-    let catalog: HubCatalogGame?
+    private static let stateLock = NSLock()
+    private static var missingPaths: Set<String> = []
+    private final class PendingLoad: @unchecked Sendable {
+        var waiters: [UUID: CheckedContinuation<UIImage?, Never>] = [:]
+        var started = false
+    }
+    private static var inFlight: [String: PendingLoad] = [:]
+    private static let decodeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "EushullyHub.GameArtwork"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
+    private static var cacheGeneration: UInt64 = 0
 
-    private var image: UIImage? {
-        guard let path = catalog?.artworkURL?.path else { return nil }
-        let key = path as NSString
-        if let cached = Self.cache.object(forKey: key) {
+    static func clearCache() {
+        stateLock.lock()
+        cacheGeneration &+= 1
+        imageCache.removeAllObjects()
+        missingPaths.removeAll()
+        let cancelled = inFlight.values.flatMap { $0.waiters.values }
+        inFlight.removeAll()
+        stateLock.unlock()
+        for waiter in cancelled { waiter.resume(returning: nil) }
+    }
+
+    static func targetPixelSize(points: CGFloat, displayScale: CGFloat) -> Int {
+        let scale = max(1, displayScale)
+        let raw = Int(ceil(max(16, points) * scale))
+        if raw <= 192 { return 192 }
+        if raw <= 320 { return 320 }
+        return min(512, raw)
+    }
+
+    private static func cacheKey(path: String, maxPixelSize: Int) -> NSString {
+        ("a:\(maxPixelSize):" + path) as NSString
+    }
+
+    private static func isMissing(_ path: String) -> Bool {
+        stateLock.lock()
+        let missing = missingPaths.contains(path)
+        stateLock.unlock()
+        return missing
+    }
+
+    static func memoryCachedImage(url: URL?, maxPixelSize: Int) -> UIImage? {
+        guard let path = url?.path else { return nil }
+        return imageCache.object(forKey: cacheKey(path: path, maxPixelSize: maxPixelSize))
+    }
+
+    private static func decodeDownsampledCGImage(at url: URL, maxPixelSize: Int) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, maxPixelSize),
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+    }
+
+    private static func decodeImage(at url: URL, maxPixelSize: Int, generation: UInt64) -> UIImage? {
+        let path = url.path
+        let nsKey = cacheKey(path: path, maxPixelSize: maxPixelSize)
+        if let cached = imageCache.object(forKey: nsKey) {
             return cached
         }
-        guard let decoded = UIImage(contentsOfFile: path) else { return nil }
-        Self.cache.setObject(decoded, forKey: key)
-        return decoded
+        if isMissing(path) {
+            return nil
+        }
+        if let cgImage = decodeDownsampledCGImage(at: url, maxPixelSize: maxPixelSize) {
+            let cost = cgImage.bytesPerRow * cgImage.height
+            let image = UIImage(cgImage: cgImage)
+            stateLock.lock()
+            if cacheGeneration == generation {
+                imageCache.setObject(image, forKey: nsKey, cost: cost)
+            }
+            stateLock.unlock()
+            return image
+        }
+        guard let raw = UIImage(contentsOfFile: path) else {
+            stateLock.lock()
+            if cacheGeneration == generation {
+                missingPaths.insert(path)
+            }
+            stateLock.unlock()
+            return nil
+        }
+        let cost = Int(raw.size.width * raw.size.height) * 4
+        stateLock.lock()
+        if cacheGeneration == generation {
+            imageCache.setObject(raw, forKey: nsKey, cost: cost)
+        }
+        stateLock.unlock()
+        return raw
+    }
+
+    private static func sharedLoad(
+        dedupKey: String,
+        work: @escaping @Sendable (UInt64) -> UIImage?
+    ) async -> UIImage? {
+        let token = UUID()
+        return await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (waiter: CheckedContinuation<UIImage?, Never>) in
+                stateLock.lock()
+                guard !Task.isCancelled else {
+                    stateLock.unlock()
+                    waiter.resume(returning: nil)
+                    return
+                }
+                if let job = inFlight[dedupKey] {
+                    job.waiters[token] = waiter
+                    stateLock.unlock()
+                    return
+                }
+                let generation = cacheGeneration
+                let job = PendingLoad()
+                job.waiters[token] = waiter
+                inFlight[dedupKey] = job
+                stateLock.unlock()
+
+                decodeQueue.addOperation {
+                    stateLock.lock()
+                    guard inFlight[dedupKey] === job else {
+                        stateLock.unlock()
+                        return
+                    }
+                    job.started = true
+                    stateLock.unlock()
+                    let image = autoreleasepool { work(generation) }
+                    stateLock.lock()
+                    guard inFlight[dedupKey] === job else {
+                        stateLock.unlock()
+                        return
+                    }
+                    inFlight.removeValue(forKey: dedupKey)
+                    let waiters = job.waiters.values
+                    stateLock.unlock()
+                    for waiter in waiters { waiter.resume(returning: image) }
+                }
+            }
+        }, onCancel: {
+            stateLock.lock()
+            let job = inFlight[dedupKey]
+            let waiter = job?.waiters.removeValue(forKey: token)
+            if let job, !job.started, job.waiters.isEmpty {
+                inFlight.removeValue(forKey: dedupKey)
+            }
+            stateLock.unlock()
+            waiter?.resume(returning: nil)
+        })
+    }
+
+    static func loadArtwork(url: URL?, maxPixelSize: Int) async -> UIImage? {
+        guard let url else { return nil }
+        if let cached = memoryCachedImage(url: url, maxPixelSize: maxPixelSize) {
+            return cached
+        }
+        let path = url.path
+        if isMissing(path) { return nil }
+        let dedupKey = "a:\(maxPixelSize):" + path
+        return await sharedLoad(dedupKey: dedupKey) { gen in
+            decodeImage(at: url, maxPixelSize: maxPixelSize, generation: gen)
+        }
+    }
+}
+
+struct GameArtwork: View {
+    @Environment(\.hubThemeRevision) private var themeRevision
+    @Environment(\.displayScale) private var displayScale
+
+    let catalog: HubCatalogGame?
+    var size: CGFloat = 54
+
+    private struct ArtworkTaskID: Equatable {
+        let url: URL?
+        let maxPixelSize: Int
+    }
+
+    private struct LoadedArtwork {
+        let id: ArtworkTaskID
+        let image: UIImage
+    }
+
+    @State private var loaded: LoadedArtwork?
+
+    static func clearCache() {
+        GameArtworkStore.clearCache()
+    }
+
+    private var artworkURL: URL? { catalog?.artworkURL }
+
+    private var maxPixelSize: Int {
+        GameArtworkStore.targetPixelSize(points: size, displayScale: displayScale)
+    }
+
+    private var currentTaskID: ArtworkTaskID {
+        ArtworkTaskID(url: artworkURL, maxPixelSize: maxPixelSize)
+    }
+
+    private var memoryCachedArtwork: UIImage? {
+        GameArtworkStore.memoryCachedImage(url: artworkURL, maxPixelSize: maxPixelSize)
     }
 
     var body: some View {
         let _ = themeRevision
+        let taskID = currentTaskID
+        let displayArtwork = loaded?.id == taskID ? loaded?.image : memoryCachedArtwork
         Group {
-            if let icon = image {
+            if let icon = displayArtwork {
                 Image(uiImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: "gamecontroller.fill").font(.title2)
                     .foregroundColor(HubTheme.primary)
             }
         }
-        .frame(width: 54, height: 54)
+        .frame(width: size, height: size)
         .background(HubTheme.background, in: RoundedRectangle(cornerRadius: 14))
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityHidden(true)
+        .task(id: taskID) {
+            guard loaded?.id != taskID, !Task.isCancelled, taskID.url != nil else { return }
+            if let displayArtwork {
+                loaded = LoadedArtwork(id: taskID, image: displayArtwork)
+                return
+            }
+            let image = await GameArtworkStore.loadArtwork(url: taskID.url, maxPixelSize: taskID.maxPixelSize)
+            guard !Task.isCancelled, let image else { return }
+            loaded = LoadedArtwork(id: taskID, image: image)
+        }
     }
 }
 
@@ -498,9 +734,12 @@ struct HubSettingsView: View {
     @AppStorage(OnlineInstallModel.concurrencyKey) private var concurrency = 8
     @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
     @AppStorage(UpdateCheck.storageKey) private var checkUpdatesOnStartup = true
+    @ObservedObject private var privacyStore = HubPrivacyStore.shared
     @State private var terms = false
     @State private var showingCustomPalette = false
+    @State private var showingPrivacyPopup = false
     @State private var pendingCustomPaletteHex: String? = nil
+    @State private var cloudSyncConfig = WebDavSync.loadConfig()
     @State private var checkingUpdate = false
     @State private var updateRelease: UpdateCheck.ReleaseInfo?
     @State private var updateStatusMessage: String?
@@ -599,6 +838,21 @@ struct HubSettingsView: View {
                         customHex: customPaletteHex,
                         onSelect: selectPresetPalette
                     ).padding(.vertical, 6)
+                    Button { showingPrivacyPopup = true } label: {
+                        let _ = language
+                        HStack(spacing: 14) {
+                            Image(systemName: "lock.shield").font(.system(size: 18, weight: .medium))
+                                .foregroundColor(HubTheme.primary)
+                                .frame(width: 42, height: 42).background(HubTheme.variant)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("Privacy Settings").font(.body.weight(.semibold)).foregroundColor(HubTheme.text)
+                            Spacer(minLength: 8)
+                            Text(verbatim: privacyStore.statusSummary())
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(HubTheme.secondary)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(HubTheme.secondary)
+                        }.padding(.vertical, 4).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }.listRowBackground(HubTheme.surface)
                 Section("Downloads") {
                     Toggle("Online installation", isOn: Binding(get: { online }, set: {
@@ -629,8 +883,19 @@ struct HubSettingsView: View {
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("Cloud saves") {
-                    NavigationLink { WebDavSettingsView() } label: {
-                        Label("WebDAV cloud saves", systemImage: "icloud")
+                    NavigationLink {
+                        WebDavSettingsView {
+                            cloudSyncConfig = WebDavSync.loadConfig()
+                        }
+                    } label: {
+                        let _ = language
+                        HStack(spacing: 12) {
+                            Label("Cloud Save Sync", systemImage: "icloud")
+                            Spacer(minLength: 8)
+                            Text(verbatim: WebDavSync.statusSummary(for: cloudSyncConfig))
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(HubTheme.secondary)
+                        }
                     }
                 }.listRowBackground(HubTheme.surface)
                 Section("Tools") {
@@ -693,8 +958,16 @@ struct HubSettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { cloudSyncConfig = WebDavSync.loadConfig() }
         }
         .navigationViewStyle(.stack)
+        .overlay {
+            if showingPrivacyPopup {
+                HubPrivacySettingsPopup {
+                    showingPrivacyPopup = false
+                }
+            }
+        }
         .environment(\.locale, activeLocale)
         .modifier(HubAppearanceModifier())
         .sheet(isPresented: $showingCustomPalette, onDismiss: applyPendingCustomPalette) {
@@ -938,6 +1211,7 @@ private struct GameDetailView: View {
     private var saveFiles: URL { storage.saveFilesFolder(for: game) }
     @AppStorage(HubLanguage.storageKey) private var language = HubLanguage.system.rawValue
     @AppStorage(HubFavorites.idsStorageKey) private var favoriteIDsRaw = ""
+    @AppStorage(OnlineInstallModel.enabledKey) private var onlineEnabled = false
     @State private var playing = false
     @State private var error: String?
     @State private var confirmingRemove = false
@@ -953,7 +1227,12 @@ private struct GameDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     GameArtwork(catalog: game.catalog)
                     Text(game.title(for: locale)).font(.title2.bold())
-                    HubBadge(title: "Installed", success: true)
+                    HStack(spacing: 6) {
+                        HubBadge(title: "Installed", success: true)
+                        if onlineEnabled && (game.catalog?.hasChinese == true || game.catalog?.hasOnlineChinesePack == true) {
+                            HubBadge(title: "Chinese available", tone: .primary)
+                        }
+                    }
                     Text(game.profile.EngineBuild).foregroundColor(HubTheme.secondary)
                 }.modifier(HubCard())
                 Button { play() } label: { Label("Play", systemImage: "play.fill") }
@@ -1225,7 +1504,7 @@ private struct SaveFilesView: View {
                     .disabled(!canAccessSaves)
                 if WebDavSync.loadConfig().isActive {
                     Button { syncWithWebDav() } label: {
-                        Label("Sync with WebDAV", systemImage: "icloud.and.arrow.up")
+                        Label("Sync saves now", systemImage: "icloud.and.arrow.up")
                     }.disabled(!canAccessSaves || busy)
                 }
                 if let webDavStatus {

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.19)
+cmake_minimum_required(VERSION 3.22)
 
 if (CMAKE_VERSION VERSION_GREATER_EQUAL "3.24.0")
   cmake_policy(SET CMP0135 NEW)
@@ -137,6 +137,83 @@ ExternalProject_Add(
 )
 ExternalProject_Add_StepDependencies(archive_jni configure libarchive)
 
+ExternalProject_Add(
+  mbedtls
+  URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2
+  URL_HASH SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+             -DCMAKE_INSTALL_LIBDIR=lib
+             -DENABLE_TESTING=OFF
+             -DENABLE_PROGRAMS=OFF
+             -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
+             -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+             -DMBEDTLS_FATAL_WARNINGS=OFF
+)
+
+ExternalProject_Add(
+  libsmb2
+  URL https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
+  URL_HASH SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+             -DLIB_SUFFIX=
+             -DBUILD_SHARED_LIBS=OFF
+             -DENABLE_EXAMPLES=OFF
+             -DENABLE_UTILS=OFF
+             -DENABLE_LIBKRB5=OFF
+             -DENABLE_GSSAPI=OFF
+             -DENABLE_LIBDCERPC=OFF
+             -DENABLE_LIBQUIC=OFF
+             -DENABLE_RDMA=OFF
+             -DENABLE_OPENSSL=OFF
+)
+
+ExternalProject_Add(
+  libnfs
+  URL https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
+  URL_HASH SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+             -DCMAKE_INSTALL_LIBDIR=lib
+             -DBUILD_SHARED_LIBS=OFF
+             -DENABLE_TESTS=OFF
+             -DENABLE_DOCUMENTATION=OFF
+             -DENABLE_UTILS=OFF
+             -DENABLE_EXAMPLES=OFF
+             -DENABLE_MULTITHREADING=OFF
+             -DENABLE_NFS4_2=ON
+             -DENABLE_TLS=OFF
+)
+
+ExternalProject_Add(
+  libssh2
+  URL https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz
+  URL_HASH SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+             -DCMAKE_INSTALL_LIBDIR=lib
+             -DBUILD_STATIC_LIBS=ON
+             -DBUILD_SHARED_LIBS=OFF
+             -DBUILD_EXAMPLES=OFF
+             -DBUILD_TESTING=OFF
+             -DENABLE_ZLIB_COMPRESSION=OFF
+             -DCRYPTO_BACKEND=mbedTLS
+             -DMBEDTLS_INCLUDE_DIR=${stagingDir}/include
+             -DMBEDCRYPTO_LIBRARY=${stagingDir}/lib/libmbedcrypto.a
+)
+ExternalProject_Add_StepDependencies(libssh2 configure mbedtls)
+
+ExternalProject_Add(
+  sync_jni
+  SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/native/sync_jni
+  CMAKE_ARGS ${COMMON_CMAKE_ARGS}
+             -DCMAKE_C_VISIBILITY_PRESET=hidden
+             -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
+  BUILD_ALWAYS YES
+)
+ExternalProject_Add_StepDependencies(sync_jni configure libsmb2 libnfs libssh2 mbedtls)
+
 get_filename_component(NDK_LLVM_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
 get_filename_component(NDK_LLVM_ROOT "${NDK_LLVM_BIN}" DIRECTORY)
 string(REGEX REPLACE "^android-" "" FFMPEG_ANDROID_API "${ANDROID_PLATFORM}")
@@ -232,6 +309,7 @@ install(
   FILES ${stagingDir}/lib/libeushully_sdl.so
         ${stagingDir}/lib/libSDL2.so
         ${stagingDir}/lib/libarchive_jni.so
+        ${stagingDir}/lib/libsync_jni.so
         ${stagingDir}/lib/libome_movie_ffmpeg.so
         ${OME_ENGINE_LIB}
   DESTINATION ${androidProjectDir}/app/src/main/jniLibs/${CMAKE_ANDROID_ARCH_ABI})

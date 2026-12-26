@@ -3,4 +3,9 @@
     <item name="row_webdav_games" type="id" />
     <item name="btn_webdav_test" type="id" />
     <item name="btn_webdav_sync_now" type="id" />
+    <item name="btn_webdav_save" type="id" />
+    <item name="btn_webdav_clear" type="id" />
+    <item name="btn_webdav_conflict_keep_local" type="id" />
+    <item name="btn_webdav_conflict_keep_cloud" type="id" />
+    <item name="sync_protocol_picker" type="id" />
 </resources>

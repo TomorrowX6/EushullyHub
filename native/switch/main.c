@@ -280,7 +280,9 @@ static SwitchPickerNotice launch_game(const char *name, int codepage)
     char remote_id[64] = {0};
     SwitchWebDavConfig dav_cfg;
     bool auto_dav = switch_webdav_config_load(EUSHULLY_SD_ROOT, &dav_cfg) &&
-        dav_cfg.enabled && dav_cfg.auto_sync && switch_webdav_validate_url(dav_cfg.url);
+        dav_cfg.enabled && dav_cfg.auto_sync &&
+        switch_sync_protocol_supported(dav_cfg.protocol) &&
+        switch_webdav_validate_url(dav_cfg.url);
     if (auto_dav) {
         switch_modifier_profile(game_path, remote_id, (int)sizeof(remote_id));
         char dav_status[160] = {0};

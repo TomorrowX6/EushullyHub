@@ -9,10 +9,10 @@
 static SDL_Surface *load(const char *path)
 {
     struct stat info;
-    if (stat(path, &info) || !S_ISREG(info.st_mode) || info.st_size > 8 * 1024 * 1024)
+    if (stat(path, &info) || !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 8 * 1024 * 1024)
         return NULL;
     SDL_Surface *surface = IMG_Load(path);
-    if (surface && (surface->w > 4096 || surface->h > 4096)) {
+    if (surface && (surface->w <= 0 || surface->h <= 0 || surface->w > 4096 || surface->h > 4096)) {
         SDL_FreeSurface(surface);
         return NULL;
     }

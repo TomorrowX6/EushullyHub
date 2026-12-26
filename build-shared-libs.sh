@@ -53,7 +53,7 @@ for abi in ${ABI_NAMES}; do
         exit 1
     fi
 
-    echo "==> Building SDL2, FreeType2, Ogg/Vorbis, libarchive, archive_jni, FFmpeg/ome_movie_ffmpeg, and eushully_sdl..."
+    echo "==> Building SDL2, FreeType2, Ogg/Vorbis, libarchive, archive_jni, sync_jni (mbedTLS/libsmb2/libnfs/libssh2), FFmpeg/ome_movie_ffmpeg, and eushully_sdl..."
     cmake -B "${ROOT_DIR}/build/android-${abi}/native" \
         -S "${ROOT_DIR}" \
         -GNinja \
@@ -82,6 +82,32 @@ for abi in ${ABI_NAMES}; do
         for sym in ome_movie_abi_version ome_movie_open ome_movie_seek ome_movie_decode_video ome_movie_decode_audio ome_movie_last_error ome_movie_close; do
             if ! printf '%s\n' "${EXPORTED_SYMS}" | grep -Eq "[[:space:]]${sym}\$"; then
                 echo "Missing exported symbol '${sym}' in ${MOVIE_SO}" >&2
+                exit 1
+            fi
+        done
+    fi
+
+    SYNC_SO="${ROOT_DIR}/project/app/src/main/jniLibs/${abi}/libsync_jni.so"
+    if [ ! -f "${SYNC_SO}" ]; then
+        echo "Expected ${SYNC_SO} after Android native install!" >&2
+        exit 1
+    fi
+    if [ -x "${LLVM_NM}" ]; then
+        SYNC_EXPORTED_SYMS="$("${LLVM_NM}" -D --defined-only "${SYNC_SO}")"
+        for sym in \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeIsProtocolSupported \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeNormalizeUrl \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeTestConnection \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeOpenSession \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeCancelSession \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeCloseSession \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeEnsureDir \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeListDir \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeDownload \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeUpload \
+            Java_io_github_eushullyhub_NativeSyncClient_nativeDelete; do
+            if ! printf '%s\n' "${SYNC_EXPORTED_SYMS}" | grep -Eq "[[:space:]]${sym}\$"; then
+                echo "Missing exported symbol '${sym}' in ${SYNC_SO}" >&2
                 exit 1
             fi
         done

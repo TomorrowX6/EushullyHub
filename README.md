@@ -18,15 +18,17 @@
 
 **EushullyHub** 是在 **Android、iOS / iPadOS 和 Nintendo Switch（Homebrew）** 上原生运行 Eushully / Anastasia **AGE（SYS3 / SYS4 / SYS5）** 作品的开源启动器。引擎基于 [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine)：Android 与 iOS 使用 NativeAOT，Switch 使用 [mono-nx](https://github.com/exelix11/mono-nx) 解释执行，无需 Wine、Winlator 或 x86 转译。**应用不包含任何游戏本体**，请自行准备有权使用的游戏文件。
 
+本项目仅供学习与交流使用，由个人独立开发，与官方无任何关联。相关商标及版权均归官方所有。
+
 ## 核心特性
 
-- **AGE 三代引擎原生运行**：内置收录 SYS3（3.09H–3.37C）、SYS4（4.13C–4.85S）与 SYS5（5.02）共 24 款作品，自动识别 `SYS3INI.BIN` / `SYS4INI.BIN` / `SYS5INI.BIN`。
+- **AGE 三代引擎原生运行**：内置收录 SYS3（3.09H–3.37C）、SYS4（4.13C–4.85S）与 SYS5（5.02）共 24 款作品，自动识别 `SYS3INI.BIN` / `SYS4INI.BIN` / `SYS5INI.BIN`；Android / iOS 支持 **FFmpeg 游戏内影片原生播放**（自动接入四轨混音器）。
 - **多格式本地导入与在线安装**：支持文件夹、ZIP / 7z / RAR / TAR 压缩包及 `.iso` / `.mdf` / `.bin` / `.img` 光盘镜像（iOS / Android）；可选在线安装支持断点续传、并发控制、后台任务保活与 SHA-256 校验。
-- **自定义存储、自定义字体与汉化补丁**：Android 支持应用私有目录与自定义公共共享目录；Android / iOS 支持导入 `.ttf` / `.otf` / `.ttc` 自定义字体；支持 CP936 / CP932 / UTF-8 编码与无损补丁备份还原。
-- **独立存档、WebDAV 云同步与冲突保护**：全端（Android / iOS / Switch）按游戏隔离存档，支持 ZIP 备份与还原及 **WebDAV 双向云存档同步**（启动前自动拉取、退出时自动上传，并自动保留 `.conflict-*` 冲突副本）。
+- **灵活存储迁移、自定义字体与汉化补丁**：Android 支持应用私有目录与自定义公共共享目录及**手动双向存储迁移**；Android / iOS 支持导入 `.ttf` / `.otf` / `.ttc` 自定义字体；支持 CP936 / CP932 / UTF-8 编码与无损补丁备份还原。
+- **独立存档与多协议云同步**：全端按游戏隔离存档并支持 ZIP 备份与还原；Android / iOS 支持 **WebDAV / SMB / SFTP / FTP(S) / NFS** 双向云存档同步，Nintendo Switch 支持 **WebDAV** 云同步（启动前自动拉取、退出时自动上传，自动保留 `.conflict-*` 冲突副本）。
 - **四轨独立混音、纯净截图与 AI 实时翻译**：全端游戏内菜单提供 **主音量 / BGM / 音效 / 语音** 四轨独立混音器与静音开关并持久化；支持一键纯净截图（Switch 直出 RGBA PNG）；支持游玩期间屏幕常亮；Android 端内置局内 AI 实时翻译。
-- **手柄、可视化触控与全作修改器**：iOS / Android 提供可视化拖拽虚拟按键编辑器（支持 **ABXY / BAYX** 布局切换与网格对齐）和蓝牙/USB 手柄映射；Switch 支持收藏夹与 **全部 / 收藏 / 已安装** 筛选标签；全端内置全作材料/道具库修改器与全局变量数值搜索器。
-- **应用内更新与自建镜像源**：支持检查 GitHub Releases 更新与 Markdown 更新日志渲染，并内置 `eushully.000.moe` 镜像回退（Android F-Droid 源、iOS SideStore / AltStore 源与 Switch 更新镜像）。
+- **手柄、悬浮菜单排序与全作修改器**：iOS / Android 提供可视化拖拽虚拟按键编辑器（支持 **ABXY / BAYX** 布局切换与网格对齐）与蓝牙/USB 手柄映射，Android 支持**局内悬浮菜单长按自定义排序**；Switch 支持收藏夹与 **全部 / 收藏 / 已安装** 筛选标签；全端内置全作材料/道具库修改器与全局变量数值搜索器。
+- **隐私保护、应用内更新与自建镜像源**：Android / iOS 内置**隐私保护设置**（**安全屏幕**防截屏/录屏与最近任务遮罩，以及 **3×3 九宫格图案应用锁**）；支持检查 GitHub Releases 更新与 Markdown 更新日志渲染，并内置 `eushully.000.moe` 镜像回退（Android F-Droid 源、iOS SideStore / AltStore 源与 Switch 更新镜像）。
 
 ## 下载与软件源
 
@@ -48,8 +50,8 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 <summary><strong>Android 使用指南</strong></summary>
 
 1. **安装应用**：直接安装 Release APK，或使用自建更新源自动检查更新（支持 Markdown 更新日志查看与镜像下载）。
-2. **存储与导入**：在「设置 → 存储位置」中可切换应用专用目录或自定义公共共享目录（默认 `内部存储 → EushullyHub`）。支持导入游戏目录、压缩包或光盘镜像。
-3. **云同步与扩展工具**：支持 WebDAV 云存档同步、自定义字体（`.ttf/.otf/.ttc`）、局内四轨独立混音、一键纯净截图、局内 AI 实时翻译、自定义虚拟手柄（含 ABXY/BAYX 切换）及全作实时修改器。
+2. **存储与导入**：在「设置 → 存储位置」中可切换应用专用目录或自定义公共共享目录（默认 `内部存储 → EushullyHub`），并支持在两者间**手动双向迁移**已有游戏与存档。支持导入游戏目录、压缩包或光盘镜像。
+3. **云同步、隐私与局内工具**：支持 **WebDAV / SMB / SFTP / FTP(S) / NFS** 多协议云存档同步、**隐私保护**（安全屏幕 + 3×3 图案应用锁）、FFmpeg 游戏内影片播放、自定义字体（`.ttf/.otf/.ttc`）、局内四轨独立混音、悬浮菜单长按自定义排序、一键纯净截图、局内 AI 实时翻译、自定义虚拟手柄（含 ABXY/BAYX 切换）及全作实时修改器。
 
 </details>
 
@@ -58,7 +60,7 @@ Linux SDL2 桌面原型可从源码构建，不提供 Release 安装包。
 
 1. **侧载与更新**：在 SideStore / AltStore 添加软件源 `https://eushully.000.moe/store/files/altstore/source.json`，或下载未签名 IPA 使用 Sideloadly / TrollStore / LiveContainer 等工具安装。应用内支持检查更新、查看 Markdown 更新日志、一键跳转 SideStore / AltStore 或下载并分享 IPA。
 2. **导入游戏**：支持导入游戏目录、ZIP / 7z / RAR / TAR 压缩包及 `.iso` / `.mdf` / `.bin` / `.img` 光盘镜像，支持后台任务保活；亦可通过「文件」App 将游戏目录复制到 `我的 iPhone/iPad → EushullyHub → Games` 后下拉刷新。
-3. **设置与局内工具**：设置中内置 **WebDAV 云存档同步**（密码存于 iOS 钥匙串）、**自定义字体管理**、**崩溃与引擎日志查看/分享**、**存储与缓存清理**、**开源许可证**与**游玩屏幕常亮**开关；游戏内菜单支持四轨独立音频混音、屏幕常亮热切、可视化拖拽虚拟按键编辑器（含 ABXY/BAYX 切换与网格对齐）、一键截图及实时修改器。
+3. **设置与局内工具**：设置中内置 **WebDAV / SMB / SFTP / FTP(S) / NFS 多协议云存档同步**（密码存于 iOS 钥匙串）、**隐私保护**（安全屏幕 + 3×3 图案应用锁）、**自定义字体管理**、**崩溃与引擎日志查看/分享**、**存储与缓存清理**、**开源许可证**与**游玩屏幕常亮**开关；支持 FFmpeg 游戏内影片播放，局内菜单支持四轨独立音频混音、屏幕常亮热切、可视化拖拽虚拟按键编辑器（含 ABXY/BAYX 切换与网格对齐）、一键截图及实时修改器。
 
 </details>
 

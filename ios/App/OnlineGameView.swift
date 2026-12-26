@@ -222,7 +222,16 @@ struct OnlineGameDetailView: View {
                     GameArtwork(catalog: game)
                     Text(game.title(for: locale)).font(.title2.bold())
                     Text(game.engineBuild).foregroundColor(HubTheme.secondary)
-                    HubBadge(title: "Not installed")
+                    HStack(spacing: 6) {
+                        if model.isDownloading(game.id) {
+                            HubBadge(title: "Downloading game", tone: .info)
+                        } else {
+                            HubBadge(title: "Not installed")
+                        }
+                        if enabled && (game.hasChinese || game.hasOnlineChinesePack) {
+                            HubBadge(title: "Chinese available", tone: .primary)
+                        }
+                    }
                 }.modifier(HubCard())
                 if game.supportsOnlineBaseInstall {
                     if enabled {

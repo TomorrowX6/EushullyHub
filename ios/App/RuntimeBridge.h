@@ -2,6 +2,7 @@
 
 #include "ome_abi.h"
 #include "ZipImport.h"
+#include "sync_transport.h"
 
 #ifdef __OBJC__
 @class UIViewController;

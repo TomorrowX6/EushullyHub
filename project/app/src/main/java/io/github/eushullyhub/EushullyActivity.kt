@@ -27,6 +27,7 @@ import android.provider.MediaStore
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
+import android.util.SparseArray
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.InputDevice
@@ -74,6 +75,39 @@ class EushullyActivity : SDLActivity() {
         const val EXTRA_CODE_PAGE = "CODE_PAGE"
         const val EXTRA_GAME_FONT = "GAME_FONT"
         const val EXTRA_SELFTEST = "SELFTEST"
+        private const val SDL_DESTROY_WATCHDOG_MS = 1500L
+        private const val SDL_BUTTON_RETURNKEY_DEFAULT = 0x00000001
+        private const val SDL_BUTTON_ESCAPEKEY_DEFAULT = 0x00000002
+
+        /**
+         * Guard the blocking SDLActivity.onDestroy() join. A paused SDL thread can fail to
+         * process the quit request, which would otherwise leave the whole :game process alive
+         * after its task is dismissed. The watchdog waits for a graceful exit first and kills
+         * only this process if the native thread is still stuck after [timeoutMs].
+         */
+        @JvmStatic
+        @JvmOverloads
+        @JvmName("armSdlDestroyWatchdog")
+        internal fun armSdlDestroyWatchdog(
+            sdlThread: Thread?,
+            timeoutMs: Long = SDL_DESTROY_WATCHDOG_MS
+        ): Thread? {
+            if (sdlThread == null || !sdlThread.isAlive) return null
+            val watchdog = Thread({
+                try {
+                    sdlThread.join(timeoutMs.coerceAtLeast(1L))
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+                if (sdlThread.isAlive) {
+                    Log.w(TAG, "SDL thread did not exit during destroy; killing game process")
+                    Process.killProcess(Process.myPid())
+                }
+            }, "GameDestroyWatchdog")
+            watchdog.isDaemon = true
+            watchdog.start()
+            return watchdog
+        }
 
         @JvmStatic
         fun appendDeveloperArgs(args: MutableList<String>, config: DeveloperConfig.Config) {
@@ -167,7 +201,9 @@ class EushullyActivity : SDLActivity() {
     private val textEntryLock = Any()
     private var textEntryDialog: AlertDialog? = null
     private var textEntryLatch: CountDownLatch? = null
-    private var destroying = false
+    @Volatile private var destroying = false
+    private var messageboxDone = true
+    private var activeMessageBoxDialog: Dialog? = null
     private var exitConfirmDialog: Dialog? = null
     private var pendingRightClickRelease: Runnable? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
@@ -508,7 +544,174 @@ class EushullyActivity : SDLActivity() {
         latchToRelease?.countDown()
     }
 
+    private fun finishMessageBoxWait() {
+        synchronized(messageboxSelection) {
+            messageboxDone = true
+            @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+            (messageboxSelection as Object).notifyAll()
+        }
+    }
+
+    override fun messageboxShowMessageBox(
+        flags: Int,
+        title: String?,
+        message: String?,
+        buttonFlags: IntArray,
+        buttonIds: IntArray,
+        buttonTexts: Array<String?>,
+        colors: IntArray?
+    ): Int {
+        if ((buttonFlags.size != buttonIds.size) && (buttonIds.size != buttonTexts.size)) {
+            finishMessageBoxWait()
+            return -1
+        }
+        synchronized(messageboxSelection) {
+            if (destroying || isFinishing || isDestroyed) {
+                messageboxDone = true
+                return -1
+            }
+            messageboxSelection[0] = -1
+            messageboxDone = false
+        }
+        val args = Bundle().apply {
+            putInt("flags", flags)
+            putString("title", title)
+            putString("message", message)
+            putIntArray("buttonFlags", buttonFlags)
+            putIntArray("buttonIds", buttonIds)
+            putStringArray("buttonTexts", buttonTexts)
+            putIntArray("colors", colors)
+        }
+        runOnUiThread {
+            try {
+                messageboxCreateAndShow(args)
+            } catch (t: Throwable) {
+                Log.w(TAG, "messageboxCreateAndShow failed", t)
+                activeMessageBoxDialog = null
+                finishMessageBoxWait()
+            }
+        }
+        synchronized(messageboxSelection) {
+            while (!messageboxDone && !destroying && !isFinishing && !isDestroyed) {
+                try {
+                    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                    (messageboxSelection as Object).wait()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return -1
+                }
+            }
+            return if (destroying || isFinishing || isDestroyed) -1 else messageboxSelection[0]
+        }
+    }
+
+    override fun messageboxCreateAndShow(args: Bundle) {
+        if (destroying || isFinishing || isDestroyed) {
+            finishMessageBoxWait()
+            return
+        }
+        activeMessageBoxDialog?.let { prev ->
+            if (!isDestroyed && prev.isShowing) {
+                try {
+                    prev.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        activeMessageBoxDialog = null
+
+        val uiCtx = AppSettings.wrapDialogContext(this)
+        val rawTitle = args.getString("title").orEmpty()
+        val rawMessage = args.getString("message").orEmpty()
+        val buttonFlags = args.getIntArray("buttonFlags") ?: IntArray(0)
+        val buttonIds = args.getIntArray("buttonIds") ?: IntArray(0)
+        val buttonTexts = args.getStringArray("buttonTexts") ?: emptyArray()
+
+        val dialog = AlertDialog.Builder(uiCtx).create()
+        dialog.setTitle(rawTitle.ifBlank { uiCtx.getString(R.string.app_name) })
+        dialog.setCancelable(false)
+        dialog.setOnDismissListener {
+            if (activeMessageBoxDialog === dialog) {
+                activeMessageBoxDialog = null
+            }
+            finishMessageBoxWait()
+        }
+
+        val messageView = TextView(uiCtx).apply {
+            gravity = Gravity.CENTER
+            text = rawMessage
+            val pad = UiKit.dpInt(uiCtx, 16)
+            setPadding(pad, pad, pad, pad)
+        }
+        val mapping = SparseArray<Button>()
+        val buttons = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        for (i in buttonTexts.indices) {
+            val button = Button(uiCtx)
+            val id = buttonIds.getOrElse(i) { i }
+            button.text = buttonTexts[i].orEmpty()
+            button.setOnClickListener {
+                messageboxSelection[0] = id
+                try {
+                    dialog.dismiss()
+                } catch (_: Throwable) {
+                    finishMessageBoxWait()
+                }
+            }
+            val bFlag = buttonFlags.getOrElse(i) { 0 }
+            if ((bFlag and SDL_BUTTON_RETURNKEY_DEFAULT) != 0) {
+                mapping.put(KeyEvent.KEYCODE_ENTER, button)
+            }
+            if ((bFlag and SDL_BUTTON_ESCAPEKEY_DEFAULT) != 0) {
+                mapping.put(KeyEvent.KEYCODE_ESCAPE, button)
+            }
+            buttons.addView(button)
+        }
+
+        val content = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(messageView)
+            addView(buttons)
+        }
+        dialog.setView(content)
+        dialog.setOnKeyListener { _, keyCode, event ->
+            val button = mapping.get(keyCode)
+            if (button != null) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    button.performClick()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        activeMessageBoxDialog = dialog
+        try {
+            dialog.show()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to show SDL messagebox", t)
+            if (activeMessageBoxDialog === dialog) {
+                activeMessageBoxDialog = null
+            }
+            finishMessageBoxWait()
+        }
+    }
+
+    internal fun resumeNativeForCleanQuit() {
+        try {
+            resumeNativeThread()
+        } catch (_: Throwable) {
+        }
+        try {
+            SDLActivity.nativeResume()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onDestroy() {
+        destroying = true
         if (activeInstance?.get() === this) {
             activeInstance = null
         }
@@ -535,6 +738,16 @@ class EushullyActivity : SDLActivity() {
             runCatching { GamepadBridge.nativeClearVirtualInputs() }
         }
         dismissTextEntryAndUnblock(markDestroying = true)
+        activeMessageBoxDialog?.let { dlg ->
+            if (!isDestroyed && dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        activeMessageBoxDialog = null
+        finishMessageBoxWait()
         try { if (exitConfirmDialog?.isShowing == true) exitConfirmDialog?.dismiss() } catch (_: Throwable) {}
         exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
@@ -552,21 +765,19 @@ class EushullyActivity : SDLActivity() {
         } catch (_: Throwable) {
         }
         exitRequested = true
-        runCatching { EushullyBridge.nativeRequestQuit() }
-        if (!mBrokenLibraries) {
-            runCatching { SDLActivity.nativeSendQuit() }
-        }
         val sdlThread = mSDLThread
         if (sdlThread != null && sdlThread.isAlive) {
-            runCatching { sdlThread.join(1200L) }
-        }
-        if (sdlThread != null && sdlThread.isAlive) {
-            Log.w(TAG, "SDL thread still alive after 1200ms timeout; terminating :game process directly")
-            Process.killProcess(Process.myPid())
-            return
+            // Dismissing the dedicated game task from Recents destroys an already-paused
+            // Activity. Request a direct native quit first so games exit cleanly without
+            // waiting for the watchdog, then wake SDL before SDLActivity joins the native thread.
+            runCatching { EushullyBridge.nativeRequestQuit() }
+            resumeNativeForCleanQuit()
+            armSdlDestroyWatchdog(sdlThread)
+        } else {
+            runCatching { EushullyBridge.nativeRequestQuit() }
         }
         try {
-            // Let SDL finalize teardown now that its native thread has exited.
+            // Let SDL stop and join its native thread before terminating the game process.
             super.onDestroy()
         } finally {
             Process.killProcess(Process.myPid())

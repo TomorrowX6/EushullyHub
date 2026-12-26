@@ -6,9 +6,19 @@
 #include <stddef.h>
 #include <time.h>
 
+typedef enum {
+    SWITCH_SYNC_WEBDAV = 0,
+    SWITCH_SYNC_SMB = 1,
+    SWITCH_SYNC_SFTP = 2,
+    SWITCH_SYNC_FTP = 3,
+    SWITCH_SYNC_NFS = 4,
+} SwitchSyncProtocol;
+
 typedef struct {
+    SwitchSyncProtocol protocol;
     bool enabled;
     bool auto_sync;
+    bool tls_insecure;
     char url[512];
     char username[128];
     char password[128];
@@ -19,7 +29,14 @@ void switch_webdav_defaults(SwitchWebDavConfig *cfg);
 bool switch_webdav_config_load(const char *root, SwitchWebDavConfig *cfg);
 bool switch_webdav_config_save(const char *root, const SwitchWebDavConfig *cfg);
 
-/* Pure validation & parsing helpers (also verified by host unit tests) */
+/* Protocol & pure validation / parsing helpers (also verified by host unit tests) */
+const char *switch_sync_protocol_id(SwitchSyncProtocol proto);
+SwitchSyncProtocol switch_sync_protocol_from_id(const char *id);
+SwitchSyncProtocol switch_sync_protocol_from_url(const char *url);
+bool switch_sync_protocol_supported(SwitchSyncProtocol proto);
+bool switch_sync_normalize_url(SwitchSyncProtocol proto, const char *raw, char *out, size_t cap);
+bool switch_webdav_normalize_url(const char *raw, char *out, size_t cap);
+bool switch_webdav_normalize_remote_dir(const char *raw, char *out, size_t cap);
 bool switch_webdav_validate_url(const char *url);
 bool switch_webdav_is_safe_rel_path(const char *path);
 bool switch_webdav_extract_xml_text(const char *start, const char *end,

@@ -15,7 +15,7 @@ def readGitCommit = { boolean shortHash ->
 
 android {
     namespace "io.github.eushullyhub"
-    compileSdkVersion 34
+    compileSdkVersion 35
     buildFeatures {
         buildConfig true
     }

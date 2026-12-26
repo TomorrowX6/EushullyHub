@@ -26,17 +26,23 @@
     <color name="ui_btn_disabled">#EEF0F4</color>
 
     <!-- Tonal pairs used by chips, banners and tinted buttons. -->
-    <color name="tone_neutral_bg">#ECEEF3</color>
-    <color name="tone_neutral_fg">#5B6170</color>
-    <color name="tone_info_bg">#E1EEFD</color>
-    <color name="tone_info_fg">#1463C4</color>
-    <color name="tone_success_bg">#E0F4E6</color>
-    <color name="tone_success_fg">#1F7A3D</color>
-    <color name="tone_warning_bg">#FFF0D1</color>
-    <color name="tone_warning_fg">#9A5B00</color>
-    <color name="tone_danger_bg">#FCE5E3</color>
-    <color name="tone_danger_fg">#BF2B23</color>
-    <color name="tone_primary_bg">#E4E7F8</color>
-    <color name="tone_primary_fg">#2F3FA6</color>
-    <color name="favorite_star_active">#E69500</color>
+    <color name="tone_neutral_bg">#EFF1F6</color>
+    <color name="tone_neutral_fg">#535B6B</color>
+    <color name="tone_info_bg">#E6F2FE</color>
+    <color name="tone_info_fg">#1560BC</color>
+    <color name="tone_success_bg">#E7F7ED</color>
+    <color name="tone_success_fg">#17743E</color>
+    <color name="tone_warning_bg">#FFF1DD</color>
+    <color name="tone_warning_fg">#AB5405</color>
+    <color name="tone_danger_bg">#FDECEC</color>
+    <color name="tone_danger_fg">#C22A2A</color>
+    <color name="tone_primary_bg">#E6E9FB</color>
+    <color name="tone_primary_fg">#3041A6</color>
+    <color name="tone_engine_sys5_bg">#E2F4FA</color>
+    <color name="tone_engine_sys5_fg">#0A698A</color>
+    <color name="tone_engine_sys4_bg">#F0ECFD</color>
+    <color name="tone_engine_sys4_fg">#5D3CC2</color>
+    <color name="tone_engine_sys3_bg">#FCEBF2</color>
+    <color name="tone_engine_sys3_fg">#A32F65</color>
+    <color name="favorite_star_active">#CC7A00</color>
 </resources>

@@ -24,7 +24,7 @@
 #include <sys/statvfs.h>
 #include <switch.h>
 
-enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 16, TEXT_CACHE = 96 };
+enum { COLUMNS = 4, ROWS = 5, ART_CACHE = 32, TEXT_CACHE = 96 };
 typedef enum { LIBRARY, DETAILS, SETTINGS, CONTROLS, SAVES, IMPORTS, PATCHES, TERMS, CATALOG, ONLINE_GAME, MODIFIERS,
     PRESETS, USAGE, DIAGNOSTICS, LOGS, ABOUT_PAGE, LICENSES, DOCUMENT, WEBDAV } Screen;
 typedef enum { PLAY, GAME_FAVORITE, ENCODING, GAME_FOLDER, GAME_SAVES, GAME_CLOUD_SYNC, GAME_CONTROLS, GAME_PATCHES,
@@ -76,6 +76,8 @@ typedef struct {
     Uint64 notice_anim_start_ms;
     uint64_t art_clock;
     uint64_t text_clock;
+    bool art_loaded_this_frame;
+    bool art_pending;
     struct {
         SDL_Surface *surface;
         unsigned accent;
@@ -387,15 +389,22 @@ static int find_or_load_artwork(View *v, const SwitchGame *game, unsigned revisi
             slot = i;
             break;
         }
-        if (!v->art[i].loaded) {
+        if (!v->art[i].loaded || v->art[i].revision != revision) {
             victim = i;
             oldest = 0;
-        } else if (v->art[i].stamp < oldest) {
+        } else if (oldest != 0 && v->art[i].stamp < oldest) {
             oldest = v->art[i].stamp;
             victim = i;
         }
     }
     if (slot < 0) {
+        /* Keep screen/page transition frames I/O free and bound SD artwork
+         * decodes to at most one uncached cover per frame. */
+        if (v->art_loaded_this_frame || v->trans_active) {
+            v->art_pending = true;
+            return -1;
+        }
+        v->art_loaded_this_frame = true;
         slot = victim;
         if (v->art[slot].surface) {
             SDL_FreeSurface(v->art[slot].surface);
@@ -453,6 +462,11 @@ static bool draw_artwork(View *v, const SwitchGame *game, unsigned revision, int
 {
     enum { WIDTH = 252, HEIGHT = 200 };
     int slot = find_or_load_artwork(v, game, revision);
+    if (slot < 0) {
+        if (out_accent)
+            *out_accent = engine_accent_color(game->system, v->light_theme);
+        return false;
+    }
     if (out_accent)
         *out_accent = v->art[slot].accent;
     SDL_Surface *surf = v->art[slot].surface;
@@ -2386,6 +2400,12 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     } else if (hub.focus == WEBDAV_URL) {
                         if (prompt_text_input(&pad, view.language, "WebDAV server URL", hub.webdav.url,
                                               hub.webdav.url, sizeof(hub.webdav.url))) {
+                            hub.webdav.protocol = switch_sync_protocol_from_url(hub.webdav.url);
+                            if (hub.webdav.protocol == SWITCH_SYNC_WEBDAV) {
+                                char norm[sizeof(hub.webdav.url)];
+                                if (switch_webdav_normalize_url(hub.webdav.url, norm, sizeof(norm)))
+                                    snprintf(hub.webdav.url, sizeof(hub.webdav.url), "%s", norm);
+                            }
                             if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
                                 notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
                         }
@@ -2404,6 +2424,9 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                     } else if (hub.focus == WEBDAV_REMOTE_DIR) {
                         if (prompt_text_input(&pad, view.language, "WebDAV remote folder", hub.webdav.remote_dir,
                                               hub.webdav.remote_dir, sizeof(hub.webdav.remote_dir))) {
+                            char norm[sizeof(hub.webdav.remote_dir)];
+                            if (switch_webdav_normalize_remote_dir(hub.webdav.remote_dir, norm, sizeof(norm)) && norm[0])
+                                snprintf(hub.webdav.remote_dir, sizeof(hub.webdav.remote_dir), "%s", norm);
                             if (!switch_webdav_config_save(EUSHULLY_SD_ROOT, &hub.webdav))
                                 notice = (SwitchPickerNotice){"Could not save WebDAV settings", "Check that the SD card is writable."};
                         }
@@ -2421,7 +2444,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         hub.pending_action = SAVE_RESTORE;
                         notice = (SwitchPickerNotice){"Replace current saves with the last backup?", "The current saves will become the new backup."};
                     } else if (hub.focus == 3) {
-                        if (!hub.webdav.enabled || !switch_webdav_validate_url(hub.webdav.url)) {
+                        if (!hub.webdav.enabled || !switch_sync_protocol_supported(hub.webdav.protocol) ||
+                            !switch_webdav_validate_url(hub.webdav.url)) {
                             notice = (SwitchPickerNotice){"WebDAV cloud saves", "Configure and enable WebDAV in Settings first."};
                         } else {
                             hub.pending_action = CONFIRM_WEBDAV_SYNC;
@@ -2456,7 +2480,8 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
                         } else
                             notice = (SwitchPickerNotice){"Could not list saves", detail};
                     } else if (hub.focus == GAME_CLOUD_SYNC) {
-                        if (!hub.webdav.enabled || !switch_webdav_validate_url(hub.webdav.url)) {
+                        if (!hub.webdav.enabled || !switch_sync_protocol_supported(hub.webdav.protocol) ||
+                            !switch_webdav_validate_url(hub.webdav.url)) {
                             notice = (SwitchPickerNotice){"WebDAV cloud saves", "Configure and enable WebDAV in Settings first."};
                         } else {
                             hub.pending_action = CONFIRM_WEBDAV_SYNC;
@@ -2670,10 +2695,14 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
         }
         if (notice.title && anim_now >= view.notice_anim_start_ms && (anim_now - view.notice_anim_start_ms) < 190u)
             animating = true;
+        if (view.trans_active && anim_now >= view.trans_start_ms + (Uint64)view.trans_duration_ms)
+            view.trans_active = false;
         if (view.trans_active)
             animating = true;
 
-        if (redraw || animating) {
+        if (redraw || animating || view.art_pending) {
+            view.art_loaded_this_frame = view.trans_active;
+            view.art_pending = false;
             draw_hub(&view, &hub, notice, anim_now);
             view.prev_frame_ready = true;
             /* Refresh target accent immediately after newly-loaded artwork updates cover accent */
@@ -2702,7 +2731,7 @@ int eushully_switch_pick_game(char *name, int name_cap, int *codepage, SwitchPic
             } else {
                 eushully_switch_video_present(surface);
             }
-            redraw = animating ? 1 : 0;
+            redraw = (animating || view.art_pending) ? 1 : 0;
         } else {
             SDL_Delay(16);
         }

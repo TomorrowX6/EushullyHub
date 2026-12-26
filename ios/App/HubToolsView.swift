@@ -635,6 +635,7 @@ struct HubCacheView: View {
                 return HubLanguage.text("Some cached files could not be cleared.")
             }
         }.value
+        GameArtwork.clearCache()
         await scan()
     }
 }
@@ -675,6 +676,18 @@ struct HubLicensesView: View {
         LicenseItem(id: "libarchive", name: "libarchive", license: "BSD-2-Clause",
                     summary: "Multi-format archive extraction (ZIP / 7z / RAR / TAR).",
                     url: URL(string: "https://www.libarchive.org/"), fileURL: nil),
+        LicenseItem(id: "mbedtls", name: "mbedTLS", license: "Apache-2.0",
+                    summary: "TLS and cryptographic library for FTPS and SFTP save sync.",
+                    url: URL(string: "https://www.trustedfirmware.org/projects/mbed-tls/"), fileURL: nil),
+        LicenseItem(id: "libsmb2", name: "libsmb2", license: "LGPL-2.1",
+                    summary: "Userspace SMB2/SMB3 client library for save cloud sync.",
+                    url: URL(string: "https://github.com/sahlberg/libsmb2"), fileURL: nil),
+        LicenseItem(id: "libssh2", name: "libssh2", license: "BSD-3-Clause",
+                    summary: "SSH2 and SFTP client library for save cloud sync.",
+                    url: URL(string: "https://libssh2.org/"), fileURL: nil),
+        LicenseItem(id: "libnfs", name: "libnfs", license: "LGPL-2.1",
+                    summary: "Userspace NFSv3/NFSv4 client library for save cloud sync.",
+                    url: URL(string: "https://github.com/sahlberg/libnfs"), fileURL: nil),
         LicenseItem(id: "xz", name: "XZ Utils (liblzma)", license: "0BSD",
                     summary: "LZMA/XZ compression library.",
                     url: URL(string: "https://tukaani.org/xz/"), fileURL: nil),

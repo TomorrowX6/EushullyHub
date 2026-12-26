@@ -20,10 +20,18 @@ enum HubLanguage: String, CaseIterable {
 
     var locale: Locale { Locale(identifier: resolved().rawValue) }
 
-    static func text(_ key: String) -> String {
+    static var current: HubLanguage {
         let stored = UserDefaults.standard.string(forKey: storageKey)
-        let language = (Self(rawValue: stored ?? "") ?? .system).resolved().rawValue
+        return (Self(rawValue: stored ?? "") ?? .system).resolved()
+    }
+
+    static func text(_ key: String) -> String {
+        let language = current.rawValue
         let bundle = Bundle.main.url(forResource: language, withExtension: "lproj").flatMap(Bundle.init(url:))
         return bundle?.localizedString(forKey: key, value: key, table: nil) ?? key
+    }
+
+    static func format(_ key: String, _ args: CVarArg...) -> String {
+        String(format: text(key), locale: current.locale, arguments: args)
     }
 }
