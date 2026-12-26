@@ -446,7 +446,6 @@ object AppUpdater {
         }
 
         Thread({
-            var partFile: File? = null
             var errorMessage: String? = null
             var succeeded = false
             try {
@@ -456,98 +455,58 @@ object AppUpdater {
                 if (expectedSha256 == null && !cancelled.get()) {
                     expectedSha256 = UpdateCheck.fetchSha256ForAsset(release.tag, release.apkName)
                 }
-
-                if (targetApk.isFile && !cancelled.get()) {
-                    activity.runOnUiThread {
-                        if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
-                            progressBar.isIndeterminate = true
-                            statusTv.text = activity.getString(R.string.update_verifying_package)
-                        }
-                    }
-                    if (verifyApkIntegrity(targetApk, release.apkSize, expectedSha256) &&
-                        verifyApkPackage(appCtx, targetApk)
-                    ) {
-                        succeeded = true
-                    }
+                if (expectedSha256 == null && !cancelled.get()) {
+                    throw IOException("Missing SHA-256 digest for release ${release.tag}")
                 }
-                if (!succeeded && !cancelled.get()) {
-                    cleanStaleUpdateFiles(dir, keepName = safeName)
-                    checkFreeSpaceForApk(dir, release.apkSize)
-                    partFile = File(dir, "$safeName.part")
-                    if (partFile.exists()) partFile.delete()
 
-                    var lastError: Exception? = null
-                    for (url in release.downloadUrls) {
-                        if (cancelled.get()) break
-                        try {
-                            if (partFile.exists()) partFile.delete()
-                            val dl = downloadWithRedirects(
-                                urlStr = url,
-                                destFile = partFile,
-                                expectedSize = release.apkSize,
-                                cancelled = cancelled,
-                                activeConnRef = activeConnRef
-                            ) { downloaded, total ->
-                                activity.runOnUiThread {
-                                    if (!progressDlg.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                                    if (total > 0L) {
-                                        val permille = ((downloaded * 1000L) / total).toInt().coerceIn(0, 1000)
-                                        val pct = (permille / 10).coerceIn(0, 100)
-                                        progressBar.isIndeterminate = false
-                                        progressBar.progress = permille
-                                        statusTv.text = activity.getString(R.string.update_downloading_percent, pct)
-                                        detailTv.text = "${formatSize(downloaded)} / ${formatSize(total)}"
-                                    } else {
-                                        progressBar.isIndeterminate = true
-                                        statusTv.text = activity.getString(R.string.update_downloading_preparing)
-                                        detailTv.text = formatSize(downloaded)
-                                    }
-                                }
-                            }
-                            if (cancelled.get()) break
-
+                if (expectedSha256 != null && !cancelled.get()) {
+                    succeeded = prepareUpdateApk(
+                        release, targetApk, expectedSha256, cancelled,
+                        onVerifying = {
                             activity.runOnUiThread {
                                 if (progressDlg.isShowing && !activity.isFinishing && !activity.isDestroyed) {
                                     progressBar.isIndeterminate = true
                                     statusTv.text = activity.getString(R.string.update_verifying_package)
                                 }
                             }
-
-                            if (!verifyApkIntegrity(partFile, release.apkSize, expectedSha256, precomputedSha256 = dl.sha256Hex)) {
-                                throw IOException("Downloaded APK failed integrity verification")
-                            }
-                            if (!verifyApkPackage(appCtx, partFile)) {
-                                throw IOException("Downloaded APK package or signing certificate mismatch")
-                            }
-                            if (targetApk.exists() && !targetApk.delete()) {
-                                throw IOException("Could not replace existing cached APK")
-                            }
-                            if (!partFile.renameTo(targetApk)) {
-                                throw IOException("Could not finalize downloaded APK")
-                            }
-                            succeeded = true
-                            break
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Update download failed for $url", e)
-                            lastError = e
+                        },
+                        verifyPackage = { verifyApkPackage(appCtx, it) }
+                    ) { url, file ->
+                        val progressText = if (url == release.downloadUrls.first()) {
+                            R.string.update_downloading_percent
+                        } else {
+                            R.string.update_downloading_fallback_percent
                         }
-                    }
-
-                    if (!succeeded && !cancelled.get()) {
-                        errorMessage = lastError?.message
+                        downloadWithRedirects(
+                            urlStr = url,
+                            destFile = file,
+                            expectedSize = release.apkSize,
+                            cancelled = cancelled,
+                            activeConnRef = activeConnRef
+                        ) { downloaded, total ->
+                            activity.runOnUiThread {
+                                if (!progressDlg.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                if (total > 0L) {
+                                    val permille = ((downloaded * 1000L) / total).toInt().coerceIn(0, 1000)
+                                    progressBar.isIndeterminate = false
+                                    progressBar.progress = permille
+                                    statusTv.text = activity.getString(progressText, (permille / 10).coerceIn(0, 100))
+                                    detailTv.text = "${formatSize(downloaded)} / ${formatSize(total)}"
+                                } else {
+                                    progressBar.isIndeterminate = true
+                                    statusTv.text = activity.getString(R.string.update_downloading_preparing)
+                                    detailTv.text = formatSize(downloaded)
+                                }
+                            }
+                        }.sha256Hex
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Unexpected update error", e)
-                errorMessage = e.message
+                Log.w(TAG, "Update failed", e)
+                errorMessage = if (e is UpdateFileException) appCtx.getString(e.reason) else e.message
             } finally {
                 if (succeeded && !cancelled.get()) {
                     pendingInstallApk = targetApk
-                } else {
-                    try {
-                        partFile?.delete()
-                    } catch (_: Throwable) {
-                    }
                 }
                 downloadActive.set(false)
             }
@@ -838,6 +797,75 @@ object AppUpdater {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+    }
+
+    private class UpdateFileException(val reason: Int) : IOException()
+
+    internal fun interface ApkDownload {
+        /** Returns the SHA-256 computed while streaming the file. */
+        @Throws(IOException::class)
+        fun fetch(url: String, destination: File): String
+    }
+
+    @JvmStatic
+    @JvmName("prepareUpdateApk")
+    @Throws(IOException::class)
+    internal fun prepareUpdateApk(
+        release: UpdateCheck.ReleaseInfo,
+        target: File,
+        expectedSha256: String,
+        cancelled: AtomicBoolean,
+        onVerifying: () -> Unit,
+        verifyPackage: (File) -> Boolean,
+        download: ApkDownload
+    ): Boolean {
+        // Once the digest matches, another mirror can only supply the same APK.
+        // A local package rejection or storage failure must end this attempt.
+        fun checkPackage(file: File): Boolean {
+            if (cancelled.get()) return false
+            if (!verifyPackage(file)) throw UpdateFileException(R.string.update_package_rejected)
+            return !cancelled.get()
+        }
+
+        if (cancelled.get()) return false
+        if (target.isFile) {
+            onVerifying()
+            if (verifyApkIntegrity(target, release.apkSize, expectedSha256)) return checkPackage(target)
+        }
+
+        // Keep unverified bytes out of the provider's flat namespace while giving
+        // PackageManager an archive with a conventional .apk extension.
+        val dir = requireNotNull(target.parentFile)
+        cleanStaleUpdateFiles(dir, keepName = target.name)
+        val staging = File(dir, "staging")
+        if (!staging.mkdirs() && !staging.isDirectory) throw UpdateFileException(R.string.update_save_failed)
+        val part = File(staging, "update.apk")
+        var lastError: IOException? = null
+        try {
+            for (url in release.downloadUrls) {
+                if (cancelled.get()) return false
+                if (part.exists() && !part.delete()) throw UpdateFileException(R.string.update_save_failed)
+                val sha = try {
+                    download.fetch(url, part)
+                } catch (e: IOException) {
+                    lastError = e
+                    continue
+                }
+                if (cancelled.get()) return false
+                onVerifying()
+                if (!verifyApkIntegrity(part, release.apkSize, expectedSha256, precomputedSha256 = sha)) {
+                    lastError = IOException("Downloaded APK failed integrity verification")
+                    continue
+                }
+                if (!checkPackage(part)) return false
+                if (!part.renameTo(target)) throw UpdateFileException(R.string.update_save_failed)
+                return true
+            }
+            if (cancelled.get()) return false
+            throw lastError ?: IOException("No update URL")
+        } finally {
+            part.delete()
+        }
     }
 
     private data class DownloadResult(val bytesWritten: Long, val sha256Hex: String)

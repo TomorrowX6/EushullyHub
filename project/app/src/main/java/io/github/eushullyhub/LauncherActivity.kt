@@ -1,5 +1,6 @@
 package io.github.eushullyhub
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
@@ -7,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -16,6 +18,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.AdapterView
 import android.widget.BaseAdapter
 import android.widget.EditText
@@ -27,7 +30,13 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,6 +56,22 @@ class LauncherActivity : ThemedActivity() {
         private const val STATE_ENGINES_EXPANDED = "STATE_ENGINES_EXPANDED"
         private const val HEADER_ID_FAVORITES = -1001L
         private const val HEADER_ID_ALL_GAMES = -1002L
+        private const val TOUCH_ICON_DELAY_MS = 100L
+        private const val PREFETCH_ROWS = 6
+
+        internal fun startVerifiedStorageMigration(
+            activity: Activity,
+            manualToPublic: Boolean,
+            onComplete: () -> Unit
+        ): Boolean {
+            if (PublicStorageDirectoryUi.isStorageRelocationBusy(activity)) return false
+            return SharedStorageMigration.startManual(
+                activity = activity,
+                toPublic = manualToPublic,
+                onFinished = { GameList.invalidateScanCache(activity) },
+                onComplete = onComplete
+            )
+        }
     }
 
     private lateinit var listView: ListView
@@ -64,6 +89,9 @@ class LauncherActivity : ThemedActivity() {
     private var activeFilter: LauncherHomeFilter = LauncherHomeFilter.ALL
     private var enginesExpanded: Boolean = false
     private var lastRenderedSortMode: GameSortMode? = null
+    private var lastRenderedOnlineInstallEnabled: Boolean? = null
+    private var resumed: Boolean = false
+    private val launcherScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var allGames: List<InstalledGame> = emptyList()
     private var displayItems: List<AdapterItem> = emptyList()
@@ -127,6 +155,7 @@ class LauncherActivity : ThemedActivity() {
         enginesExpanded = savedInstanceState?.getBoolean(STATE_ENGINES_EXPANDED) == true
 
         listView = findViewById(R.id.list)
+        HighRefreshRate.preferSmoothScrolling(listView)
         searchBar = findViewById(R.id.search_bar_container)
         searchInput = findViewById(R.id.search_input)
         searchEmpty = findViewById(R.id.search_empty_view)
@@ -141,6 +170,21 @@ class LauncherActivity : ThemedActivity() {
 
         adapter = GameCardAdapter()
         listView.adapter = adapter
+        adapter.attachListView(listView)
+        listView.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {
+                if (resumed) adapter.onScrollStateChanged(scrollState)
+            }
+
+            override fun onScroll(
+                view: AbsListView?,
+                firstVisibleItem: Int,
+                visibleItemCount: Int,
+                totalItemCount: Int
+            ) {
+                if (resumed) adapter.onScroll(listView, launcherScope)
+            }
+        })
         listView.setOnItemClickListener { _, _, position, _ ->
             val item = adapter.getGame(position) ?: return@setOnItemClickListener
             startActivity(Intent(this, GameHubActivity::class.java).apply {
@@ -325,22 +369,38 @@ class LauncherActivity : ThemedActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         InstallManager.addListener(installListener)
         val currentSort = AppSettings.getGameSortMode(this)
         val sortChanged = lastRenderedSortMode != null && lastRenderedSortMode != currentSort
         lastRenderedSortMode = currentSort
+        val currentOnlineEnabled = AppSettings.isOnlineInstallEnabled(this)
+        val onlineChanged = lastRenderedOnlineInstallEnabled != null &&
+            lastRenderedOnlineInstallEnabled != currentOnlineEnabled
+        lastRenderedOnlineInstallEnabled = currentOnlineEnabled
         val currentFavs = AppSettings.getFavoriteGameIds(this)
-        if (hasLoadedGames && currentFavs != lastRenderedFavoriteIds) {
+        if (onlineChanged || (hasLoadedGames && currentFavs != lastRenderedFavoriteIds)) {
             applyFilter(searchInput.text?.toString().orEmpty())
         }
         reloadGames(scrollToTopOnUpdate = sortChanged)
         if (sortChanged) {
             invalidateOptionsMenu()
         }
+        if (::adapter.isInitialized) {
+            adapter.onScrollStateChanged(AbsListView.OnScrollListener.SCROLL_STATE_IDLE)
+        }
         renderInstallState(InstallManager.state)
         maybeStartBackgroundUpdateCheck()
         renderUpdateBanner()
-        checkPublicStorageState()
+        val migrationAttached = SharedStorageMigration.attach(this) {
+            if (resumed && !isFinishing && !isDestroyed) {
+                reloadGames()
+            }
+        }
+        if (!migrationAttached) {
+            SharedStorageMigration.showPendingResult(this)
+            checkPublicStorageState()
+        }
         ErrorReportKit.checkAndShowPendingCrash(this)
         WebDavSaveSync.flushPendingExitUploadAsync(this)
         AppUpdater.resumePendingInstall(this)
@@ -490,12 +550,24 @@ class LauncherActivity : ThemedActivity() {
     }
 
     override fun onPause() {
+        resumed = false
+        if (::adapter.isInitialized) {
+            adapter.cancelPausedIcons()
+            adapter.cancelPrefetch()
+        }
+        SharedStorageMigration.detach(this)
         InstallManager.removeListener(installListener)
         dismissProgressDialog()
         super.onPause()
     }
 
     override fun onDestroy() {
+        resumed = false
+        if (::adapter.isInitialized) {
+            adapter.attachListView(null)
+        }
+        SharedStorageMigration.detach(this)
+        launcherScope.cancel()
         scanGeneration.incrementAndGet()
         scanExecutor.shutdownNow()
         unregisterSearchBackCallback()
@@ -504,6 +576,18 @@ class LauncherActivity : ThemedActivity() {
         migrationProgressDialog = null
         dismissTrackedDialogs()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::adapter.isInitialized) adapter.cancelPrefetch()
+        UiKit.trimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::adapter.isInitialized) adapter.cancelPrefetch()
+        UiKit.clearIconCaches()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -670,21 +754,28 @@ class LauncherActivity : ThemedActivity() {
     private fun applyFilter(query: String) {
         val q = query.trim().lowercase()
         val favoriteIds = AppSettings.getFavoriteGameIds(this)
+        val onlineInstallEnabled = AppSettings.isOnlineInstallEnabled(this)
+        lastRenderedOnlineInstallEnabled = onlineInstallEnabled
         val categoryFiltered = allGames.filter { matchesActiveCategory(it, favoriteIds) }
         val filtered = if (q.isEmpty()) {
             categoryFiltered
         } else {
             categoryFiltered.filter { g ->
-                val transLabel = getString(
-                    if (GameCatalog.hasChineseTranslation(this, g)) R.string.game_translation_cn
-                    else R.string.game_translation_raw
-                ).lowercase()
+                val transMatch = if (onlineInstallEnabled) {
+                    val transLabel = getString(
+                        if (GameCatalog.hasChineseTranslation(this, g)) R.string.game_translation_cn
+                        else R.string.game_translation_raw
+                    ).lowercase()
+                    transLabel.contains(q)
+                } else {
+                    false
+                }
                 val engineLabel = g.descriptor.engineSeries()?.badgeLabel?.lowercase().orEmpty()
                 g.descriptor.titleZh.lowercase().contains(q) ||
                     g.descriptor.titleJa.lowercase().contains(q) ||
                     g.descriptor.titleEn.lowercase().contains(q) ||
                     g.descriptor.id.lowercase().contains(q) ||
-                    transLabel.contains(q) ||
+                    transMatch ||
                     engineLabel.contains(q)
             }
         }
@@ -703,6 +794,7 @@ class LauncherActivity : ThemedActivity() {
         }
         searchEmpty.visibility = if (showEmpty) View.VISIBLE else View.GONE
         listView.visibility = if (showEmpty) View.GONE else View.VISIBLE
+        adapter.cancelPrefetch()
         adapter.notifyDataSetChanged()
     }
 
@@ -932,6 +1024,7 @@ class LauncherActivity : ThemedActivity() {
         var boundNight: Boolean? = null
         var boundIconKey: String? = null
         var boundChipTone: UiKit.Tone? = null
+        var boundTranslationVisible: Boolean? = null
         var boundTranslationTone: UiKit.Tone? = null
         var boundEngineTone: UiKit.Tone? = null
         var boundEngineLabel: String? = null
@@ -942,6 +1035,125 @@ class LauncherActivity : ThemedActivity() {
     private inner class GameCardAdapter : BaseAdapter() {
         private val viewTypeGame = 0
         private val viewTypeHeader = 1
+        private var attachedListViewRef: WeakReference<ListView>? = null
+        internal var deferAsyncIconDecode: Boolean = false
+        private var touchScrolling: Boolean = false
+        internal var prefetchJob: Job? = null
+        private var prefetchStart: Int = 0
+        private var prefetchStep: Int = 0
+        private var lastFirst: Int = -1
+        private var lastTop: Int = 0
+        private var fillDueAt: Long = 0L
+        private val fillPausedIcons = object : Runnable {
+            override fun run() {
+                val list = attachedListViewRef?.get() ?: return
+                val remaining = fillDueAt - SystemClock.uptimeMillis()
+                if (remaining > 0) {
+                    list.postDelayed(this, remaining)
+                } else {
+                    fillDueAt = 0L
+                    bindVisibleDeferredIcons(list)
+                }
+            }
+        }
+
+        fun attachListView(listView: ListView?) {
+            cancelPausedIcons()
+            cancelPrefetch()
+            attachedListViewRef = if (listView != null) WeakReference(listView) else null
+        }
+
+        fun cancelPausedIcons() {
+            if (fillDueAt == 0L) return
+            fillDueAt = 0L
+            attachedListViewRef?.get()?.removeCallbacks(fillPausedIcons)
+        }
+
+        // One timer per held drag. Moving a few pixels within the same row must push
+        // the deadline back too, without removing and posting a callback every frame.
+        private fun schedulePausedIcons() {
+            val list = attachedListViewRef?.get() ?: return
+            if (fillDueAt == 0L) list.postDelayed(fillPausedIcons, TOUCH_ICON_DELAY_MS)
+            fillDueAt = SystemClock.uptimeMillis() + TOUCH_ICON_DELAY_MS
+        }
+
+        fun cancelPrefetch() {
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchStep = 0
+        }
+
+        fun onScroll(list: ListView, scope: CoroutineScope) {
+            val top = list.getChildAt(0)?.top ?: return
+            val first = list.firstVisiblePosition
+            val moved = first != lastFirst || top != lastTop
+            if (!moved && prefetchStep != 0) return
+            val backwards = first < lastFirst || (first == lastFirst && top > lastTop)
+            lastFirst = first
+            lastTop = top
+            if (moved && fillDueAt != 0L) schedulePausedIcons()
+
+            // Keep a small lead in the direction of travel. Refill halfway through
+            // the window or on reversal, not for each pixel or every new row.
+            val step = if (backwards) -1 else 1
+            val start = (if (backwards) first - 1 else first + list.childCount) - list.headerViewsCount
+            if (step == prefetchStep && (start - prefetchStart) * step in 0 until PREFETCH_ROWS / 2) return
+            cancelPrefetch()
+            prefetchStart = start
+            prefetchStep = step
+            if (start !in displayItems.indices) return
+            val icons = ArrayList<GameDescriptor>(PREFETCH_ROWS)
+            for (offset in 0 until PREFETCH_ROWS) {
+                getGame(start + offset * step)?.let { icons.add(it.descriptor) }
+            }
+            prefetchJob = UiKit.prefetchBuiltInIcons(scope, this@LauncherActivity, icons)
+        }
+
+        fun onScrollStateChanged(state: Int) {
+            cancelPausedIcons()
+            touchScrolling = state == AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL
+            val wasDeferred = deferAsyncIconDecode
+            deferAsyncIconDecode = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+            // Catching a fling starts another drag. Don't decode a screenful of passing rows.
+            if (touchScrolling && wasDeferred) schedulePausedIcons()
+            if (!deferAsyncIconDecode && wasDeferred) {
+                attachedListViewRef?.get()?.let { bindVisibleDeferredIcons(it) }
+            }
+        }
+
+        private fun iconKeyFor(game: InstalledGame): String {
+            val desc = game.descriptor
+            return if (desc.iconRes != 0) {
+                "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
+            } else {
+                "file:${desc.id}:${game.isInstalled}:${game.gameRoot?.absolutePath.orEmpty()}"
+            }
+        }
+
+        private fun bindVisibleDeferredIcons(listView: ListView) {
+            val firstVisible = listView.firstVisiblePosition
+            val headerCount = listView.headerViewsCount
+            for (i in 0 until listView.childCount) {
+                val child = listView.getChildAt(i) ?: continue
+                val holder = child.tag as? RowViewHolder ?: continue
+                val adapterPos = firstVisible + i - headerCount
+                val item = displayItems.getOrNull(adapterPos) as? AdapterItem.GameRow ?: continue
+                val game = item.game
+                val desc = game.descriptor
+                val iconKey = iconKeyFor(game)
+                if (holder.boundIconKey == iconKey || holder.boundGameId != desc.id) continue
+                val bound = UiKit.bindGameIcon(
+                    frame = holder.iconFrame,
+                    iconView = holder.icon,
+                    desc = desc,
+                    gameRoot = game.gameRoot,
+                    installed = game.isInstalled,
+                    radiusDp = 16f,
+                    deferAsyncDecode = false
+                )
+                holder.boundIconKey = if (bound) iconKey else null
+            }
+        }
 
         override fun hasStableIds(): Boolean = true
 
@@ -1055,21 +1267,19 @@ class LauncherActivity : ThemedActivity() {
                         holder.boundAccent = desc.accentColor
                     }
 
-                    val iconKey = if (desc.iconRes != 0) {
-                        "res:${desc.id}:${desc.iconRes}:${desc.iconFrameColor}"
-                    } else {
-                        "file:${desc.id}:${game.isInstalled}:${game.gameRoot?.absolutePath.orEmpty()}"
-                    }
+                    val iconKey = iconKeyFor(game)
                     if (holder.boundIconKey != iconKey) {
-                        UiKit.bindGameIcon(
+                        val bound = UiKit.bindGameIcon(
                             frame = holder.iconFrame,
                             iconView = holder.icon,
                             desc = desc,
                             gameRoot = game.gameRoot,
                             installed = game.isInstalled,
-                            radiusDp = 16f
+                            radiusDp = 16f,
+                            deferAsyncDecode = deferAsyncIconDecode
                         )
-                        holder.boundIconKey = iconKey
+                        holder.boundIconKey = if (bound) iconKey else null
+                        if (!bound && touchScrolling) schedulePausedIcons()
                     }
 
                     val titleText = desc.localizedTitle(this@LauncherActivity)
@@ -1091,17 +1301,24 @@ class LauncherActivity : ThemedActivity() {
                         holder.boundChipTone = statusTone
                     }
 
-                    val hasChinese = GameCatalog.hasChineseTranslation(this@LauncherActivity, game)
-                    val transLabel = getString(
-                        if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
-                    )
-                    val transTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
-                    if (holder.translationBadge.text != transLabel) {
-                        holder.translationBadge.text = transLabel
+                    val onlineInstallEnabled = AppSettings.isOnlineInstallEnabled(this@LauncherActivity)
+                    if (holder.boundTranslationVisible != onlineInstallEnabled) {
+                        holder.translationBadge.visibility = if (onlineInstallEnabled) View.VISIBLE else View.GONE
+                        holder.boundTranslationVisible = onlineInstallEnabled
                     }
-                    if (holder.boundTranslationTone != transTone || holder.boundNight != night) {
-                        UiKit.styleChip(holder.translationBadge, transTone, dot = false)
-                        holder.boundTranslationTone = transTone
+                    if (onlineInstallEnabled) {
+                        val hasChinese = GameCatalog.hasChineseTranslation(this@LauncherActivity, game)
+                        val transLabel = getString(
+                            if (hasChinese) R.string.game_translation_cn else R.string.game_translation_raw
+                        )
+                        val transTone = if (hasChinese) UiKit.Tone.PRIMARY else UiKit.Tone.WARNING
+                        if (holder.translationBadge.text != transLabel) {
+                            holder.translationBadge.text = transLabel
+                        }
+                        if (holder.boundTranslationTone != transTone || holder.boundNight != night) {
+                            UiKit.styleChip(holder.translationBadge, transTone, dot = false)
+                            holder.boundTranslationTone = transTone
+                        }
                     }
                     if (holder.boundIsFavorite != isFavorite || holder.boundNight != night) {
                         holder.favoriteStar.setImageResource(

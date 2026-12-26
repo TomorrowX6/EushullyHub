@@ -12,10 +12,14 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -36,18 +40,18 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
- * AliceHub-styled draggable in-game floating button (app icon + live accented speed badge)
+ * Draggable in-game floating button (app icon + live accented speed badge)
  * plus optional standalone draggable CTRL fast-forward pill and Material-themed quick menu.
  */
-class FloatingModifierOverlay(
-    private val activity: EushullyActivity,
-    private val gameId: String,
-    private val onToggleCtrlSkip: (Boolean) -> Unit,
-    private val onSpeedChanged: (Int) -> Unit,
-    private val onOpenGamepadConfig: () -> Unit,
-    private val onRightClick: () -> Unit,
-    private val onReturnToTitle: () -> Unit,
-    private val onExitGame: () -> Unit,
+class FloatingModifierOverlay @JvmOverloads constructor(
+    private val activity: Activity,
+    private val gameId: String = GameCatalog.ID_BG0,
+    private val onToggleCtrlSkip: (Boolean) -> Unit = {},
+    private val onSpeedChanged: (Int) -> Unit = {},
+    private val onOpenGamepadConfig: () -> Unit = {},
+    private val onRightClick: () -> Unit = {},
+    private val onReturnToTitle: () -> Unit = {},
+    private val onExitGame: () -> Unit = {},
     private val onCaptureScreenshot: () -> Unit = {},
     private val onQuickCloseGame: () -> Unit = {}
 ) {
@@ -485,21 +489,6 @@ class FloatingModifierOverlay(
             ).show()
         }
 
-        val entries = mutableListOf<Pair<String, () -> Unit>>(
-            ("${activity.getString(R.string.ingame_speed)} · $curSpeed") to { showSpeedSliderDialog() },
-            ("${activity.getString(R.string.ingame_ctrl_skip)} · ${if (ctrlLatched) "ON" else "OFF"}") to {
-                val next = !ctrlLatched
-                setCtrlLatched(next)
-                onToggleCtrlSkip(next)
-            },
-            aiItemLabel to aiItemAction
-        )
-        if (showOverlayControls || aiCfg.overlayTransparent) {
-            entries.add(transparentLabel to transparentAction)
-        }
-        if (showOverlayControls || aiCfg.overlayLocked) {
-            entries.add(lockLabel to lockAction)
-        }
         val keepScreenOn = GameScreenOn.isEnabled(activity)
         val keepScreenOnLabel = if (keepScreenOn) {
             tr("屏幕常亮 · 开", "画面点灯 · ON", "Keep Screen On · ON")
@@ -512,37 +501,344 @@ class FloatingModifierOverlay(
         } else {
             tr("纯净截图悬浮窗 · 关", "スクショ浮遊ボタン · OFF", "Screenshot Overlay · OFF")
         }
-        entries.addAll(
+
+        val menuEntries = mutableListOf<OverlayMenuItem>(
+            OverlayMenuItem("speed", "${activity.getString(R.string.ingame_speed)} · $curSpeed") {
+                showSpeedSliderDialog()
+            },
+            OverlayMenuItem("audio", tr("独立混音器", "オーディオミキサー", "Audio Mixer")) {
+                showAudioMixerDialog()
+            },
+            OverlayMenuItem("modifier", activity.getString(R.string.ingame_modifier)) {
+                showLiveModifierDialog()
+            },
+            OverlayMenuItem("quick_restart", tr("快速重启游戏…", "ゲームをリスタート…", "Quick Restart Game…")) {
+                showDialogSafely(
+                    dialogBuilder()
+                        .setTitle(R.string.game_reset_title)
+                        .setMessage(R.string.game_reset_message)
+                        .setPositiveButton(R.string.ok) { _, _ ->
+                            setCtrlLatched(false)
+                            onToggleCtrlSkip(false)
+                            onReturnToTitle()
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                )
+            },
+            OverlayMenuItem("quick_close", tr("快速关闭游戏", "ゲームを強制終了", "Quick Close Game")) {
+                confirmQuickCloseGame()
+            },
+            OverlayMenuItem("ctrl_skip", "${activity.getString(R.string.ingame_ctrl_skip)} · ${if (ctrlLatched) "ON" else "OFF"}") {
+                val next = !ctrlLatched
+                setCtrlLatched(next)
+                onToggleCtrlSkip(next)
+            },
+            OverlayMenuItem("ai_translate", aiItemLabel, aiItemAction)
+        )
+        if (showOverlayControls || aiCfg.overlayTransparent) {
+            menuEntries.add(OverlayMenuItem("ai_transparent", transparentLabel, transparentAction))
+        }
+        if (showOverlayControls || aiCfg.overlayLocked) {
+            menuEntries.add(OverlayMenuItem("ai_lock", lockLabel, lockAction))
+        }
+        menuEntries.addAll(
             listOf(
-                activity.getString(R.string.ingame_modifier) to { showLiveModifierDialog() },
-                tr("独立混音器", "オーディオミキサー", "Audio Mixer") to { showAudioMixerDialog() },
-                tr("一键纯净截图", "ワンタップクリーンショット", "One-Tap Clean Screenshot") to {
+                OverlayMenuItem("screenshot", tr("一键纯净截图", "ワンタップクリーンショット", "One-Tap Clean Screenshot")) {
                     activity.window?.decorView?.postDelayed({ onCaptureScreenshot() }, 120L) ?: onCaptureScreenshot()
                 },
-                shotOverlayLabel to { toggleScreenshotOverlay() },
-                keepScreenOnLabel to { toggleKeepScreenOn() },
-                activity.getString(R.string.ingame_gamepad) to { onOpenGamepadConfig() },
-                activity.getString(R.string.ingame_right_click) to { onRightClick() },
-                activity.getString(R.string.settings_touch_guide) to {
+                OverlayMenuItem("screenshot_overlay", shotOverlayLabel) { toggleScreenshotOverlay() },
+                OverlayMenuItem("keep_screen_on", keepScreenOnLabel) { toggleKeepScreenOn() },
+                OverlayMenuItem("gamepad", activity.getString(R.string.ingame_gamepad)) { onOpenGamepadConfig() },
+                OverlayMenuItem("right_click", activity.getString(R.string.ingame_right_click)) { onRightClick() },
+                OverlayMenuItem("touch_guide", activity.getString(R.string.settings_touch_guide)) {
                     TouchControlsGuide.showDialog(
                         activity = activity,
-                        accentColor = desc.accentColor
+                        accentColor = desc.accentColor,
+                        onDialogCreated = ::trackDialog
                     )
                 },
-                activity.getString(R.string.ingame_return_title) to { onReturnToTitle() },
-                tr("快速关闭游戏", "ゲームを強制終了", "Quick Close Game") to { confirmQuickCloseGame() },
-                activity.getString(R.string.ingame_exit) to { onExitGame() }
+                OverlayMenuItem("exit_game", activity.getString(R.string.ingame_exit)) { onExitGame() }
             )
         )
-        val items = entries.map { it.first }.toTypedArray()
-        showDialogSafely(
-            dialogBuilder()
-                .setTitle("${desc.localizedTitle(activity)} · ${activity.getString(R.string.ingame_menu_title)}")
-                .setItems(items) { _, which ->
-                    entries.getOrNull(which)?.second?.invoke()
-                }
-                .setNegativeButton(R.string.cancel, null)
+
+        showReorderableMenuDialog(
+            titleText = "${desc.localizedTitle(activity)} · ${activity.getString(R.string.ingame_menu_title)}",
+            defaultEntries = menuEntries
         )
+    }
+
+    private data class OverlayMenuItem(
+        val id: String,
+        val label: String,
+        val action: () -> Unit
+    ) {
+        override fun toString(): String = label
+    }
+
+    private fun showReorderableMenuDialog(
+        titleText: String,
+        defaultEntries: List<OverlayMenuItem>
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val ctx = themedContext()
+        val accent = gameAccent()
+        val entries = AppSettings.applyFloatingMenuOrder(
+            defaultEntries,
+            AppSettings.getFloatingMenuOrder(activity)
+        ) { it.id }.toMutableList()
+
+        var reorderMode = false
+        var draggingPos = -1
+        var hintShown = false
+
+        fun persistCurrentOrder() {
+            val merged = AppSettings.mergeFloatingMenuOrder(
+                AppSettings.getFloatingMenuOrder(activity),
+                entries.map { it.id }
+            )
+            AppSettings.setFloatingMenuOrder(activity, merged)
+        }
+
+        lateinit var adapter: ArrayAdapter<OverlayMenuItem>
+
+        fun moveEntry(from: Int, to: Int): Boolean {
+            if (from == to || from !in entries.indices || to !in entries.indices) return false
+            val moved = entries.removeAt(from)
+            entries.add(to, moved)
+            persistCurrentOrder()
+            adapter.notifyDataSetChanged()
+            return true
+        }
+
+        val highlightColor = (accent and 0x00FFFFFF) or 0x24000000
+        val textPrimary = UiKit.themeColor(ctx, android.R.attr.textColorPrimary, android.R.color.primary_text_dark)
+        val textSecondary = UiKit.themeColor(ctx, android.R.attr.textColorSecondary, android.R.color.secondary_text_dark)
+
+        adapter = object : ArrayAdapter<OverlayMenuItem>(ctx, 0, entries) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = (convertView as? LinearLayout) ?: LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    val handle = TextView(ctx).apply {
+                        tag = "handle"
+                        text = "≡"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                        gravity = Gravity.CENTER
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(44))
+                    }
+                    val labelView = TextView(ctx).apply {
+                        tag = "label"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            topMargin = dp(10)
+                            bottomMargin = dp(10)
+                        }
+                    }
+                    val upBtn = TextView(ctx).apply {
+                        tag = "up"
+                        text = "↑"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        gravity = Gravity.CENTER
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                            marginStart = dp(4)
+                        }
+                    }
+                    val downBtn = TextView(ctx).apply {
+                        tag = "down"
+                        text = "↓"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        gravity = Gravity.CENTER
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                            marginStart = dp(4)
+                        }
+                    }
+                    addView(handle)
+                    addView(labelView)
+                    addView(upBtn)
+                    addView(downBtn)
+                }
+
+                val item = entries.getOrNull(position) ?: return row
+                val handle = row.findViewWithTag<TextView>("handle")
+                val labelView = row.findViewWithTag<TextView>("label")
+                val upBtn = row.findViewWithTag<TextView>("up")
+                val downBtn = row.findViewWithTag<TextView>("down")
+
+                val padH = if (reorderMode) dp(12) else dp(24)
+                row.setPadding(padH, 0, padH, 0)
+                row.setBackgroundColor(if (reorderMode && position == draggingPos) highlightColor else 0x00000000)
+
+                labelView.text = item.label
+                labelView.setTextColor(textPrimary)
+
+                handle.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                handle.setTextColor(if (position == draggingPos) accent else textSecondary)
+                handle.setOnTouchListener { v, ev ->
+                    if (!reorderMode) return@setOnTouchListener false
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                        draggingPos = position
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        adapter.notifyDataSetChanged()
+                        return@setOnTouchListener false
+                    }
+                    false
+                }
+
+                val btnBg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor((accent and 0x00FFFFFF) or 0x1F000000)
+                }
+                val canMoveUp = position > 0
+                upBtn.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                upBtn.setTextColor(accent)
+                upBtn.background = btnBg
+                upBtn.isEnabled = canMoveUp
+                upBtn.alpha = if (canMoveUp) 1.0f else 0.32f
+                upBtn.setOnClickListener {
+                    if (reorderMode) {
+                        draggingPos = -1
+                        moveEntry(position, position - 1)
+                    }
+                }
+
+                val canMoveDown = position < entries.size - 1
+                downBtn.visibility = if (reorderMode) View.VISIBLE else View.GONE
+                downBtn.setTextColor(accent)
+                downBtn.background = btnBg.constantState?.newDrawable()?.mutate() ?: btnBg
+                downBtn.isEnabled = canMoveDown
+                downBtn.alpha = if (canMoveDown) 1.0f else 0.32f
+                downBtn.setOnClickListener {
+                    if (reorderMode) {
+                        draggingPos = -1
+                        moveEntry(position, position + 1)
+                    }
+                }
+
+                return row
+            }
+        }
+
+        val dlg = showDialogSafely(
+            dialogBuilder()
+                .setTitle(titleText)
+                .setAdapter(adapter, null)
+                .setPositiveButton(tr("完成", "完了", "Done"), null)
+                .setNeutralButton(tr("恢复默认", "初期順に戻す", "Reset"), null)
+                .setNegativeButton(R.string.cancel, null)
+        ) ?: return
+
+        fun refreshDialogChrome() {
+            dlg.setTitle(
+                if (reorderMode) {
+                    tr("自定义菜单排序（拖动或点箭头）", "メニュー並替（ドラッグ／矢印）", "Reorder Menu (Drag or Arrows)")
+                } else {
+                    titleText
+                }
+            )
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.visibility = if (reorderMode) View.VISIBLE else View.GONE
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.visibility = if (reorderMode) View.VISIBLE else View.GONE
+        }
+
+        refreshDialogChrome()
+
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            reorderMode = false
+            draggingPos = -1
+            refreshDialogChrome()
+            adapter.notifyDataSetChanged()
+        }
+        dlg.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && reorderMode) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    reorderMode = false
+                    draggingPos = -1
+                    refreshDialogChrome()
+                    adapter.notifyDataSetChanged()
+                }
+                true
+            } else {
+                false
+            }
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            AppSettings.clearFloatingMenuOrder(activity)
+            entries.clear()
+            entries.addAll(defaultEntries)
+            draggingPos = -1
+            adapter.notifyDataSetChanged()
+            Toast.makeText(
+                activity,
+                tr("已恢复默认排序", "初期順に戻しました", "Reset to default order"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        val listView = dlg.listView
+        listView?.setOnItemClickListener { _, _, position, _ ->
+            if (reorderMode) return@setOnItemClickListener
+            val item = entries.getOrNull(position) ?: return@setOnItemClickListener
+            dlg.dismiss()
+            item.action()
+        }
+        listView?.setOnItemLongClickListener { _, view, position, _ ->
+            if (position !in entries.indices) return@setOnItemLongClickListener false
+            val entering = !reorderMode
+            reorderMode = true
+            draggingPos = position
+            listView.requestDisallowInterceptTouchEvent(true)
+            view?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            refreshDialogChrome()
+            adapter.notifyDataSetChanged()
+            if (entering && !hintShown) {
+                hintShown = true
+                Toast.makeText(
+                    activity,
+                    tr("已进入排序模式：上下拖动或点击箭头调整顺序", "並替モード：ドラッグまたは矢印で移動", "Reorder mode: drag or tap arrows"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            true
+        }
+        listView?.setOnTouchListener { _, ev ->
+            if (draggingPos < 0) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    listView.requestDisallowInterceptTouchEvent(true)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val x = ev.x.toInt().coerceIn(0, maxOf(0, listView.width - 1))
+                    val y = ev.y.toInt().coerceIn(0, maxOf(0, listView.height - 1))
+                    val target = listView.pointToPosition(x, y)
+                    if (target != AdapterView.INVALID_POSITION && target != draggingPos && target in entries.indices) {
+                        if (moveEntry(draggingPos, target)) {
+                            draggingPos = target
+                        }
+                    }
+                    val edgeZone = dp(36)
+                    if (ev.y < edgeZone) {
+                        listView.smoothScrollBy(-dp(18), 60)
+                    } else if (ev.y > listView.height - edgeZone) {
+                        listView.smoothScrollBy(dp(18), 60)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    listView.requestDisallowInterceptTouchEvent(false)
+                    draggingPos = -1
+                    adapter.notifyDataSetChanged()
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun showAudioMixerDialog() {

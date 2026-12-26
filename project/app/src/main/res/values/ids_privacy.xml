@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="privacy_card_secure_screen" type="id" />
+    <item name="privacy_switch_secure_screen" type="id" />
+    <item name="privacy_card_app_lock" type="id" />
+    <item name="privacy_switch_app_lock" type="id" />
+    <item name="privacy_row_change_pattern" type="id" />
+    <item name="privacy_pattern_view" type="id" />
+    <item name="privacy_pattern_title" type="id" />
+    <item name="privacy_pattern_hint" type="id" />
+    <item name="privacy_pattern_redraw" type="id" />
+</resources>

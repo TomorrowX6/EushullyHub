@@ -114,8 +114,59 @@ void switch_webdav_defaults(SwitchWebDavConfig *cfg)
     if (!cfg)
         return;
     memset(cfg, 0, sizeof(*cfg));
+    cfg->protocol = SWITCH_SYNC_WEBDAV;
     cfg->auto_sync = true;
+    cfg->tls_insecure = false;
     snprintf(cfg->remote_dir, sizeof(cfg->remote_dir), "/EushullyHub/Saves");
+}
+
+const char *switch_sync_protocol_id(SwitchSyncProtocol proto)
+{
+    switch (proto) {
+    case SWITCH_SYNC_SMB:  return "smb";
+    case SWITCH_SYNC_SFTP: return "sftp";
+    case SWITCH_SYNC_FTP:  return "ftp";
+    case SWITCH_SYNC_NFS:  return "nfs";
+    case SWITCH_SYNC_WEBDAV:
+    default:               return "webdav";
+    }
+}
+
+SwitchSyncProtocol switch_sync_protocol_from_id(const char *id)
+{
+    if (!id || !*id)
+        return SWITCH_SYNC_WEBDAV;
+    if (!strcasecmp(id, "smb") || !strcasecmp(id, "smb2") || !strcasecmp(id, "smb3"))
+        return SWITCH_SYNC_SMB;
+    if (!strcasecmp(id, "sftp") || !strcasecmp(id, "ssh"))
+        return SWITCH_SYNC_SFTP;
+    if (!strcasecmp(id, "ftp") || !strcasecmp(id, "ftps") || !strcasecmp(id, "ftpes"))
+        return SWITCH_SYNC_FTP;
+    if (!strcasecmp(id, "nfs") || !strcasecmp(id, "nfs3") || !strcasecmp(id, "nfs4"))
+        return SWITCH_SYNC_NFS;
+    return SWITCH_SYNC_WEBDAV;
+}
+
+SwitchSyncProtocol switch_sync_protocol_from_url(const char *url)
+{
+    if (!url)
+        return SWITCH_SYNC_WEBDAV;
+    while (*url && isspace((unsigned char)*url))
+        ++url;
+    if (!strncasecmp(url, "smb://", 6))
+        return SWITCH_SYNC_SMB;
+    if (!strncasecmp(url, "sftp://", 7))
+        return SWITCH_SYNC_SFTP;
+    if (!strncasecmp(url, "ftp://", 6) || !strncasecmp(url, "ftps://", 7) || !strncasecmp(url, "ftpes://", 8))
+        return SWITCH_SYNC_FTP;
+    if (!strncasecmp(url, "nfs://", 6))
+        return SWITCH_SYNC_NFS;
+    return SWITCH_SYNC_WEBDAV;
+}
+
+bool switch_sync_protocol_supported(SwitchSyncProtocol proto)
+{
+    return proto == SWITCH_SYNC_WEBDAV;
 }
 
 static bool config_path(const char *root, char out[PATH_MAX])
@@ -135,6 +186,7 @@ bool switch_webdav_config_load(const char *root, SwitchWebDavConfig *cfg)
     FILE *fp = fopen(path, "rb");
     if (!fp)
         return errno == ENOENT;
+    bool has_protocol = false;
     char line[640];
     while (fgets(line, sizeof(line), fp)) {
         line[strcspn(line, "\r\n")] = '\0';
@@ -144,14 +196,21 @@ bool switch_webdav_config_load(const char *root, SwitchWebDavConfig *cfg)
         *eq = '\0';
         const char *k = line;
         const char *v = eq + 1;
-        if (strcmp(k, "enabled") == 0) cfg->enabled = (strcmp(v, "1") == 0);
+        if (strcmp(k, "protocol") == 0) {
+            cfg->protocol = switch_sync_protocol_from_id(v);
+            has_protocol = true;
+        }
+        else if (strcmp(k, "enabled") == 0) cfg->enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "auto_sync") == 0) cfg->auto_sync = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "tls_insecure") == 0) cfg->tls_insecure = (strcmp(v, "1") == 0);
         else if (strcmp(k, "url") == 0) snprintf(cfg->url, sizeof(cfg->url), "%s", v);
         else if (strcmp(k, "username") == 0) snprintf(cfg->username, sizeof(cfg->username), "%s", v);
         else if (strcmp(k, "password") == 0) snprintf(cfg->password, sizeof(cfg->password), "%s", v);
         else if (strcmp(k, "remote_dir") == 0 && *v) snprintf(cfg->remote_dir, sizeof(cfg->remote_dir), "%s", v);
     }
     fclose(fp);
+    if (!has_protocol && cfg->url[0])
+        cfg->protocol = switch_sync_protocol_from_url(cfg->url);
     return true;
 }
 
@@ -169,8 +228,9 @@ bool switch_webdav_config_save(const char *root, const SwitchWebDavConfig *cfg)
     if (!fp)
         return false;
     int written = fprintf(fp,
-                          "enabled=%d\nauto_sync=%d\nurl=%s\nusername=%s\npassword=%s\nremote_dir=%s\n",
-                          cfg->enabled ? 1 : 0, cfg->auto_sync ? 1 : 0,
+                          "protocol=%s\nenabled=%d\nauto_sync=%d\ntls_insecure=%d\nurl=%s\nusername=%s\npassword=%s\nremote_dir=%s\n",
+                          switch_sync_protocol_id(cfg->protocol),
+                          cfg->enabled ? 1 : 0, cfg->auto_sync ? 1 : 0, cfg->tls_insecure ? 1 : 0,
                           cfg->url, cfg->username, cfg->password,
                           cfg->remote_dir[0] ? cfg->remote_dir : "/EushullyHub/Saves");
     bool ok = (written > 0 && fclose(fp) == 0);
@@ -182,6 +242,98 @@ bool switch_webdav_config_save(const char *root, const SwitchWebDavConfig *cfg)
 }
 
 /* ---------- Pure Validation & XML / Path Helpers ---------- */
+
+static void trim_inplace(char *s)
+{
+    if (!s || !*s)
+        return;
+    char *start = s;
+    while (*start && isspace((unsigned char)*start))
+        ++start;
+    if (start != s)
+        memmove(s, start, strlen(start) + 1);
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1]))
+        s[--len] = '\0';
+}
+
+bool switch_sync_normalize_url(SwitchSyncProtocol proto, const char *raw, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return false;
+    out[0] = '\0';
+    if (!raw || !switch_sync_protocol_supported(proto))
+        return false;
+    char tmp[512];
+    int n = snprintf(tmp, sizeof(tmp), "%s", raw);
+    if (n < 0 || (size_t)n >= sizeof(tmp))
+        return false;
+    trim_inplace(tmp);
+    if (!tmp[0])
+        return true;
+    const char *sep = strstr(tmp, "://");
+    int wn;
+    if (sep) {
+        size_t slen = (size_t)(sep - tmp);
+        if (!((slen == 4 && strncasecmp(tmp, "http", 4) == 0) ||
+              (slen == 5 && strncasecmp(tmp, "https", 5) == 0)))
+            return false;
+        wn = snprintf(out, cap, "%s", tmp);
+    } else {
+        wn = snprintf(out, cap, "https://%s", tmp);
+    }
+    if (wn < 0 || (size_t)wn >= cap) {
+        out[0] = '\0';
+        return false;
+    }
+    size_t len = (size_t)wn;
+    while (len > 0 && out[len - 1] == '/') {
+        if (len >= 3 && out[len - 2] == '/' && out[len - 3] == ':')
+            break;
+        out[--len] = '\0';
+    }
+    if (!switch_webdav_validate_url(out)) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+bool switch_webdav_normalize_url(const char *raw, char *out, size_t cap)
+{
+    return switch_sync_normalize_url(SWITCH_SYNC_WEBDAV, raw, out, cap);
+}
+
+bool switch_webdav_normalize_remote_dir(const char *raw, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return false;
+    out[0] = '\0';
+    if (!raw || !*raw)
+        return true;
+    char copy[256];
+    int n = snprintf(copy, sizeof(copy), "%s", raw);
+    if (n < 0 || (size_t)n >= sizeof(copy))
+        return false;
+    for (char *p = copy; *p; ++p) {
+        if (*p == '\\')
+            *p = '/';
+    }
+    size_t pos = 0;
+    char *saveptr = NULL;
+    for (char *tok = strtok_r(copy, "/", &saveptr); tok; tok = strtok_r(NULL, "/", &saveptr)) {
+        trim_inplace(tok);
+        if (!*tok || strcmp(tok, ".") == 0 || strcmp(tok, "..") == 0)
+            continue;
+        int wn = snprintf(out + pos, cap - pos, "/%s", tok);
+        if (wn < 0 || (size_t)wn >= cap - pos) {
+            out[0] = '\0';
+            return false;
+        }
+        pos += (size_t)wn;
+    }
+    return true;
+}
 
 bool switch_webdav_validate_url(const char *url)
 {
@@ -504,8 +656,8 @@ static void configure_curl(CURL *curl, const SwitchWebDavConfig *cfg, DavContext
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, cfg->tls_insecure ? 0L : 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, cfg->tls_insecure ? 0L : 2L);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, dav_xfer_cb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, ctx);
@@ -1004,7 +1156,15 @@ static void sync_upload_rec(CURL *curl, DavContext *ctx, const char *local_dir,
 int switch_webdav_test_connection(const SwitchWebDavConfig *cfg, SwitchProgress progress,
                                   char *status, int cap)
 {
-    if (!cfg || !switch_webdav_validate_url(cfg->url)) {
+    if (!cfg) {
+        if (status && cap > 0) snprintf(status, (size_t)cap, "Invalid WebDAV server URL.");
+        return -1;
+    }
+    if (!switch_sync_protocol_supported(cfg->protocol)) {
+        if (status && cap > 0) snprintf(status, (size_t)cap, "Selected sync protocol is not enabled in this build.");
+        return -1;
+    }
+    if (!switch_webdav_validate_url(cfg->url)) {
         if (status && cap > 0) snprintf(status, (size_t)cap, "Invalid WebDAV server URL.");
         return -1;
     }
@@ -1074,7 +1234,15 @@ int switch_webdav_sync_game(const char *root, const char *game_name, const char 
     if (!root || !game_name || !*game_name)
         return -1;
     SwitchWebDavConfig cfg;
-    if (!switch_webdav_config_load(root, &cfg) || !cfg.enabled || !switch_webdav_validate_url(cfg.url)) {
+    if (!switch_webdav_config_load(root, &cfg) || !cfg.enabled) {
+        if (status && cap > 0) snprintf(status, (size_t)cap, "WebDAV is not configured.");
+        return -1;
+    }
+    if (!switch_sync_protocol_supported(cfg.protocol)) {
+        if (status && cap > 0) snprintf(status, (size_t)cap, "Selected sync protocol is not enabled in this build.");
+        return -1;
+    }
+    if (!switch_webdav_validate_url(cfg.url)) {
         if (status && cap > 0) snprintf(status, (size_t)cap, "WebDAV is not configured.");
         return -1;
     }

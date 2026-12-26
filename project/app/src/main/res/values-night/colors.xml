@@ -20,17 +20,23 @@
     <color name="ui_btn_tonal">#2A2F3C</color>
     <color name="ui_btn_disabled">#22262E</color>
 
-    <color name="tone_neutral_bg">#262A33</color>
-    <color name="tone_neutral_fg">#A4AAB8</color>
-    <color name="tone_info_bg">#132C4A</color>
-    <color name="tone_info_fg">#8CC1FF</color>
-    <color name="tone_success_bg">#12301D</color>
-    <color name="tone_success_fg">#7FD79A</color>
-    <color name="tone_warning_bg">#3A2A0A</color>
-    <color name="tone_warning_fg">#FFCB6B</color>
-    <color name="tone_danger_bg">#45201D</color>
-    <color name="tone_danger_fg">#FF9C92</color>
-    <color name="tone_primary_bg">#2B3568</color>
-    <color name="tone_primary_fg">#C3CCFF</color>
+    <color name="tone_neutral_bg">#242832</color>
+    <color name="tone_neutral_fg">#A8AFBF</color>
+    <color name="tone_info_bg">#122B47</color>
+    <color name="tone_info_fg">#85C2FF</color>
+    <color name="tone_success_bg">#112E1F</color>
+    <color name="tone_success_fg">#6EE0A0</color>
+    <color name="tone_warning_bg">#36250E</color>
+    <color name="tone_warning_fg">#FFC870</color>
+    <color name="tone_danger_bg">#3E1D1F</color>
+    <color name="tone_danger_fg">#FF9A94</color>
+    <color name="tone_primary_bg">#283263</color>
+    <color name="tone_primary_fg">#C5CEFF</color>
+    <color name="tone_engine_sys5_bg">#0F2E3A</color>
+    <color name="tone_engine_sys5_fg">#74D9F2</color>
+    <color name="tone_engine_sys4_bg">#261E46</color>
+    <color name="tone_engine_sys4_fg">#C8B6FF</color>
+    <color name="tone_engine_sys3_bg">#3B1B2B</color>
+    <color name="tone_engine_sys3_fg">#F5A4CA</color>
     <color name="favorite_star_active">#FFC947</color>
 </resources>

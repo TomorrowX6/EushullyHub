@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
+import android.view.View
 import android.view.Window
 
 /**
@@ -20,6 +21,15 @@ import android.view.Window
  */
 internal object HighRefreshRate {
     private const val MIN_HIGH_REFRESH_HZ = 60.5f
+
+    // On adaptive displays the scrolling view also votes when it draws. A window
+    // preference alone doesn't set that vote. Leave explicit rates and idle policy alone.
+    fun preferSmoothScrolling(view: View) {
+        // REQUESTED_FRAME_RATE_CATEGORY_DEFAULT is NaN, so equality never matches it.
+        if (Build.VERSION.SDK_INT >= 35 && view.requestedFrameRate.isNaN()) {
+            view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
+    }
 
     private fun useDisplayModeId(): Boolean = Build.VERSION.SDK_INT < 30
 

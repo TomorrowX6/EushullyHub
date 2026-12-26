@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.KeyStore
@@ -28,7 +29,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class WebDavConfig(
+data class WebDavConfig @JvmOverloads constructor(
     val enabled: Boolean = false,
     val autoSync: Boolean = true,
     val serverUrl: String = "",
@@ -37,7 +38,11 @@ data class WebDavConfig(
     val remotePath: String = DEFAULT_REMOTE_PATH,
     val lastSyncTimeMs: Long = 0L,
     val syncAllGames: Boolean = true,
-    val selectedGames: Set<String> = emptySet()
+    val selectedGames: Set<String> = emptySet(),
+    val protocol: SyncProtocol = SyncProtocol.WEBDAV,
+    val smbDomain: String = "",
+    val sshPrivateKey: String = "",
+    val tlsInsecure: Boolean = false
 ) {
     companion object {
         const val DEFAULT_REMOTE_PATH = "/EushullyHub/Saves"
@@ -55,11 +60,18 @@ data class WebDavConfig(
     fun shouldSyncGame(gameKey: String): Boolean =
         syncAllGames || selectedGames.contains(gameKey)
 
+    fun normalizedServerUrl(): String =
+        protocol.normalizeServerUrl(serverUrl)
+
     fun normalizedRemotePath(): String =
         WebDavClient.normalizeRemotePath(remotePath.ifBlank { DEFAULT_REMOTE_PATH })
 
     fun serverFingerprint(): String {
-        val key = "${WebDavClient.normalizeServerUrl(serverUrl)}|${username.trim()}|${normalizedRemotePath()}"
+        val key = if (protocol == SyncProtocol.WEBDAV) {
+            "${WebDavClient.normalizeServerUrl(serverUrl)}|${username.trim()}|${normalizedRemotePath()}"
+        } else {
+            "${protocol.id}|${normalizedServerUrl()}|${username.trim()}|${smbDomain.trim()}|${normalizedRemotePath()}"
+        }
         return sha256Hex(key.toByteArray(StandardCharsets.UTF_8)).take(16)
     }
 
@@ -80,12 +92,12 @@ class WebDavCancelHandle {
 
     private val cancelled = AtomicBoolean(false)
     private val writeGate = Any()
-    private val activeClient = AtomicReference<WebDavClient?>(null)
+    private val activeClient = AtomicReference<RemoteSaveTransport?>(null)
 
     val isCancelled: Boolean
         get() = cancelled.get()
 
-    internal fun attach(client: WebDavClient) {
+    internal fun attach(client: RemoteSaveTransport) {
         activeClient.set(client)
         if (cancelled.get()) {
             cancelExecutor.execute {
@@ -97,7 +109,7 @@ class WebDavCancelHandle {
         }
     }
 
-    internal fun detach(client: WebDavClient) {
+    internal fun detach(client: RemoteSaveTransport) {
         activeClient.compareAndSet(client, null)
     }
 
@@ -127,6 +139,7 @@ class WebDavCancelHandle {
 object WebDavSaveSync {
     private const val TAG = "WebDavSaveSync"
     private const val CONFIG_FILE_NAME = ".webdav_sync_config.json"
+    private const val SYNC_LOCK_FILE = ".webdav_sync.lock"
     private const val PENDING_UPLOAD_FILE = ".webdav_pending_upload"
     private const val STATE_DIR_NAME = "webdav_sync_state"
     private const val KEYSTORE_ALIAS = "eushullyhub_webdav_aes_v1"
@@ -157,6 +170,8 @@ object WebDavSaveSync {
     )
 
     private val syncLock = Any()
+    @Volatile
+    private var lockOwnerThread: Thread? = null
     private val configLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val backgroundExecutor = Executors.newSingleThreadExecutor { r ->
@@ -168,13 +183,45 @@ object WebDavSaveSync {
     @Volatile
     private var cachedConfig: Pair<String, WebDavConfig>? = null
 
+    internal fun <T> withCrossProcessSyncLock(context: Context, action: () -> T): T = synchronized(syncLock) {
+        val current = Thread.currentThread()
+        if (lockOwnerThread === current) {
+            return@synchronized action()
+        }
+        val appCtx = context.applicationContext ?: context
+        val lockFile = File(appCtx.filesDir, SYNC_LOCK_FILE)
+        lockFile.parentFile?.mkdirs()
+        lockOwnerThread = current
+        try {
+            var raf: RandomAccessFile? = null
+            var fileLock: java.nio.channels.FileLock? = null
+            try {
+                raf = RandomAccessFile(lockFile, "rw")
+                fileLock = raf.channel.lock()
+            } catch (_: Throwable) {
+                runCatching { raf?.close() }
+                raf = null
+                fileLock = null
+            }
+            try {
+                action()
+            } finally {
+                runCatching { fileLock?.release() }
+                runCatching { raf?.close() }
+            }
+        } finally {
+            lockOwnerThread = null
+        }
+    }
+
     private fun normalizeConfig(config: WebDavConfig): WebDavConfig {
         val cleanSelected = config.selectedGames.map { it.trim() }.filter { isSafeSegment(it) }.toSortedSet()
         return config.copy(
-            serverUrl = WebDavClient.normalizeServerUrl(config.serverUrl),
+            serverUrl = config.normalizedServerUrl(),
             username = config.username.trim(),
             remotePath = config.normalizedRemotePath().ifEmpty { WebDavConfig.DEFAULT_REMOTE_PATH },
-            selectedGames = cleanSelected
+            selectedGames = cleanSelected,
+            smbDomain = config.smbDomain.trim()
         )
     }
 
@@ -225,18 +272,34 @@ object WebDavSaveSync {
         }
     }
 
-    fun loadConfig(context: Context): WebDavConfig = synchronized(configLock) {
+    fun loadConfigSummary(context: Context): WebDavConfig =
+        loadConfigInternal(context, includeSecrets = false)
+
+    fun loadConfig(context: Context): WebDavConfig =
+        loadConfigInternal(context, includeSecrets = true)
+
+    private fun loadConfigInternal(context: Context, includeSecrets: Boolean): WebDavConfig = synchronized(configLock) {
         val appCtx = context.applicationContext ?: context
         val file = configFile(appCtx)
         if (!file.isFile) {
             val empty = WebDavConfig()
-            cachedConfig = file.absolutePath to empty
+            if (includeSecrets) cachedConfig = file.absolutePath to empty
             return@synchronized empty
         }
         val loaded = try {
             val json = JSONObject(file.readText(StandardCharsets.UTF_8))
-            val encPass = json.optString("password_enc", "")
-            val password = if (encPass.isNotEmpty()) decryptPassword(encPass) else json.optString("password", "")
+            val password = if (includeSecrets) {
+                val encPass = json.optString("password_enc", "")
+                if (encPass.isNotEmpty()) decryptPassword(encPass) else json.optString("password", "")
+            } else {
+                ""
+            }
+            val sshKey = if (includeSecrets) {
+                val encKey = json.optString("ssh_private_key_enc", "")
+                if (encKey.isNotEmpty()) decryptPassword(encKey) else ""
+            } else {
+                ""
+            }
             val selectedArr = json.optJSONArray("selectedGames")
             val selected = LinkedHashSet<String>()
             if (selectedArr != null) {
@@ -245,23 +308,30 @@ object WebDavSaveSync {
                     if (isSafeSegment(item)) selected.add(item)
                 }
             }
+            val rawUrl = json.optString("serverUrl", "")
+            val protoRaw = json.optString("protocol", "")
+            val protocol = if (protoRaw.isNotBlank()) SyncProtocol.fromId(protoRaw) else SyncProtocol.fromUrl(rawUrl)
             WebDavConfig(
                 enabled = json.optBoolean("enabled", false),
                 autoSync = json.optBoolean("autoSync", true),
-                serverUrl = json.optString("serverUrl", ""),
+                serverUrl = rawUrl,
                 username = json.optString("username", ""),
                 password = password,
                 remotePath = json.optString("remotePath", WebDavConfig.DEFAULT_REMOTE_PATH)
                     .ifBlank { WebDavConfig.DEFAULT_REMOTE_PATH },
                 lastSyncTimeMs = json.optLong("lastSyncTimeMs", 0L),
                 syncAllGames = json.optBoolean("syncAllGames", true),
-                selectedGames = selected
+                selectedGames = selected,
+                protocol = protocol,
+                smbDomain = json.optString("smbDomain", ""),
+                sshPrivateKey = sshKey,
+                tlsInsecure = json.optBoolean("tlsInsecure", false)
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to read WebDAV config", t)
             WebDavConfig()
         }
-        cachedConfig = file.absolutePath to loaded
+        if (includeSecrets) cachedConfig = file.absolutePath to loaded
         loaded
     }
 
@@ -270,6 +340,7 @@ object WebDavSaveSync {
         val normalized = normalizeConfig(config)
         val file = configFile(appCtx)
         val json = JSONObject().apply {
+            put("protocol", normalized.protocol.id)
             put("enabled", normalized.enabled)
             put("autoSync", normalized.autoSync)
             put("serverUrl", normalized.serverUrl)
@@ -279,6 +350,9 @@ object WebDavSaveSync {
             put("lastSyncTimeMs", normalized.lastSyncTimeMs)
             put("syncAllGames", normalized.syncAllGames)
             put("selectedGames", JSONArray(normalized.selectedGames.toList()))
+            put("smbDomain", normalized.smbDomain)
+            put("ssh_private_key_enc", encryptPassword(normalized.sshPrivateKey))
+            put("tlsInsecure", normalized.tlsInsecure)
         }
         writeAtomicBytes(file, json.toString().toByteArray(StandardCharsets.UTF_8))
         cachedConfig = file.absolutePath to normalized
@@ -431,8 +505,9 @@ object WebDavSaveSync {
     }
 
     fun testConnection(config: WebDavConfig) {
-        val client = createClient(config)
-        client.testConnection(config.normalizedRemotePath())
+        createClient(config).use { client ->
+            client.testConnection(config.normalizedRemotePath())
+        }
     }
 
     @JvmOverloads
@@ -443,31 +518,32 @@ object WebDavSaveSync {
         configOverride: WebDavConfig? = null,
         isCancelled: () -> Boolean = { false },
         cancelHandle: WebDavCancelHandle? = null
-    ): Summary = synchronized(syncLock) {
+    ): Summary = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured || isCancelled() || cancelHandle?.isCancelled == true) {
-            return@synchronized Summary()
+            return@withCrossProcessSyncLock Summary()
         }
-        val client = createClient(config)
-        cancelHandle?.attach(client)
-        try {
-            val summary = syncGameInternal(
-                context = appCtx,
-                client = client,
-                config = config,
-                gameName = saveDir.name,
-                localDir = saveDir,
-                mode = mode,
-                isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
-                cancelHandle = cancelHandle
-            )
-            if (!isCancelled() && cancelHandle?.isCancelled != true) {
-                touchLastSyncTime(appCtx, config)
+        createClient(config).use { client ->
+            cancelHandle?.attach(client)
+            try {
+                val summary = syncGameInternal(
+                    context = appCtx,
+                    client = client,
+                    config = config,
+                    gameName = saveDir.name,
+                    localDir = saveDir,
+                    mode = mode,
+                    isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
+                    cancelHandle = cancelHandle
+                )
+                if (!isCancelled() && cancelHandle?.isCancelled != true) {
+                    touchLastSyncTime(appCtx, config)
+                }
+                summary
+            } finally {
+                cancelHandle?.detach(client)
             }
-            summary
-        } finally {
-            cancelHandle?.detach(client)
         }
     }
 
@@ -479,60 +555,61 @@ object WebDavSaveSync {
         isCancelled: () -> Boolean = { false },
         onProgress: ((current: Int, total: Int, gameName: String) -> Unit)? = null,
         cancelHandle: WebDavCancelHandle? = null
-    ): Summary = synchronized(syncLock) {
+    ): Summary = withCrossProcessSyncLock(context) {
         val appCtx = context.applicationContext ?: context
         val config = configOverride ?: loadConfig(appCtx)
         if (!config.isConfigured) {
-            throw IOException("WebDAV is not configured")
+            throw IOException("Cloud save sync is not configured")
         }
-        val client = createClient(config)
-        cancelHandle?.attach(client)
-        try {
-            val remoteRoot = config.normalizedRemotePath().trimStart('/')
+        createClient(config).use { client ->
+            cancelHandle?.attach(client)
+            try {
+                val remoteRoot = config.normalizedRemotePath().trimStart('/')
 
-            val localGames = discoverLocalGameSaveDirs(AppStorage.saveRoots(appCtx))
+                val localGames = discoverLocalGameSaveDirs(AppStorage.saveRoots(appCtx))
 
-            val remoteGames = LinkedHashSet<String>()
-            if (mode == Mode.TWO_WAY && config.syncAllGames) {
-                val entries = client.listDirectory(remoteRoot)
-                if (entries != null) {
-                    for (entry in entries) {
-                        if (entry.isDirectory && isSafeSegment(entry.name) && !entry.name.startsWith(".")) {
-                            remoteGames.add(entry.name)
+                val remoteGames = LinkedHashSet<String>()
+                if (mode == Mode.TWO_WAY && config.syncAllGames) {
+                    val entries = client.listDirectory(remoteRoot)
+                    if (entries != null) {
+                        for (entry in entries) {
+                            if (entry.isDirectory && isSafeSegment(entry.name) && !entry.name.startsWith(".")) {
+                                remoteGames.add(entry.name)
+                            }
                         }
                     }
                 }
-            }
 
-            val candidateNames = if (config.syncAllGames) {
-                (localGames.keys + remoteGames)
-            } else {
-                config.selectedGames.filter { isSafeSegment(it) }
+                val candidateNames = if (config.syncAllGames) {
+                    (localGames.keys + remoteGames)
+                } else {
+                    config.selectedGames.filter { isSafeSegment(it) }
+                }
+                val allNames = candidateNames.toSortedSet(String.CASE_INSENSITIVE_ORDER).toList()
+                val total = Summary()
+                allNames.forEachIndexed { idx, name ->
+                    if (isCancelled() || cancelHandle?.isCancelled == true) return@withCrossProcessSyncLock total
+                    onProgress?.invoke(idx + 1, allNames.size, name)
+                    val localDir = localGames[name] ?: AppStorage.gameSaveDir(appCtx, name)
+                    val gameSummary = syncGameInternal(
+                        context = appCtx,
+                        client = client,
+                        config = config,
+                        gameName = name,
+                        localDir = localDir,
+                        mode = mode,
+                        isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
+                        cancelHandle = cancelHandle
+                    )
+                    total.merge(gameSummary)
+                }
+                if (!isCancelled() && cancelHandle?.isCancelled != true) {
+                    touchLastSyncTime(appCtx, config)
+                }
+                total
+            } finally {
+                cancelHandle?.detach(client)
             }
-            val allNames = candidateNames.toSortedSet(String.CASE_INSENSITIVE_ORDER).toList()
-            val total = Summary()
-            allNames.forEachIndexed { idx, name ->
-                if (isCancelled() || cancelHandle?.isCancelled == true) return@synchronized total
-                onProgress?.invoke(idx + 1, allNames.size, name)
-                val localDir = localGames[name] ?: AppStorage.gameSaveDir(appCtx, name)
-                val gameSummary = syncGameInternal(
-                    context = appCtx,
-                    client = client,
-                    config = config,
-                    gameName = name,
-                    localDir = localDir,
-                    mode = mode,
-                    isCancelled = { isCancelled() || cancelHandle?.isCancelled == true },
-                    cancelHandle = cancelHandle
-                )
-                total.merge(gameSummary)
-            }
-            if (!isCancelled() && cancelHandle?.isCancelled != true) {
-                touchLastSyncTime(appCtx, config)
-            }
-            total
-        } finally {
-            cancelHandle?.detach(client)
         }
     }
 
@@ -560,16 +637,22 @@ object WebDavSaveSync {
         return localGames
     }
 
-    private fun createClient(config: WebDavConfig): WebDavClient =
-        WebDavClient(
-            rawBaseUrl = config.serverUrl,
-            username = config.username,
-            password = config.password
-        )
+    private fun createClient(config: WebDavConfig): RemoteSaveTransport =
+        if (config.protocol == SyncProtocol.WEBDAV) {
+            WebDavTransportAdapter(
+                WebDavClient(
+                    rawBaseUrl = config.serverUrl,
+                    username = config.username,
+                    password = config.password
+                )
+            )
+        } else {
+            NativeSyncTransport(config)
+        }
 
     private fun syncGameInternal(
         context: Context,
-        client: WebDavClient,
+        client: RemoteSaveTransport,
         config: WebDavConfig,
         gameName: String,
         localDir: File,
@@ -845,7 +928,7 @@ object WebDavSaveSync {
     }
 
     private fun scanRemoteFiles(
-        client: WebDavClient,
+        client: RemoteSaveTransport,
         remoteGamePath: String,
         isCancelled: () -> Boolean
     ): Map<String, WebDavEntry> {
@@ -1005,7 +1088,8 @@ object WebDavSaveSync {
     private fun touchLastSyncTime(context: Context, config: WebDavConfig) {
         try {
             val stored = loadConfig(context)
-            if (stored.serverUrl == WebDavClient.normalizeServerUrl(config.serverUrl) &&
+            if (stored.protocol == config.protocol &&
+                stored.serverUrl == config.normalizedServerUrl() &&
                 stored.username == config.username.trim()
             ) {
                 saveConfig(context, stored.copy(lastSyncTimeMs = System.currentTimeMillis()))

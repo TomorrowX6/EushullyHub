@@ -57,6 +57,7 @@ class SettingsActivity : ThemedActivity() {
     private companion object {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val SETTINGS_LINK_DIR_REQ = 41
+        const val STATE_MANUAL_PERMISSION = "manual_storage_permission"
         const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
         const val STATE_PENDING_PUBLIC_DIR_PERMISSION = "STATE_PENDING_PUBLIC_DIR_PERMISSION"
     }
@@ -85,9 +86,11 @@ class SettingsActivity : ThemedActivity() {
     private var clearingCache: Boolean = false
     private var migrationProgressDialog: Dialog? = null
     private var skipNextResumeRefresh: Boolean = false
+    private var pendingManualMigration: Boolean = false
     private var pendingLinkAfterStoragePermission: Boolean = false
     private var pendingPublicStorageDirectoryAfterPermission: Boolean = false
     private var pendingPostResumeAction: (() -> Unit)? = null
+    private var pendingGameStopRunnable: Runnable? = null
     private val trackedDialogs = mutableListOf<Dialog>()
 
     private fun <T : Dialog> trackDialog(dlg: T, applyCustomTheme: Boolean = true): T {
@@ -115,10 +118,12 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingManualMigration = savedInstanceState?.getBoolean(STATE_MANUAL_PERMISSION) == true
         pendingLinkAfterStoragePermission = savedInstanceState?.getBoolean(STATE_PENDING_LINK_PERMISSION) == true
         pendingPublicStorageDirectoryAfterPermission =
             savedInstanceState?.getBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION) == true
         setContentView(R.layout.activity_settings)
+        HighRefreshRate.preferSmoothScrolling(findViewById(R.id.settings_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.settings_appearance_card).clipToOutline = true
@@ -135,6 +140,8 @@ class SettingsActivity : ThemedActivity() {
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_language, accent))
         findViewById<ImageView>(R.id.icon_settings_game_sort)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_sort, accent))
+        findViewById<ImageView>(R.id.icon_settings_privacy)
+            .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_privacy_lock, accent))
         findViewById<ImageView>(R.id.icon_settings_online)
             .setImageDrawable(UiKit.tonalIcon(this, R.drawable.ic_cloud_download, accent))
         findViewById<ImageView>(R.id.icon_settings_updates)
@@ -175,6 +182,13 @@ class SettingsActivity : ThemedActivity() {
         }
         findViewById<View>(R.id.row_settings_language).setOnClickListener { showLanguageDialog() }
         findViewById<View>(R.id.row_settings_game_sort).setOnClickListener { showGameSortDialog() }
+        findViewById<View>(R.id.row_settings_privacy).setOnClickListener {
+            PrivacySettingsDialog.show(
+                activity = this,
+                onChanged = { refreshPrivacyLabel() },
+                onTrackDialog = { trackDialog(it) }
+            )
+        }
         findViewById<View>(R.id.row_settings_online_install).setOnClickListener { onOnlineInstallClicked() }
         findViewById<View>(R.id.row_settings_updates).setOnClickListener {
             AppSettings.setUpdateCheckEnabled(this, !AppSettings.isUpdateCheckEnabled(this))
@@ -209,12 +223,7 @@ class SettingsActivity : ThemedActivity() {
         findViewById<View>(R.id.row_settings_storage).setOnClickListener { showStorageLocationDialog() }
         findViewById<View>(R.id.row_settings_linked_paths).setOnClickListener { showLinkedPathsManagerDialog() }
         findViewById<View>(R.id.row_settings_webdav).setOnClickListener {
-            WebDavSettingsDialog.show(
-                activity = this,
-                scope = scope,
-                onConfigChanged = { refreshWebDavLabel() },
-                onTrackDialog = { trackDialog(it) }
-            )
+            startActivity(Intent(this, SaveSyncSettingsActivity::class.java))
         }
         btnErrorLog.setOnClickListener {
             ErrorReportKit.showLatestOrEmpty(this)
@@ -232,6 +241,7 @@ class SettingsActivity : ThemedActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_MANUAL_PERMISSION, pendingManualMigration)
         outState.putBoolean(STATE_PENDING_LINK_PERMISSION, pendingLinkAfterStoragePermission)
         outState.putBoolean(STATE_PENDING_PUBLIC_DIR_PERMISSION, pendingPublicStorageDirectoryAfterPermission)
     }
@@ -249,7 +259,10 @@ class SettingsActivity : ThemedActivity() {
             showPublicStorageDirectoryDialog()
             return
         }
-        maybeMigrateToPublicStorage()
+        if (!SharedStorageMigration.attach(this, ::refreshStorageLabel)) {
+            SharedStorageMigration.showPendingResult(this)
+            maybeMigrateToPublicStorage()
+        }
         AppUpdater.resumePendingInstall(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null
@@ -257,10 +270,23 @@ class SettingsActivity : ThemedActivity() {
         }
     }
 
+    override fun onPause() {
+        SharedStorageMigration.detach(this)
+        super.onPause()
+    }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grantResults)
         if (code == STORAGE_PERMISSION_REQUEST) {
-            if (pendingLinkAfterStoragePermission) {
+            if (pendingManualMigration) {
+                pendingManualMigration = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    showManualStorageMigration()
+                } else {
+                    Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+                }
+            } else if (pendingLinkAfterStoragePermission) {
                 pendingLinkAfterStoragePermission = false
                 refreshStorageLabel()
                 if (AppStorage.hasPermission(this)) {
@@ -284,7 +310,15 @@ class SettingsActivity : ThemedActivity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == STORAGE_PERMISSION_REQUEST) {
-            if (pendingLinkAfterStoragePermission) {
+            if (pendingManualMigration) {
+                pendingManualMigration = false
+                refreshStorageLabel()
+                if (AppStorage.hasPermission(this)) {
+                    showManualStorageMigration()
+                } else {
+                    Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+                }
+            } else if (pendingLinkAfterStoragePermission) {
                 pendingLinkAfterStoragePermission = false
                 refreshStorageLabel()
                 if (AppStorage.hasPermission(this)) {
@@ -333,6 +367,9 @@ class SettingsActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        pendingGameStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingGameStopRunnable = null
+        SharedStorageMigration.detach(this)
         try { if (migrationProgressDialog?.isShowing == true) migrationProgressDialog?.dismiss() } catch (_: Throwable) {}
         migrationProgressDialog = null
         dismissTrackedDialogs()
@@ -475,6 +512,7 @@ class SettingsActivity : ThemedActivity() {
         options.findViewById<TextView>(R.id.storage_option_private).setText(R.string.storage_option_app_directory)
         val shown = AlertDialog.Builder(this)
             .setTitle(R.string.storage_location)
+            .setNeutralButton(R.string.manual_storage_title) { _, _ -> showManualStorageMigration() }
             .setView(UiKit.dialogContent(this, options))
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.ok) { _, _ ->
@@ -494,6 +532,111 @@ class SettingsActivity : ThemedActivity() {
         dialog = shown
         shown.show()
         trackDialog(shown)
+    }
+
+    private fun ensureGameNotRunningForStorage(onProceed: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        if (!GameCatalog.isGameProcessRunning(this)) {
+            onProceed()
+            return
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(GamepadBridge.tr(this, "游戏正在运行", "ゲームが実行中です", "Game Is Running"))
+            .setMessage(
+                GamepadBridge.tr(
+                    this,
+                    "请先结束后台游戏再执行此操作。",
+                    "バックグラウンドのゲームを終了して続行しますか？",
+                    "Close the background game and continue?"
+                )
+            )
+            .setPositiveButton(
+                GamepadBridge.tr(this, "结束并继续", "終了して続行", "Close & Continue")
+            ) { _, _ ->
+                pendingGameStopRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingGameStopRunnable = null
+                GameCatalog.killGameProcess(this)
+                AppSettings.clearRunningGameIdSync(this)
+                var attempts = 0
+                val poll = object : Runnable {
+                    override fun run() {
+                        if (isFinishing || isDestroyed) {
+                            pendingGameStopRunnable = null
+                            return
+                        }
+                        if (!GameCatalog.isGameProcessRunning(this@SettingsActivity)) {
+                            pendingGameStopRunnable = null
+                            onProceed()
+                        } else if (attempts >= 18) {
+                            pendingGameStopRunnable = null
+                            Toast.makeText(this@SettingsActivity, R.string.public_storage_directory_busy, Toast.LENGTH_LONG).show()
+                        } else {
+                            attempts++
+                            mainHandler.postDelayed(this, 80L)
+                        }
+                    }
+                }
+                pendingGameStopRunnable = poll
+                mainHandler.postDelayed(poll, 80L)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+        trackDialog(dlg)
+    }
+
+    private fun showManualStorageMigration() {
+        if (isFinishing || isDestroyed) return
+        if (PublicStorageDirectoryUi.isStorageRelocationBusyIgnoringGameProcess() || clearingCache) {
+            Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!AppStorage.hasPermission(this)) {
+            pendingManualMigration = requestSharedStorageAccess()
+            return
+        }
+        val directions = arrayOf(
+            getString(R.string.manual_storage_to_public),
+            getString(R.string.manual_storage_to_private)
+        )
+        trackDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.manual_storage_title)
+                .setItems(directions) { _, which ->
+                    if (isFinishing || isDestroyed) return@setItems
+                    val shared = AppStorage.sharedStoragePath(this)
+                    val message = getString(
+                        R.string.manual_storage_confirm,
+                        shared,
+                        AppStorage.privateGamesPath(this),
+                        AppStorage.privateSavesPath(this)
+                    )
+                    trackDialog(
+                        AlertDialog.Builder(this)
+                            .setTitle(directions[which])
+                            .setMessage(message)
+                            .setNegativeButton(R.string.cancel, null)
+                            .setPositiveButton(R.string.manual_storage_start) { _, _ ->
+                                ensureGameNotRunningForStorage {
+                                    if (isFinishing || isDestroyed) return@ensureGameNotRunningForStorage
+                                    if (shared != AppStorage.sharedStoragePath(this) || !AppStorage.hasPermission(this)) {
+                                        Toast.makeText(this, R.string.manual_storage_unavailable, Toast.LENGTH_LONG).show()
+                                    } else if (clearingCache || PublicStorageDirectoryUi.isStorageRelocationBusy(this) ||
+                                        !LauncherActivity.startVerifiedStorageMigration(
+                                            this,
+                                            manualToPublic = which == 0,
+                                            onComplete = ::refreshStorageLabel
+                                        )
+                                    ) {
+                                        Toast.makeText(this, R.string.public_storage_directory_busy, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            .show()
+                    )
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        )
     }
 
     private fun showPublicStorageDirectoryDialog() {
@@ -813,22 +956,25 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun applyWebDavLabel(cfg: WebDavConfig) {
-        val label = when {
+        val stateLabel = when {
             !cfg.isConfigured -> getString(R.string.webdav_status_off)
             !cfg.enabled -> getString(R.string.webdav_status_disabled)
             cfg.autoSync -> getString(R.string.webdav_status_auto)
             else -> getString(R.string.webdav_status_manual)
         }
+        val label = if (cfg.isConfigured) "${cfg.protocol.displayName} · $stateLabel" else stateLabel
         findViewById<TextView>(R.id.value_settings_webdav)?.text = label
     }
 
     private fun refreshWebDavLabel() {
-        WebDavSaveSync.peekCachedConfig(this)?.let { applyWebDavLabel(it) }
-        WebDavSaveSync.loadConfigAsync(this) { cfg ->
-            if (!isFinishing && !isDestroyed) {
-                applyWebDavLabel(cfg)
-            }
-        }
+        applyWebDavLabel(WebDavSaveSync.loadConfigSummary(this))
+    }
+
+    private fun refreshPrivacyLabel() {
+        val summary = PrivacyPreferences.formatSummary(this)
+        findViewById<TextView>(R.id.value_settings_privacy)?.text = summary
+        findViewById<View>(R.id.row_settings_privacy)?.contentDescription =
+            getString(R.string.settings_privacy) + ", " + summary
     }
 
     private fun refreshUpdateNowLabel() {
@@ -886,6 +1032,7 @@ class SettingsActivity : ThemedActivity() {
         }
 
         refreshGameSortLabel()
+        refreshPrivacyLabel()
 
         val lang = AppSettings.getLanguageMode(this)
         findViewById<TextView>(R.id.value_settings_language).text = when (lang) {
@@ -1147,6 +1294,7 @@ class SettingsActivity : ThemedActivity() {
                     AppSettings.setGameSortMode(this, modes[which])
                     dlg.dismiss()
                     refreshGameSortLabel()
+        refreshPrivacyLabel()
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()

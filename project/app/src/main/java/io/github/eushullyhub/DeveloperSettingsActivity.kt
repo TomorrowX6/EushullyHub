@@ -98,6 +98,7 @@ class DeveloperSettingsActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_developer_settings)
+        HighRefreshRate.preferSmoothScrolling(findViewById(R.id.dev_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         findViewById<View>(R.id.dev_card_logging).clipToOutline = true

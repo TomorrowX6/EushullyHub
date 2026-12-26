@@ -95,6 +95,7 @@ class AboutActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_about)
+        HighRefreshRate.preferSmoothScrolling(findViewById(R.id.about_scroll_view))
         actionBar?.setDisplayHomeAsUpEnabled(true)
 
         val heroCard = findViewById<View>(R.id.about_hero_card)

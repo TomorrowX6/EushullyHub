@@ -18,15 +18,17 @@
 
 **EushullyHub** is an open-source launcher for running Eushully / Anastasia **AGE (SYS3 / SYS4 / SYS5)** games natively on **Android, iOS / iPadOS, and Nintendo Switch (Homebrew)**. Powered by [OpenMaidEngine](https://github.com/OpenMaid/OpenMaidEngine) (NativeAOT on Android & iOS, [mono-nx](https://github.com/exelix11/mono-nx) on Switch), it executes games natively without Wine, Winlator, or x86 translation. **No game files are included** — please supply legally obtained game data.
 
+This project is for educational and discussion purposes only. It is independently developed by an individual and is not affiliated with the official developers. All related trademarks and copyrights belong to their respective official owners.
+
 ## Key Features
 
-- **Native AGE SYS3 / SYS4 / SYS5 execution**: Built-in catalog of 24 titles across SYS3 (3.09H–3.37C), SYS4 (4.13C–4.85S), and SYS5 (5.02), automatically detecting `SYS3INI.BIN`, `SYS4INI.BIN`, and `SYS5INI.BIN`.
+- **Native AGE SYS3 / SYS4 / SYS5 execution**: Built-in catalog of 24 titles across SYS3 (3.09H–3.37C), SYS4 (4.13C–4.85S), and SYS5 (5.02), automatically detecting `SYS3INI.BIN`, `SYS4INI.BIN`, and `SYS5INI.BIN`, plus native **FFmpeg in-game movie playback** on Android & iOS (routed through the 4-bus audio mixer).
 - **Multi-format local import & online installation**: Import installed folders, ZIP / 7z / RAR / TAR archives, and `.iso` / `.mdf` / `.bin` / `.img` disc images (Android / iOS). Optional online installation supports resumable downloads, concurrency controls, background activity protection, and SHA-256 verification.
-- **Custom storage, custom fonts & translation patches**: Switch between app-private and custom shared storage on Android; import `.ttf` / `.otf` / `.ttc` custom fonts on Android & iOS; configure CP936 / CP932 / UTF-8 text encoding; apply reversible patches with automatic original-file backups.
-- **Isolated saves & WebDAV cloud sync**: Per-game isolated saves with ZIP backup/restore plus cross-platform **WebDAV cloud save sync** (Android / iOS / Switch) with pre-launch pull, post-exit push, and automatic `.conflict-*` conflict preservation.
+- **Flexible storage migration, custom fonts & patches**: Switch between app-private and custom shared storage on Android with **manual two-way storage migration**; import `.ttf` / `.otf` / `.ttc` custom fonts on Android & iOS; configure CP936 / CP932 / UTF-8 text encoding; apply reversible patches with automatic original-file backups.
+- **Isolated saves & multi-protocol cloud sync**: Per-game isolated saves with ZIP backup/restore, plus two-way **WebDAV / SMB / SFTP / FTP(S) / NFS** cloud save sync on Android & iOS and **WebDAV** cloud sync on Nintendo Switch (pre-launch pull, post-exit push, and automatic `.conflict-*` conflict preservation).
 - **Independent 4-bus audio mixer, clean screenshots & live AI translation**: Persistent in-game **Master / BGM / SE / Voice** audio mixer with per-bus mute across all platforms; one-tap clean screenshots (crisp RGBA PNG directly on Switch); Keep Screen Awake during gameplay; built-in live AI translation on Android.
-- **Touch controls, gamepads & full-catalog modifiers**: Visual drag-and-drop virtual gamepad editor with **ABXY / BAYX** face-button toggle and grid snap (iOS / Android), physical Bluetooth/USB controller remapping, Favorites & **All / Favorites / Installed** filter tabs (Switch), and live modifiers covering presets, party stats, material/item banks, and a global value scanner.
-- **In-app update checks & self-hosted mirrors**: Checks GitHub Releases with Markdown release notes rendering and automatically falls back to `eushully.000.moe` mirrors (F-Droid for Android, SideStore / AltStore source for iOS, and Switch mirror).
+- **Touch controls, reorderable floating menu & full-catalog modifiers**: Visual drag-and-drop virtual gamepad editor (**ABXY / BAYX** toggle + grid snap) and Bluetooth/USB controller remapping (Android / iOS), **long-press floating menu reordering** (Android), Favorites & **All / Favorites / Installed** filter tabs (Switch), and live modifiers covering presets, party stats, material/item banks, and a global value scanner.
+- **Mobile privacy lock, updates & self-hosted mirrors**: Built-in **Privacy Settings** on Android & iOS (**Secure Screen** blocking screenshots/recording and Recents/App Switcher previews, plus a **3×3 pattern App Lock**); checks GitHub Releases with Markdown release notes and automatically falls back to `eushully.000.moe` mirrors (F-Droid, SideStore / AltStore, and Switch mirror).
 
 ## Downloads & Mirrors
 
@@ -48,8 +50,8 @@ A Linux SDL2 desktop prototype can be built from source (no prebuilt release arc
 <summary><strong>Android Guide</strong></summary>
 
 1. **Install**: Install the release APK directly, or track updates via the self-hosted update mirror (with in-app Markdown release notes).
-2. **Storage & import**: Switch between app-private storage and a custom shared folder (default `Internal Storage → EushullyHub`) in **Settings → Storage**. Import local game folders, archives, or disc images.
-3. **Cloud sync & tools**: Configure WebDAV cloud saves, custom fonts (`.ttf/.otf/.ttc`), in-game 4-bus audio mixer, clean screenshots, live AI translation, visual virtual gamepad (ABXY/BAYX), and live modifiers.
+2. **Storage & import**: Switch between app-private storage and a custom shared folder (default `Internal Storage → EushullyHub`) in **Settings → Storage**, with **manual two-way storage migration** for existing games and saves. Import local game folders, archives, or disc images.
+3. **Cloud sync, privacy & tools**: Configure **WebDAV / SMB / SFTP / FTP(S) / NFS** cloud saves, **Privacy Lock** (Secure Screen + 3×3 pattern lock), FFmpeg in-game movie playback, custom fonts (`.ttf/.otf/.ttc`), in-game 4-bus audio mixer, long-press floating menu reordering, clean screenshots, live AI translation, visual virtual gamepad (ABXY/BAYX), and live modifiers.
 
 </details>
 
@@ -58,7 +60,7 @@ A Linux SDL2 desktop prototype can be built from source (no prebuilt release arc
 
 1. **Sideload & update**: Add `https://eushully.000.moe/store/files/altstore/source.json` in SideStore or AltStore, or install the unsigned IPA via Sideloadly, TrollStore, or LiveContainer. In-app update checks display Markdown release notes, offer SideStore/AltStore deep links, and can download & share the IPA directly.
 2. **Import games**: Import folders, ZIP / 7z / RAR / TAR archives, or `.iso` / `.mdf` / `.bin` / `.img` disc images with background activity protection; or copy game folders into `On My iPhone/iPad → EushullyHub → Games` via the Files app and pull to refresh.
-3. **Settings & in-game tools**: Includes **WebDAV cloud saves** (Keychain-secured password), **Custom fonts**, **Crash & engine log viewer/exporter**, **Storage & cache cleaner**, **Open-source licenses**, and **Keep screen awake**. The in-game menu provides the 4-bus audio mixer, live screen-awake toggle, visual drag-and-drop gamepad editor (ABXY/BAYX + grid snap), screenshots, and live modifiers.
+3. **Settings & in-game tools**: Includes **WebDAV / SMB / SFTP / FTP(S) / NFS cloud saves** (Keychain-secured credentials), **Privacy Settings** (Secure Screen + 3×3 pattern App Lock), **Custom fonts**, **Crash & engine log viewer/exporter**, **Storage & cache cleaner**, **Open-source licenses**, and **Keep screen awake**. Plays in-game movies via FFmpeg, and the in-game menu provides the 4-bus audio mixer, live screen-awake toggle, visual drag-and-drop gamepad editor (ABXY/BAYX + grid snap), screenshots, and live modifiers.
 
 </details>
 

@@ -451,7 +451,7 @@
     <string name="settings_check_update_now">今すぐ更新を確認</string>
     <string name="settings_keep_screen_on_title">ゲーム中は画面を常時点灯</string>
     <string name="settings_touch_guide">タッチ操作ガイド</string>
-    <string name="settings_webdav_sync">WebDAV セーブ同期</string>
+    <string name="settings_webdav_sync">クラウドセーブ同期</string>
     <string name="telegram_copied">Telegram リンクをコピーしました：%1$s</string>
     <string name="telegram_copy_button">リンクをコピー：%1$s</string>
     <string name="telegram_open_button">Telegram を開く</string>
@@ -471,6 +471,9 @@
     <string name="update_download_failed_title">ダウンロードに失敗しました</string>
     <string name="update_download_in_progress">アップデートをダウンロード中です</string>
     <string name="update_downloading_percent">ダウンロード中… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">別の配信元からダウンロード中… %1$d%%</string>
+    <string name="update_package_rejected">Android がパッケージ名または署名証明書を確認できませんでした</string>
+    <string name="update_save_failed">更新パッケージを保存できませんでした</string>
     <string name="update_downloading_preparing">更新パッケージをダウンロード中…</string>
     <string name="update_downloading_title">EushullyHub %1$s をダウンロード中</string>
     <string name="update_install_launch_failed">システムインストーラーを起動できませんでした</string>
@@ -481,9 +484,28 @@
     <string name="webdav_auto_sync">自動同期</string>
     <string name="webdav_auto_sync_desc">起動前に双方向同期、終了・バックグラウンド時に自動アップロード</string>
     <string name="webdav_clear">設定削除</string>
-    <string name="webdav_enable">WebDAV 同期を有効化</string>
+    <string name="webdav_enable">セーブ同期を有効化</string>
+    <string name="sync_protocols_section">プロトコル</string>
+    <string name="sync_proto_smb_desc">Windows 共有、Mac ファイル共有、Samba や一般的な NAS。</string>
+    <string name="sync_proto_sftp_desc">SSH ファイル転送：Linux サーバー、NAS、リモートログイン有効な Mac。</string>
+    <string name="sync_proto_webdav_desc">Synology、QNAP などの WebDAV サーバー。</string>
+    <string name="sync_proto_ftp_desc">FTP / FTPS サーバー、NAS、Web ホスト。</string>
+    <string name="sync_proto_nfs_desc">Linux、NAS、Unix サーバーの NFS エクスポート。</string>
+    <string name="sync_proto_hint_smb">迷ったら SMB：ほとんどの NAS や共有フォルダは SMB を使用します。</string>
+    <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
+    <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
+    <string name="sync_url_hint_ftp">ftp://192.168.1.10:21（ftpes:// / ftps:// 対応）</string>
+    <string name="sync_url_hint_nfs">nfs://192.168.1.10/export/saves</string>
+    <string name="sync_smb_domain">ドメイン / ワークグループ（任意）</string>
+    <string name="sync_smb_domain_hint">WORKGROUP</string>
+    <string name="sync_ssh_key">SSH 秘密鍵（任意）</string>
+    <string name="sync_ssh_key_hint">PEM / OpenSSH 秘密鍵を貼り付け</string>
+    <string name="sync_ssh_key_clear">鍵をクリア</string>
+    <string name="sync_password_hint_sftp">パスワードまたは秘密鍵パスフレーズ</string>
+    <string name="sync_tls_insecure">自己署名 TLS 証明書を許可</string>
+    <string name="sync_tls_insecure_desc">自己署名証明書を使う ftpes:// / ftps:// サーバー向け</string>
     <string name="webdav_error_game_running">実行中のゲームを終了してから一括同期してください</string>
-    <string name="webdav_error_missing_url">WebDAV サーバー URL を入力してください</string>
+    <string name="webdav_error_missing_url">サーバー URL を入力してください</string>
     <string name="webdav_error_no_games_selected">同期するゲームを1つ以上選択してください</string>
     <string name="webdav_games_all">すべてのゲーム</string>
     <string name="webdav_games_selected">%1$d 件選択</string>
@@ -592,4 +614,50 @@
     <string name="ai_translate_btn_unlock_short">ロック解除</string>
     <string name="ai_translate_locked_toast">字幕バーの位置をロックしました</string>
     <string name="ai_translate_unlocked_toast">字幕バーの位置ロックを解除しました</string>
+
+    <!-- プライバシー設定・アプリロック -->
+    <string name="settings_privacy">プライバシー設定</string>
+    <string name="privacy_settings_title">プライバシー設定</string>
+    <string name="privacy_secure_screen_title">セキュアスクリーン</string>
+    <string name="privacy_secure_screen_desc">最近のアプリで画面を隠し、スクリーンショットを防止</string>
+    <string name="privacy_app_lock_title">アプリロック</string>
+    <string name="privacy_app_lock_desc">アプリ起動時にパターンの描画を要求</string>
+    <string name="privacy_change_pattern">パターンを変更</string>
+    <string name="privacy_status_off">オフ</string>
+    <string name="privacy_summary_both">%1$s · %2$s</string>
+    <string name="privacy_close">閉じる</string>
+    <string name="privacy_lock_screen_title">ロック中</string>
+    <string name="privacy_lock_screen_subtitle">パターンを描いてロックを解除</string>
+    <string name="privacy_pattern_draw_title">ロック解除パターンを描画</string>
+    <string name="privacy_pattern_min_dots">4 つ以上の点を結んでください</string>
+    <string name="privacy_pattern_confirm_title">パターンを確認</string>
+    <string name="privacy_pattern_confirm_hint">確認のためもう一度描いてください</string>
+    <string name="privacy_pattern_verify_title">現在のパターンを確認</string>
+    <string name="privacy_pattern_verify_hint">現在のロック解除パターンを描いてください</string>
+    <string name="privacy_pattern_redraw">描き直す</string>
+    <string name="privacy_pattern_too_short">4 つ以上の点を結んでください</string>
+    <string name="privacy_pattern_mismatch">パターンが一致しません。もう一度お試しください</string>
+    <string name="privacy_pattern_wrong">パターンが正しくありません</string>
+    <string name="privacy_pattern_cooldown">試行回数が多すぎます。%1$d 秒後に再試行してください</string>
+    <string name="privacy_app_lock_enabled_toast">アプリロックを有効にしました</string>
+    <string name="privacy_app_lock_disabled_toast">アプリロックを無効にしました</string>
+    <string name="privacy_pattern_updated_toast">パターンを更新しました</string>
+
+    <!-- 手動ストレージ移行 -->
+    <string name="manual_storage_title">データを手動で移行</string>
+    <string name="manual_storage_to_public">アプリ専用 → 共有ストレージ</string>
+    <string name="manual_storage_to_private">共有 → アプリ専用ストレージ</string>
+    <string name="manual_storage_start">移行を開始</string>
+    <string name="manual_storage_confirm">インストール済みのゲーム、セーブ、バックアップとフォントを移行します。外部リンク先のゲームは移動しません。\n\n共有フォルダ：%1$s\n専用ゲーム：%2$s\n専用セーブ：%3$s\n\n十分な空き容量を確保し、移行中はファイルを編集しないでください。同名の内容が異なる場合は中止します。確認後に保存先を切り替え、元のデータを削除します。アンインストールすると専用データは消えます。</string>
+    <string name="manual_storage_empty">移行するデータはありません。保存先は変更していません。</string>
+    <string name="manual_storage_conflict">「%1$s」を移行できません。同名ファイルやリンクを確認してください。元のデータは保持されています。</string>
+    <string name="manual_storage_unavailable">権限と共有フォルダを確認してください。アプリ専用フォルダとは別の場所を指定してください。</string>
+    <string name="manual_storage_done">%1$s 件を移行し、保存先を切り替えました。</string>
+    <string name="manual_storage_retained">保存先を切り替えました。変更または削除できなかった元のデータが %1$s 件あります。両方のフォルダを確認してください。</string>
+    <string name="manual_storage_failed">移行が完了しませんでした。空き容量、権限と元のファイルを確認してください。</string>
+    <string name="public_storage_migration_preparing">ファイルを準備しています…</string>
+
+    <!-- クイックリスタート確認 -->
+    <string name="game_reset_title">ゲームをリスタート</string>
+    <string name="game_reset_message">タイトル画面に戻りますか？未保存の進行状況は失われます。</string>
 </resources>

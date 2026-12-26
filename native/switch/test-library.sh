@@ -3170,20 +3170,84 @@ int main(int argc, char **argv)
     assert(switch_webdav_conflict_path("/switch/eushullyhub/saves/bg0/SYS4REG", (time_t)1767225600, conflict, sizeof(conflict)));
     assert(strcmp(conflict, "/switch/eushullyhub/saves/bg0/SYS4REG.conflict-20260101-000000") == 0);
 
-    /* WebDAV config round-trip */
+    /* Sync protocol ID, URL inference, support & normalization helpers */
+    assert(strcmp(switch_sync_protocol_id(SWITCH_SYNC_WEBDAV), "webdav") == 0);
+    assert(strcmp(switch_sync_protocol_id(SWITCH_SYNC_SMB), "smb") == 0);
+    assert(strcmp(switch_sync_protocol_id(SWITCH_SYNC_SFTP), "sftp") == 0);
+    assert(strcmp(switch_sync_protocol_id(SWITCH_SYNC_FTP), "ftp") == 0);
+    assert(strcmp(switch_sync_protocol_id(SWITCH_SYNC_NFS), "nfs") == 0);
+    assert(switch_sync_protocol_from_id("webdav") == SWITCH_SYNC_WEBDAV);
+    assert(switch_sync_protocol_from_id("smb3") == SWITCH_SYNC_SMB);
+    assert(switch_sync_protocol_from_id("ssh") == SWITCH_SYNC_SFTP);
+    assert(switch_sync_protocol_from_id("ftpes") == SWITCH_SYNC_FTP);
+    assert(switch_sync_protocol_from_id("nfs4") == SWITCH_SYNC_NFS);
+    assert(switch_sync_protocol_from_id("unknown") == SWITCH_SYNC_WEBDAV);
+    assert(switch_sync_protocol_from_url("  https://dav.example.com/dav") == SWITCH_SYNC_WEBDAV);
+    assert(switch_sync_protocol_from_url("smb://nas/share") == SWITCH_SYNC_SMB);
+    assert(switch_sync_protocol_from_url("sftp://host:22/saves") == SWITCH_SYNC_SFTP);
+    assert(switch_sync_protocol_from_url("ftps://host/saves") == SWITCH_SYNC_FTP);
+    assert(switch_sync_protocol_from_url("nfs://nas/export") == SWITCH_SYNC_NFS);
+    assert(switch_sync_protocol_supported(SWITCH_SYNC_WEBDAV));
+    assert(!switch_sync_protocol_supported(SWITCH_SYNC_SMB));
+    assert(!switch_sync_protocol_supported(SWITCH_SYNC_SFTP));
+    assert(!switch_sync_protocol_supported(SWITCH_SYNC_FTP));
+    assert(!switch_sync_protocol_supported(SWITCH_SYNC_NFS));
+
+    char norm_url[512];
+    assert(switch_webdav_normalize_url("  dav.example.com/dav///  ", norm_url, sizeof(norm_url)));
+    assert(strcmp(norm_url, "https://dav.example.com/dav") == 0);
+    assert(switch_webdav_normalize_url("http://192.168.1.2:8080/webdav/", norm_url, sizeof(norm_url)));
+    assert(strcmp(norm_url, "http://192.168.1.2:8080/webdav") == 0);
+    assert(switch_webdav_normalize_url("   ", norm_url, sizeof(norm_url)) && norm_url[0] == '\0');
+    assert(!switch_webdav_normalize_url("ftp://example.com/dav", norm_url, sizeof(norm_url)));
+    assert(!switch_webdav_normalize_url("https://", norm_url, sizeof(norm_url)));
+    assert(!switch_sync_normalize_url(SWITCH_SYNC_SMB, "smb://nas/share", norm_url, sizeof(norm_url)));
+
+    char norm_dir[128];
+    assert(switch_webdav_normalize_remote_dir("\\EushullyHub\\..\\Saves//slot/", norm_dir, sizeof(norm_dir)));
+    assert(strcmp(norm_dir, "/EushullyHub/Saves/slot") == 0);
+    assert(switch_webdav_normalize_remote_dir("", norm_dir, sizeof(norm_dir)) && norm_dir[0] == '\0');
+
+    /* WebDAV config round-trip + legacy INI compatibility + unsupported protocol guard */
     SwitchWebDavConfig cfg, loaded;
     switch_webdav_defaults(&cfg);
+    assert(cfg.protocol == SWITCH_SYNC_WEBDAV && cfg.tls_insecure == false);
     cfg.enabled = true;
     cfg.auto_sync = false;
+    cfg.tls_insecure = true;
     snprintf(cfg.url, sizeof(cfg.url), "https://dav.example.com/dav");
     snprintf(cfg.username, sizeof(cfg.username), "alice");
     snprintf(cfg.password, sizeof(cfg.password), "secret");
     snprintf(cfg.remote_dir, sizeof(cfg.remote_dir), "/Custom/Saves");
     assert(switch_webdav_config_save(root, &cfg));
     assert(switch_webdav_config_load(root, &loaded));
-    assert(loaded.enabled == true && loaded.auto_sync == false);
+    assert(loaded.protocol == SWITCH_SYNC_WEBDAV && loaded.enabled == true);
+    assert(loaded.auto_sync == false && loaded.tls_insecure == true);
     assert(strcmp(loaded.url, cfg.url) == 0 && strcmp(loaded.username, "alice") == 0);
     assert(strcmp(loaded.password, "secret") == 0 && strcmp(loaded.remote_dir, "/Custom/Saves") == 0);
+
+    {
+        /* Legacy webdav.ini without protocol/tls_insecure keys stays backward compatible */
+        char ini_path[512];
+        snprintf(ini_path, sizeof(ini_path), "%s/webdav.ini", root);
+        FILE *fp = fopen(ini_path, "wb");
+        assert(fp != NULL);
+        fputs("enabled=1\nauto_sync=1\nurl=https://legacy.example.com/dav\nusername=u\npassword=p\nremote_dir=/EushullyHub/Saves\n", fp);
+        assert(fclose(fp) == 0);
+        assert(switch_webdav_config_load(root, &loaded));
+        assert(loaded.protocol == SWITCH_SYNC_WEBDAV && loaded.enabled && loaded.auto_sync && !loaded.tls_insecure);
+
+        /* Non-WebDAV URL in INI without protocol key infers protocol and fails cleanly */
+        fp = fopen(ini_path, "wb");
+        assert(fp != NULL);
+        fputs("enabled=1\nauto_sync=1\nurl=smb://nas/share\nremote_dir=/EushullyHub/Saves\n", fp);
+        assert(fclose(fp) == 0);
+        assert(switch_webdav_config_load(root, &loaded));
+        assert(loaded.protocol == SWITCH_SYNC_SMB);
+        char status_msg[160] = {0};
+        assert(switch_webdav_test_connection(&loaded, NULL, status_msg, (int)sizeof(status_msg)) == -1);
+        assert(strstr(status_msg, "not enabled") != NULL);
+    }
 
     /* Switch update mirror JSON translation & compare synthesis */
     const char *compact = "{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"run_id\":987654}";
@@ -3394,6 +3458,10 @@ assert "sw_ambient_bg(" in picker_c
 assert "sw_compose_slide_fade_rgba32(" in picker_c
 assert "sw_extract_cover_accent_rgba32(" in picker_c
 assert "sw_step_exp_f(&view.card_lift[" in picker_c
+assert "ART_CACHE = 32" in picker_c
+assert "v->art_loaded_this_frame || v->trans_active" in picker_c
+assert "view.art_loaded_this_frame = view.trans_active;" in picker_c
+assert "redraw || animating || view.art_pending" in picker_c
 # Transition snapshot ordering: copy surface->pixels into prev_frame BEFORE draw_hub!
 loop_body = picker_c.split("/* Detect screen push/pop", 1)[1]
 assert loop_body.index("memcpy(view.prev_frame, surface->pixels") < loop_body.index("draw_hub(&view, &hub, notice, anim_now)")

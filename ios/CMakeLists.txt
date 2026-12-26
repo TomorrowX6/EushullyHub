@@ -33,6 +33,11 @@ dependency(SDL2 URL https://www.libsdl.org/release/SDL2-2.30.9.tar.gz
     URL_HASH SHA1=9403df0573d47f62f2de074b582b87576bb4abbc
     CMAKE_ARGS
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL_TESTS=OFF)
+ExternalProject_Add_Step(SDL2 eushully_uikit_resize_patch
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=<SOURCE_DIR>
+        -P ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-uikit-resize.cmake
+    DEPENDEES patch DEPENDERS configure
+    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/patch-sdl-uikit-resize.cmake)
 ExternalProject_Add(freetype
     GIT_REPOSITORY https://github.com/freetype/freetype.git
     GIT_TAG VER-2-15-0 GIT_SHALLOW TRUE
@@ -61,6 +66,45 @@ dependency(libarchive URL https://github.com/libarchive/libarchive/releases/down
     -DENABLE_PCREPOSIX=OFF -DENABLE_PCRE2POSIX=OFF
     -DENABLE_ACL=OFF -DENABLE_XATTR=OFF -DENABLE_LZMA=ON)
 ExternalProject_Add_StepDependencies(libarchive configure xz)
+dependency(mbedtls
+    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2
+    URL_HASH SHA256=64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327
+    CMAKE_ARGS
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF
+    -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+    -DMBEDTLS_FATAL_WARNINGS=OFF)
+dependency(libsmb2
+    URL https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-7.0.0.tar.gz
+    URL_HASH SHA256=494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590
+    CMAKE_ARGS
+    -DLIB_SUFFIX= -DENABLE_EXAMPLES=OFF -DENABLE_UTILS=OFF
+    -DENABLE_LIBKRB5=OFF -DENABLE_GSSAPI=OFF -DENABLE_LIBDCERPC=OFF
+    -DENABLE_LIBQUIC=OFF -DENABLE_RDMA=OFF -DENABLE_OPENSSL=OFF)
+dependency(libnfs
+    URL https://github.com/sahlberg/libnfs/archive/refs/tags/libnfs-8.0.1.tar.gz
+    URL_HASH SHA256=03653086471ceddd846077151adc6fda9ebc47118010a196e27f4f2e3e5e32f0
+    CMAKE_ARGS
+    -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_TESTS=OFF -DENABLE_DOCUMENTATION=OFF
+    -DENABLE_UTILS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_MULTITHREADING=OFF
+    -DENABLE_NFS4_2=ON -DENABLE_TLS=OFF -DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=TRUE)
+dependency(libssh2
+    URL https://github.com/libssh2/libssh2/releases/download/libssh2-1.11.1/libssh2-1.11.1.tar.xz
+    URL_HASH SHA256=9954cb54c4f548198a7cbebad248bdc87dd64bd26185708a294b2b50771e3769
+    CMAKE_ARGS
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_STATIC_LIBS=ON -DBUILD_EXAMPLES=OFF
+    -DENABLE_ZLIB_COMPRESSION=OFF -DCRYPTO_BACKEND=mbedTLS
+    -DMBEDTLS_INCLUDE_DIR=${EUSHULLY_STAGE}/include
+    -DMBEDCRYPTO_LIBRARY=${EUSHULLY_STAGE}/lib/libmbedcrypto.a)
+ExternalProject_Add_StepDependencies(libssh2 configure mbedtls)
+ExternalProject_Add(alicehub_sync_transport
+    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../native/sync
+    CMAKE_ARGS ${common}
+        -DALICEHUB_SYNC_TLS_BACKEND=mbedTLS
+        -DALICEHUB_SYNC_BUILD_SHARED=OFF
+        -DALICEHUB_SYNC_INSTALL=ON
+    BUILD_ALWAYS YES)
+ExternalProject_Add_StepDependencies(alicehub_sync_transport configure mbedtls libsmb2 libnfs libssh2)
 
 set(movie_source "${CMAKE_CURRENT_LIST_DIR}/../openmaid/native/ome_movie_ffmpeg")
 file(READ "${movie_source}/ffmpeg-source.json" ffmpeg_pin)

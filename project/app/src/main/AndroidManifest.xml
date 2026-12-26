@@ -22,6 +22,7 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
+        android:name="io.github.eushullyhub.EushullyHubApplication"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -127,6 +128,26 @@
             android:label="@string/action_settings"
             android:parentActivityName="io.github.eushullyhub.LauncherActivity"
             android:configChanges="uiMode"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.eushullyhub.SaveSyncSettingsActivity"
+            android:label="@string/settings_webdav_sync"
+            android:parentActivityName="io.github.eushullyhub.SettingsActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.eushullyhub.SaveSyncProtocolActivity"
+            android:label="@string/settings_webdav_sync"
+            android:parentActivityName="io.github.eushullyhub.SaveSyncSettingsActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.eushullyhub.AppLockActivity"
+            android:label="@string/privacy_lock_screen_title"
+            android:launchMode="singleTop"
             android:exported="false" />
 
         <activity

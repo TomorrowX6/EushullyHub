@@ -454,7 +454,7 @@
     <string name="settings_check_update_now">Check for Update Now</string>
     <string name="settings_keep_screen_on_title">Keep screen on during games</string>
     <string name="settings_touch_guide">Touch Controls Guide</string>
-    <string name="settings_webdav_sync">WebDAV Save Sync</string>
+    <string name="settings_webdav_sync">Cloud Save Sync</string>
     <string name="telegram_copied">Copied Telegram link: %1$s</string>
     <string name="telegram_copy_button">Copy Link: %1$s</string>
     <string name="telegram_open_button">Open Telegram</string>
@@ -474,6 +474,9 @@
     <string name="update_download_failed_title">Update Download Failed</string>
     <string name="update_download_in_progress">Update download is already in progress</string>
     <string name="update_downloading_percent">Downloading… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">Downloading from an alternate source… %1$d%%</string>
+    <string name="update_package_rejected">Android could not verify the APK package name or signing certificate</string>
+    <string name="update_save_failed">Could not save the update package</string>
     <string name="update_downloading_preparing">Downloading update…</string>
     <string name="update_downloading_title">Downloading EushullyHub %1$s</string>
     <string name="update_install_launch_failed">Could not open system package installer</string>
@@ -484,9 +487,28 @@
     <string name="webdav_auto_sync">Auto sync</string>
     <string name="webdav_auto_sync_desc">Sync before launch, upload on background or exit</string>
     <string name="webdav_clear">Clear</string>
-    <string name="webdav_enable">Enable WebDAV sync</string>
+    <string name="webdav_enable">Enable save sync</string>
+    <string name="sync_protocols_section">Protocols</string>
+    <string name="sync_proto_smb_desc">Windows shares, Mac File Sharing, Samba and most NAS drives.</string>
+    <string name="sync_proto_sftp_desc">SSH file transfer: Linux servers, NAS, Macs with Remote Login</string>
+    <string name="sync_proto_webdav_desc">Synology, QNAP and other WebDAV servers.</string>
+    <string name="sync_proto_ftp_desc">FTP and FTPS servers, NAS devices and web hosts.</string>
+    <string name="sync_proto_nfs_desc">Network File System exports on Linux, NAS and Unix servers.</string>
+    <string name="sync_proto_hint_smb">Not sure? Most NAS drives and computers sharing folders on your network use SMB.</string>
+    <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
+    <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
+    <string name="sync_url_hint_ftp">ftp://192.168.1.10:21 (or ftpes:// / ftps://)</string>
+    <string name="sync_url_hint_nfs">nfs://192.168.1.10/export/saves</string>
+    <string name="sync_smb_domain">Domain / Workgroup (optional)</string>
+    <string name="sync_smb_domain_hint">WORKGROUP</string>
+    <string name="sync_ssh_key">SSH Private Key (optional)</string>
+    <string name="sync_ssh_key_hint">Paste PEM / OpenSSH private key</string>
+    <string name="sync_ssh_key_clear">Clear key</string>
+    <string name="sync_password_hint_sftp">Password or SSH key passphrase</string>
+    <string name="sync_tls_insecure">Allow self-signed TLS certificate</string>
+    <string name="sync_tls_insecure_desc">Only for ftpes:// or ftps:// servers with self-signed certificates</string>
     <string name="webdav_error_game_running">Close the running game before syncing all saves</string>
-    <string name="webdav_error_missing_url">Please enter a WebDAV server URL</string>
+    <string name="webdav_error_missing_url">Please enter a server URL</string>
     <string name="webdav_error_no_games_selected">Please select at least one game to sync</string>
     <string name="webdav_games_all">All games</string>
     <string name="webdav_games_selected">%1$d selected</string>
@@ -595,4 +617,50 @@
     <string name="ai_translate_btn_unlock_short">Unlock position</string>
     <string name="ai_translate_locked_toast">Subtitle position locked</string>
     <string name="ai_translate_unlocked_toast">Subtitle position unlocked</string>
+
+    <!-- Privacy Settings & App Lock -->
+    <string name="settings_privacy">Privacy Settings</string>
+    <string name="privacy_settings_title">Privacy Settings</string>
+    <string name="privacy_secure_screen_title">Secure Screen</string>
+    <string name="privacy_secure_screen_desc">Show blank preview in Recents and block screenshots</string>
+    <string name="privacy_app_lock_title">App Lock</string>
+    <string name="privacy_app_lock_desc">Require drawing a pattern to unlock the app</string>
+    <string name="privacy_change_pattern">Change Unlock Pattern</string>
+    <string name="privacy_status_off">Off</string>
+    <string name="privacy_summary_both">%1$s · %2$s</string>
+    <string name="privacy_close">Close</string>
+    <string name="privacy_lock_screen_title">EushullyHub Locked</string>
+    <string name="privacy_lock_screen_subtitle">Draw your pattern to unlock</string>
+    <string name="privacy_pattern_draw_title">Draw Unlock Pattern</string>
+    <string name="privacy_pattern_min_dots">Connect at least 4 dots</string>
+    <string name="privacy_pattern_confirm_title">Confirm Pattern</string>
+    <string name="privacy_pattern_confirm_hint">Draw the pattern again to confirm</string>
+    <string name="privacy_pattern_verify_title">Verify Current Pattern</string>
+    <string name="privacy_pattern_verify_hint">Draw your current unlock pattern</string>
+    <string name="privacy_pattern_redraw">Redraw</string>
+    <string name="privacy_pattern_too_short">Connect at least 4 dots</string>
+    <string name="privacy_pattern_mismatch">Patterns do not match. Try again.</string>
+    <string name="privacy_pattern_wrong">Incorrect pattern. Try again.</string>
+    <string name="privacy_pattern_cooldown">Too many attempts. Try again in %1$ds.</string>
+    <string name="privacy_app_lock_enabled_toast">App lock enabled</string>
+    <string name="privacy_app_lock_disabled_toast">App lock disabled</string>
+    <string name="privacy_pattern_updated_toast">Unlock pattern updated</string>
+
+    <!-- Manual Two-Way Storage Migration -->
+    <string name="manual_storage_title">Move existing data</string>
+    <string name="manual_storage_to_public">App storage → Shared storage</string>
+    <string name="manual_storage_to_private">Shared storage → App storage</string>
+    <string name="manual_storage_start">Move data</string>
+    <string name="manual_storage_confirm">Move installed games, saves, backups and fonts. Linked game folders stay in place.\n\nShared folder — %1$s\nPrivate games — %2$s\nPrivate saves — %3$s\n\nLeave enough free space and avoid editing files during the move. Conflicts stop the move. After verification the app switches storage and removes originals. Uninstalling deletes app-specific files.</string>
+    <string name="manual_storage_empty">No data to move. Storage location unchanged.</string>
+    <string name="manual_storage_conflict">Cannot safely move “%1$s”. Check for conflicting names or links. Originals were kept.</string>
+    <string name="manual_storage_unavailable">Check storage permission and choose an available shared folder separate from app storage.</string>
+    <string name="manual_storage_done">Moved %1$s items and switched storage.</string>
+    <string name="manual_storage_retained">Storage switched. %1$s originals changed or could not be removed. Check both folders.</string>
+    <string name="manual_storage_failed">Move incomplete. Check free space, permissions and source files before retrying.</string>
+    <string name="public_storage_migration_preparing">Preparing files…</string>
+
+    <!-- Quick Restart confirmation -->
+    <string name="game_reset_title">Quick Restart Game</string>
+    <string name="game_reset_message">Return to the title screen now? Unsaved progress will be lost.</string>
 </resources>

@@ -2,6 +2,7 @@ package io.github.eushullyhub
 
 import android.Manifest
 import android.app.Activity
+import android.app.Dialog
 import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
@@ -13,10 +14,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
+import android.util.Log
 import android.view.ContextThemeWrapper
+import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +57,7 @@ object AppSettings {
     private const val KEY_DEFAULT_CP = "default_cp"
     private const val KEY_GAME_CP_PREFIX = "game_cp_"
     private const val KEY_FLOATING_MODIFIER = "floating_modifier_enabled"
+    private const val KEY_FLOATING_MENU_ORDER = "floating_menu_order"
     private const val KEY_CTRL_OVERLAY = "ctrl_overlay_enabled"
     private const val KEY_SCREENSHOT_OVERLAY = "screenshot_overlay_enabled"
     private const val KEY_SPEED_PREFIX = "game_speed_pct_"
@@ -406,6 +413,14 @@ object AppSettings {
     fun prefersPublicStorage(context: Context): Boolean =
         prefs(context).getBoolean(KEY_PUBLIC_STORAGE, true)
 
+    // Manual migration must be able to observe a failed write before retiring any files.
+    @Throws(IOException::class)
+    internal fun commitMigratedStorage(context: Context, enabled: Boolean) {
+        if (!prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).commit()) {
+            throw IOException("Cannot persist storage location")
+        }
+    }
+
     fun setPublicStorage(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_PUBLIC_STORAGE, enabled).apply()
     }
@@ -601,6 +616,101 @@ object AppSettings {
         prefs(context).edit().putBoolean(KEY_FLOATING_MODIFIER, enabled).apply()
     }
 
+    fun getFloatingMenuOrder(context: Context): List<String> {
+        val raw = readGamePrefFile(context, KEY_FLOATING_MENU_ORDER)
+            ?: prefs(context).getString(KEY_FLOATING_MENU_ORDER, null)
+            ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(',')) {
+            val id = part.trim()
+            if (id.isNotEmpty() && seen.size < 64) {
+                seen.add(id)
+            }
+        }
+        return seen.toList()
+    }
+
+    fun setFloatingMenuOrder(context: Context, order: List<String>) {
+        val clean = LinkedHashSet<String>()
+        for (raw in order) {
+            val id = raw.trim()
+            if (id.isNotEmpty() && clean.size < 64) {
+                clean.add(id)
+            }
+        }
+        if (clean.isEmpty()) {
+            clearFloatingMenuOrder(context)
+        } else {
+            val serialized = clean.joinToString(",")
+            writeGamePrefFile(context, KEY_FLOATING_MENU_ORDER, serialized)
+            prefs(context).edit().putString(KEY_FLOATING_MENU_ORDER, serialized).apply()
+        }
+    }
+
+    fun clearFloatingMenuOrder(context: Context) {
+        deleteGamePrefFile(context, KEY_FLOATING_MENU_ORDER)
+        prefs(context).edit().remove(KEY_FLOATING_MENU_ORDER).apply()
+    }
+
+    fun <T> applyFloatingMenuOrder(
+        entries: List<T>,
+        savedOrder: List<String>,
+        idOf: (T) -> String
+    ): List<T> {
+        if (savedOrder.isEmpty() || entries.size <= 1) return entries
+        val byId = LinkedHashMap<String, T>(entries.size)
+        for (entry in entries) {
+            byId.putIfAbsent(idOf(entry), entry)
+        }
+        val out = ArrayList<T>(entries.size)
+        val emitted = HashSet<String>(entries.size)
+        for (id in savedOrder) {
+            val entry = byId[id]
+            if (entry != null && emitted.add(id)) {
+                out.add(entry)
+            }
+        }
+        for (entry in entries) {
+            val id = idOf(entry)
+            if (emitted.add(id)) {
+                out.add(entry)
+            }
+        }
+        return out
+    }
+
+    fun mergeFloatingMenuOrder(
+        previousSaved: List<String>,
+        visibleNewOrder: List<String>
+    ): List<String> {
+        val visibleSet = visibleNewOrder.toHashSet()
+        val out = ArrayList<String>(maxOf(previousSaved.size, visibleNewOrder.size))
+        val emitted = HashSet<String>()
+        var cursor = 0
+        for (id in previousSaved) {
+            if (visibleSet.contains(id)) {
+                while (cursor < visibleNewOrder.size && emitted.contains(visibleNewOrder[cursor])) {
+                    cursor++
+                }
+                if (cursor < visibleNewOrder.size) {
+                    val nextId = visibleNewOrder[cursor++]
+                    out.add(nextId)
+                    emitted.add(nextId)
+                }
+            } else if (id.isNotBlank() && emitted.add(id)) {
+                out.add(id)
+            }
+        }
+        while (cursor < visibleNewOrder.size) {
+            val nextId = visibleNewOrder[cursor++]
+            if (nextId.isNotBlank() && emitted.add(nextId)) {
+                out.add(nextId)
+            }
+        }
+        return out
+    }
+
     fun isCtrlOverlayEnabled(context: Context): Boolean {
         val raw = readGamePrefFile(context, KEY_CTRL_OVERLAY)
         if (raw == "true") return true
@@ -697,6 +807,7 @@ object AppSettings {
 
 open class ThemedActivity : Activity() {
     private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
+    private val hostedDialogs = mutableListOf<Dialog>()
     private var appliedThemeMode: Int = AppSettings.THEME_AUTO
     private var appliedNightBits: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var appliedColorPalette: String = AppSettings.PALETTE_INDIGO
@@ -814,7 +925,21 @@ open class ThemedActivity : Activity() {
         super.onPause()
     }
 
+    internal fun trackHostedDialog(dialog: Dialog) {
+        hostedDialogs.removeAll { !it.isShowing }
+        hostedDialogs.add(dialog)
+    }
+
     override fun onDestroy() {
+        for (dlg in hostedDialogs.toList()) {
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        hostedDialogs.clear()
         ThemeTransition.cleanup(this)
         ErrorReportKit.cancelPendingCrashCheck()
         ErrorReportKit.dismissActiveDialogIfOwnedBy(this)
@@ -823,9 +948,25 @@ open class ThemedActivity : Activity() {
 }
 
 object AppStorage {
-    private val MIGRATE_SUBDIRS = listOf("games", "saves", "save_backups", "fonts")
+    private const val GAMES = "games"
+    private const val SAVES = "saves"
+    private const val SAVE_BACKUPS = "save_backups"
+    private const val FONTS = "fonts"
+    private const val NOMEDIA = ".nomedia"
+    private const val PATH_PREFS = "public_storage_paths"
+    private const val MIGRATION_STAGING_PREFIX = ".eushullyhub-migration-"
+    private val MIGRATE_SUBDIRS = listOf(GAMES, SAVES, SAVE_BACKUPS, FONTS)
     private const val MIGRATE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
     private val migrationInProgress = AtomicBoolean(false)
+
+    data class MigrationProgress(val itemName: String, val percent: Int)
+
+    /** Explicit moves include installed games, saves, save backups and fonts in either direction. */
+    data class ManualResult(val message: Int, val detail: String = "")
+
+    private class Transfer(val from: File, val to: File, val game: Boolean) {
+        var staging: File? = null
+    }
 
     fun isMigrationInProgress(): Boolean = migrationInProgress.get()
 
@@ -953,10 +1094,285 @@ object AppStorage {
 
     private fun isMigratableEntry(f: File): Boolean {
         val n = f.name
-        if (n.startsWith(".staging_") || n.startsWith(".import_") || n.startsWith(".migrating_") || n.endsWith(".tmp")) {
+        if (n.startsWith(".staging_") || n.startsWith(".import_") || n.startsWith(".migrating_") ||
+            n.startsWith(".migrated-") || n.startsWith(MIGRATION_STAGING_PREFIX) || n.endsWith(".tmp")
+        ) {
             return false
         }
         return if (f.isDirectory) f.listFiles()?.isNotEmpty() == true else f.isFile
+    }
+
+    fun resolveGamePath(context: Context, path: String): String {
+        if (File(path).exists()) return path
+        val moved = context.getSharedPreferences(PATH_PREFS, Context.MODE_PRIVATE).getString(path, null)
+        val target = moved?.let(::File) ?: return path
+        val targetParent = target.parentFile?.let(::resolveCanonicalOrNormalizedPath) ?: return path
+        val validParents = gameRoots(context).map(::resolveCanonicalOrNormalizedPath)
+        if (targetParent !in validParents) return path
+        return target.takeIf { it.isDirectory }?.absolutePath ?: path
+    }
+
+    fun migrateManually(context: Context, toPublic: Boolean, progress: (MigrationProgress) -> Unit): ManualResult =
+        WebDavSaveSync.withCrossProcessSyncLock(context) {
+            synchronized(this) { moveManagedData(context, toPublic, progress) }
+        }
+
+    private fun gameDirectoryKey(name: String): String = name.lowercase(Locale.ROOT)
+
+    private fun existsNoFollow(file: File): Boolean =
+        Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private fun isRealDirectory(file: File): Boolean =
+        Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private fun isNoMediaRegularFile(file: File): Boolean =
+        file.name == NOMEDIA && Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+    private fun isEmptyDirectory(file: File): Boolean =
+        isRealDirectory(file) && file.list()?.isEmpty() == true
+
+    private fun isNoMediaOnlyDirectory(file: File): Boolean {
+        if (!isRealDirectory(file)) return false
+        val children = file.listFiles() ?: return false
+        return children.size == 1 && isNoMediaRegularFile(children[0])
+    }
+
+    private fun isEmptyOrNoMediaOnlyDirectory(file: File): Boolean =
+        isEmptyDirectory(file) || isNoMediaOnlyDirectory(file)
+
+    private fun ensureNoMediaFile(dir: File) {
+        runCatching {
+            val marker = File(dir, NOMEDIA)
+            if (!existsNoFollow(marker)) {
+                marker.createNewFile()
+            }
+        }
+    }
+
+    private fun isDetectedGameDirectory(entry: File): Boolean {
+        if (!isRealDirectory(entry)) return false
+        return GameList.findSys4GameRoot(entry, maxDepth = 3) != null
+    }
+
+    private fun moveManagedData(
+        context: Context,
+        toPublic: Boolean,
+        progress: (MigrationProgress) -> Unit
+    ): ManualResult {
+        val shared = sharedStorageDirectory(context)
+        val privRoot = privateRoot(context)
+        val privateGames = File(privRoot, GAMES)
+        val privateRoots = buildList {
+            add(privateGames)
+            val internalGames = File(context.filesDir, GAMES)
+            if (resolveCanonicalOrNormalizedPath(internalGames) != resolveCanonicalOrNormalizedPath(privateGames)) {
+                add(internalGames)
+            }
+        }
+        val publicGames = File(shared, GAMES)
+        val unavailable = ManualResult(R.string.manual_storage_unavailable)
+        if (!hasPermission(context) || !isSharedStorageMounted(shared) ||
+            Files.isSymbolicLink(shared.toPath()) || (!toPublic && !isRealDirectory(shared))
+        ) return unavailable
+        val sharedPath = resolveCanonicalOrNormalizedPath(shared)
+        for (root in privateRoots + listOf(privRoot, context.filesDir)) {
+            val privatePath = resolveCanonicalOrNormalizedPath(root)
+            if (sharedPath.startsWith(privatePath) || privatePath.startsWith(sharedPath)) return unavailable
+        }
+
+        val transfers = mutableListOf<Transfer>()
+        val names = mutableSetOf<Pair<File, String>>()
+        fun conflict(file: File) = ManualResult(R.string.manual_storage_conflict, file.name)
+        fun queue(from: File, to: File, game: Boolean): ManualResult? {
+            if (!existsNoFollow(from)) return null
+            if (!isRealDirectory(from) || (existsNoFollow(to) && !isRealDirectory(to))) return unavailable
+            val entries = from.listFiles() ?: return unavailable
+            val existing = if (existsNoFollow(to)) to.list()?.groupBy(::gameDirectoryKey) ?: return unavailable else emptyMap()
+            for (entry in entries) {
+                if (entry.name.startsWith(".")) continue
+                if (Files.isSymbolicLink(entry.toPath())) return conflict(entry)
+                if (game && !isDetectedGameDirectory(entry)) continue
+                if (isEmptyOrNoMediaOnlyDirectory(entry)) continue
+                val key = gameDirectoryKey(entry.name)
+                if (!names.add(to to key) || existing[key].orEmpty().any { it != entry.name }) return conflict(entry)
+                val target = File(to, entry.name)
+                if (existsNoFollow(target) && !isEmptyOrNoMediaOnlyDirectory(target) &&
+                    !sameContents(entry, target) {}
+                ) return conflict(entry)
+                transfers.add(Transfer(entry, target, game))
+            }
+            return null
+        }
+
+        if (toPublic) {
+            for (root in privateRoots) queue(root, publicGames, true)?.let { return it }
+        } else {
+            queue(publicGames, privateGames, true)?.let { return it }
+            for (root in privateRoots) {
+                if (resolveCanonicalOrNormalizedPath(root) == resolveCanonicalOrNormalizedPath(privateGames)) continue
+                if (!existsNoFollow(root)) continue
+                if (!isRealDirectory(root)) return unavailable
+                for (name in root.list() ?: return unavailable) {
+                    if ((privateGames to gameDirectoryKey(name)) in names) return conflict(File(root, name))
+                }
+            }
+        }
+        for (group in listOf(SAVES, SAVE_BACKUPS, FONTS)) {
+            val privateDir = File(privRoot, group)
+            val publicDir = File(shared, group)
+            val issue = if (toPublic) queue(privateDir, publicDir, false) else queue(publicDir, privateDir, false)
+            if (issue != null) return issue
+        }
+        if (transfers.isEmpty()) return ManualResult(R.string.manual_storage_empty)
+        if (toPublic) {
+            for (dir in listOf(publicGames, File(shared, SAVES), File(shared, SAVE_BACKUPS), File(shared, FONTS))) {
+                if (!existsNoFollow(dir)) dir.mkdirs()
+                if (!isRealDirectory(dir) || !dir.canWrite()) return unavailable
+                ensureNoMediaFile(dir)
+            }
+        }
+
+        // Stage on the destination volume. Nothing is removed until the entire batch has
+        // been verified, published and the new storage preference has been persisted.
+        try {
+            for ((index, move) in transfers.withIndex()) {
+                val (source, target) = move.from to move.to
+                progress(MigrationProgress(source.name, index * 90 / transfers.size))
+                if (existsNoFollow(target) && !isEmptyOrNoMediaOnlyDirectory(target)) continue
+                val parent = target.parentFile!!
+                if (!existsNoFollow(parent)) parent.mkdirs()
+                if (!isRealDirectory(parent)) return unavailable
+                val staging = Files.createTempDirectory(parent.toPath(), MIGRATION_STAGING_PREFIX).toFile()
+                move.staging = staging
+                val copy = File(staging, "data")
+                val bytes = entrySize(source).coerceAtLeast(1L).toDouble() * 2
+                var done = 0L
+                var last = -1
+                val update: (Int) -> Unit = { n ->
+                    done += n
+                    val percent = ((index + (done / bytes).coerceAtMost(1.0)) * 90 / transfers.size).toInt()
+                    if (percent != last) {
+                        progress(MigrationProgress(source.name, percent))
+                        last = percent
+                    }
+                }
+                copyEntry(source, copy, update)
+                if (!sameContents(source, copy, update)) throw IOException("Verification failed for $source")
+            }
+            if (!hasPermission(context) || sharedStorageDirectory(context) != shared ||
+                !isSharedStorageMounted(shared)
+            ) return unavailable
+            for (move in transfers) {
+                val staging = move.staging ?: continue
+                val target = move.to
+                if (existsNoFollow(target)) {
+                    if (!isEmptyOrNoMediaOnlyDirectory(target)) return conflict(target)
+                    if (isNoMediaOnlyDirectory(target)) Files.delete(File(target, NOMEDIA).toPath())
+                    Files.delete(target.toPath())
+                }
+                Files.move(File(staging, "data").toPath(), target.toPath())
+            }
+            val paths = context.getSharedPreferences(PATH_PREFS, Context.MODE_PRIVATE).edit()
+            for (move in transfers) {
+                if (move.game) paths.putString(move.from.absolutePath, move.to.absolutePath)
+            }
+            if (!paths.commit()) throw IOException("Cannot record moved paths")
+            AppSettings.commitMigratedStorage(context, toPublic)
+            var retained = 0
+            for ((index, move) in transfers.withIndex()) {
+                progress(MigrationProgress(move.from.name, 90 + index * 10 / transfers.size))
+                try {
+                    // A public directory may have been edited externally during another copy.
+                    if (sameContents(move.from, move.to) {}) retireEntry(move.from) else retained++
+                } catch (e: IOException) {
+                    Log.w("AppStorage", "Keeping source after migration", e)
+                    retained++
+                }
+            }
+            progress(MigrationProgress(transfers.last().from.name, 100))
+            return if (retained == 0) ManualResult(R.string.manual_storage_done, transfers.size.toString())
+            else ManualResult(R.string.manual_storage_retained, retained.toString())
+        } finally {
+            for (move in transfers) move.staging?.let { runCatching { deleteStaging(it) } }
+        }
+    }
+
+    private fun retireEntry(source: File) {
+        val retired = Files.createTempDirectory(source.parentFile!!.toPath(), ".migrated-").toFile()
+        try {
+            Files.move(source.toPath(), File(retired, "data").toPath())
+        } finally {
+            deleteStaging(retired)
+        }
+    }
+
+    private fun deleteStaging(file: File) {
+        if (Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            for (child in file.listFiles() ?: throw IOException("Cannot list $file")) deleteStaging(child)
+        }
+        Files.deleteIfExists(file.toPath())
+    }
+
+    private fun entrySize(file: File): Long = when {
+        Files.isSymbolicLink(file.toPath()) -> 0L
+        file.isDirectory -> file.listFiles()?.sumOf(::entrySize) ?: 0L
+        else -> file.length()
+    }
+
+    private fun copyEntry(source: File, destination: File, onBytes: (Int) -> Unit) {
+        when {
+            Files.isSymbolicLink(source.toPath()) -> throw IOException("Unexpected symbolic link: $source")
+            source.isDirectory -> {
+                Files.createDirectory(destination.toPath())
+                for (child in source.listFiles() ?: throw IOException("Cannot list $source")) {
+                    copyEntry(child, File(destination, child.name), onBytes)
+                }
+                destination.setLastModified(source.lastModified())
+            }
+            source.isFile -> {
+                source.inputStream().use { input ->
+                    Files.newOutputStream(destination.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                        val buffer = ByteArray(65536)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count == -1) break
+                            output.write(buffer, 0, count)
+                            onBytes(count)
+                        }
+                    }
+                }
+                destination.setLastModified(source.lastModified())
+            }
+            else -> throw IOException("Cannot copy $source")
+        }
+    }
+
+    private fun sameContents(first: File, second: File, onBytes: (Int) -> Unit): Boolean {
+        if (Files.isSymbolicLink(first.toPath()) || Files.isSymbolicLink(second.toPath())) return false
+        if (first.isDirectory && second.isDirectory) {
+            val children = first.listFiles()?.filterNot { isNoMediaRegularFile(it) } ?: return false
+            val others = second.listFiles()?.filterNot { isNoMediaRegularFile(it) }?.mapTo(HashSet()) { it.name } ?: return false
+            return children.size == others.size && children.all {
+                it.name in others && sameContents(it, File(second, it.name), onBytes)
+            }
+        }
+        if (!first.isFile || !second.isFile || first.length() != second.length()) return false
+        return DataInputStream(first.inputStream().buffered()).use { a ->
+            DataInputStream(second.inputStream().buffered()).use { b ->
+                val expected = ByteArray(65536)
+                val actual = ByteArray(expected.size)
+                var left = first.length()
+                while (left > 0) {
+                    val count = minOf(left, expected.size.toLong()).toInt()
+                    a.readFully(expected, 0, count)
+                    b.readFully(actual, 0, count)
+                    if (!expected.contentEquals(actual)) return false
+                    left -= count
+                    onBytes(count)
+                }
+                a.read() == -1 && b.read() == -1
+            }
+        }
     }
 
     fun hasPrivateDataToMigrate(context: Context): Boolean {

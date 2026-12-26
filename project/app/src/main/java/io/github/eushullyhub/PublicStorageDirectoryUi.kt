@@ -2,6 +2,7 @@ package io.github.eushullyhub
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.net.Uri
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -298,6 +299,17 @@ internal object PublicStorageDirectoryUi {
         return ValidatedCandidate(candidate, candidatePath, isDefault)
     }
 
+    fun isStorageRelocationBusyIgnoringGameProcess(): Boolean =
+        InstallManager.isInstalling() ||
+            AppStorage.isMigrationInProgress() ||
+            SharedStorageMigration.isRunning() ||
+            SaveManagerActivity.hasActiveSaveOperation() ||
+            AppUpdater.isDownloadActive()
+
+    fun isStorageRelocationBusy(context: Context): Boolean =
+        isStorageRelocationBusyIgnoringGameProcess() ||
+            GameCatalog.isGameProcessRunning(context)
+
     private fun applyDirectory(activity: Activity, directory: File, onApplied: () -> Unit) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (!AppStorage.hasPermission(activity)) {
@@ -315,10 +327,7 @@ internal object PublicStorageDirectoryUi {
             Toast.makeText(activity, R.string.public_storage_directory_unchanged, Toast.LENGTH_SHORT).show()
             return
         }
-        if (InstallManager.isInstalling() || AppStorage.isMigrationInProgress() ||
-            SaveManagerActivity.hasActiveSaveOperation() || AppUpdater.isDownloadActive() ||
-            GameCatalog.isGameProcessRunning(activity)
-        ) {
+        if (isStorageRelocationBusy(activity)) {
             Toast.makeText(activity, R.string.public_storage_directory_busy, Toast.LENGTH_SHORT).show()
             return
         }

@@ -451,7 +451,7 @@
     <string name="settings_check_update_now">立即检查更新</string>
     <string name="settings_keep_screen_on_title">游戏中保持屏幕常亮</string>
     <string name="settings_touch_guide">触屏操作说明</string>
-    <string name="settings_webdav_sync">WebDAV 存档同步</string>
+    <string name="settings_webdav_sync">存档云同步</string>
     <string name="telegram_copied">已复制 Telegram 链接：%1$s</string>
     <string name="telegram_copy_button">复制链接：%1$s</string>
     <string name="telegram_open_button">打开 Telegram</string>
@@ -471,6 +471,9 @@
     <string name="update_download_failed_title">更新下载失败</string>
     <string name="update_download_in_progress">更新正在下载中</string>
     <string name="update_downloading_percent">下载中… %1$d%%</string>
+    <string name="update_downloading_fallback_percent">正在从备用源下载… %1$d%%</string>
+    <string name="update_package_rejected">Android 无法验证安装包的包名或签名证书</string>
+    <string name="update_save_failed">无法保存更新包</string>
     <string name="update_downloading_preparing">正在下载更新包…</string>
     <string name="update_downloading_title">正在下载 EushullyHub %1$s</string>
     <string name="update_install_launch_failed">无法调起系统安装器</string>
@@ -481,9 +484,28 @@
     <string name="webdav_auto_sync">自动同步</string>
     <string name="webdav_auto_sync_desc">启动前双向同步，切后台或退出时自动上传</string>
     <string name="webdav_clear">清除配置</string>
-    <string name="webdav_enable">启用 WebDAV 同步</string>
+    <string name="webdav_enable">启用存档同步</string>
+    <string name="sync_protocols_section">同步协议</string>
+    <string name="sync_proto_smb_desc">Windows 共享、Mac 文件共享、Samba 与主流 NAS。</string>
+    <string name="sync_proto_sftp_desc">SSH 文件传输：Linux 服务器、NAS 与开启远程登录的 Mac。</string>
+    <string name="sync_proto_webdav_desc">群晖、威联通、坚果云等 WebDAV 服务器。</string>
+    <string name="sync_proto_ftp_desc">FTP 与 FTPS 服务器、NAS 与主机空间。</string>
+    <string name="sync_proto_nfs_desc">Linux、NAS 与 Unix 服务器的 NFS 网络文件系统。</string>
+    <string name="sync_proto_hint_smb">不确定？大多数局域网共享文件夹和 NAS 使用 SMB。</string>
+    <string name="sync_url_hint_smb">smb://192.168.1.10/Share</string>
+    <string name="sync_url_hint_sftp">sftp://192.168.1.10:22</string>
+    <string name="sync_url_hint_ftp">ftp://192.168.1.10:21（或 ftpes:// / ftps://）</string>
+    <string name="sync_url_hint_nfs">nfs://192.168.1.10/export/saves</string>
+    <string name="sync_smb_domain">域 / 工作组（可选）</string>
+    <string name="sync_smb_domain_hint">WORKGROUP</string>
+    <string name="sync_ssh_key">SSH 私钥（可选）</string>
+    <string name="sync_ssh_key_hint">粘贴 PEM / OpenSSH 私钥内容</string>
+    <string name="sync_ssh_key_clear">清除私钥</string>
+    <string name="sync_password_hint_sftp">登录密码或私钥口令</string>
+    <string name="sync_tls_insecure">允许自签名 TLS 证书</string>
+    <string name="sync_tls_insecure_desc">仅适用于使用自签名证书的 ftpes:// 或 ftps:// 服务器</string>
     <string name="webdav_error_game_running">请先关闭正在运行的游戏再执行全量同步</string>
-    <string name="webdav_error_missing_url">请输入 WebDAV 服务器地址</string>
+    <string name="webdav_error_missing_url">请输入服务器地址</string>
     <string name="webdav_error_no_games_selected">请先选择至少一款要同步的游戏</string>
     <string name="webdav_games_all">全部游戏</string>
     <string name="webdav_games_selected">已选 %1$d 款</string>
@@ -592,4 +614,50 @@
     <string name="ai_translate_btn_unlock_short">解锁位置</string>
     <string name="ai_translate_locked_toast">已锁定译文条位置</string>
     <string name="ai_translate_unlocked_toast">已解锁译文条位置</string>
+
+    <!-- 隐私设置与应用锁 -->
+    <string name="settings_privacy">隐私设置</string>
+    <string name="privacy_settings_title">隐私管理设置</string>
+    <string name="privacy_secure_screen_title">安全屏幕</string>
+    <string name="privacy_secure_screen_desc">最近任务显示空白卡片，应用内无法截屏</string>
+    <string name="privacy_app_lock_title">应用锁</string>
+    <string name="privacy_app_lock_desc">打开应用时需要绘制图案解锁</string>
+    <string name="privacy_change_pattern">修改解锁图案</string>
+    <string name="privacy_status_off">未开启</string>
+    <string name="privacy_summary_both">%1$s · %2$s</string>
+    <string name="privacy_close">关闭</string>
+    <string name="privacy_lock_screen_title">应用已锁定</string>
+    <string name="privacy_lock_screen_subtitle">请绘制图案解锁</string>
+    <string name="privacy_pattern_draw_title">绘制解锁图案</string>
+    <string name="privacy_pattern_min_dots">请至少连接 4 个点</string>
+    <string name="privacy_pattern_confirm_title">确认解锁图案</string>
+    <string name="privacy_pattern_confirm_hint">请再次绘制以确认图案</string>
+    <string name="privacy_pattern_verify_title">验证当前图案</string>
+    <string name="privacy_pattern_verify_hint">请绘制当前解锁图案</string>
+    <string name="privacy_pattern_redraw">重新绘制</string>
+    <string name="privacy_pattern_too_short">请至少连接 4 个点</string>
+    <string name="privacy_pattern_mismatch">两次绘制的图案不一致，请重试</string>
+    <string name="privacy_pattern_wrong">图案错误，请重试</string>
+    <string name="privacy_pattern_cooldown">错误次数过多，请 %1$d 秒后重试</string>
+    <string name="privacy_app_lock_enabled_toast">已开启应用锁</string>
+    <string name="privacy_app_lock_disabled_toast">已关闭应用锁</string>
+    <string name="privacy_pattern_updated_toast">已更新解锁图案</string>
+
+    <!-- 手动双向存储迁移 -->
+    <string name="manual_storage_title">手动迁移</string>
+    <string name="manual_storage_to_public">应用专属目录 → 公共目录</string>
+    <string name="manual_storage_to_private">公共目录 → 应用专属目录</string>
+    <string name="manual_storage_start">开始迁移</string>
+    <string name="manual_storage_confirm">迁移已安装的游戏、存档、存档备份与字体。外部链接的游戏目录不移动。\n\n公共目录：%1$s\n专属游戏目录：%2$s\n专属存档目录：%3$s\n\n请预留足够空间，迁移期间不要修改文件。同名内容冲突时停止。校验通过后切换储存位置并删除原件。卸载应用会删除专属目录中的文件。</string>
+    <string name="manual_storage_empty">来源目录没有可迁移的数据。储存位置未更改。</string>
+    <string name="manual_storage_conflict">无法安全迁移“%1$s”。请检查同名文件或链接。未覆盖文件，原件已保留。</string>
+    <string name="manual_storage_unavailable">请检查储存权限，确认公共目录可用且与应用专属目录分开。</string>
+    <string name="manual_storage_done">已迁移 %1$s 项，储存位置已切换。</string>
+    <string name="manual_storage_retained">已切换储存位置。%1$s 项原件有变化或未能清理，请核对两边的文件。</string>
+    <string name="manual_storage_failed">迁移未完成。请检查剩余空间、权限和来源文件后重试。</string>
+    <string name="public_storage_migration_preparing">正在准备文件…</string>
+
+    <!-- 快速重启确认 -->
+    <string name="game_reset_title">快速重启游戏</string>
+    <string name="game_reset_message">立即返回标题界面？未保存的进度将会丢失。</string>
 </resources>
