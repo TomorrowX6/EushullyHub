@@ -32,13 +32,13 @@ This project is for educational and discussion purposes only. It is independentl
 
 ## Downloads & Mirrors
 
-Download packages from the [latest release](https://github.com/TomorrowX6/EushullyHub/releases/latest) (development builds are in [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)). Packages and mirrors for [v0.5.23](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.23):
+Download packages from the [latest release](https://github.com/TomorrowX6/EushullyHub/releases/latest) (development builds are in [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)). Packages and mirrors for [v0.5.24](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.24):
 
 | Platform | Requirements | Package | Repository / Mirror |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.23-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-arm64-v8a.apk) (direct install) | F-Droid / mirror: `https://eushully.000.moe/store/files/fdroid/repo` |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.23-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-ios-unsigned.ipa) (unsigned IPA for sideloading) | SideStore / AltStore: `https://eushully.000.moe/store/files/altstore/source.json` |
-| **Nintendo Switch** | Homebrew Menu · Full-application mode | [EushullyHub-v0.5.23-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-switch.zip) (extract full ZIP to SD root; in-game movies skipped) | Update mirror: `https://eushully.000.moe/store/files/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.24-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-arm64-v8a.apk) (direct install) | F-Droid / mirror: `https://eushully.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.24-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-ios-unsigned.ipa) (unsigned IPA for sideloading) | SideStore / AltStore: `https://eushully.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Homebrew Menu · Full-application mode | [EushullyHub-v0.5.24-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-switch.zip) (extract full ZIP to SD root; in-game movies skipped) | Update mirror: `https://eushully.000.moe/store/files/switch/latest.json` |
 
 A Linux SDL2 desktop prototype can be built from source (no prebuilt release archive).
 
@@ -143,7 +143,7 @@ On Linux x64 with Docker, .NET SDK 10.0.404, ImageMagick, `fonts-noto-cjk`, curl
 bash native/switch/build.sh
 ```
 
-Produces `build/switch/EushullyHub-Switch.zip`. Override the Homebrew Menu version string via `EUSHULLY_SWITCH_VERSION` (default `0.5.23`).
+Produces `build/switch/EushullyHub-Switch.zip`. Override the Homebrew Menu version string via `EUSHULLY_SWITCH_VERSION` (default `0.5.24`).
 
 ### Linux SDL2 Desktop Prototype (x64 / ARM64)
 

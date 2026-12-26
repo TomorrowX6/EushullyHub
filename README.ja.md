@@ -32,13 +32,13 @@
 
 ## ダウンロード・ミラー源
 
-[最新リリース](https://github.com/TomorrowX6/EushullyHub/releases/latest) からパッケージを入手できます（開発ビルドは [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.23](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.23) のパッケージとミラー源は以下の通りです：
+[最新リリース](https://github.com/TomorrowX6/EushullyHub/releases/latest) からパッケージを入手できます（開発ビルドは [Actions → Build EushullyHub](https://github.com/TomorrowX6/EushullyHub/actions/workflows/build.yml)）。[v0.5.24](https://github.com/TomorrowX6/EushullyHub/releases/tag/v0.5.24) のパッケージとミラー源は以下の通りです：
 
 | プラットフォーム | 動作環境 | パッケージ | リポジトリ / 更新ミラー |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.23-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-arm64-v8a.apk)（直接インストール） | F-Droid / 更新ミラー：`https://eushully.000.moe/store/files/fdroid/repo` |
-| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.23-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-ios-unsigned.ipa)（未署名・サイドロード用） | SideStore / AltStore：`https://eushully.000.moe/store/files/altstore/source.json` |
-| **Nintendo Switch** | Homebrew Menu · フルアプリモード | [EushullyHub-v0.5.23-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.23/EushullyHub-v0.5.23-switch.zip)（ZIP 全体を SD カードルートへ展開；ゲーム内ムービーはスキップ） | 更新ミラー：`https://eushully.000.moe/store/files/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | [EushullyHub-v0.5.24-arm64-v8a.apk](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-arm64-v8a.apk)（直接インストール） | F-Droid / 更新ミラー：`https://eushully.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS / iPadOS 15+ · `arm64` | [EushullyHub-v0.5.24-ios-unsigned.ipa](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-ios-unsigned.ipa)（未署名・サイドロード用） | SideStore / AltStore：`https://eushully.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Homebrew Menu · フルアプリモード | [EushullyHub-v0.5.24-switch.zip](https://github.com/TomorrowX6/EushullyHub/releases/download/v0.5.24/EushullyHub-v0.5.24-switch.zip)（ZIP 全体を SD カードルートへ展開；ゲーム内ムービーはスキップ） | 更新ミラー：`https://eushully.000.moe/store/files/switch/latest.json` |
 
 Linux SDL2 デスクトッププロトタイプはソースコードからビルドできます（リリース配布なし）。
 
@@ -143,7 +143,7 @@ Linux x64 で Docker、.NET SDK 10.0.404、ImageMagick、`fonts-noto-cjk`、curl
 bash native/switch/build.sh
 ```
 
-`build/switch/EushullyHub-Switch.zip` が生成されます。Homebrew Menu 上のバージョン表記は `EUSHULLY_SWITCH_VERSION`（既定 `0.5.23`）で変更可能です。
+`build/switch/EushullyHub-Switch.zip` が生成されます。Homebrew Menu 上のバージョン表記は `EUSHULLY_SWITCH_VERSION`（既定 `0.5.24`）で変更可能です。
 
 ### Linux SDL2 デスクトッププロトタイプ（x64 / ARM64）
 
