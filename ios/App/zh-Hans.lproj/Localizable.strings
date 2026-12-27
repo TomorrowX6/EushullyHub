@@ -394,3 +394,5 @@
 "Patterns do not match. Try again." = "两次绘制的图案不一致，请重试";
 "Incorrect pattern. Try again." = "图案错误，请重试";
 "Too many attempts. Try again in %lld s." = "错误次数过多，请 %lld 秒后重试";
+"Finishing installation…" = "正在完成安装…";
+"Another download is in progress." = "另有下载正在进行中。";

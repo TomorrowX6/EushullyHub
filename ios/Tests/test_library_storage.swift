@@ -263,6 +263,32 @@ struct LibraryStorageTests {
         let localSave = storage.saveFolder(for: localReinstall).appendingPathComponent("prior.dat")
         let localContents = try Data(contentsOf: localSave)
         precondition(localContents == Data([14]))
+
+        // Verify game folder with backup/ and patch/ extra SYS4INI.BIN alongside archive-bearing root is recognized
+        let veritaDir = base.appendingPathComponent("VeritaWithExtras")
+        try files.createDirectory(at: veritaDir.appendingPathComponent("backup"), withIntermediateDirectories: true)
+        try files.createDirectory(at: veritaDir.appendingPathComponent("patch"), withIntermediateDirectories: true)
+        try Data("verita".utf8).write(to: veritaDir.appendingPathComponent("SYS4INI.BIN"))
+        try Data("alf".utf8).write(to: veritaDir.appendingPathComponent("DATA1.ALF"))
+        try Data("verita".utf8).write(to: veritaDir.appendingPathComponent("backup/SYS4INI.BIN"))
+        try Data("verita".utf8).write(to: veritaDir.appendingPathComponent("patch/SYS4INI.BIN"))
+        try storage.importGame(veritaDir)
+        let veritaInstalled = try storage.installed().first(where: { $0.profile.ProfileId == "verita" })
+        precondition(veritaInstalled != nil)
+        try storage.remove(veritaInstalled!)
+
+        // Two distinct game roots (both lacking or both having .ALF) must still fail with ambiguousGame
+        let ambiguousDir = base.appendingPathComponent("TwoGames")
+        try files.createDirectory(at: ambiguousDir.appendingPathComponent("GameA"), withIntermediateDirectories: true)
+        try files.createDirectory(at: ambiguousDir.appendingPathComponent("GameB"), withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: ambiguousDir.appendingPathComponent("GameA/SYS4INI.BIN"))
+        try Data("a".utf8).write(to: ambiguousDir.appendingPathComponent("GameA/DATA1.ALF"))
+        try Data("b".utf8).write(to: ambiguousDir.appendingPathComponent("GameB/SYS4INI.BIN"))
+        try Data("b".utf8).write(to: ambiguousDir.appendingPathComponent("GameB/DATA1.ALF"))
+        do {
+            try storage.importGame(ambiguousDir)
+            preconditionFailure("Two distinct games in one folder must be rejected as ambiguous")
+        } catch LibraryError.ambiguousGame {}
         print("Library storage regressions passed")
     }
 }

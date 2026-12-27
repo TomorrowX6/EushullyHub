@@ -5,6 +5,7 @@ import locale
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -20,11 +21,13 @@ class ZipImportTests(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         library = Path(scratch.name) / "zip_import.so"
         source = Path(__file__).resolve().parents[1] / "App" / "ZipImport.c"
-        subprocess.run(
-            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
-             str(source), "-o", str(library), "-larchive"],
-            check=True,
-        )
+        cmd = [
+            "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+            str(source), "-o", str(library), "-larchive",
+        ]
+        if sys.platform == "darwin":
+            cmd.append("-liconv")
+        subprocess.run(cmd, check=True)
         lib = ctypes.CDLL(str(library))
         cls.extract = lib.eushully_extract_zip
         cls.extract.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
@@ -195,6 +198,57 @@ class ZipImportTests(unittest.TestCase):
         self.assertEqual(self.extract_to(roundtrip_stage), (0, ""))
         self.assertEqual(locale.nl_langinfo(locale.CODESET), before_codeset)
         self.assertEqual((roundtrip_stage / "セーブ" / "中文_スロット1.bin").read_bytes(), payload)
+
+    def test_extracts_legacy_shift_jis_and_gbk_zip_filenames(self):
+        import struct, zlib
+
+        def build_raw_zip(entries):
+            out = bytearray()
+            central = bytearray()
+            for raw_name, body in entries:
+                offset = len(out)
+                crc = zlib.crc32(body) & 0xFFFFFFFF
+                # Local file header (flag_bits = 0: legacy non-UTF-8 filename bytes)
+                out += struct.pack(
+                    "<IHHHHHIIIHH",
+                    0x04034B50, 20, 0, 0, 0, 0, crc, len(body), len(body), len(raw_name), 0
+                )
+                out += raw_name + body
+                # Central directory header
+                central += struct.pack(
+                    "<IHHHHHHIIIHHHHHII",
+                    0x02014B50, 20, 20, 0, 0, 0, 0, crc, len(body), len(body),
+                    len(raw_name), 0, 0, 0, 0, 0, offset
+                )
+                central += raw_name
+            cd_offset = len(out)
+            out += central
+            out += struct.pack(
+                "<IHHHHIIH",
+                0x06054B50, 0, 0, len(entries), len(entries), len(central), cd_offset, 0
+            )
+            return bytes(out)
+
+        sjis_zip = self.base / "verita_sjis.zip"
+        sjis_name = "戦女神VERITA/説明書.txt".encode("cp932")
+        sjis_ini = "戦女神VERITA/SYS4INI.BIN".encode("cp932")
+        sjis_zip.write_bytes(build_raw_zip([(sjis_name, b"readme"), (sjis_ini, b"S4IC424")]))
+        sjis_out = self.base / "sjis_stage"
+        sjis_out.mkdir()
+        message = ctypes.create_string_buffer(512)
+        status = self.extract_archive(bytes(sjis_zip), bytes(sjis_out), None, message, len(message))
+        self.assertEqual((status, message.value), (0, b""))
+        self.assertTrue(any(p.name == "SYS4INI.BIN" and p.read_bytes() == b"S4IC424" for p in sjis_out.rglob("*")))
+
+        gbk_zip = self.base / "verita_gbk.zip"
+        gbk_name = "战女神VERITA/安装说明.txt".encode("gbk")
+        gbk_ini = "战女神VERITA/SYS4INI.BIN".encode("gbk")
+        gbk_zip.write_bytes(build_raw_zip([(gbk_name, b"cn-readme"), (gbk_ini, b"S4IC424")]))
+        gbk_out = self.base / "gbk_stage"
+        gbk_out.mkdir()
+        status = self.extract_archive(bytes(gbk_zip), bytes(gbk_out), None, message, len(message))
+        self.assertEqual((status, message.value), (0, b""))
+        self.assertTrue(any(p.name == "SYS4INI.BIN" and p.read_bytes() == b"S4IC424" for p in gbk_out.rglob("*")))
 
 
 class BundledCatalogTests(unittest.TestCase):

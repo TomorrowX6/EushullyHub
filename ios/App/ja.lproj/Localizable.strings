@@ -394,3 +394,5 @@
 "Patterns do not match. Try again." = "パターンが一致しません。もう一度お試しください";
 "Incorrect pattern. Try again." = "パターンが正しくありません";
 "Too many attempts. Try again in %lld s." = "試行回数が多すぎます。%lld 秒後に再試行してください";
+"Finishing installation…" = "インストールを完了しています…";
+"Another download is in progress." = "別のダウンロードが進行中です。";
