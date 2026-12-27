@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <iconv.h>
 #include <limits.h>
 #include <locale.h>
 #ifdef __APPLE__
@@ -95,6 +96,96 @@ static void leave_utf8_ctype_locale(Utf8LocaleGuard *guard)
     guard->previous = (locale_t)0;
 }
 
+static int is_valid_utf8(const char *s)
+{
+    if (!s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p < 0x80) {
+            p++;
+        } else if ((*p & 0xE0) == 0xC0) {
+            if ((p[1] & 0xC0) != 0x80) return 0;
+            unsigned cp = ((unsigned)(p[0] & 0x1F) << 6) | (unsigned)(p[1] & 0x3F);
+            if (cp < 0x80) return 0;
+            p += 2;
+        } else if ((*p & 0xF0) == 0xE0) {
+            if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return 0;
+            unsigned cp = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (unsigned)(p[2] & 0x3F);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+            p += 3;
+        } else if ((*p & 0xF8) == 0xF0) {
+            if ((p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) return 0;
+            unsigned cp = ((unsigned)(p[0] & 0x07) << 18) | ((unsigned)(p[1] & 0x3F) << 12) |
+                          ((unsigned)(p[2] & 0x3F) << 6) | (unsigned)(p[3] & 0x3F);
+            if (cp < 0x10000 || cp > 0x10FFFF) return 0;
+            p += 4;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int try_iconv_strict(const char *from_enc, const char *src, char *out, size_t cap)
+{
+    if (!from_enc || !src || !out || cap < 2) return 0;
+    iconv_t cd = iconv_open("UTF-8", from_enc);
+    if (cd == (iconv_t)-1) return 0;
+    char *inptr = (char *)src;
+    size_t inleft = strlen(src);
+    char *outptr = out;
+    size_t outleft = cap - 1;
+    size_t rc = iconv(cd, &inptr, &inleft, &outptr, &outleft);
+    iconv_close(cd);
+    if (rc == (size_t)-1 || inleft != 0) return 0;
+    *outptr = '\0';
+    return is_valid_utf8(out);
+}
+
+static int utf8_has_kana(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (p[0] == 0xE3 && (p[1] == 0x81 || p[1] == 0x82 || p[1] == 0x83)) return 1;
+        p++;
+    }
+    return 0;
+}
+
+static const char *decode_entry_pathname(struct archive_entry *entry, char *decoded, size_t cap)
+{
+    const char *utf8 = archive_entry_pathname_utf8(entry);
+    if (utf8 && utf8[0] && is_valid_utf8(utf8)) {
+        return utf8;
+    }
+    const char *raw = archive_entry_pathname(entry);
+    if (!raw || !raw[0]) {
+        return NULL;
+    }
+    if (is_valid_utf8(raw)) {
+        return raw;
+    }
+    char cp932[PATH_MAX];
+    char gb[PATH_MAX];
+    int ok_sjis = try_iconv_strict("CP932", raw, cp932, sizeof(cp932)) ||
+                  try_iconv_strict("SHIFT_JIS", raw, cp932, sizeof(cp932));
+    int ok_gb = try_iconv_strict("GB18030", raw, gb, sizeof(gb)) ||
+                try_iconv_strict("GBK", raw, gb, sizeof(gb));
+    const char *chosen = NULL;
+    if (ok_sjis && ok_gb) {
+        chosen = utf8_has_kana(cp932) ? cp932 : gb;
+    } else if (ok_sjis) {
+        chosen = cp932;
+    } else if (ok_gb) {
+        chosen = gb;
+    }
+    if (!chosen) return NULL;
+    size_t clen = strlen(chosen);
+    if (clen >= cap) return NULL;
+    memcpy(decoded, chosen, clen + 1);
+    return decoded;
+}
+
 static int extract(const char *source, const char *destination, const char *password,
                    int zip_only, uint64_t max_bytes, EushullyExtractCancelled cancelled,
                    char *error, int error_capacity)
@@ -150,7 +241,7 @@ static int extract(const char *source, const char *destination, const char *pass
         struct archive_entry *entry;
         int status = archive_read_next_header(reader, &entry);
         if (status == ARCHIVE_EOF) break;
-        if (status != ARCHIVE_OK) {
+        if (status < ARCHIVE_WARN) {
             message = archive_error_string(reader);
             if ((archive_format(reader) != 0 && archive_read_has_encrypted_entries(reader) > 0) ||
                     is_passphrase_error(message)) {
@@ -162,7 +253,8 @@ static int extract(const char *source, const char *destination, const char *pass
             message = "Archive contains too many entries";
             goto done;
         }
-        const char *name = archive_entry_pathname(entry);
+        char decoded_name[PATH_MAX];
+        const char *name = decode_entry_pathname(entry, decoded_name, sizeof(decoded_name));
         int type = archive_entry_filetype(entry);
         char normalized[PATH_MAX];
         if (!normalize_safe_path(name, normalized, sizeof(normalized)) || (type != AE_IFREG && type != AE_IFDIR) ||

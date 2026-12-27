@@ -251,14 +251,16 @@ internal sealed unsafe class EngineSession : IDisposable
     {
         try
         {
-            string fullRoot = Path.GetFullPath("profile");
+            // Use a pure rooted virtual path rather than Path.GetFullPath("profile") so probing
+            // never depends on process CWD (getcwd can fail or be restricted on iOS / LiveContainer).
+            string fullRoot = OperatingSystem.IsWindows() ? @"C:\profile" : "/profile";
             Sys4PersistencePaths paths = Sys4PersistencePaths.ResolveProfileOverride(startupSettings, fullRoot);
             string relative = Path.GetRelativePath(fullRoot, paths.SaveDirectory);
             if (string.IsNullOrEmpty(relative) || relative == ".")
                 return "";
             return relative.Replace(Path.DirectorySeparatorChar, '/');
         }
-        catch (InvalidDataException)
+        catch (Exception)
         {
             return "";
         }

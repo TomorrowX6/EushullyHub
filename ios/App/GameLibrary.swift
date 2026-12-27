@@ -164,7 +164,15 @@ struct LibraryStorage: Sendable {
         try prepare()
         return try files.contentsOfDirectory(at: games, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
                                              options: .skipsHiddenFiles)
-            .compactMap { try? recognize(folder: Self.checkedDirectory($0, under: games)) }
+            .compactMap { entry in
+                do {
+                    return try recognize(folder: Self.checkedDirectory(entry, under: games))
+                } catch {
+                    NSLog("[EushullyHub] Skipping unrecognized game folder %@: %@",
+                          entry.lastPathComponent, error.localizedDescription)
+                    return nil
+                }
+            }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
@@ -487,6 +495,24 @@ struct LibraryStorage: Sendable {
         }
     }
 
+    private static let ignoredIniBackupDirNames: Set<String> = [
+        patchBackupName, "backup", "bak", "orig", "original", "old"
+    ]
+
+    private func directoryContainsAlfArchive(_ dir: URL) -> Bool {
+        guard let children = try? files.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: .skipsHiddenFiles
+        ) else { return false }
+        return children.contains { item in
+            let vals = try? item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return vals?.isRegularFile == true &&
+                vals?.isSymbolicLink != true &&
+                item.pathExtension.caseInsensitiveCompare("alf") == .orderedSame
+        }
+    }
+
     private func recognize(folder: URL) throws -> InstalledGame {
         let canonicalFolder = Self.canonicalURL(folder)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
@@ -501,11 +527,19 @@ struct LibraryStorage: Sendable {
             if info.isSymbolicLink == true { throw LibraryError.unsafeFolder }
             let relParts = Self.relativeComponents(of: entry, under: canonicalFolder) ?? []
             if info.isRegularFile == true &&
-                !relParts.contains(where: {
-                    $0.lowercased() == Self.patchBackupName
+                !relParts.dropLast().contains(where: {
+                    Self.ignoredIniBackupDirNames.contains($0.lowercased())
                 }) &&
                 ["SYS5INI.BIN", "SYS4INI.BIN", "SYS3INI.BIN"].contains(entry.lastPathComponent.uppercased()) {
                 roots.insert(Self.canonicalURL(entry.deletingLastPathComponent()))
+            }
+        }
+        if roots.count > 1 {
+            // When an imported game folder includes an extra SYS*INI.BIN inside a patch/doc subfolder
+            // alongside one true game root containing .ALF archives, select the unique archive-bearing root.
+            let archiveRoots = roots.filter { directoryContainsAlfArchive($0) }
+            if archiveRoots.count == 1 {
+                roots = archiveRoots
             }
         }
         guard roots.count <= 1 else { throw LibraryError.ambiguousGame }

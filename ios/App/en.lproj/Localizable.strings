@@ -394,3 +394,5 @@
 "Patterns do not match. Try again." = "Patterns do not match. Try again.";
 "Incorrect pattern. Try again." = "Incorrect pattern. Try again.";
 "Too many attempts. Try again in %lld s." = "Too many attempts. Try again in %lld s.";
+"Finishing installation…" = "Finishing installation…";
+"Another download is in progress." = "Another download is in progress.";

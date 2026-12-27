@@ -262,12 +262,12 @@ struct LauncherView: View {
             .safeAreaInset(edge: .bottom) {
                 Button { importMenu = true } label: { Label("Import game", systemImage: "plus") }
                     .buttonStyle(HubPrimaryButton())
-                    .disabled(onlineInstall.running)
+                    .disabled(working || onlineInstall.running)
                     .padding(.horizontal, 20).padding(.vertical, 12)
                     .frame(maxWidth: 620).frame(maxWidth: .infinity)
                     .background(HubTheme.background.opacity(0.96))
             }
-            .disabled(working)
+            .allowsHitTesting(!working)
             .overlay {
                 if working {
                     ProgressView().padding(24)
@@ -360,7 +360,7 @@ struct LauncherView: View {
                         GameDetailView(game: game, storage: storage) { Task { await reload() } }
                     case .catalogued(let game):
                         OnlineGameDetailView(model: onlineInstall, game: game, storage: storage) {
-                            Task { await reload() }
+                            await reload()
                         }
                     }
                 } label: {
@@ -408,6 +408,7 @@ struct LauncherView: View {
             do {
                 let storage = storage
                 games = try await Task.detached(priority: .userInitiated) { try storage.installed() }.value
+                onlineInstall.syncInstalled(games)
                 try await onlineInstall.reconcile(games, storage: storage)
             } catch { self.error = error.localizedDescription }
         } while needsReload
@@ -1200,7 +1201,7 @@ private struct HubCustomPaletteSheet: View {
     }
 }
 
-private struct GameDetailView: View {
+struct GameDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.hubThemeRevision) private var themeRevision
