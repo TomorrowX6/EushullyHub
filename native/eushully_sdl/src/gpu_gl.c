@@ -244,7 +244,7 @@ static int load_gl_procs(void) {
 // ---- Constants & Texture Hash Map (open addressing, auto-growing from 2048 slots) ----
 
 #define GPU_MAX_QUADS_PER_DRAW    4096u
-#define GPU_TEX_ERROR_CHECK_BYTES ((uint64_t)4u * 1024u * 1024u)
+#define GPU_TEX_ERROR_CHECK_BYTES ((uint64_t)16u * 1024u * 1024u)
 #define TEX_MAP_INIT_CAP          2048u
 #define TEX_KEY_EMPTY          0ULL
 #define TEX_KEY_TOMBSTONE      UINT64_MAX

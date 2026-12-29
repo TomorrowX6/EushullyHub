@@ -967,6 +967,73 @@ static inline void neon_store_blended_8(uint8_t *restrict dst, uint8x8x4_t s, co
     vst4_u8(dst, d);
 }
 
+#if RASTER_USE_NEON && defined(__aarch64__)
+// 4-pixel NEON modulation + blend for narrow subpixel-translated sprites (e.g. Arterial's 1,526 4x13 road dots)
+// and 4..7px remainder tails. Bit-exact (0-diff) to scalar FragmentUnorm ChannelLuts + blend_pixel_u8.
+static inline void neon_blend_4px_rgba(
+    uint8_t *restrict dst, uint32x4_t px4, int unmodulated,
+    const ChannelLuts *luts, const ModParams *mp, int blend)
+{
+    static const uint8_t kAlphaIdx[16] = {
+        3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15
+    };
+    uint8x16_t s8 = vreinterpretq_u8_u32(px4);
+    if (!unmodulated) {
+        uint8_t tmp[16];
+        vst1q_u8(tmp, s8);
+        if (mp->rgb_mode != 0) {
+            const uint8_t *lr = luts->r, *lg = luts->g, *lb = luts->b;
+            tmp[0]  = lr[tmp[0]];  tmp[1]  = lg[tmp[1]];  tmp[2]  = lb[tmp[2]];
+            tmp[4]  = lr[tmp[4]];  tmp[5]  = lg[tmp[5]];  tmp[6]  = lb[tmp[6]];
+            tmp[8]  = lr[tmp[8]];  tmp[9]  = lg[tmp[9]];  tmp[10] = lb[tmp[10]];
+            tmp[12] = lr[tmp[12]]; tmp[13] = lg[tmp[13]]; tmp[14] = lb[tmp[14]];
+        }
+        if (!mp->unit_alpha) {
+            const uint8_t *la = luts->a;
+            tmp[3] = la[tmp[3]]; tmp[7] = la[tmp[7]]; tmp[11] = la[tmp[11]]; tmp[15] = la[tmp[15]];
+        }
+        s8 = vld1q_u8(tmp);
+        px4 = vreinterpretq_u32_u8(s8);
+    }
+
+    if (blend == SWITCH_BLEND_COPY_ALL) {
+        vst1q_u8(dst, s8);
+        return;
+    }
+    if (vmaxvq_u32(px4) < 0x01000000u)
+        return;
+    if ((unmodulated || blend == SWITCH_BLEND_ALPHA || blend == SWITCH_BLEND_OPAQUE)
+        && vminvq_u32(px4) >= 0xff000000u) {
+        vst1q_u8(dst, s8);
+        return;
+    }
+
+    uint8x16_t a8 = vqtbl1q_u8(s8, vld1q_u8(kAlphaIdx));
+    uint8x16_t d8 = vld1q_u8(dst);
+    uint8x16_t out;
+    if (!unmodulated && blend == SWITCH_BLEND_COPY) {
+        uint8x16_t mask = vcgtq_u8(a8, vdupq_n_u8(0));
+        out = vbslq_u8(mask, s8, d8);
+    } else if (!unmodulated && blend == SWITCH_BLEND_ADDITIVE) {
+        uint8x8_t lo = neon_div255_round_u16(vmull_u8(vget_low_u8(s8), vget_low_u8(a8)));
+        uint8x8_t hi = neon_div255_round_u16(vmull_u8(vget_high_u8(s8), vget_high_u8(a8)));
+        out = vqaddq_u8(d8, vcombine_u8(lo, hi));
+    } else if (!unmodulated && blend == SWITCH_BLEND_SUBTRACTIVE) {
+        uint8x8_t lo = neon_div255_round_u16(vmull_u8(vget_low_u8(s8), vget_low_u8(a8)));
+        uint8x8_t hi = neon_div255_round_u16(vmull_u8(vget_high_u8(s8), vget_high_u8(a8)));
+        out = vqsubq_u8(d8, vcombine_u8(lo, hi));
+    } else {
+        uint8x16_t inv8 = vsubq_u8(vdupq_n_u8(255), a8);
+        uint8x8_t lo = neon_div255_round_u16(
+            vmlal_u8(vmull_u8(vget_low_u8(s8), vget_low_u8(a8)), vget_low_u8(d8), vget_low_u8(inv8)));
+        uint8x8_t hi = neon_div255_round_u16(
+            vmlal_u8(vmull_u8(vget_high_u8(s8), vget_high_u8(a8)), vget_high_u8(d8), vget_high_u8(inv8)));
+        out = vcombine_u8(lo, hi);
+    }
+    vst1q_u8(dst, out);
+}
+#endif
+
 static inline void neon_store_poly_8(uint8_t *restrict dst, uint8x8x4_t s, int blend)
 {
     if (blend == SWITCH_POLY_BLEND_REPLACE) {
@@ -1364,7 +1431,11 @@ static void blit_subpixel_translated(
     int last_y = src_h - 1;
 #if RASTER_USE_NEON
     int ilen = ix1 - ix0;
+#if defined(__aarch64__)
+    if (ilen < 4) {
+#else
     if (ilen < 8) {
+#endif
         for (int y = vy0; y < vy1; y++) {
             int sy0 = base_sy + y;
             int ya = sy0 < 0 ? 0 : (sy0 > last_y ? last_y : sy0);
@@ -1426,6 +1497,10 @@ static void blit_subpixel_translated(
     const uint8x8_t v_wy8 = vdup_n_u8((uint8_t)wy);
     const uint16_t uy16 = (uint16_t)(WEIGHT_ONE - wy);
     const uint16_t wy16 = (uint16_t)wy;
+#if defined(__aarch64__)
+    const uint8x16_t v_wx16 = vdupq_n_u8((uint8_t)wx);
+    const uint8x16_t v_wy16 = vdupq_n_u8((uint8_t)wy);
+#endif
 #else
     (void)mp;
 #endif
@@ -1545,6 +1620,27 @@ static void blit_subpixel_translated(
                 }
             }
         }
+#if defined(__aarch64__)
+        if (x + 4 <= ix1) {
+            int sx = base_sx + x;
+            uint32x4_t px4;
+            if (wx == 0 && (wy == 0 || ya == yb)) {
+                px4 = vld1q_u32(row_a + sx);
+            } else if (wy == 0 || ya == yb) {
+                px4 = neon_lerp_h4_vec(vld1q_u32(row_a + sx), vld1q_u32(row_a + sx + 1), v_wx16);
+            } else if (wx == 0) {
+                px4 = neon_lerp_h4_vec(vld1q_u32(row_a + sx), vld1q_u32(row_b + sx), v_wy16);
+            } else {
+                px4 = neon_bilerp_2d_4x_const_wy(
+                    vld1q_u32(row_a + sx), vld1q_u32(row_a + sx + 1),
+                    vld1q_u32(row_b + sx), vld1q_u32(row_b + sx + 1),
+                    v_wx16, uy16, wy16);
+            }
+            if (!(allow_zero_skip && vmaxvq_u32(px4) < 0x01000000u))
+                neon_blend_4px_rgba(drow + (size_t)x * 4u, px4, unmodulated, luts, mp, blend);
+            x += 4;
+        }
+#endif
 #endif
         for (; x < ix1; x++) {
             int sx = base_sx + x;
@@ -1762,10 +1858,10 @@ void switch_raster_blit_rgba(
     // Axis-aligned scaling (zoom animations, radial blurs, flips): thread-safe stack buffer + separable NEON vertical pass.
     if (m_xy == 0.0 && m_yx == 0.0) {
         int count = x1 - x0;
-        int stack_cols[1024 * 3];
+        int stack_cols[2048 * 3];
         int *heap_cols = NULL;
         int *cols = stack_cols;
-        if (count > 1024) {
+        if (count > 2048) {
             heap_cols = (int *)malloc((size_t)count * 3u * sizeof(int));
             if (!heap_cols) return;
             cols = heap_cols;
@@ -1801,10 +1897,10 @@ void switch_raster_blit_rgba(
         }
 
         int src_span = max_sx - min_sx + 1;
-        uint8_t stack_vrow[1024 * 4];
+        uint8_t stack_vrow[2048 * 4];
         uint8_t *heap_vrow = NULL;
         uint8_t *vrow_buf = stack_vrow;
-        if (src_span > 1024) {
+        if (src_span > 2048) {
             heap_vrow = (uint8_t *)malloc((size_t)src_span * 4u);
             if (!heap_vrow) {
                 free(heap_cols);
@@ -4098,6 +4194,11 @@ typedef struct {
     int16_t  w[4];
 } CatmullTap;
 
+typedef struct {
+    uint16_t y0, y1, y2, y3;
+    int16_t  w[4];
+} CatmullVTap;
+
 // Pre-replicated 2-pixel unsigned weight bundle for contiguous horizontal NEON pass.
 typedef struct {
     uint16_t x0a, x0b;
@@ -4224,8 +4325,37 @@ static void catmull_resample_row_h(
     // Catmull-Rom always has w1,w2 >= 0 and w0,w3 <= 0, so unsigned vmull/vmlal + vqsubq_u16 + vqrshrn_n_u16
     // never overflows uint16 (max pos = 255*144 = 36720) and is bit-for-bit identical to int32 scalar!
     if (pairs) {
+        const uint32x4_t valpha4 = vdupq_n_u32(0xff000000u);
         const uint32x2_t valpha2 = vdup_n_u32(0xff000000u);
         int p = 0;
+        for (; i + 4 <= contig_end; i += 4, p += 2) {
+            const CatmullPair *pr0 = &pairs[p];
+            const CatmullPair *pr1 = &pairs[p + 1];
+            uint32x4_t ra0 = vld1q_u32(src_row + pr0->x0a);
+            uint32x4_t rb0 = vld1q_u32(src_row + pr0->x0b);
+            uint32x4_t ra1 = vld1q_u32(src_row + pr1->x0a);
+            uint32x4_t rb1 = vld1q_u32(src_row + pr1->x0b);
+
+            uint8x8_t p0_0 = vreinterpret_u8_u32(vzip1_u32(vget_low_u32(ra0), vget_low_u32(rb0)));
+            uint8x8_t p1_0 = vreinterpret_u8_u32(vzip2_u32(vget_low_u32(ra0), vget_low_u32(rb0)));
+            uint8x8_t p2_0 = vreinterpret_u8_u32(vzip1_u32(vget_high_u32(ra0), vget_high_u32(rb0)));
+            uint8x8_t p3_0 = vreinterpret_u8_u32(vzip2_u32(vget_high_u32(ra0), vget_high_u32(rb0)));
+            uint16x8_t pos0 = vmlal_u8(vmull_u8(p1_0, vld1_u8(pr0->w1)), p2_0, vld1_u8(pr0->w2));
+            uint16x8_t neg0 = vmlal_u8(vmull_u8(p0_0, vld1_u8(pr0->nw0)), p3_0, vld1_u8(pr0->nw3));
+            uint8x8_t out_lo = vqrshrn_n_u16(vqsubq_u16(pos0, neg0), 7);
+
+            uint8x8_t p0_1 = vreinterpret_u8_u32(vzip1_u32(vget_low_u32(ra1), vget_low_u32(rb1)));
+            uint8x8_t p1_1 = vreinterpret_u8_u32(vzip2_u32(vget_low_u32(ra1), vget_low_u32(rb1)));
+            uint8x8_t p2_1 = vreinterpret_u8_u32(vzip1_u32(vget_high_u32(ra1), vget_high_u32(rb1)));
+            uint8x8_t p3_1 = vreinterpret_u8_u32(vzip2_u32(vget_high_u32(ra1), vget_high_u32(rb1)));
+            uint16x8_t pos1 = vmlal_u8(vmull_u8(p1_1, vld1_u8(pr1->w1)), p2_1, vld1_u8(pr1->w2));
+            uint16x8_t neg1 = vmlal_u8(vmull_u8(p0_1, vld1_u8(pr1->nw0)), p3_1, vld1_u8(pr1->nw3));
+            uint8x8_t out_hi = vqrshrn_n_u16(vqsubq_u16(pos1, neg1), 7);
+
+            uint8x16_t out = vcombine_u8(out_lo, out_hi);
+            out = vreinterpretq_u8_u32(vorrq_u32(vreinterpretq_u32_u8(out), valpha4));
+            vst1q_u8(dst_row + (size_t)i * 4u, out);
+        }
         for (; i + 2 <= contig_end; i += 2, p++) {
             const CatmullPair *pr = &pairs[p];
             uint32x4_t ra = vld1q_u32(src_row + pr->x0a);
@@ -4429,10 +4559,57 @@ void switch_raster_present_rgba(
                 }
             }
 
-            int ring_sy[4] = {-1, -1, -1, -1};
+            static int s_v_src_h = 0, s_v_vp_y = 0, s_v_vp_h = 0, s_v_y0 = 0, s_v_y1 = 0;
+            static CatmullVTap s_v_taps[1080];
+
+            int span_h = dst_y1 - dst_y0;
+            CatmullVTap *v_taps = NULL;
+            CatmullVTap *heap_v_taps = NULL;
             int last_y = src_h - 1;
-            int sx0_copy = dst_x0 - vp_x;
             double scale_y = (double)src_h / (double)vp_h;
+            if (span_h > 1080) {
+                heap_v_taps = (CatmullVTap *)malloc((size_t)span_h * sizeof(CatmullVTap));
+                if (!heap_v_taps) {
+                    free(heap_taps);
+                    free(heap_pairs);
+                    free(heap_ring);
+                    return;
+                }
+                v_taps = heap_v_taps;
+                for (int r = 0; r < span_h; r++) {
+                    double pos_y = ((double)(dst_y0 + r - vp_y) + 0.5) * scale_y - 0.5;
+                    double fl_y = floor(pos_y);
+                    int base_y = (int)fl_y;
+                    v_taps[r].y0 = (uint16_t)clamp_i(base_y - 1, 0, last_y);
+                    v_taps[r].y1 = (uint16_t)clamp_i(base_y,     0, last_y);
+                    v_taps[r].y2 = (uint16_t)clamp_i(base_y + 1, 0, last_y);
+                    v_taps[r].y3 = (uint16_t)clamp_i(base_y + 2, 0, last_y);
+                    catmull_rom_weights_128(pos_y - fl_y, v_taps[r].w);
+                }
+            } else {
+                v_taps = s_v_taps;
+                if (s_v_src_h != src_h || s_v_vp_y != vp_y || s_v_vp_h != vp_h ||
+                    s_v_y0 != dst_y0 || s_v_y1 != dst_y1) {
+                    for (int r = 0; r < span_h; r++) {
+                        double pos_y = ((double)(dst_y0 + r - vp_y) + 0.5) * scale_y - 0.5;
+                        double fl_y = floor(pos_y);
+                        int base_y = (int)fl_y;
+                        v_taps[r].y0 = (uint16_t)clamp_i(base_y - 1, 0, last_y);
+                        v_taps[r].y1 = (uint16_t)clamp_i(base_y,     0, last_y);
+                        v_taps[r].y2 = (uint16_t)clamp_i(base_y + 1, 0, last_y);
+                        v_taps[r].y3 = (uint16_t)clamp_i(base_y + 2, 0, last_y);
+                        catmull_rom_weights_128(pos_y - fl_y, v_taps[r].w);
+                    }
+                    s_v_src_h = src_h;
+                    s_v_vp_y = vp_y;
+                    s_v_vp_h = vp_h;
+                    s_v_y0 = dst_y0;
+                    s_v_y1 = dst_y1;
+                }
+            }
+
+            int ring_sy[4] = {-1, -1, -1, -1};
+            int sx0_copy = dst_x0 - vp_x;
 
             for (int y = dst_y0; y < dst_y1; y++) {
                 uint8_t *dst_line = fb_pixels + (size_t)y * (size_t)fb_stride;
@@ -4443,22 +4620,16 @@ void switch_raster_present_rgba(
                         memset(dst_line + (size_t)dst_x1 * 4u, 0, right_pad_bytes);
                 }
 
-                double pos_y = ((double)(y - vp_y) + 0.5) * scale_y - 0.5;
-                double fl_y = floor(pos_y);
-                int base_y = (int)fl_y;
-                double ty = pos_y - fl_y;
-                int16_t wy[4];
-                catmull_rom_weights_128(ty, wy);
+                const CatmullVTap *vt = &v_taps[y - dst_y0];
+                const int sy_idx[4] = { vt->y0, vt->y1, vt->y2, vt->y3 };
 
                 const uint8_t *rows[4];
                 if (horiz_copy) {
-                    for (int k = 0; k < 4; k++) {
-                        int sy = clamp_i(base_y - 1 + k, 0, last_y);
-                        rows[k] = src_pixels + ((size_t)sy * (size_t)src_w + (size_t)sx0_copy) * 4u;
-                    }
+                    for (int k = 0; k < 4; k++)
+                        rows[k] = src_pixels + ((size_t)sy_idx[k] * (size_t)src_w + (size_t)sx0_copy) * 4u;
                 } else {
                     for (int k = 0; k < 4; k++) {
-                        int sy = clamp_i(base_y - 1 + k, 0, last_y);
+                        int sy = sy_idx[k];
                         int slot = sy & 3;
                         uint8_t *slot_ptr = ring_buf + (size_t)slot * span_bytes;
                         if (ring_sy[slot] != sy) {
@@ -4471,9 +4642,10 @@ void switch_raster_present_rgba(
                 }
 
                 catmull_blend_row_v(dst_line + left_pad_bytes, rows[0], rows[1], rows[2], rows[3],
-                                    span_w, wy, !horiz_copy);
+                                    span_w, vt->w, !horiz_copy);
             }
 
+            free(heap_v_taps);
             free(heap_taps);
             free(heap_pairs);
             free(heap_ring);

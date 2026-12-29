@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Ome.Engine.Model;
 
 public sealed partial class GfxState
@@ -135,8 +137,27 @@ public sealed partial class GfxState
     }
 
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Vec3BitsEqual((double X, double Y, double Z) a, (double X, double Y, double Z) b)
+        => BitConverter.DoubleToInt64Bits(a.X) == BitConverter.DoubleToInt64Bits(b.X)
+           && BitConverter.DoubleToInt64Bits(a.Y) == BitConverter.DoubleToInt64Bits(b.Y)
+           && BitConverter.DoubleToInt64Bits(a.Z) == BitConverter.DoubleToInt64Bits(b.Z);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Vec4BitsEqual((double X, double Y, double Z, double W) a, (double X, double Y, double Z, double W) b)
+        => BitConverter.DoubleToInt64Bits(a.X) == BitConverter.DoubleToInt64Bits(b.X)
+           && BitConverter.DoubleToInt64Bits(a.Y) == BitConverter.DoubleToInt64Bits(b.Y)
+           && BitConverter.DoubleToInt64Bits(a.Z) == BitConverter.DoubleToInt64Bits(b.Z)
+           && BitConverter.DoubleToInt64Bits(a.W) == BitConverter.DoubleToInt64Bits(b.W);
+
     public void SetObjectAnchor(long handle, (double X, double Y, double Z) anchor)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && Vec3BitsEqual(existing.V18, anchor))
+        {
+            CurrentObject = handle;
+            return;
+        }
         GetOrCreate(handle, animFlagsMayChange: false).V18 = anchor;
     }
 
@@ -148,17 +169,34 @@ public sealed partial class GfxState
         if (TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx))
         {
             List<long> ordered = _scene.OrderedObjectHandles;
+            long minMutatedHandle = 0;
+            bool mutated = false;
             for (int i = startIdx; i < endIdx; i++)
-                if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            {
+                long handle = ordered[i];
+                if (_scene.Objects.TryGetValue(handle, out GfxObject? o) && !Vec3BitsEqual(o.V18, anchor))
+                {
                     o.V18 = anchor;
-            MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
+                    if (!mutated)
+                    {
+                        minMutatedHandle = handle;
+                        mutated = true;
+                    }
+                }
+            }
+            if (mutated) MarkHandleMutation(minMutatedHandle, animFlagsMayChange: false);
             return;
         }
-        MarkFrameDirtyOnly();
     }
 
     public void SetObjectPosition(long handle, (double X, double Y, double Z) position)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && Vec3BitsEqual(existing.V24, position))
+        {
+            CurrentObject = handle;
+            return;
+        }
         GetOrCreate(handle, animFlagsMayChange: false).V24 = position;
     }
 
@@ -551,8 +589,20 @@ public sealed partial class GfxState
     /// <paramref name="slot"/>'s rect at (dstX,dstY) and becomes visible.</summary>
     public void BindDraw(long handle, int slot, int sx, int sy, int w, int h, int dstX, int dstY)
     {
+        (double X, double Y, double Z) pos = (dstX, dstY, 0);
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && existing.SourceSlot == slot
+            && existing.SrcRect == (sx, sy, w, h)
+            && !existing.SrcCollapsed
+            && Vec3BitsEqual(existing.V24, pos)
+            && existing.Visible
+            && !existing.PostBindStaticColorBlend)
+        {
+            CurrentObject = handle;
+            return;
+        }
         var o = GetOrCreate(handle);
-        o.SourceSlot = slot; o.SrcRect = (sx, sy, w, h); o.SrcCollapsed = false; o.V24 = (dstX, dstY, 0); o.Visible = true;
+        o.SourceSlot = slot; o.SrcRect = (sx, sy, w, h); o.SrcCollapsed = false; o.V24 = pos; o.Visible = true;
         o.PostBindStaticColorBlend = false;
     }
 

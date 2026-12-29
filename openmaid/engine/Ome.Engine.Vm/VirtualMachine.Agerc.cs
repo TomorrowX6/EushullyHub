@@ -12,7 +12,7 @@ public sealed partial class VirtualMachine
     // ERROR_PROC_NOT_FOUND: GetProcAddress's error for a name a loaded module does not export.
     private const string ProcNotFound = "127";
     private const int AgercStackAllocLimit = 64;
-    private const int AgercRetainedScratchCap = 16_384;
+    private const int AgercRetainedScratchCap = 100_000;
 
     private sealed class AgercScratch
     {
@@ -95,6 +95,7 @@ public sealed partial class VirtualMachine
             return StepResult.Halt;
         }
 
+        bool modifiesCells = AgercMap.ExportModifiesCells(export);
         int[]? heapValues = null;
         int[]? heapBefore = null;
         if (len > AgercStackAllocLimit)
@@ -102,33 +103,47 @@ public sealed partial class VirtualMachine
             if (len <= AgercRetainedScratchCap)
             {
                 heapValues = _agercScratch.Values;
-                heapBefore = _agercScratch.Before;
                 if (heapValues.Length < len)
                 {
                     heapValues = new int[len];
-                    heapBefore = new int[len];
                     _agercScratch.Values = heapValues;
-                    _agercScratch.Before = heapBefore;
+                }
+                if (modifiesCells)
+                {
+                    heapBefore = _agercScratch.Before;
+                    if (heapBefore.Length < len)
+                    {
+                        heapBefore = new int[len];
+                        _agercScratch.Before = heapBefore;
+                    }
                 }
             }
             else
             {
                 heapValues = new int[len];
-                heapBefore = new int[len];
+                if (modifiesCells) heapBefore = new int[len];
             }
         }
         Span<int> values = len == 0
             ? Span<int>.Empty
             : len <= AgercStackAllocLimit ? stackalloc int[len] : heapValues.AsSpan(0, len);
-        Span<int> before = len == 0
+        Span<int> before = !modifiesCells || len == 0
             ? Span<int>.Empty
             : len <= AgercStackAllocLimit ? stackalloc int[len] : heapBefore.AsSpan(0, len);
 
-        for (int i = 0; i < len; i++)
+        if (len > 0)
         {
-            int v = unchecked((int)ReadIntCell(cells.Offset(i)));
-            values[i] = v;
-            before[i] = v;
+            if (cells.Space == VmAddressSpace.Global)
+            {
+                _memory.ReadIntegerRange(cells.Address, values);
+            }
+            else
+            {
+                for (int i = 0; i < len; i++)
+                    values[i] = unchecked((int)ReadIntCell(cells.Offset(i)));
+            }
+            if (modifiesCells)
+                values.CopyTo(before);
         }
 
         AgercCallResult call = _shell.AgercMap.Call(export, values);
@@ -149,9 +164,12 @@ public sealed partial class VirtualMachine
             return StepResult.Halt;
         }
         // Native writes every cell back. Those the export left hold what they held, so the port writes only the ones it
-        // changed: a cell's writer and its watches see the export's writes alone.
-        for (int i = 0; i < len; i++)
-            if (values[i] != before[i]) WriteIntCell(cells.Offset(i), values[i]);
+        // changed: a cell's writer and its watches see the export's writes alone. Read-only exports never touch values[].
+        if (modifiesCells)
+        {
+            for (int i = 0; i < len; i++)
+                if (values[i] != before[i]) WriteIntCell(cells.Offset(i), values[i]);
+        }
         Write(a[1], call.Value);
         return StepResult.Next;
     }

@@ -21,6 +21,7 @@ using Xunit;
 
 namespace Ome.Engine.Tests;
 
+[Collection("NativeAccelerationStaticHooks")]
 public sealed class SwitchRealDeviceFixesTests
 {
     private static readonly OpcodeTable Table = OpcodeTableJson.Load(Paths.OpcodesJson);
@@ -1220,6 +1221,14 @@ public sealed class SwitchRealDeviceFixesTests
     private static int s_stubSurfaceOpLastOp;
     private static int s_stubSurfaceOpLastAlpha;
     private static int s_stubSurfaceOpLastFlags;
+    private static int s_stubSurfaceOpLastSx;
+    private static int s_stubSurfaceOpLastSy;
+    private static int s_stubSurfaceOpLastDx;
+    private static int s_stubSurfaceOpLastDy;
+    private static int s_stubBufferOpLastOp;
+    private static int s_stubBufferOpLastArg0;
+    private static int s_stubBufferOpLastAgercSubOp;
+    private static int s_stubBufferOpLastAgercCount;
     private static float s_stubLeafLastPosX;
     private static float s_stubLeafLastPosY;
     private static float s_stubLeafLastRotYaw;
@@ -1236,7 +1245,32 @@ public sealed class SwitchRealDeviceFixesTests
     private static unsafe void StubDrawPolygon(NativeExports.SwitchPolygonArgs* _) { }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe int StubBufferOp(NativeExports.SwitchBufferOpArgs* _) => 1;
+    private static unsafe int StubBufferOp(NativeExports.SwitchBufferOpArgs* a)
+    {
+        if (a == null) return 0;
+        s_stubBufferOpLastOp = a->Op;
+        s_stubBufferOpLastArg0 = a->Arg0;
+        if (a->Op == 10 && a->Arg64 != 0)
+        {
+            var ag = (NativeExports.SwitchAgercOpArgs*)(nuint)unchecked((ulong)a->Arg64);
+            s_stubBufferOpLastAgercSubOp = ag->SubOp;
+            s_stubBufferOpLastAgercCount = ag->Count;
+            if (ag->SubOp == 0 && ag->OutResult != null)
+            {
+                ag->OutResult[0] = 7;
+                ag->OutResult[1] = 2;
+                ag->OutResult[2] = 111;
+                ag->OutResult[3] = 222;
+                ag->OutResult[4] = 333;
+                ag->OutResult[5] = 444;
+                ag->OutResult[6] = 1;
+                return 1;
+            }
+            if (ag->SubOp == 1)
+                return 42;
+        }
+        return 1;
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe int StubDrawGlyph(NativeExports.SwitchGlyphArgs* _) => 1;
@@ -1257,6 +1291,10 @@ public sealed class SwitchRealDeviceFixesTests
         s_stubSurfaceOpLastOp = a->Op;
         s_stubSurfaceOpLastAlpha = a->Alpha;
         s_stubSurfaceOpLastFlags = a->Flags;
+        s_stubSurfaceOpLastSx = a->Sx;
+        s_stubSurfaceOpLastSy = a->Sy;
+        s_stubSurfaceOpLastDx = a->Dx;
+        s_stubSurfaceOpLastDy = a->Dy;
         return 1;
     }
 
@@ -1283,6 +1321,7 @@ public sealed class SwitchRealDeviceFixesTests
     {
         // Exact ABI v4 layout sizes must match native/switch/switch_raster.h _Static_asserts!
         Assert.Equal(136, sizeof(NativeExports.SwitchLeafArgs));
+        Assert.Equal(104, sizeof(NativeExports.SwitchAgercOpArgs));
         Assert.Equal(20, sizeof(FramePolygonVertex));
         Assert.Equal(16, sizeof(FrameRect));
 
@@ -1297,6 +1336,7 @@ public sealed class SwitchRealDeviceFixesTests
         var sBlit = SoftwareAffineRasterizer.NativeBlit;
         var sFill = SoftwareAffineRasterizer.NativeFill;
         var sPoly = SoftwareAffineRasterizer.NativeDrawPolygon;
+        var sClip = SoftwareAffineRasterizer.NativeSetClipRect;
         var sBake = ReferenceRenderer.NativeBakeColorKey;
         var sBlend = LegacyScreenTransitionComposite.NativeBlendTargetOverSource;
         var sFillU32 = NativeAcceleration.FillU32;
@@ -1310,6 +1350,7 @@ public sealed class SwitchRealDeviceFixesTests
         var sAgf = NativeAcceleration.AgfConvert;
         var sPng = NativeAcceleration.PngDecode;
         var sSurfFill = NativeAcceleration.SurfaceFillRect;
+        var sSurfCopy = NativeAcceleration.SurfaceCopyRect;
         var sSurfBlit = NativeAcceleration.SurfaceBlitAlphaKey;
         var sSurfScaleBlit = NativeAcceleration.SurfaceScaleBlitAlphaKey;
         var sSurfScaleCopy = NativeAcceleration.SurfaceScaleCopyRect;
@@ -1323,6 +1364,8 @@ public sealed class SwitchRealDeviceFixesTests
         var sThread = NativeAcceleration.ConfigureEngineThread;
         var sLeaf = NativeAcceleration.LowerLeaf;
         var sReveal = NativeAcceleration.RevealRects;
+        var sAgercClash = NativeAcceleration.AgercFindClash;
+        var sAgercPip = NativeAcceleration.AgercPointInPolygons;
         int sMaxCatchUps = VirtualMachine.MaxQueuedCatchUpsLimit;
 
         void RestoreAll()
@@ -1330,6 +1373,7 @@ public sealed class SwitchRealDeviceFixesTests
             SoftwareAffineRasterizer.NativeBlit = sBlit;
             SoftwareAffineRasterizer.NativeFill = sFill;
             SoftwareAffineRasterizer.NativeDrawPolygon = sPoly;
+            SoftwareAffineRasterizer.NativeSetClipRect = sClip;
             ReferenceRenderer.NativeBakeColorKey = sBake;
             LegacyScreenTransitionComposite.NativeBlendTargetOverSource = sBlend;
             NativeAcceleration.FillU32 = sFillU32;
@@ -1343,6 +1387,7 @@ public sealed class SwitchRealDeviceFixesTests
             NativeAcceleration.AgfConvert = sAgf;
             NativeAcceleration.PngDecode = sPng;
             NativeAcceleration.SurfaceFillRect = sSurfFill;
+            NativeAcceleration.SurfaceCopyRect = sSurfCopy;
             NativeAcceleration.SurfaceBlitAlphaKey = sSurfBlit;
             NativeAcceleration.SurfaceScaleBlitAlphaKey = sSurfScaleBlit;
             NativeAcceleration.SurfaceScaleCopyRect = sSurfScaleCopy;
@@ -1356,6 +1401,8 @@ public sealed class SwitchRealDeviceFixesTests
             NativeAcceleration.ConfigureEngineThread = sThread;
             NativeAcceleration.LowerLeaf = sLeaf;
             NativeAcceleration.RevealRects = sReveal;
+            NativeAcceleration.AgercFindClash = sAgercClash;
+            NativeAcceleration.AgercPointInPolygons = sAgercPip;
             VirtualMachine.MaxQueuedCatchUpsLimit = sMaxCatchUps;
         }
 
@@ -1378,19 +1425,26 @@ public sealed class SwitchRealDeviceFixesTests
         int maskAll;
         int catchUpsAfter;
         NativeAcceleration.SurfaceMosaicRectDelegate? capturedMosaicRect;
+        NativeAcceleration.SurfaceCopyRectDelegate? capturedCopyRect;
         NativeAcceleration.LowerLeafDelegate? capturedLowerLeaf;
         NativeAcceleration.RevealRectsDelegate? capturedReveal;
+        NativeAcceleration.AgercFindClashDelegate? capturedAgercClash;
+        NativeAcceleration.AgercPointInPolygonsDelegate? capturedAgercPip;
         bool corePresent;
         try
         {
             maskAll = NativeExports.SwitchRegisterNativeAccel(&fullTable);
             catchUpsAfter = VirtualMachine.MaxQueuedCatchUpsLimit;
             capturedMosaicRect = NativeAcceleration.MosaicRect;
+            capturedCopyRect = NativeAcceleration.SurfaceCopyRect;
             capturedLowerLeaf = NativeAcceleration.LowerLeaf;
             capturedReveal = NativeAcceleration.RevealRects;
+            capturedAgercClash = NativeAcceleration.AgercFindClash;
+            capturedAgercPip = NativeAcceleration.AgercPointInPolygons;
             corePresent = SoftwareAffineRasterizer.NativeBlit != null
                 && SoftwareAffineRasterizer.NativeFill != null
                 && SoftwareAffineRasterizer.NativeDrawPolygon != null
+                && SoftwareAffineRasterizer.NativeSetClipRect != null
                 && NativeAcceleration.FillU32 != null
                 && NativeAcceleration.DrawGlyph != null
                 && NativeAcceleration.LzssDecode != null
@@ -1407,16 +1461,34 @@ public sealed class SwitchRealDeviceFixesTests
         Assert.Equal(4, catchUpsAfter);
         Assert.True(corePresent);
         Assert.NotNull(capturedMosaicRect);
+        Assert.NotNull(capturedCopyRect);
         Assert.NotNull(capturedLowerLeaf);
         Assert.NotNull(capturedReveal);
+        Assert.NotNull(capturedAgercClash);
+        Assert.NotNull(capturedAgercPip);
 
-        // Invoke captured MosaicRect & LowerLeaf directly (outside static mutation window) to verify exact ABI marshaling!
+        // Invoke captured MosaicRect, SurfaceCopyRect, AgercFindClash, AgercPointInPolygons & LowerLeaf directly!
         byte[] srcPx = new byte[8 * 8 * 4];
         byte[] dstPx = new byte[8 * 8 * 4];
         Assert.True(capturedMosaicRect!(srcPx, 8, 8, dstPx, 8, 8, 1, 2, 3, 4, 4, 4, dot: 3, opaque: true));
         Assert.Equal(10, s_stubSurfaceOpLastOp);
         Assert.Equal(3, s_stubSurfaceOpLastAlpha);
         Assert.Equal(1, s_stubSurfaceOpLastFlags);
+
+        Assert.True(capturedCopyRect!(srcPx, 8, 8, dstPx, 8, 8, sx: 2, sy: 3, sw: 4, sh: 5, dx: 1, dy: 2));
+        Assert.Equal(11, s_stubSurfaceOpLastOp);
+        Assert.Equal((2, 3, 1, 2), (s_stubSurfaceOpLastSx, s_stubSurfaceOpLastSy, s_stubSurfaceOpLastDx, s_stubSurfaceOpLastDy));
+
+        int[] agX = new int[100], agY = new int[100], agPts = new int[200], agBox = new int[4], agCnt = new int[1], agCol = new int[1];
+        Span<int> agOut = stackalloc int[7];
+        int agToX = 50, agToY = 60;
+        Assert.Equal(1, capturedAgercClash!(agX, agY, agPts, agBox, agCnt, agCol, 1, 10, 20, ref agToX, ref agToY, 5, 25, 0, 0, agOut));
+        Assert.Equal((10, 0, 0, 1), (s_stubBufferOpLastOp, s_stubBufferOpLastArg0, s_stubBufferOpLastAgercSubOp, s_stubBufferOpLastAgercCount));
+        Assert.Equal((333, 444), (agToX, agToY));
+        Assert.Equal((7, 2, 111, 222, 1), (agOut[0], agOut[1], agOut[2], agOut[3], agOut[6]));
+
+        Assert.Equal(42, capturedAgercPip!(agPts, agBox, agCnt, 1, 12, 34));
+        Assert.Equal((10, 1, 1, 1), (s_stubBufferOpLastOp, s_stubBufferOpLastArg0, s_stubBufferOpLastAgercSubOp, s_stubBufferOpLastAgercCount));
 
         XMeshVertex[] leafVerts =
         [
@@ -1477,10 +1549,13 @@ public sealed class SwitchRealDeviceFixesTests
             maskPartial = NativeExports.SwitchRegisterNativeAccel(&partialTable);
             partialValid = SoftwareAffineRasterizer.NativeBlit != null
                 && NativeAcceleration.MosaicRect != null
+                && NativeAcceleration.SurfaceCopyRect != null
                 && SoftwareAffineRasterizer.NativeFill == null
                 && NativeAcceleration.FillU32 == null
                 && NativeAcceleration.LowerLeaf == null
-                && NativeAcceleration.RevealRects == null;
+                && NativeAcceleration.RevealRects == null
+                && NativeAcceleration.AgercFindClash == null
+                && NativeAcceleration.AgercPointInPolygons == null;
         }
         finally
         {

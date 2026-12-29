@@ -1,6 +1,7 @@
 #include "switch_raster.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,6 +10,13 @@
 #define CODECS_USE_NEON 1
 #else
 #define CODECS_USE_NEON 0
+#endif
+
+#if defined(__ARM_FEATURE_CRC32) && !defined(SWITCH_RASTER_FORCE_SCALAR)
+#include <arm_acle.h>
+#define CODECS_USE_ARM_CRC32 1
+#else
+#define CODECS_USE_ARM_CRC32 0
 #endif
 
 #ifdef EUSHULLY_HAVE_LIBPNG
@@ -50,11 +58,286 @@ static uint32_t crc32_msb_bytes(const uint8_t *data, int len)
 
 static uint32_t crc32_ref_bytes(const uint8_t *data, int len)
 {
+#if CODECS_USE_ARM_CRC32
+    uint32_t crc = 0xffffffffu;
+    int i = 0;
+    for (; i + 8 <= len; i += 8) {
+        uint64_t v;
+        memcpy(&v, data + i, 8u);
+        crc = __crc32d(crc, v);
+    }
+    for (; i + 4 <= len; i += 4) {
+        uint32_t v;
+        memcpy(&v, data + i, 4u);
+        crc = __crc32w(crc, v);
+    }
+    for (; i < len; i++)
+        crc = __crc32b(crc, data[i]);
+    return ~crc;
+#else
     init_crc_tables();
     uint32_t crc = 0xffffffffu;
     for (int i = 0; i < len; i++)
         crc = (crc >> 8) ^ s_crc_ref_table[(uint8_t)(crc ^ data[i])];
     return ~crc;
+#endif
+}
+
+// ---- AGERC.DLL Map Collision & Point-In-Polygon (matches AgercMap.cs bit-for-bit) ----
+
+static inline int32_t agerc_i32_add(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a + (uint32_t)b);
+}
+
+static inline int32_t agerc_i32_sub(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a - (uint32_t)b);
+}
+
+static inline int32_t agerc_i32_mul(int32_t a, int32_t b)
+{
+    return (int32_t)((uint32_t)a * (uint32_t)b);
+}
+
+static inline int32_t agerc_side(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x3, int32_t y3)
+{
+    int32_t lhs = agerc_i32_mul(agerc_i32_sub(y3, y1), agerc_i32_sub(x2, x1));
+    int32_t rhs = agerc_i32_mul(agerc_i32_sub(y2, y1), agerc_i32_sub(x3, x1));
+    return lhs > rhs ? 1 : -1;
+}
+
+static inline int agerc_segments_cross(
+    int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+    int32_t x3, int32_t y3, int32_t x4, int32_t y4)
+{
+    return agerc_side(x1, y1, x2, y2, x3, y3) * agerc_side(x1, y1, x2, y2, x4, y4) < 1
+        && agerc_side(x3, y3, x4, y4, x1, y1) * agerc_side(x3, y3, x4, y4, x2, y2) < 1;
+}
+
+// Single-precision x87 rounding parity helpers matching Ome.Engine.Model.SinglePrecision.
+static float agerc_sp_round(double value, double error)
+{
+    float rounded = (float)value;
+    if (error == 0.0 || !isfinite(rounded) || (double)rounded == value)
+        return rounded;
+    float other = value > (double)rounded ? nextafterf(rounded, INFINITY) : nextafterf(rounded, -INFINITY);
+    if (value != ((double)rounded + (double)other) * 0.5)
+        return rounded;
+    return error > 0.0 ? (rounded > other ? rounded : other) : (rounded < other ? rounded : other);
+}
+
+static float agerc_sp_add(double a, double b)
+{
+    double sum = a + b;
+    if (!isfinite(sum)) return (float)sum;
+    double b_part = sum - a;
+    double error = (a - (sum - b_part)) + (b - b_part);
+    return agerc_sp_round(sum, error);
+}
+
+static float agerc_sp_sub(double a, double b)
+{
+    return agerc_sp_add(a, -b);
+}
+
+static float agerc_sp_mul(double a, double b)
+{
+    double product = a * b;
+    if (!isfinite(product)) return (float)product;
+    return agerc_sp_round(product, fma(a, b, -product));
+}
+
+static inline float agerc_f32_sub_mul_no_fma(float a, float b, float c)
+{
+    float prod = b * c;
+#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+    // Prevent AArch64 fmsub contraction so (a - b * c) rounds twice identically to C# / x87 single precision.
+    __asm__("" : "+w"(prod));
+#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+    __asm__("" : "+x"(prod));
+#else
+    volatile float vprod = prod;
+    prod = vprod;
+#endif
+    return a - prod;
+}
+
+static inline int32_t agerc_trunc_to_i32(float value)
+{
+    double t = trunc((double)value);
+    return (t >= -2147483648.0 && t <= 2147483647.0) ? (int32_t)t : INT32_MIN;
+}
+
+// Returns 1 on clash (writing out_result[0..6]), 0 on no clash, -2 on DivideFault, -1 on fallback to managed.
+static int32_t agerc_find_clash(const SwitchAgercOpArgs *a)
+{
+    if (!a->wall_x || !a->wall_y || !a->points || !a->boxes || !a->point_counts ||
+        !a->wall_collides || !a->out_result || a->count <= 0 || a->start_poly < 0 || a->start_edge < 0)
+        return -1;
+
+    const int32_t *wall_x = a->wall_x;
+    const int32_t *wall_y = a->wall_y;
+    const int32_t *points = a->points;
+    const int32_t *boxes = a->boxes;
+    const int32_t *point_counts = a->point_counts;
+    const int32_t *wall_collides = a->wall_collides;
+    int32_t *out = a->out_result;
+
+    const int32_t from_x = a->from_x, from_y = a->from_y;
+    const int32_t to_x = a->to_x, to_y = a->to_y;
+    const int32_t r = a->radius, radius_sq = a->radius_sq;
+    const int32_t move_dx = agerc_i32_sub(to_x, from_x);
+    const int32_t move_dy = agerc_i32_sub(to_y, from_y);
+    const int32_t from_xp = agerc_i32_add(from_x, r), to_xp = agerc_i32_add(to_x, r);
+    const int32_t from_xm = agerc_i32_sub(from_x, r), to_xm = agerc_i32_sub(to_x, r);
+    const int32_t from_yp = agerc_i32_add(from_y, r), to_yp = agerc_i32_add(to_y, r);
+    const int32_t from_ym = agerc_i32_sub(from_y, r), to_ym = agerc_i32_sub(to_y, r);
+    const int32_t count = a->count;
+    const int32_t start_edge = a->start_edge;
+    const int32_t exact_bound = 1 << 24;
+
+    for (int32_t p = a->start_poly; p < count; p++) {
+        if (wall_collides[p] != 1) continue;
+        size_t box = (size_t)p * 4u;
+        int32_t bx0 = boxes[box + 0u];
+        int32_t by0 = boxes[box + 1u];
+        int32_t bx1 = boxes[box + 2u];
+        int32_t by1 = boxes[box + 3u];
+        if (!((from_xp >= bx0 || to_xp >= bx0)
+              && (from_xm <= bx1 || to_xm <= bx1)
+              && (from_yp >= by0 || to_yp >= by0)
+              && (from_ym <= by1 || to_ym <= by1)))
+            continue;
+
+        int32_t pt_count = point_counts[p];
+        if (pt_count < 0 || pt_count > 100)
+            return -1;
+
+        size_t base_pt = (size_t)p * 100u;
+        for (int32_t k = start_edge; k < pt_count - 1; k++) {
+            int32_t j = (k + 1) % pt_count;
+            size_t first = base_pt + (size_t)k;
+            size_t second = base_pt + (size_t)j;
+            int32_t x1 = wall_x[first], y1 = wall_y[first];
+            int32_t x2 = wall_x[second], y2 = wall_y[second];
+            int32_t dx = agerc_i32_sub(x2, x1);
+            int32_t dy = agerc_i32_sub(y2, y1);
+            int32_t denominator = agerc_i32_sub(agerc_i32_mul(move_dx, dy), agerc_i32_mul(move_dy, dx));
+            if (denominator == 0) continue;
+
+            if (agerc_segments_cross(from_x, from_y, to_x, to_y,
+                                     points[2u * first], points[2u * first + 1u],
+                                     points[2u * second], points[2u * second + 1u])) {
+                int32_t numerator = agerc_i32_sub(
+                    agerc_i32_mul(agerc_i32_sub(from_y, y1), dx),
+                    agerc_i32_mul(agerc_i32_sub(from_x, x1), dy));
+                int32_t prod_x = agerc_i32_mul(move_dx, numerator);
+                int32_t prod_y = agerc_i32_mul(move_dy, numerator);
+                if (denominator == -1 && (prod_x == INT32_MIN || prod_y == INT32_MIN))
+                    return -2;
+                int32_t contact_x = agerc_i32_add(prod_x / denominator, from_x);
+                int32_t contact_y = agerc_i32_add(prod_y / denominator, from_y);
+                out[0] = p;
+                out[1] = k;
+                out[2] = contact_x;
+                out[3] = contact_y;
+                out[4] = contact_x;
+                out[5] = contact_y;
+                out[6] = 0;
+                return 1;
+            }
+
+            float length_sq = (float)agerc_i32_add(agerc_i32_mul(dy, dy), agerc_i32_mul(dx, dx));
+            float along = (float)agerc_i32_add(
+                agerc_i32_mul(agerc_i32_sub(y1, to_y), dy),
+                agerc_i32_mul(agerc_i32_sub(x1, to_x), dx));
+            float projection = -along;
+            int32_t near_x, near_y, at_end = 1;
+            if (projection < 0.0f) {
+                near_x = x1;
+                near_y = y1;
+            } else if (length_sq < projection) {
+                near_x = x2;
+                near_y = y2;
+            } else {
+                float ratio = along / length_sq;
+                if ((uint32_t)(x1 + exact_bound) <= (2u * (uint32_t)exact_bound)
+                    && (uint32_t)(dx + exact_bound) <= (2u * (uint32_t)exact_bound))
+                    near_x = agerc_trunc_to_i32(agerc_f32_sub_mul_no_fma((float)x1, (float)dx, ratio));
+                else
+                    near_x = agerc_trunc_to_i32(agerc_sp_sub((double)x1, (double)agerc_sp_mul((double)dx, (double)ratio)));
+                if ((uint32_t)(y1 + exact_bound) <= (2u * (uint32_t)exact_bound)
+                    && (uint32_t)(dy + exact_bound) <= (2u * (uint32_t)exact_bound))
+                    near_y = agerc_trunc_to_i32(agerc_f32_sub_mul_no_fma((float)y1, ratio, (float)dy));
+                else
+                    near_y = agerc_trunc_to_i32(agerc_sp_sub((double)y1, (double)agerc_sp_mul((double)ratio, (double)dy)));
+                at_end = 0;
+            }
+
+            int32_t off_x = agerc_i32_sub(near_x, to_x);
+            int32_t off_y = agerc_i32_sub(near_y, to_y);
+            if (agerc_i32_add(agerc_i32_mul(off_x, off_x), agerc_i32_mul(off_y, off_y)) <= radius_sq) {
+                out[0] = p;
+                out[1] = k;
+                out[2] = near_x;
+                out[3] = near_y;
+                out[4] = to_x;
+                out[5] = to_y;
+                out[6] = at_end;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+// Returns polygon index >= 0 on hit, -1 on no hit, -2 on fallback to managed.
+static int32_t agerc_point_in_polygons(const SwitchAgercOpArgs *a)
+{
+    if (!a->points || !a->boxes || !a->point_counts || a->count <= 0)
+        return -2;
+    const int32_t *points = a->points;
+    const int32_t *boxes = a->boxes;
+    const int32_t *point_counts = a->point_counts;
+    const int32_t count = a->count;
+    const int32_t qx = a->query_x, qy = a->query_y;
+
+    for (int32_t i = 0; i < count; i++) {
+        size_t box = (size_t)i * 4u;
+        if (!(boxes[box + 0u] <= qx && qx <= boxes[box + 2u]
+              && boxes[box + 1u] <= qy && qy <= boxes[box + 3u]))
+            continue;
+        uint16_t pt_count = (uint16_t)(uint32_t)point_counts[i];
+        if (pt_count > 100u)
+            return -2;
+        size_t start = (size_t)i * 200u;
+        size_t at = start;
+        int crossings = 0;
+        for (int32_t edge = 0; edge < (int32_t)pt_count - 1; edge++, at += 2u) {
+            if (agerc_segments_cross(qx, qy, -1, -1,
+                                     points[at], points[at + 1u],
+                                     points[at + 2u], points[at + 3u]))
+                crossings++;
+        }
+        if (agerc_segments_cross(qx, qy, -1, -1,
+                                 points[at], points[at + 1u],
+                                 points[start], points[start + 1u]))
+            crossings++;
+        if ((crossings & 1) != 0)
+            return i;
+    }
+    return -1;
+}
+
+static int32_t agerc_op_dispatch(const SwitchAgercOpArgs *a)
+{
+    if (!a) return -2;
+    if (a->sub_op == SWITCH_AGERC_FIND_CLASH)
+        return agerc_find_clash(a);
+    if (a->sub_op == SWITCH_AGERC_POINT_IN_POLYGONS)
+        return agerc_point_in_polygons(a);
+    return -2;
 }
 
 // ---- Buffer Operations ----
@@ -219,6 +502,8 @@ int32_t switch_accel_buffer_op(const SwitchBufferOpArgs *args)
             switch_raster_set_clip_rect(0, 0, 0, 0, 0);
         }
         return 1;
+    case SWITCH_BUF_AGERC_OP:
+        return agerc_op_dispatch((const SwitchAgercOpArgs *)(uintptr_t)(uint64_t)args->arg64);
     default:
         return 0;
     }
@@ -1780,6 +2065,66 @@ static int32_t surf_mosaic_rect(const SwitchSurfaceOpArgs *a)
     return 1;
 }
 
+static int32_t surf_copy_rect(const SwitchSurfaceOpArgs *a)
+{
+    if (!a->dst || !a->src || a->dst_w <= 0 || a->dst_h <= 0 || a->src_w <= 0 || a->src_h <= 0 ||
+        a->sw <= 0 || a->sh <= 0)
+        return 0;
+
+    int64_t sx = a->sx, sy = a->sy, dx = a->dx, dy = a->dy;
+    int64_t w = a->sw, h = a->sh;
+    if (sx < 0) { int64_t n = -sx; sx = 0; dx += n; w -= n; }
+    if (sy < 0) { int64_t n = -sy; sy = 0; dy += n; h -= n; }
+    if (dx < 0) { int64_t n = -dx; dx = 0; sx += n; w -= n; }
+    if (dy < 0) { int64_t n = -dy; dy = 0; sy += n; h -= n; }
+    int64_t max_w_src = (int64_t)a->src_w - sx;
+    int64_t max_h_src = (int64_t)a->src_h - sy;
+    int64_t max_w_dst = (int64_t)a->dst_w - dx;
+    int64_t max_h_dst = (int64_t)a->dst_h - dy;
+    if (w > max_w_src) w = max_w_src;
+    if (h > max_h_src) h = max_h_src;
+    if (w > max_w_dst) w = max_w_dst;
+    if (h > max_h_dst) h = max_h_dst;
+    if (w <= 0 || h <= 0) return 0;
+
+    size_t row_bytes = (size_t)w * 4u;
+    size_t src_stride = (size_t)a->src_w * 4u;
+    size_t dst_stride = (size_t)a->dst_w * 4u;
+    size_t src_x_bytes = (size_t)sx * 4u;
+    size_t dst_x_bytes = (size_t)dx * 4u;
+    int64_t rows = h;
+
+    if (a->src != a->dst) {
+        if (sx == 0 && dx == 0 && w == a->src_w && w == a->dst_w) {
+            memcpy(a->dst + (size_t)dy * dst_stride,
+                   a->src + (size_t)sy * src_stride,
+                   (size_t)rows * row_bytes);
+            return 1;
+        }
+        for (int64_t r = 0; r < rows; r++) {
+            memcpy(a->dst + (size_t)(dy + r) * dst_stride + dst_x_bytes,
+                   a->src + (size_t)(sy + r) * src_stride + src_x_bytes,
+                   row_bytes);
+        }
+        return 1;
+    }
+
+    if (dy <= sy) {
+        for (int64_t r = 0; r < rows; r++) {
+            memmove(a->dst + (size_t)(dy + r) * dst_stride + dst_x_bytes,
+                    a->src + (size_t)(sy + r) * src_stride + src_x_bytes,
+                    row_bytes);
+        }
+    } else {
+        for (int64_t r = rows - 1; r >= 0; r--) {
+            memmove(a->dst + (size_t)(dy + r) * dst_stride + dst_x_bytes,
+                    a->src + (size_t)(sy + r) * src_stride + src_x_bytes,
+                    row_bytes);
+        }
+    }
+    return 1;
+}
+
 int32_t switch_accel_surface_op(const SwitchSurfaceOpArgs *args)
 {
     if (!args) return 0;
@@ -1795,6 +2140,7 @@ int32_t switch_accel_surface_op(const SwitchSurfaceOpArgs *args)
     case SWITCH_SURF_MOVIE_MASK_EXTRACT: return surf_movie_mask_extract(args);
     case SWITCH_SURF_MOVIE_MASK_APPLY:   return surf_movie_mask_apply(args);
     case SWITCH_SURF_MOSAIC_RECT:        return surf_mosaic_rect(args);
+    case SWITCH_SURF_COPY_RECT:          return surf_copy_rect(args);
     default: return 0;
     }
 }

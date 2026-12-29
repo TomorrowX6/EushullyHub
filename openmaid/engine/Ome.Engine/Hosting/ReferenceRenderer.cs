@@ -76,6 +76,11 @@ public sealed class ReferenceRenderer
     private bool _cachedPrefixHasDynamic;
     private bool _cachedPrefixOpaqueFirst;
     private bool _cachedPrefixValid;
+    // Anti-scroll-thrash hysteresis: when StaticPrefixVersion changes on consecutive frames (continuous map
+    // scrolling in Fukan), defer the 5.76 MB canvas snapshot until the prefix stabilizes for 2 frames.
+    private int _consecutivePrefixMisses;
+    private long _deferredPrefixVersion;
+    private int _deferredPrefixCount;
 
     // Dirty-rect middle-layer cache: extends _cachedPrefixPixels across [prefixLen..midEnd) when
     // sparse low-handle animations (e.g. Arterial's rotating corner gear 20030) sit beneath large
@@ -127,6 +132,7 @@ public sealed class ReferenceRenderer
     internal int TransitionTargetRenderCount { get; private set; }
     internal int DynamicColorKeyBakeCount { get; private set; }
     internal int PrefixCacheHitCount { get; private set; }
+    internal int PrefixCacheCaptureCount { get; private set; }
     internal int MidCacheHitCount { get; private set; }
     internal int MidCacheRedrawItemCount { get; private set; }
     // A static asset's pixels with its colour key baked in. Source: the decoded pixels the entry was prepared from,
@@ -187,6 +193,9 @@ public sealed class ReferenceRenderer
         _cachedPrefixHasDynamic = false;
         _cachedPrefixOpaqueFirst = false;
         _cachedPrefixSurfaceVersion = -1;
+        _consecutivePrefixMisses = 0;
+        _deferredPrefixVersion = 0;
+        _deferredPrefixCount = 0;
         _cachedMidPixels = [];
         _cachedMidItems.Clear();
         _cachedMidBounds.Clear();
@@ -231,6 +240,9 @@ public sealed class ReferenceRenderer
         _cachedPrefixGen++;
         _cachedPrefixItems.Clear();
         _cachedPrefixDynamicIndices.Clear();
+        _consecutivePrefixMisses = 0;
+        _deferredPrefixVersion = 0;
+        _deferredPrefixCount = 0;
         InvalidateMidCache();
         _prevFrameValid = false;
         _prevFrameItems.Clear();
@@ -334,11 +346,46 @@ public sealed class ReferenceRenderer
             if (hit)
             {
                 PrefixCacheHitCount++;
+                _consecutivePrefixMisses = 0;
+                _deferredPrefixVersion = 0;
+                _deferredPrefixCount = 0;
                 if (TryDrawWithMidCache(items, prefixLen, itemCount, surfaceVersion, clearPhaseStart))
                     return;
                 System.Buffer.BlockCopy(_cachedPrefixPixels, 0, _pixels, 0, _pixels.Length);
                 Perf?.RecordClear(PerformanceFrameLog.Timestamp() - clearPhaseStart);
                 long hitAlloc = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
+                // Growing-prefix reuse: when the engine's static prefix grows substantially past our cached prefix
+                // (e.g. Arterial revealing new map segments), draw only the delta [prefixLen..newLen) and extend
+                // _cachedPrefixPixels without redrawing [0..prefixLen).
+                if (frame.StaticPrefixVersion > 0
+                    && frame.StaticPrefixCount >= prefixLen + MinStaticPrefixItems
+                    && frame.StaticPrefixCount <= itemCount
+                    && CanCachePrefixItems(items, frame.StaticPrefixCount, surfaceVersion))
+                {
+                    int newLen = frame.StaticPrefixCount;
+                    DrawItemsRange(items, prefixLen, newLen);
+                    System.Buffer.BlockCopy(_pixels, 0, _cachedPrefixPixels, 0, _pixels.Length);
+                    CopyPrefixItems(items, newLen, _cachedPrefixItems, _cachedPrefixDynamicIndices, out _cachedPrefixHasDynamic);
+                    _cachedPrefixBgRgb = frame.BackgroundRgb;
+                    _cachedPrefixSurfaceVersion = surfaceVersion;
+                    _cachedPrefixOpaqueFirst = opaqueFirst;
+                    _cachedPrefixFastVersion = frame.StaticPrefixVersion;
+                    _cachedPrefixFastCount = newLen;
+                    _cachedPrefixGen++;
+                    PrefixCacheCaptureCount++;
+                    InvalidateMidCache();
+                    DrawItemsRange(items, newLen, itemCount);
+                    if (itemCount > newLen && SoftwareAffineRasterizer.NativeClipRectSupported && _width > 0 && _height > 0)
+                    {
+                        CopyFrameItemsRange(items, newLen, itemCount, _prevTailItems);
+                        _prevTailPrefixLen = newLen;
+                        _prevTailPrefixGen = _cachedPrefixGen;
+                        _prevTailSurfaceVersion = surfaceVersion;
+                        _prevTailValid = true;
+                    }
+                    Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - hitAlloc);
+                    return;
+                }
                 DrawTailOrCaptureMidCache(items, prefixLen, itemCount, surfaceVersion);
                 Perf?.RecordCompositeAllocation(PerformanceFrameLog.AllocatedBytes() - hitAlloc);
                 return;
@@ -376,34 +423,69 @@ public sealed class ReferenceRenderer
 
         if (captureLen >= MinStaticPrefixItems)
         {
-            DrawItemsRange(items, 0, captureLen);
-            if (_cachedPrefixPixels.Length != _pixels.Length)
-                _cachedPrefixPixels = new byte[_pixels.Length];
-            System.Buffer.BlockCopy(_pixels, 0, _cachedPrefixPixels, 0, _pixels.Length);
-            CopyPrefixItems(items, captureLen, _cachedPrefixItems, _cachedPrefixDynamicIndices, out _cachedPrefixHasDynamic);
-            _cachedPrefixBgRgb = frame.BackgroundRgb;
-            _cachedPrefixSurfaceVersion = surfaceVersion;
-            _cachedPrefixOpaqueFirst = opaqueFirst;
-            _cachedPrefixFastVersion = (frame.StaticPrefixVersion > 0 && frame.StaticPrefixCount == captureLen)
-                ? frame.StaticPrefixVersion : 0;
-            _cachedPrefixFastCount = _cachedPrefixFastVersion > 0 ? captureLen : 0;
-            _cachedPrefixGen++;
-            _cachedPrefixValid = true;
-            InvalidateMidCache();
-            _prevFrameValid = false;
-            _prevFrameItems.Clear();
-            DrawItemsRange(items, captureLen, itemCount);
-            if (itemCount > captureLen && SoftwareAffineRasterizer.NativeClipRectSupported && _width > 0 && _height > 0)
+            // During continuous map scrolling (Fukan), StaticPrefixVersion bumps on every frame. After the first
+            // miss, defer copying _pixels -> _cachedPrefixPixels (5.76 MB at 1600x900) until the prefix version
+            // repeats unchanged on a subsequent frame.
+            bool deferCapture = frame.StaticPrefixVersion > 0
+                && _consecutivePrefixMisses >= 1
+                && !(frame.StaticPrefixVersion == _deferredPrefixVersion && captureLen == _deferredPrefixCount);
+            if (deferCapture)
             {
-                CopyFrameItemsRange(items, captureLen, itemCount, _prevTailItems);
-                _prevTailPrefixLen = captureLen;
-                _prevTailPrefixGen = _cachedPrefixGen;
-                _prevTailSurfaceVersion = surfaceVersion;
-                _prevTailValid = true;
+                _deferredPrefixVersion = frame.StaticPrefixVersion;
+                _deferredPrefixCount = captureLen;
+                _consecutivePrefixMisses++;
+                _cachedPrefixValid = false;
+                _cachedPrefixFastVersion = 0;
+                _cachedPrefixFastCount = 0;
+                _cachedPrefixGen++;
+                _cachedPrefixItems.Clear();
+                _cachedPrefixDynamicIndices.Clear();
+                InvalidateMidCache();
+                _prevFrameValid = false;
+                _prevFrameItems.Clear();
+                DrawItemsRange(items, 0, itemCount);
+            }
+            else
+            {
+                bool wasDeferredMatch = frame.StaticPrefixVersion > 0
+                    && frame.StaticPrefixVersion == _deferredPrefixVersion
+                    && captureLen == _deferredPrefixCount;
+                _consecutivePrefixMisses = wasDeferredMatch ? 0 : 1;
+                _deferredPrefixVersion = 0;
+                _deferredPrefixCount = 0;
+                DrawItemsRange(items, 0, captureLen);
+                if (_cachedPrefixPixels.Length != _pixels.Length)
+                    _cachedPrefixPixels = new byte[_pixels.Length];
+                System.Buffer.BlockCopy(_pixels, 0, _cachedPrefixPixels, 0, _pixels.Length);
+                CopyPrefixItems(items, captureLen, _cachedPrefixItems, _cachedPrefixDynamicIndices, out _cachedPrefixHasDynamic);
+                _cachedPrefixBgRgb = frame.BackgroundRgb;
+                _cachedPrefixSurfaceVersion = surfaceVersion;
+                _cachedPrefixOpaqueFirst = opaqueFirst;
+                _cachedPrefixFastVersion = (frame.StaticPrefixVersion > 0 && frame.StaticPrefixCount == captureLen)
+                    ? frame.StaticPrefixVersion : 0;
+                _cachedPrefixFastCount = _cachedPrefixFastVersion > 0 ? captureLen : 0;
+                _cachedPrefixGen++;
+                _cachedPrefixValid = true;
+                PrefixCacheCaptureCount++;
+                InvalidateMidCache();
+                _prevFrameValid = false;
+                _prevFrameItems.Clear();
+                DrawItemsRange(items, captureLen, itemCount);
+                if (itemCount > captureLen && SoftwareAffineRasterizer.NativeClipRectSupported && _width > 0 && _height > 0)
+                {
+                    CopyFrameItemsRange(items, captureLen, itemCount, _prevTailItems);
+                    _prevTailPrefixLen = captureLen;
+                    _prevTailPrefixGen = _cachedPrefixGen;
+                    _prevTailSurfaceVersion = surfaceVersion;
+                    _prevTailValid = true;
+                }
             }
         }
         else
         {
+            _consecutivePrefixMisses = 0;
+            _deferredPrefixVersion = 0;
+            _deferredPrefixCount = 0;
             DrawItemsRange(items, 0, itemCount);
             if (frame.StaticPrefixVersion == 0 && itemCount >= MinStaticPrefixItems)
             {
@@ -662,6 +744,28 @@ public sealed class ReferenceRenderer
             return x1 > x0 && y1 > y0 ? new ItemBounds(x0, y0, x1, y1) : default;
         }
         return default;
+    }
+
+    private static bool IsQuadConservativeOffscreen(in Affine2D m, int width, int height, int canvasW, int canvasH)
+    {
+        if (canvasW <= 0 || canvasH <= 0) return true;
+        if (m.XY == 0.0 && m.YX == 0.0)
+        {
+            double x0 = m.TX, x1 = m.XX * width + m.TX;
+            double minX = x0 <= x1 ? x0 : x1, maxX = x0 <= x1 ? x1 : x0;
+            if (maxX <= -1.0 || minX >= canvasW + 1.0) return true;
+            double y0 = m.TY, y1 = m.YY * height + m.TY;
+            double minY = y0 <= y1 ? y0 : y1, maxY = y0 <= y1 ? y1 : y0;
+            return maxY <= -1.0 || minY >= canvasH + 1.0;
+        }
+        double x00 = m.TX, x10 = m.XX * width + m.TX, x01 = m.YX * height + m.TX, x11 = x10 + x01 - m.TX;
+        double rMinX = System.Math.Min(System.Math.Min(x00, x10), System.Math.Min(x01, x11));
+        double rMaxX = System.Math.Max(System.Math.Max(x00, x10), System.Math.Max(x01, x11));
+        if (rMaxX <= -1.0 || rMinX >= canvasW + 1.0) return true;
+        double y00 = m.TY, y10 = m.XY * width + m.TY, y01 = m.YY * height + m.TY, y11 = y10 + y01 - m.TY;
+        double rMinY = System.Math.Min(System.Math.Min(y00, y10), System.Math.Min(y01, y11));
+        double rMaxY = System.Math.Max(System.Math.Max(y00, y10), System.Math.Max(y01, y11));
+        return rMaxY <= -1.0 || rMinY >= canvasH + 1.0;
     }
 
     private ItemBounds QuadBounds(in Affine2D m, int w, int h)
@@ -1382,6 +1486,8 @@ public sealed class ReferenceRenderer
                                              ref srcX, ref srcY, ref width, ref height, ref matrix))
                 return;
         }
+        if (IsQuadConservativeOffscreen(in matrix, width, height, _width, _height))
+            return;
         long sourcePrepStarted = Perf != null ? PerformanceFrameLog.Timestamp() : 0;
         long sourcePrepAllocated = Perf != null ? PerformanceFrameLog.AllocatedBytes() : 0;
         byte[] sourcePixels = PreparedPixels(pixels, item.AssetId, item.Dynamic, item.ColorKey, item.SurfaceContentVersion,

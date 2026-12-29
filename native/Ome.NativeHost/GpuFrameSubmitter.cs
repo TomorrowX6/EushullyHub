@@ -21,9 +21,9 @@ internal sealed unsafe class GpuFrameSubmitter : IDisposable, IGpuStaticTextureI
 {
     // Matches GPU_MAX_QUADS_PER_DRAW in gpu_gl.c (4096 quads * 4 verts = 16384 <= uint16 max).
     private const uint MaxQuadsPerCmd = 4096;
-    // Cap retained single-buffer color-key staging memory (covers 1600x900 RGBA = 5.49 MiB without pinning 16-32 MiB
-    // power-of-two buckets in ArrayPool<byte>.Shared on the render thread).
-    private const int MaxRetainedColorKeyScratchBytes = 6 * 1024 * 1024;
+    // Cap retained single-buffer color-key staging memory (covers large scrolling HD map textures up to 16 MiB
+    // without pinning power-of-two buckets in ArrayPool<byte>.Shared on the render thread).
+    private const int MaxRetainedColorKeyScratchBytes = 16 * 1024 * 1024;
     private const int ColorKeyScratchGranularity = 256 * 1024;
     // Floor for dynamic VRAM budget shrinking on GL_OUT_OF_MEMORY recovery.
     private const long MinDynamicTextureBudgetBytes = 32L << 20;

@@ -449,7 +449,12 @@ if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libpng; then
     PNG_LIBS="$(pkg-config --libs libpng)"
 fi
 
-"${CC:-cc}" -std=c11 -O3 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. $PNG_CFLAGS \
+ARCH_CRC_FLAGS=""
+if "${CC:-cc}" -std=c11 -march=armv8-a+crc -x c - -o "$tmp/crc_probe" <<<'int main(void){return 0;}' 2>/dev/null; then
+    ARCH_CRC_FLAGS="-march=armv8-a+crc"
+fi
+
+"${CC:-cc}" -std=c11 -O3 $ARCH_CRC_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. $PNG_CFLAGS \
     switch_raster.c switch_codecs.c -x c - -lm $PNG_LIBS \
     -o "$tmp/test_raster" <<'EOF'
 #include "switch_raster.h"
@@ -1609,6 +1614,104 @@ int main(void)
         for (int f = 0; f < 20; f++) switch_accel_surface_op(&b_mr);
         printf("Switch NEON SWITCH_SURF_MOSAIC_RECT 896x512 dot=8: %.2f ms/frame\n", (now_ms() - t_mr) / 20.0);
 
+        // Benchmarks: (e) Fukan 1600x900 Catmull-Rom present, Arterial 1,526x 4x13 subpixel dots,
+        //             Fukan 1,000-wall AGERC FindClash & PointInPolygons, and 1600x900 SWITCH_SURF_COPY_RECT
+        {
+            uint8_t *f1600 = malloc(1600 * 900 * 4);
+            uint8_t *f1600_dst = malloc(1600 * 900 * 4);
+            uint8_t *fb1080_b = calloc(1920 * 1080 * 4, 1);
+            assert(f1600 && f1600_dst && fb1080_b);
+            memset(f1600, 0x77, 1600 * 900 * 4);
+
+            switch_raster_present_reset_letterbox_cache();
+            double tf720 = now_ms();
+            for (int f = 0; f < 30; f++)
+                switch_raster_present_rgba(fb, 1280, 720, 1280 * 4, f1600, 1600, 900, 0, 0, 1280, 720, 0, 0, 0);
+            printf("Fukan Catmull-Rom present 1600x900 -> 1280x720: %.2f ms/frame\n", (now_ms() - tf720) / 30.0);
+
+            switch_raster_present_reset_letterbox_cache();
+            double tf1080 = now_ms();
+            for (int f = 0; f < 30; f++)
+                switch_raster_present_rgba(fb1080_b, 1920, 1080, 1920 * 4, f1600, 1600, 900, 0, 0, 1920, 1080, 0, 0, 0);
+            printf("Fukan Catmull-Rom present 1600x900 -> 1920x1080: %.2f ms/frame\n", (now_ms() - tf1080) / 30.0);
+
+            // Arterial 1,526 x 4x13 subpixel tinted road dots
+            uint8_t *dot64 = malloc(64 * 64 * 4);
+            assert(dot64);
+            for (int i = 0; i < 64 * 64; i++) {
+                dot64[i*4+0] = (uint8_t)(i & 255); dot64[i*4+1] = 180;
+                dot64[i*4+2] = 120; dot64[i*4+3] = (i & 3) ? 200u : 255u;
+            }
+            const int64_t rtints[4] = { 0x808080, 0x404040, 0xffffff, 0xc0a080 };
+            double tdots = now_ms();
+            for (int f = 0; f < 10; f++) {
+                for (int d = 0; d < 1526; d++) {
+                    SwitchBlitArgs bd = {
+                        .dst = c1024, .src = dot64, .dst_w = 1024, .dst_h = 576, .src_w = 64, .src_h = 64,
+                        .src_x = 8, .src_y = 8, .width = 4, .height = 13,
+                        .m_xx = 1.0, .m_yy = 1.0,
+                        .m_tx = (double)((d * 17) % 1016) + 0.35, .m_ty = (double)((d * 13) % 560) + 0.45,
+                        .tint = rtints[d & 3], .opacity = 1.0f, .multiply_tint = 1, .blend = SWITCH_BLEND_ALPHA,
+                    };
+                    switch_accel_blit_rgba(&bd);
+                }
+            }
+            printf("Arterial 1,526 x 4x13 subpixel tinted road dots: %.2f ms/frame\n", (now_ms() - tdots) / 10.0);
+            free(dot64);
+
+            // Fukan 1,000-wall AGERC FindClash & PointInPolygons
+            int32_t *wx = calloc(1000u * 100u, sizeof(int32_t));
+            int32_t *wy = calloc(1000u * 100u, sizeof(int32_t));
+            int32_t *wp = calloc(1000u * 200u, sizeof(int32_t));
+            int32_t *wb = calloc(1000u * 4u, sizeof(int32_t));
+            int32_t *wn = calloc(1000u, sizeof(int32_t));
+            int32_t *wc = calloc(1000u, sizeof(int32_t));
+            assert(wx && wy && wp && wb && wn && wc);
+            for (int p = 0; p < 1000; p++) {
+                int bx = (p % 40) * 100, by = (p / 40) * 100;
+                int32_t pts[4][2] = { {bx, by}, {bx+60, by}, {bx+60, by+60}, {bx, by+60} };
+                wn[p] = 4; wc[p] = 1;
+                wb[p*4+0] = bx; wb[p*4+1] = by; wb[p*4+2] = bx+60; wb[p*4+3] = by+60;
+                for (int k = 0; k < 4; k++) {
+                    wx[p*100 + k] = pts[k][0]; wy[p*100 + k] = pts[k][1];
+                    wp[p*200 + k*2] = pts[k][0]; wp[p*200 + k*2 + 1] = pts[k][1];
+                }
+            }
+            int32_t ag_out[7];
+            SwitchAgercOpArgs ag_fc = {
+                .wall_x = wx, .wall_y = wy, .points = wp, .boxes = wb, .point_counts = wn, .wall_collides = wc,
+                .out_result = ag_out, .sub_op = SWITCH_AGERC_FIND_CLASH, .count = 1000,
+                .from_x = 1970, .from_y = 1230, .to_x = 1995, .to_y = 1230, .radius = 12, .radius_sq = 144,
+            };
+            SwitchBufferOpArgs ag_ba = { .op = SWITCH_BUF_AGERC_OP, .arg0 = SWITCH_AGERC_FIND_CLASH, .arg64 = (int64_t)(uintptr_t)&ag_fc };
+            double tag_fc = now_ms();
+            for (int i = 0; i < 2000; i++) (void)switch_accel_buffer_op(&ag_ba);
+            printf("Fukan 1,000-wall AGERC FindClash (x2000): %.3f us/call\n", (now_ms() - tag_fc) * 1000.0 / 2000.0);
+
+            SwitchAgercOpArgs ag_pip = {
+                .points = wp, .boxes = wb, .point_counts = wn,
+                .sub_op = SWITCH_AGERC_POINT_IN_POLYGONS, .count = 1000,
+                .query_x = 3930, .query_y = 2430,
+            };
+            SwitchBufferOpArgs ag_bp = { .op = SWITCH_BUF_AGERC_OP, .arg0 = SWITCH_AGERC_POINT_IN_POLYGONS, .arg64 = (int64_t)(uintptr_t)&ag_pip };
+            double tag_pip = now_ms();
+            for (int i = 0; i < 2000; i++) assert(switch_accel_buffer_op(&ag_bp) == 999);
+            printf("Fukan 1,000-poly AGERC PointInPolygons (x2000): %.3f us/call\n", (now_ms() - tag_pip) * 1000.0 / 2000.0);
+            free(wx); free(wy); free(wp); free(wb); free(wn); free(wc);
+
+            // 1600x900 SWITCH_SURF_COPY_RECT
+            SwitchSurfaceOpArgs b_cp = {
+                .dst = f1600_dst, .src = f1600, .op = SWITCH_SURF_COPY_RECT,
+                .dst_w = 1600, .dst_h = 900, .src_w = 1600, .src_h = 900,
+                .sx = 0, .sy = 0, .sw = 1600, .sh = 900, .dx = 0, .dy = 0,
+            };
+            double t_cp = now_ms();
+            for (int f = 0; f < 30; f++) assert(switch_accel_surface_op(&b_cp) == 1);
+            printf("Fukan 1600x900 SWITCH_SURF_COPY_RECT: %.2f ms/op\n", (now_ms() - t_cp) / 30.0);
+
+            free(f1600); free(f1600_dst); free(fb1080_b);
+        }
+
         free(thumb320); free(mmask);
         free(lverts); free(lidx); free(ltm); free(lout); free(c1024); free(t1024a); free(t1024b);
     }
@@ -1686,7 +1789,7 @@ fi
     -DSWITCH_RASTER_FORCE_SCALAR -c "$tmp/ref_switch_raster.c" -o "$tmp/ref_raster.o"
 "${CC:-cc}" -std=c11 -O2 -g $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" $PNG_CFLAGS \
     -DSWITCH_RASTER_FORCE_SCALAR -c "$tmp/ref_switch_codecs.c" -o "$tmp/ref_codecs.o"
-"${CC:-cc}" -std=c11 -O2 -g $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" $PNG_CFLAGS \
+"${CC:-cc}" -std=c11 -O2 -g $ARCH_CRC_FLAGS $PARITY_ASAN_FLAGS -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I. -I"$tmp" $PNG_CFLAGS \
     switch_raster.c switch_codecs.c "$tmp/ref_raster.o" "$tmp/ref_codecs.o" -x c - -lm -lpthread $PNG_LIBS \
     -o "$tmp/test_raster_parity" <<'EOF'
 #include "switch_raster.h"
@@ -2548,6 +2651,276 @@ int main(void)
         free(scratch_flush);
         free(d_poly_repeat);
         free(dot_src);
+    }
+
+    // 7. New Fukan/Arterial bit-exact parity tests under ASan+UBSan:
+    //    (a) Narrow 4-pixel NEON blit_subpixel_translated (w = 4, 5, 6, 7, 12) across all 6 blends, 4 mod modes, 4 subpixel phases
+    {
+        uint8_t *nsrc = malloc(32 * 32 * 4);
+        assert(nsrc);
+        fill_pattern(nsrc, 32, 32, 0x443801u);
+        const int widths[5] = { 4, 5, 6, 7, 12 };
+        const double subx[4] = { 0.0, 0.3, 0.0, 0.3 };
+        const double suby[4] = { 0.0, 0.0, 0.4, 0.4 };
+        struct { int64_t tint; float str, op; int mul; } nmods[4] = {
+            { 0xffffff, 0.0f, 1.0f, 1 },   // unmodulated
+            { 0xffffff, 0.0f, 0.65f, 1 },  // opacity only
+            { 0xc08040, 0.0f, 0.85f, 1 },  // multiply RGB + opacity
+            { 0x3090e0, 0.5f, 0.75f, 0 },  // lerp RGB + opacity
+        };
+        for (int wi = 0; wi < 5; wi++) {
+            int w = widths[wi];
+            for (int si = 0; si < 4; si++) {
+                for (int mi = 0; mi < 4; mi++) {
+                    for (int blend = 0; blend <= 5; blend++) {
+                        memcpy(d_neon, bg0, (size_t)DW * DH * 4);
+                        memcpy(d_ref,  bg0, (size_t)DW * DH * 4);
+                        switch_raster_blit_rgba(d_neon, DW, DH, nsrc, 32, 32, 2, 3, w, 13,
+                            1.0, 0.0, 0.0, 1.0, 7.0 + subx[si], 5.0 + suby[si],
+                            nmods[mi].tint, nmods[mi].str, nmods[mi].op, nmods[mi].mul, blend);
+                        ref_switch_raster_blit_rgba(d_ref, DW, DH, nsrc, 32, 32, 2, 3, w, 13,
+                            1.0, 0.0, 0.0, 1.0, 7.0 + subx[si], 5.0 + suby[si],
+                            nmods[mi].tint, nmods[mi].str, nmods[mi].op, nmods[mi].mul, blend);
+                        // Narrow w=4..7 (all 4-pixel NEON path) and w=12 unmodulated must be 0-diff bit-exact;
+                        // w=12 modulated uses the pre-existing 8-wide uint8 neon_modulate_8 head (<= 2 LSB vs float LUT).
+                        int ntol = (w < 8 || mi == 0) ? 0 : 2;
+                        assert(max_abs_diff(d_neon, d_ref, (size_t)DW * DH * 4) <= ntol);
+                    }
+                }
+            }
+        }
+        free(nsrc);
+    }
+
+    //    (b) Axis-aligned 1600px-wide scaled blit (width > 1024, zero-heap 2048px stack path)
+    {
+        const int FW = 1600, FH = 6;
+        uint8_t *wsrc = malloc(1280u * FH * 4u);
+        uint8_t *wd_n = calloc((size_t)FW * FH * 4u, 1);
+        uint8_t *wd_r = calloc((size_t)FW * FH * 4u, 1);
+        assert(wsrc && wd_n && wd_r);
+        fill_pattern(wsrc, 1280, FH, 0x1600u);
+        switch_raster_blit_rgba(wd_n, FW, FH, wsrc, 1280, FH, 0, 0, 1280, FH,
+            1.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0xffffff, 0.0f, 1.0f, 1, SWITCH_BLEND_ALPHA);
+        ref_switch_raster_blit_rgba(wd_r, FW, FH, wsrc, 1280, FH, 0, 0, 1280, FH,
+            1.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0xffffff, 0.0f, 1.0f, 1, SWITCH_BLEND_ALPHA);
+        assert(max_abs_diff(wd_n, wd_r, (size_t)FW * FH * 4u) == 0);
+        free(wsrc); free(wd_n); free(wd_r);
+    }
+
+    //    (c) 4-pixel unrolled Catmull-Rom + cached vertical taps (1600x900->1280x720 & 1600x900->1920x1080 across viewport switch!)
+    {
+        uint8_t *fsrc = malloc(1600u * 900u * 4u);
+        uint8_t *f720_a = calloc(1280u * 720u * 4u, 1);
+        uint8_t *f720_b = calloc(1280u * 720u * 4u, 1);
+        uint8_t *f1080_a = calloc(1920u * 1080u * 4u, 1);
+        uint8_t *f1080_b = calloc(1920u * 1080u * 4u, 1);
+        assert(fsrc && f720_a && f720_b && f1080_a && f1080_b);
+        fill_pattern(fsrc, 1600, 900, 0x472001u);
+        switch_raster_present_reset_letterbox_cache();
+        ref_switch_raster_present_reset_letterbox_cache();
+        // Frame 1 & Frame 2 at 1280x720 (exercises vertical tap cache hit on Frame 2)
+        for (int f = 0; f < 2; f++) {
+            fsrc[f * 4] ^= 0x55;
+            switch_raster_present_rgba(f720_a, 1280, 720, 1280 * 4, fsrc, 1600, 900, 0, 0, 1280, 720, 0, 0, 0);
+            ref_switch_raster_present_rgba(f720_b, 1280, 720, 1280 * 4, fsrc, 1600, 900, 0, 0, 1280, 720, 0, 0, 0);
+            assert(max_abs_diff(f720_a, f720_b, 1280u * 720u * 4u) == 0);
+        }
+        // Switch viewport to 1920x1080 (must rebuild vertical tap cache cleanly!)
+        switch_raster_present_rgba(f1080_a, 1920, 1080, 1920 * 4, fsrc, 1600, 900, 0, 0, 1920, 1080, 0, 0, 0);
+        ref_switch_raster_present_rgba(f1080_b, 1920, 1080, 1920 * 4, fsrc, 1600, 900, 0, 0, 1920, 1080, 0, 0, 0);
+        assert(max_abs_diff(f1080_a, f1080_b, 1920u * 1080u * 4u) == 0);
+        free(fsrc); free(f720_a); free(f720_b); free(f1080_a); free(f1080_b);
+    }
+
+    //    (d) SWITCH_SURF_COPY_RECT: distinct full/sub-rect, overlapping self-copy up/down/left/right, negative/OOB clipping
+    {
+        const int CW = 24, CH = 20;
+        uint8_t *c_src = malloc((size_t)CW * CH * 4u);
+        uint8_t *c_dst = malloc((size_t)CW * CH * 4u);
+        uint8_t *c_ref = malloc((size_t)CW * CH * 4u);
+        assert(c_src && c_dst && c_ref);
+        fill_pattern(c_src, CW, CH, 0xC09701u);
+
+        struct { int self, sx, sy, sw, sh, dx, dy, exp_ok; } cp_cases[] = {
+            { 0, 0, 0, CW, CH, 0, 0, 1 },      // distinct full-surface copy
+            { 0, 3, 2, 11, 9, 5, 4, 1 },       // distinct sub-rect copy
+            { 0, -3, -2, 12, 10, 1, 2, 1 },    // negative src paired clipping
+            { 0, 18, 15, 12, 10, -2, -1, 1 },  // negative dst + OOB right/bottom clipping
+            { 0, 30, 0, 5, 5, 0, 0, 0 },       // completely OOB -> 0
+            { 1, 4, 4, 12, 10, 4, 2, 1 },      // overlapping self-copy UP (dy < sy)
+            { 1, 4, 4, 12, 10, 4, 7, 1 },      // overlapping self-copy DOWN (dy > sy)
+            { 1, 6, 4, 12, 10, 3, 4, 1 },      // overlapping self-copy LEFT (dy == sy, dx < sx)
+            { 1, 4, 4, 12, 10, 8, 4, 1 },      // overlapping self-copy RIGHT (dy == sy, dx > sx)
+        };
+        for (size_t ci = 0; ci < sizeof(cp_cases) / sizeof(*cp_cases); ci++) {
+            fill_pattern(c_dst, CW, CH, 0x112233u + (uint32_t)ci);
+            memcpy(c_ref, c_dst, (size_t)CW * CH * 4u);
+            const uint8_t *from_buf = cp_cases[ci].self ? c_ref : c_src;
+            uint8_t *snap = malloc((size_t)CW * CH * 4u);
+            assert(snap);
+            memcpy(snap, from_buf, (size_t)CW * CH * 4u);
+            int sx = cp_cases[ci].sx, sy = cp_cases[ci].sy, sw = cp_cases[ci].sw, sh = cp_cases[ci].sh;
+            int dx = cp_cases[ci].dx, dy = cp_cases[ci].dy;
+            int rsx = sx, rsy = sy, rdx = dx, rdy = dy, rw = sw, rh = sh;
+            if (rsx < 0) { int n = -rsx; rsx = 0; rdx += n; rw -= n; }
+            if (rsy < 0) { int n = -rsy; rsy = 0; rdy += n; rh -= n; }
+            if (rdx < 0) { int n = -rdx; rdx = 0; rsx += n; rw -= n; }
+            if (rdy < 0) { int n = -rdy; rdy = 0; rsy += n; rh -= n; }
+            if (rw > CW - rsx) rw = CW - rsx;
+            if (rh > CH - rsy) rh = CH - rsy;
+            if (rw > CW - rdx) rw = CW - rdx;
+            if (rh > CH - rdy) rh = CH - rdy;
+            if (rw > 0 && rh > 0) {
+                for (int y = 0; y < rh; y++)
+                    memcpy(c_ref + ((size_t)(rdy + y) * CW + (size_t)rdx) * 4u,
+                           snap  + ((size_t)(rsy + y) * CW + (size_t)rsx) * 4u, (size_t)rw * 4u);
+            }
+            free(snap);
+
+            SwitchSurfaceOpArgs ca = {
+                .dst = c_dst, .src = cp_cases[ci].self ? c_dst : c_src, .op = SWITCH_SURF_COPY_RECT,
+                .dst_w = CW, .dst_h = CH, .src_w = CW, .src_h = CH,
+                .sx = sx, .sy = sy, .sw = sw, .sh = sh, .dx = dx, .dy = dy,
+            };
+            assert(switch_accel_surface_op(&ca) == cp_cases[ci].exp_ok);
+            assert(max_abs_diff(c_dst, c_ref, (size_t)CW * CH * 4u) == 0);
+        }
+        free(c_src); free(c_dst); free(c_ref);
+    }
+
+    //    (e) SWITCH_BUF_AGERC_OP: 1,000-wall FindClash, x87 (1<<24)+1, INT32_MIN/-1 DivideFault, count>100 fallback, PointInPolygons
+    {
+        const int NW = 1000;
+        int32_t *wx = calloc((size_t)NW * 100u, sizeof(int32_t));
+        int32_t *wy = calloc((size_t)NW * 100u, sizeof(int32_t));
+        int32_t *wp = calloc((size_t)NW * 200u, sizeof(int32_t));
+        int32_t *wb = calloc((size_t)NW * 4u, sizeof(int32_t));
+        int32_t *wn = calloc((size_t)NW, sizeof(int32_t));
+        int32_t *wc = calloc((size_t)NW, sizeof(int32_t));
+        assert(wx && wy && wp && wb && wn && wc);
+        for (int p = 0; p < NW - 3; p++) {
+            wx[p*100+0] = -40000 - p*10; wy[p*100+0] = -40000;
+            wx[p*100+1] = -40000 - p*10; wy[p*100+1] = -39990;
+            wp[p*200+0] = wx[p*100+0]; wp[p*200+1] = wy[p*100+0];
+            wp[p*200+2] = wx[p*100+1]; wp[p*200+3] = wy[p*100+1];
+            wb[p*4+0] = wx[p*100+0]; wb[p*4+1] = -40000; wb[p*4+2] = wx[p*100+0]; wb[p*4+3] = -39990;
+            wn[p] = 2; wc[p] = 1;
+        }
+        // Poly 997: x87 (1<<24)+1 wall
+        const int32_t x87 = (1 << 24) + 1;
+        wx[997*100+0] = x87; wy[997*100+0] = -10; wx[997*100+1] = x87; wy[997*100+1] = 10;
+        wp[997*200+0] = x87; wp[997*200+1] = -10; wp[997*200+2] = x87; wp[997*200+3] = 10;
+        wb[997*4+0] = x87; wb[997*4+1] = -10; wb[997*4+2] = x87; wb[997*4+3] = 10;
+        wn[997] = 2; wc[997] = 1;
+        // Poly 998: normal square (0,0)-(10,10) for PointInPolygons & crossing/near tests
+        int32_t sq[4][2] = { {0,0}, {10,0}, {10,10}, {0,10} };
+        for (int k = 0; k < 4; k++) {
+            wx[998*100+k] = sq[k][0]; wy[998*100+k] = sq[k][1];
+            wp[998*200+k*2] = sq[k][0]; wp[998*200+k*2+1] = sq[k][1];
+        }
+        wb[998*4+0] = 0; wb[998*4+1] = 0; wb[998*4+2] = 10; wb[998*4+3] = 10;
+        wn[998] = 4; wc[998] = 1;
+        // Poly 999: vertical wall at x=100, y=[-10, 10]
+        wx[999*100+0] = 100; wy[999*100+0] = -10; wx[999*100+1] = 100; wy[999*100+1] = 10;
+        wp[999*200+0] = 100; wp[999*200+1] = -10; wp[999*200+2] = 100; wp[999*200+3] = 10;
+        wb[999*4+0] = 100; wb[999*4+1] = -10; wb[999*4+2] = 100; wb[999*4+3] = 10;
+        wn[999] = 2; wc[999] = 1;
+
+        int32_t out_n[7], out_r[7];
+        // Crossing wall 999
+        SwitchAgercOpArgs ag = {
+            .wall_x = wx, .wall_y = wy, .points = wp, .boxes = wb, .point_counts = wn, .wall_collides = wc,
+            .out_result = out_n, .sub_op = SWITCH_AGERC_FIND_CLASH, .count = NW,
+            .from_x = 80, .from_y = 0, .to_x = 120, .to_y = 0, .radius = 2, .radius_sq = 4,
+        };
+        SwitchBufferOpArgs ba = { .op = SWITCH_BUF_AGERC_OP, .arg0 = SWITCH_AGERC_FIND_CLASH, .arg64 = (int64_t)(uintptr_t)&ag };
+        assert(switch_accel_buffer_op(&ba) == 1);
+        ag.out_result = out_r;
+        assert(ref_switch_accel_buffer_op(&ba) == 1);
+        assert(memcmp(out_n, out_r, sizeof(out_n)) == 0);
+        assert(out_n[0] == 999 && out_n[1] == 0 && out_n[2] == 100 && out_n[3] == 0 && out_n[4] == 100 && out_n[6] == 0);
+
+        // Near-edge hit on wall 999
+        ag.out_result = out_n; ag.from_x = 80; ag.to_x = 98; ag.radius = 3; ag.radius_sq = 9;
+        assert(switch_accel_buffer_op(&ba) == 1);
+        assert(out_n[0] == 999 && out_n[2] == 100 && out_n[4] == 98 && out_n[6] == 0);
+
+        // x87 (1<<24)+1 single-precision rounding -> contact_x == (1<<24)
+        ag.from_x = x87 - 7; ag.from_y = 0; ag.to_x = x87 - 2; ag.to_y = 0; ag.radius = 3; ag.radius_sq = 9;
+        assert(switch_accel_buffer_op(&ba) == 1);
+        assert(out_n[0] == 997 && out_n[2] == (1 << 24) && out_n[3] == 0 && out_n[4] == x87 - 2 && out_n[6] == 0);
+
+        // INT32_MIN / -1 DivideFault -> returns -2!
+        // Choose wall (0, -1)-(0, 0) (dx=0, dy=1), move from (-1, 0) to (1, 0)? We need move_dx*dy - move_dy*dx == -1 and move_dx*numerator == INT32_MIN:
+        // Wall: x1=0, y1=0, x2=0, y2=-1 (dx=0, dy=-1); move from (-1, 0) to (0, 0) -> move_dx=1, move_dy=0, denom = -1!
+        // Wait: numerator = (from_y - y1)*dx - (from_x - x1)*dy = 0 - (-1)*(-1) = -1; instead use move_dx = 1, from_x = -0x80000000? Let's use dy=-1, dx=0, move_dx=1, from_x=INT32_MIN -> -INT32_MIN = INT32_MIN, prod_x = INT32_MIN, denom = -1!
+        {
+            int32_t dwx[100] = { 0, 0 }, dwy[100] = { 10, 9 }; // dx=0, dy=-1
+            int32_t dwp[200] = { 0, 10, 0, 9 };
+            int32_t dwb[4] = { INT32_MIN, -100, 100, 100 };
+            int32_t dwn[1] = { 2 }, dwc[1] = { 1 };
+            // Cross wall (0,10)-(0,9) with from=(INT32_MIN, 9), to=(INT32_MIN+1, 9)? No, let move_dx = INT32_MIN? Wait:
+            // Set move_dx = 1, move_dy = 0, dx = 0, dy = -1 -> denom = -1!
+            // Set x1 = 0, y1 = 10, x2 = 0, y2 = 9, points = (-10, 0)-(10, 0) so agerc_segments_cross is true for from=(-1, -1) to=(0, 1)!
+            // Wait: move_dx = 1, move_dy = 2; dx = 1, dy = 1 -> denom = 1*1 - 2*1 = -1!
+            // numerator = (from_y - y1)*1 - (from_x - x1)*1; set from_y - y1 = 0, from_x - x1 = INT32_MIN -> numerator = INT32_MIN, prod_x = 1 * INT32_MIN = INT32_MIN -> INT32_MIN / -1 == -2!
+            dwx[0] = 0; dwy[0] = 0; dwx[1] = 1; dwy[1] = 1; // dx=1, dy=1
+            dwp[0] = -20; dwp[1] = 0; dwp[2] = 20; dwp[3] = 0; // horizontal segment crossed by from=(-1,-1)->to=(0,1)?
+            // To guarantee from_x - x1 == INT32_MIN, set x1 = INT32_MIN, x2 = INT32_MIN + 1 (dx=1, dy=1), from=(0, 0), to=(1, 2):
+            // points cross at (-5, 1)-(5, 1), boxes = (-100,-100,100,100):
+            dwx[0] = INT32_MIN; dwy[0] = 0; dwx[1] = INT32_MIN + 1; dwy[1] = 1;
+            dwp[0] = -5; dwp[1] = 1; dwp[2] = 5; dwp[3] = 1;
+            dwb[0] = -100; dwb[1] = -100; dwb[2] = 100; dwb[3] = 100;
+            SwitchAgercOpArgs dag = {
+                .wall_x = dwx, .wall_y = dwy, .points = dwp, .boxes = dwb, .point_counts = dwn, .wall_collides = dwc,
+                .out_result = out_n, .sub_op = SWITCH_AGERC_FIND_CLASH, .count = 1,
+                .from_x = 0, .from_y = 0, .to_x = 1, .to_y = 2, .radius = 1, .radius_sq = 1,
+            };
+            SwitchBufferOpArgs dba = { .op = SWITCH_BUF_AGERC_OP, .arg0 = SWITCH_AGERC_FIND_CLASH, .arg64 = (int64_t)(uintptr_t)&dag };
+            assert(switch_accel_buffer_op(&dba) == -2);
+
+            // pt_count > 100 -> FindClash returns -1 fallback, PointInPolygons returns -2 fallback
+            dwn[0] = 101;
+            assert(switch_accel_buffer_op(&dba) == -1);
+            dag.sub_op = SWITCH_AGERC_POINT_IN_POLYGONS;
+            dag.query_x = 0; dag.query_y = 0;
+            dba.arg0 = SWITCH_AGERC_POINT_IN_POLYGONS;
+            assert(switch_accel_buffer_op(&dba) == -2);
+
+            // pt_count == 0 -> safe no-hit (-1), no OOB read under ASan!
+            dwn[0] = 0;
+            assert(switch_accel_buffer_op(&dba) == -1);
+        }
+
+        // PointInPolygons hit on poly 998 & miss outside
+        SwitchAgercOpArgs pip = {
+            .points = wp, .boxes = wb, .point_counts = wn,
+            .sub_op = SWITCH_AGERC_POINT_IN_POLYGONS, .count = NW,
+            .query_x = 6, .query_y = 4,
+        };
+        SwitchBufferOpArgs bp = { .op = SWITCH_BUF_AGERC_OP, .arg0 = SWITCH_AGERC_POINT_IN_POLYGONS, .arg64 = (int64_t)(uintptr_t)&pip };
+        assert(switch_accel_buffer_op(&bp) == 998);
+        assert(ref_switch_accel_buffer_op(&bp) == 998);
+        pip.query_x = 20; pip.query_y = 5;
+        assert(switch_accel_buffer_op(&bp) == -1);
+        assert(ref_switch_accel_buffer_op(&bp) == -1);
+
+        free(wx); free(wy); free(wp); free(wb); free(wn); free(wc);
+    }
+
+    //    (f) ARMv8 hardware CRC32 (SWITCH_BUF_CRC32_REFLECTED) exact parity vs scalar table across 0..67 & 4096 bytes!
+    {
+        uint8_t *cbuf = malloc(4096);
+        assert(cbuf);
+        for (int i = 0; i < 4096; i++) cbuf[i] = (uint8_t)((i * 73 + (i >> 3) * 19 + 7) & 255);
+        for (int len = 0; len <= 67; len++) {
+            SwitchBufferOpArgs ca = { .src = cbuf + (len & 7), .op = SWITCH_BUF_CRC32_REFLECTED, .byte_len = len };
+            assert((uint32_t)switch_accel_buffer_op(&ca) == (uint32_t)ref_switch_accel_buffer_op(&ca));
+        }
+        SwitchBufferOpArgs ca4k = { .src = cbuf, .op = SWITCH_BUF_CRC32_REFLECTED, .byte_len = 4096 };
+        assert((uint32_t)switch_accel_buffer_op(&ca4k) == (uint32_t)ref_switch_accel_buffer_op(&ca4k));
+        free(cbuf);
     }
 
     // 6. Multithreaded thread-safety stress test (verifies removal of global s_axis_cols + _Thread_local LUTs!)
@@ -3423,7 +3796,9 @@ assert "png_bytep *volatile rows = NULL;" in codecs_c
 assert "args->out_cap <= 0" in codecs_c
 assert "SWITCH_BUF_REVEAL_RECTS" in codecs_c
 assert "SWITCH_BUF_SET_CLIP_RECT" in codecs_c
+assert "SWITCH_BUF_AGERC_OP" in codecs_c
 assert "SWITCH_SURF_MOSAIC_RECT" in codecs_c
+assert "SWITCH_SURF_COPY_RECT" in codecs_c
 
 bridge_c = Path("mono_bridge.c").read_text()
 assert "mono_threads_enter_gc_unsafe_region" in bridge_c
@@ -3483,8 +3858,13 @@ assert "SWITCH_BLEND_COPY_ALL = 5," in raster_h
 assert "SWITCH_NATIVE_ACCEL_ABI_VERSION 4" in raster_h
 assert "SWITCH_BUF_REVEAL_RECTS = 8," in raster_h
 assert "SWITCH_BUF_SET_CLIP_RECT = 9," in raster_h
+assert "SWITCH_BUF_AGERC_OP = 10," in raster_h
 assert "SWITCH_SURF_MOSAIC_RECT = 10," in raster_h
+assert "SWITCH_SURF_COPY_RECT = 11," in raster_h
 assert "SwitchLeafArgs" in raster_h
+assert "SwitchAgercOpArgs" in raster_h
+cmake_txt = Path("CMakeLists.txt").read_text()
+assert "-march=armv8-a+crc+crypto" in cmake_txt and "-mtune=cortex-a57" in cmake_txt
 raster_c = Path("switch_raster.c").read_text()
 assert "s_axis_cols" not in raster_c
 assert "switch_accel_lower_leaf" in raster_c

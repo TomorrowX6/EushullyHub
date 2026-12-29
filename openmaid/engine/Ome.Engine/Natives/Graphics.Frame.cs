@@ -575,6 +575,18 @@ public sealed partial class Graphics
             Affine2D matrix = ObjectMatrix(in v);
             perf?.RecordGpuTransform(PerformanceFrameLog.Timestamp() - started,
                 PerformanceFrameLog.AllocatedBytes() - allocated);
+            bool hasSpecialTransition = extras != null
+                && (extras.DirectionalBlurTransition != null
+                    || extras.RadialBlurTransition != null
+                    || extras.PatternedSurfaceTransition != null
+                    || extras.SurfaceTransition != null);
+            if (!v.TimeVarying && !hasSpecialTransition && decisions == null && v.W > 0 && v.H > 0
+                && IsQuadOffscreen(in matrix, v.W, v.H, _screenWidth, _screenHeight))
+            {
+                perf?.RecordSkippedLayer();
+                z++;
+                continue;
+            }
             float opacity = v.Alpha / 255f;           // transform Z is never opacity
             float strength = v.TintStrength / 255f;   // tint-blend / fill strength
             started = perf != null ? PerformanceFrameLog.Timestamp() : 0;
@@ -662,18 +674,26 @@ public sealed partial class Graphics
                 {
                     int width = v.W > 0 ? v.W : _screenWidth;
                     int height = v.H > 0 ? v.H : _screenHeight;
-                    float fillOpacity = v.MultiplyTint ? opacity : opacity * strength;
-                    perf?.RecordFillLayer();
-                    items.Add(FrameItem.Fill(width, height, matrix, v.Tint, fillOpacity));
-                    if (decisions != null)
+                    if (!v.TimeVarying && decisions == null && width > 0 && height > 0
+                        && IsQuadOffscreen(in matrix, width, height, _screenWidth, _screenHeight))
                     {
-                        var t = v.Transform;
-                        var (dstX, dstY) = Projected(matrix);
-                        outcome = $"FILL tint=0x{v.Tint:x6} a={fillOpacity:0.00} {width}x{height}@({dstX},{dstY}) " +
-                                  $"base=({v.DstX},{v.DstY}) anchor=({t.AnchorX:0.0},{t.AnchorY:0.0}) " +
-                                  $"scale=({t.ScaleX:0.00},{t.ScaleY:0.00}) " +
-                                  $"trans=({t.TranslateX:0.0},{t.TranslateY:0.0}) rot={v.Rotation.AngleDegrees:0.0}" +
-                                  ColorTimeline(v.ColorTransition);
+                        perf?.RecordSkippedLayer();
+                    }
+                    else
+                    {
+                        float fillOpacity = v.MultiplyTint ? opacity : opacity * strength;
+                        perf?.RecordFillLayer();
+                        items.Add(FrameItem.Fill(width, height, matrix, v.Tint, fillOpacity));
+                        if (decisions != null)
+                        {
+                            var t = v.Transform;
+                            var (dstX, dstY) = Projected(matrix);
+                            outcome = $"FILL tint=0x{v.Tint:x6} a={fillOpacity:0.00} {width}x{height}@({dstX},{dstY}) " +
+                                      $"base=({v.DstX},{v.DstY}) anchor=({t.AnchorX:0.0},{t.AnchorY:0.0}) " +
+                                      $"scale=({t.ScaleX:0.00},{t.ScaleY:0.00}) " +
+                                      $"trans=({t.TranslateX:0.0},{t.TranslateY:0.0}) rot={v.Rotation.AngleDegrees:0.0}" +
+                                      ColorTimeline(v.ColorTransition);
+                        }
                     }
                 }
                 else
@@ -1307,6 +1327,41 @@ public sealed partial class Graphics
                 System.Array.Clear(_live2DAtlasTextures, 0, cachedAtlasCount);
         }
         return drawn;
+    }
+
+    // Conservative offscreen AABB test with a 1px safety margin so bilinear/subpixel edge filtering on sprites
+    // right outside [0, screenW) x [0, screenH) is never clipped. NaN coordinates evaluate all comparisons as false
+    // and therefore never cull.
+    private static bool IsQuadOffscreen(in Affine2D m, int width, int height, int screenW, int screenH)
+    {
+        if (screenW <= 0 || screenH <= 0) return false;
+        double minX, maxX, minY, maxY;
+        if (m.XY == 0.0 && m.YX == 0.0)
+        {
+            double x0 = m.TX;
+            double x1 = m.XX * width + m.TX;
+            if (x0 <= x1) { minX = x0; maxX = x1; } else { minX = x1; maxX = x0; }
+            if (maxX <= -1.0 || minX >= screenW + 1.0) return true;
+            double y0 = m.TY;
+            double y1 = m.YY * height + m.TY;
+            if (y0 <= y1) { minY = y0; maxY = y1; } else { minY = y1; maxY = y0; }
+            return maxY <= -1.0 || minY >= screenH + 1.0;
+        }
+        // Row-vector convention matching Affine2D.Apply(x, y): (x*XX + y*YX + TX, x*XY + y*YY + TY).
+        double x00 = m.TX;
+        double x10 = m.XX * width + m.TX;
+        double x01 = m.YX * height + m.TX;
+        double x11 = x10 + x01 - m.TX;
+        minX = System.Math.Min(System.Math.Min(x00, x10), System.Math.Min(x01, x11));
+        maxX = System.Math.Max(System.Math.Max(x00, x10), System.Math.Max(x01, x11));
+        if (maxX <= -1.0 || minX >= screenW + 1.0) return true;
+        double y00 = m.TY;
+        double y10 = m.XY * width + m.TY;
+        double y01 = m.YY * height + m.TY;
+        double y11 = y10 + y01 - m.TY;
+        minY = System.Math.Min(System.Math.Min(y00, y10), System.Math.Min(y01, y11));
+        maxY = System.Math.Max(System.Math.Max(y00, y10), System.Math.Max(y01, y11));
+        return maxY <= -1.0 || minY >= screenH + 1.0;
     }
 
     private static Affine2D ObjectMatrix(in RenderObject item)

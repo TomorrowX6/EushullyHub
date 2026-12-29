@@ -11,6 +11,7 @@ using Xunit;
 
 namespace Ome.Engine.Tests;
 
+[Collection("NativeAccelerationStaticHooks")]
 public sealed class MapPerformanceParityTests
 {
     private static void FillPattern(Graphics gfx, int slot, int w, int h, byte seed, bool transparentBorder)
@@ -743,8 +744,10 @@ public sealed class MapPerformanceParityTests
             AssertPixelsEqual(uncachedRenderer.Pixels, cachedRenderer.Pixels);
         }
 
-        Assert.True(cachedRenderer.PrefixCacheHitCount >= 28);
-        Assert.True(cachedRenderer.MidCacheHitCount >= 20);
+        Assert.True(cachedRenderer.PrefixCacheHitCount >= 28,
+            $"Expected PrefixCacheHitCount >= 28, got {cachedRenderer.PrefixCacheHitCount}");
+        Assert.True(cachedRenderer.MidCacheHitCount >= 20,
+            $"Expected MidCacheHitCount >= 20, got {cachedRenderer.MidCacheHitCount} (PrefixHits={cachedRenderer.PrefixCacheHitCount}, Captures={cachedRenderer.PrefixCacheCaptureCount})");
     }
 
     [Theory]
@@ -841,5 +844,395 @@ public sealed class MapPerformanceParityTests
         {
             NativeAcceleration.FillU32 = prevFill;
         }
+    }
+
+    [Fact]
+    public void GfxState_NoOpMutationGuards_KeepMutationGenerationStableAndStillUpdateCurrentObject()
+    {
+        var st = new GfxState();
+        st.BindDraw(100, 1, 0, 0, 32, 32, 10, 20);
+        st.BindDraw(200, 1, 0, 0, 32, 32, 50, 60);
+        st.SetObjectAnchor(100, (16, 16, 0));
+        st.SetObjectPosition(100, (12, 24, 0));
+        st.SetObjectColor(100, 0x80a0b0c0);
+        st.SetObjectColorResolved(100, 0x90, 0x112233);
+        st.SetStaticObjectColorResolved(100, 1, 0xa0, 0x445566);
+        st.SetCurrentScale(100, (150, 200, 100));
+        st.SetCurrentRotation(100, (0, 0, 1), 35.0);
+        st.SetCurrentTranslation(100, (5, -7, 0));
+        st.CreatePolygon(300, [
+            new(0, 0, 0.5f, 0xffffffffu, 0, 0),
+            new(10, 0, 0.5f, 0xffffffffu, 1, 0),
+            new(0, 10, 0.5f, 0xffffffffu, 0, 1),
+        ], 0);
+        st.SetPolygonTexture(300, 0, 1);
+        st.SetPolygonColor(300, 0, 0x80ffffffu);
+
+        // Move CurrentObject away to 200, then repeat identical calls on 100/300 -> MutationGeneration must NOT bump!
+        st.SetObjectPosition(200, (51, 61, 0));
+        Assert.Equal(200, st.CurrentObject);
+        long gen = st.MutationGeneration;
+
+        st.SetObjectAnchor(100, (16, 16, 0));
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetObjectAnchorRange(100, 1, (16, 16, 0));
+        Assert.Equal(gen, st.MutationGeneration);
+
+        st.SetObjectPosition(100, (12, 24, 0));
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetStaticObjectColorResolved(100, 1, 0xa0, 0x445566);
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetObjectColorResolved(100, 0xa0, 0x445566);
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetObjectColor(100, 0xa0445566);
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetCurrentScale(100, (150, 200, 100));
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetCurrentScaleRange(100, 1, (150, 200, 100));
+        Assert.Equal(gen, st.MutationGeneration);
+
+        st.SetCurrentRotation(100, (0, 0, 1), 35.0);
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetCurrentTranslation(100, (5, -7, 0));
+        Assert.Equal((gen, 100L), (st.MutationGeneration, st.CurrentObject));
+
+        st.SetCurrentTranslationRange(100, 1, (5, -7, 0));
+        Assert.Equal(gen, st.MutationGeneration);
+
+        st.SetPolygonTexture(300, 0, 1);
+        st.SetPolygonColor(300, 0, 0x80ffffffu);
+        Assert.Equal(gen, st.MutationGeneration);
+
+        // BindDraw identical call (after rebinding 200 so PostBindStaticColorBlend is false and position matches):
+        st.BindDraw(200, 1, 0, 0, 32, 32, 51, 61);
+        long genAfterBind = st.MutationGeneration;
+        st.SetObjectAnchor(100, (16, 16, 0)); // CurrentObject = 100
+        st.BindDraw(200, 1, 0, 0, 32, 32, 51, 61);
+        Assert.Equal((genAfterBind, 200L), (st.MutationGeneration, st.CurrentObject));
+
+        // ResetCurrentTransform bumps once, then identical reset + range reset are no-ops.
+        st.ResetCurrentTransform(100);
+        long genAfterReset = st.MutationGeneration;
+        Assert.True(genAfterReset > genAfterBind);
+        st.ResetCurrentTransform(100);
+        st.ResetCurrentTransformRange(100, 1);
+        Assert.Equal(genAfterReset, st.MutationGeneration);
+
+        // Real change MUST bump MutationGeneration!
+        st.SetCurrentTranslation(100, (6, -7, 0));
+        Assert.True(st.MutationGeneration > genAfterReset);
+        long genAfterTrans = st.MutationGeneration;
+        st.SetPolygonColor(300, 0, 0x40ffffffu);
+        Assert.True(st.MutationGeneration > genAfterTrans);
+    }
+
+    [Fact]
+    public void GraphicsFrame_OffscreenStaticCulling_OmitsOffscreenQuadsAndMatchesUnculledPixelsBitForBit()
+    {
+        const int W = 128, H = 96;
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(W, H);
+        var gfx = new Graphics(null, clock, canvas);
+        FillPattern(gfx, 1, W, H, 11, transparentBorder: false);
+        FillPattern(gfx, 2, 24, 24, 33, transparentBorder: true);
+
+        GfxState st = gfx.State;
+        // Onscreen background & center sprite
+        st.BindDraw(10, 1, 0, 0, W, H, 0, 0);
+        st.BindDraw(20, 2, 0, 0, 24, 24, 40, 30);
+
+        // Near-edge sprites within 1px safety margin (MUST NOT be culled!)
+        st.BindDraw(21, 2, 0, 0, 24, 24, -24, 10);
+        st.SetCurrentTranslation(21, (-0.5, 0, 0)); // maxX = -0.5 > -1.0 -> kept
+        st.BindDraw(22, 2, 0, 0, 24, 24, W, 10);
+        st.SetCurrentTranslation(22, (0.5, 0, 0));  // minX = W + 0.5 < W + 1.0 -> kept
+
+        // Truly offscreen static sprites (axis-aligned, rotated, scaled, flipped) -> MUST be culled!
+        st.BindDraw(30, 2, 0, 0, 24, 24, -50, 10);              // off left
+        st.BindDraw(31, 2, 0, 0, 24, 24, W + 20, 10);           // off right
+        st.BindDraw(32, 2, 0, 0, 24, 24, 10, -40);              // off top
+        st.BindDraw(33, 2, 0, 0, 24, 24, 10, H + 20);           // off bottom
+        st.BindDraw(34, 2, 0, 0, 24, 24, W + 50, 20);
+        st.SetCurrentRotation(34, (0, 0, 1), 37.0);             // rotated offscreen
+        st.BindDraw(35, 2, 0, 0, 24, 24, -50, 20);
+        st.SetObjectAnchor(35, (-50, 20, 0));
+        st.SetCurrentScale(35, (-150, 150, 100));               // flipped/scaled around (-50,20) -> [-86, -50], off left
+
+        // Offscreen surfaceless Fill -> MUST be culled!
+        st.BindDraw(36, 99, 0, 0, 20, 20, W + 30, 10);
+        st.SetStaticObjectColorResolved(36, 0, 255, 0xff0000);
+
+        FrameDescription culled = gfx.LowerFrame(clock.NowMs);
+        FrameDescription unculled = gfx.LowerFrame(clock.NowMs, decisions: new Dictionary<long, string>());
+
+        // Culled keeps exactly the 4 onscreen/near-edge items (10, 20, 21, 22); unculled emits all 11!
+        Assert.Equal(4, culled.Items.Count);
+        Assert.Equal(11, unculled.Items.Count);
+
+        var rCulled = new ReferenceRenderer(canvas);
+        var rUnculled = new ReferenceRenderer(canvas);
+        rCulled.Draw(culled);
+        rUnculled.Draw(unculled);
+        AssertPixelsEqual(rUnculled.Pixels, rCulled.Pixels);
+    }
+
+    [Fact]
+    public void ReferenceRenderer_AntiScrollThrashHysteresis_AndGrowingPrefixReuse_BitExact()
+    {
+        const int W = 160, H = 96;
+        var clock = new FrameClock();
+        var canvas = new Sys4LogicalCanvas(W, H);
+        var gfx = new Graphics(null, clock, canvas);
+        FillPattern(gfx, 1, W, H, 15, transparentBorder: false);
+        FillPattern(gfx, 2, 16, 16, 45, transparentBorder: true);
+        FillPattern(gfx, 3, 16, 16, 85, transparentBorder: true);
+
+        GfxState st = gfx.State;
+        st.BindDraw(10000, 1, 0, 0, W, H, 0, 0);
+        for (int i = 1; i <= 24; i++)
+            st.BindDraw(10000 + i, 2, 0, 0, 16, 16, (i * 11) % (W - 16), (i * 7) % (H - 16));
+        st.BindDraw(30000, 3, 0, 0, 16, 16, 20, 20);
+        st.SetSrcRect(30000, 2, 2, 50);
+
+        // Part A: Continuous map scrolling (StaticPrefixVersion bumps every frame for 10 frames)
+        // Must capture only once (frame 0) and defer during scrolling, then recapture once scrolling stops!
+        var rr = new ReferenceRenderer(canvas);
+        for (int f = 0; f < 10; f++)
+        {
+            clock.Advance(16);
+            st.SetCurrentTranslation(10001, (f * 2, 0, 0));
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            rr.Draw(fr);
+            var refRr = new ReferenceRenderer(canvas);
+            refRr.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(refRr.Pixels, rr.Pixels);
+        }
+        Assert.Equal(1, rr.PrefixCacheCaptureCount);
+
+        // Stop scrolling: frame 10 matches deferred version -> captures (2); frames 11..12 hit!
+        int hitsBeforeStop = rr.PrefixCacheHitCount;
+        for (int f = 0; f < 3; f++)
+        {
+            clock.Advance(16);
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            rr.Draw(fr);
+            var refRr = new ReferenceRenderer(canvas);
+            refRr.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(refRr.Pixels, rr.Pixels);
+        }
+        Assert.Equal(2, rr.PrefixCacheCaptureCount);
+        Assert.True(rr.PrefixCacheHitCount >= hitsBeforeStop + 2,
+            $"Expected >= 2 prefix hits after scrolling stops, got {rr.PrefixCacheHitCount - hitsBeforeStop}");
+
+        // Part B: Growing-prefix reuse — adding 20 new static items after cached 25 extends prefix incrementally!
+        int capturesBeforeGrow = rr.PrefixCacheCaptureCount;
+        int hitsBeforeGrow = rr.PrefixCacheHitCount;
+        for (int i = 25; i < 45; i++)
+            st.BindDraw(10000 + i, 2, 0, 0, 16, 16, (i * 13) % (W - 16), (i * 9) % (H - 16));
+
+        for (int f = 0; f < 2; f++)
+        {
+            clock.Advance(16);
+            FrameDescription fr = gfx.LowerFrame(clock.NowMs);
+            rr.Draw(fr);
+            var refRr = new ReferenceRenderer(canvas);
+            refRr.Draw(CloneWithoutPrefixTag(fr));
+            AssertPixelsEqual(refRr.Pixels, rr.Pixels);
+        }
+        // Frame 0 of grown prefix hits the cached leading 25 and extends in-place (+1 hit, +1 capture);
+        // Frame 1 hits the full 45-item prefix (+1 hit, 0 extra captures).
+        Assert.Equal(capturesBeforeGrow + 1, rr.PrefixCacheCaptureCount);
+        Assert.Equal(hitsBeforeGrow + 2, rr.PrefixCacheHitCount);
+    }
+
+    [Fact]
+    public void VmFrame_Inline128IntsAndInlineFloatsPointers_MatchDictionarySemanticsAcrossInlineAndOverflow()
+    {
+        var frame = new Frame();
+
+        // Integers: inline [0..127] (both 64-bit bitmasks!) + negative & overflow keys.
+        int[] intKeys = [0, 1, 31, 32, 63, 64, 65, 127, -1, 128, 500];
+        var expInts = new Dictionary<int, long>();
+        foreach (int k in intKeys)
+        {
+            long val = unchecked((int)(k * 1009 - 77));
+            frame.SetInteger(k, val);
+            expInts[k] = val;
+        }
+        // Overwrite one inline & one overflow slot.
+        frame.SetInteger(64, -9999);
+        expInts[64] = -9999;
+        frame.SetInteger(500, 123456);
+        expInts[500] = 123456;
+
+        Assert.Equal(expInts.Count, frame.I.Count);
+        foreach (var (k, v) in expInts)
+        {
+            Assert.True(frame.I.ContainsKey(k));
+            Assert.True(frame.TryGetInteger(k, out long got));
+            Assert.Equal(v, got);
+            Assert.Equal(v, frame.I[k]);
+        }
+        Assert.False(frame.I.ContainsKey(2));
+        Assert.False(frame.I.ContainsKey(129));
+        Assert.Equal(expInts, frame.I.ToDictionary(kv => kv.Key, kv => kv.Value));
+
+        // Floats: inline [0..31] + overflow
+        int[] floatKeys = [0, 15, 31, -2, 32, 99];
+        var expFloats = new Dictionary<int, long>();
+        foreach (int k in floatKeys)
+        {
+            long bits = BitConverter.SingleToInt32Bits(k * 1.25f + 0.5f);
+            frame.SetFloat(k, bits);
+            expFloats[k] = bits;
+        }
+        Assert.Equal(expFloats.Count, frame.F.Count);
+        foreach (var (k, v) in expFloats)
+        {
+            Assert.True(frame.F.ContainsKey(k));
+            Assert.True(frame.TryGetFloat(k, out long got));
+            Assert.Equal(v, got);
+            Assert.Equal(v, frame.GetFloat(k));
+        }
+        Assert.Equal(expFloats, frame.F.ToDictionary(kv => kv.Key, kv => kv.Value));
+
+        // Pointers: inline [0..31] + overflow
+        int[] ptrKeys = [0, 16, 31, -3, 32, 70];
+        var expPtrs = new Dictionary<int, VmAddress>();
+        foreach (int k in ptrKeys)
+        {
+            VmAddress addr = (k & 1) == 0 ? VmAddress.Global(k + 100) : VmAddress.LocalInteger(k + 10);
+            frame.SetPointer(k, addr);
+            expPtrs[k] = addr;
+        }
+        Assert.Equal(expPtrs.Count, frame.P.Count);
+        foreach (var (k, v) in expPtrs)
+        {
+            Assert.True(frame.P.ContainsKey(k));
+            Assert.True(frame.TryGetPointer(k, out VmAddress got));
+            Assert.Equal(v, got);
+            Assert.Equal(v, frame.GetPointer(k));
+        }
+        Assert.Equal(expPtrs, frame.P.ToDictionary(kv => kv.Key, kv => kv.Value));
+
+        // Float pointers: inline [0..15] + overflow
+        int[] fptrKeys = [0, 7, 15, -4, 16, 40];
+        var expFptrs = new Dictionary<int, VmAddress>();
+        foreach (int k in fptrKeys)
+        {
+            VmAddress addr = VmAddress.Global(k + 200);
+            frame.SetFloatPointer(k, addr);
+            expFptrs[k] = addr;
+        }
+        Assert.Equal(expFptrs.Count, frame.FP.Count);
+        foreach (var (k, v) in expFptrs)
+        {
+            Assert.True(frame.FP.ContainsKey(k));
+            Assert.True(frame.TryGetFloatPointer(k, out VmAddress got));
+            Assert.Equal(v, got);
+            Assert.Equal(v, frame.GetFloatPointerOrDefault(k));
+        }
+        Assert.Equal(VmAddress.Global(0), frame.GetFloatPointerOrDefault(1));
+        Assert.Equal(expFptrs, frame.FP.ToDictionary(kv => kv.Key, kv => kv.Value));
+
+        frame.ClearIntegers();
+        Assert.Empty(frame.I);
+        Assert.False(frame.TryGetInteger(64, out _));
+    }
+
+    [Fact]
+    public void AgercMap_Extended1000Walls_ExportModifiesCells_X87Parity_AndScriptMemoryReadIntegerRange()
+    {
+        // 1. ExportModifiesCells true ONLY for _FindClash@20 and _CalcSymParams@20.
+        Assert.True(AgercMap.ExportModifiesCells("_FindClash@20"));
+        Assert.True(AgercMap.ExportModifiesCells("_CalcSymParams@20"));
+        foreach (string name in AgercMap.MapExportNames)
+            Assert.Equal(name == "_FindClash@20", AgercMap.ExportModifiesCells(name));
+
+        // 2. Extended 1,000-wall AGERC map (Fukan layout) + x87 (1<<24)+1 rounding + DivideFault parity.
+        var map = new AgercMap();
+        map.EnableExtendedLayout();
+        const int wallCount = 1000;
+        var wallX = new int[wallCount * AgercMap.PointsPerPolygon];
+        var wallY = new int[wallCount * AgercMap.PointsPerPolygon];
+        var wallN = new int[wallCount];
+        var wallCr = new int[wallCount];
+        // Place dummy faraway walls at 0..997, x87 test wall at 998, and normal crossing/near wall at 999.
+        for (int p = 0; p < wallCount - 2; p++)
+        {
+            int b = p * AgercMap.PointsPerPolygon;
+            wallX[b] = -50000 - p * 10; wallY[b] = -50000;
+            wallX[b + 1] = -50000 - p * 10; wallY[b + 1] = -49990;
+            wallN[p] = 2; wallCr[p] = 1;
+        }
+        const int x87 = (1 << 24) + 1;
+        int b998 = 998 * AgercMap.PointsPerPolygon;
+        wallX[b998] = x87; wallY[b998] = -10;
+        wallX[b998 + 1] = x87; wallY[b998 + 1] = 10;
+        wallN[998] = 2; wallCr[998] = 1;
+
+        int b999 = 999 * AgercMap.PointsPerPolygon;
+        wallX[b999] = 100; wallY[b999] = -20;
+        wallX[b999 + 1] = 100; wallY[b999 + 1] = 20;
+        wallN[999] = 2; wallCr[999] = 1;
+
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetMapWallPX@20", wallX).Status);
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetMapWallPY@20", wallY).Status);
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetMapWallPN@20", wallN).Status);
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetMapWallCr@20", wallCr).Status);
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetMapParams@20", [wallCount, 0, 0]).Status);
+        Assert.Equal(AgercCallStatus.Done, map.Call("_InitRect@20", []).Status);
+
+        // Crossing wall 999
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetChParams@20", [80, 0, 120, 0, 2]).Status);
+        int[] cells = new int[7];
+        AgercCallResult rCross = map.Call("_FindClash@20", cells);
+        Assert.Equal((AgercCallStatus.Done, 1), (rCross.Status, rCross.Value));
+        Assert.Equal([999, 0, 100, 0, 100, 0, 0], cells);
+
+        // Near-edge hit on wall 999 (fast float path)
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetChParams@20", [80, 0, 97, 0, 4]).Status);
+        Array.Clear(cells);
+        AgercCallResult rNear = map.Call("_FindClash@20", cells);
+        Assert.Equal((AgercCallStatus.Done, 1), (rNear.Status, rNear.Value));
+        Assert.Equal([999, 0, 100, 0, 97, 0, 0], cells);
+
+        // x87 (1<<24)+1 single-precision rounding parity on wall 998
+        Assert.Equal(AgercCallStatus.Done, map.Call("_SetChParams@20", [x87 - 7, 0, x87 - 2, 0, 3]).Status);
+        Array.Clear(cells);
+        AgercCallResult rX87 = map.Call("_FindClash@20", cells);
+        Assert.Equal((AgercCallStatus.Done, 1), (rX87.Status, rX87.Value));
+        Assert.Equal([998, 0, 1 << 24, 0, x87 - 2, 0, 0], cells);
+
+        // 3. ScriptMemory.ReadIntegerRange across negative, multi-page, empty-page, and overflow regions.
+        var mem = new ScriptMemory();
+        mem.SetInteger(-3, -333);
+        mem.SetInteger(0, 10);
+        mem.SetInteger(4095, 40950);
+        mem.SetInteger(4096, 40960);
+        mem.SetInteger(8193, 81930);
+        mem.SetInteger(600000, 777777); // above PageCapacity -> overflow dictionary
+
+        int[] span1 = new int[4105];
+        mem.ReadIntegerRange(-4, span1);
+        for (int i = 0; i < span1.Length; i++)
+            Assert.Equal((int)mem.Integer(-4 + i), span1[i]);
+
+        int[] span2 = new int[16];
+        mem.ReadIntegerRange(8190, span2);
+        for (int i = 0; i < span2.Length; i++)
+            Assert.Equal((int)mem.Integer(8190 + i), span2[i]);
+
+        int[] span3 = new int[10];
+        mem.ReadIntegerRange(599995, span3);
+        for (int i = 0; i < span3.Length; i++)
+            Assert.Equal((int)mem.Integer(599995 + i), span3[i]);
     }
 }

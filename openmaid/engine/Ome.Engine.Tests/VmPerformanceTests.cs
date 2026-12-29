@@ -198,51 +198,52 @@ public class VmPerformanceTests
         Assert.Equal(0, frame.GetInteger(32));
         Assert.Equal(0, frame.GetInteger(-1));
 
-        // Populate all 32 inline slots plus overflow slots.
-        for (int i = 0; i < Frame.InlineIntegerCapacity; i++)
+        // Populate all inline slots plus overflow slots.
+        int cap = Frame.InlineIntegerCapacity;
+        for (int i = 0; i < cap; i++)
             frame.SetInteger(i, i == 5 ? 0 : i * 100);
-        frame.SetInteger(32, 3200);
-        frame.SetInteger(128, 0x8000_0000L); // normalizes to int.MinValue
+        frame.SetInteger(cap, cap * 100);
+        frame.SetInteger(cap + 96, 0x8000_0000L); // normalizes to int.MinValue
         frame.SetInteger(-3, -300);
 
-        Assert.Equal(35, frame.I.Count);
+        Assert.Equal(cap + 3, frame.I.Count);
         Assert.True(frame.I.ContainsKey(5));
         Assert.Equal(0, frame.I[5]);
-        Assert.Equal(3100, frame.GetInteger(31));
-        Assert.Equal(3200, frame.GetInteger(32));
-        Assert.Equal(int.MinValue, frame.GetInteger(128));
+        Assert.Equal((cap - 1) * 100, frame.GetInteger(cap - 1));
+        Assert.Equal(cap * 100, frame.GetInteger(cap));
+        Assert.Equal(int.MinValue, frame.GetInteger(cap + 96));
         Assert.Equal(-300, frame.GetInteger(-3));
-        Assert.False(frame.I.ContainsKey(33));
-        Assert.Throws<KeyNotFoundException>(() => frame.I[33]);
+        Assert.False(frame.I.ContainsKey(cap + 1));
+        Assert.Throws<KeyNotFoundException>(() => frame.I[cap + 1]);
 
         // Overwriting inline and overflow slots updates values without changing Count.
         frame.SetInteger(0, -1);
-        frame.SetInteger(31, 999);
-        frame.SetInteger(32, 4444);
-        Assert.Equal(35, frame.I.Count);
+        frame.SetInteger(cap - 1, 999);
+        frame.SetInteger(cap, 4444);
+        Assert.Equal(cap + 3, frame.I.Count);
         Assert.Equal(-1, frame.I[0]);
-        Assert.Equal(999, frame.I[31]);
-        Assert.Equal(4444, frame.I[32]);
+        Assert.Equal(999, frame.I[cap - 1]);
+        Assert.Equal(4444, frame.I[cap]);
 
         // Enumeration covers every written inline and overflow key.
         var materialized = frame.I.ToDictionary(kv => kv.Key, kv => kv.Value);
-        Assert.Equal(35, materialized.Count);
+        Assert.Equal(cap + 3, materialized.Count);
         Assert.Equal(-1, materialized[0]);
         Assert.Equal(0, materialized[5]);
-        Assert.Equal(999, materialized[31]);
-        Assert.Equal(4444, materialized[32]);
-        Assert.Equal(int.MinValue, materialized[128]);
+        Assert.Equal(999, materialized[cap - 1]);
+        Assert.Equal(4444, materialized[cap]);
+        Assert.Equal(int.MinValue, materialized[cap + 96]);
         Assert.Equal(-300, materialized[-3]);
 
         // ClearIntegers resets both inline and overflow storage cleanly.
         frame.ClearIntegers();
         Assert.Empty(frame.I);
         Assert.Equal(0, frame.GetInteger(0));
-        Assert.Equal(0, frame.GetInteger(31));
-        Assert.Equal(0, frame.GetInteger(32));
+        Assert.Equal(0, frame.GetInteger(cap - 1));
+        Assert.Equal(0, frame.GetInteger(cap));
         Assert.Equal(0, frame.GetInteger(-3));
         Assert.False(frame.TryGetInteger(5, out _));
-        Assert.False(frame.TryGetInteger(32, out _));
+        Assert.False(frame.TryGetInteger(cap, out _));
     }
 
     // -------------------------------------------------------------------------

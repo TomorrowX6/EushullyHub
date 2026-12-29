@@ -259,7 +259,7 @@ public sealed class ResourceMap
             }
         }
 
-        Span<byte> header = stackalloc byte[BmpHeaderBytes];
+        Span<byte> header = stackalloc byte[TextureProbeHeaderBytes];
         try
         {
             using Stream stream = _store.Open(entry);
@@ -417,6 +417,7 @@ public sealed class ResourceMap
     // The bytes the header test reads: a BMP's file and information headers (14 + 40), whose bit count is at 28, and
     // the AGF fields it tests, its type at 4 and the zero at 8.
     private const int BmpHeaderBytes = 54;
+    private const int TextureProbeHeaderBytes = 1024;
     private const int BmpBitCountOffset = 28;
     private const int AgfHeaderBytes = 12;
     private static ReadOnlySpan<byte> PngSignature => [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a];

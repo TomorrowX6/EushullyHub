@@ -1068,6 +1068,30 @@ public static unsafe class NativeExports
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public unsafe struct SwitchAgercOpArgs
+    {
+        public int* WallX;
+        public int* WallY;
+        public int* Points;
+        public int* Boxes;
+        public int* PointCounts;
+        public int* WallCollides;
+        public int* OutResult;
+        public int SubOp;
+        public int Count;
+        public int FromX;
+        public int FromY;
+        public int ToX;
+        public int ToY;
+        public int Radius;
+        public int RadiusSq;
+        public int StartPoly;
+        public int StartEdge;
+        public int QueryX;
+        public int QueryY;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     public struct SwitchNativeAccelTable
     {
         public int AbiVersion;
@@ -1096,6 +1120,10 @@ public static unsafe class NativeExports
     private const int SwitchBufCrc32Reflected = 7;
     private const int SwitchBufRevealRects = 8;
     private const int SwitchBufSetClipRect = 9;
+    private const int SwitchBufAgercOp = 10;
+
+    private const int SwitchAgercFindClash = 0;
+    private const int SwitchAgercPointInPolygons = 1;
 
     private const int SwitchSurfFillRect = 0;
     private const int SwitchSurfBlitAlphaKey = 1;
@@ -1108,6 +1136,7 @@ public static unsafe class NativeExports
     private const int SwitchSurfMovieMaskExtract = 8;
     private const int SwitchSurfMovieMaskApply = 9;
     private const int SwitchSurfMosaicRect = 10;
+    private const int SwitchSurfCopyRect = 11;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static bool VerifySwitchBlendKindAbi()
@@ -1255,6 +1284,76 @@ public static unsafe class NativeExports
                         Arg64 = unchecked((long)(nuint)r),
                     };
                     return bufferOp(&args) != 0;
+                }
+            };
+        return true;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool TryRegisterSwitchAgerc(delegate* unmanaged[Cdecl]<SwitchBufferOpArgs*, int> bufferOp)
+    {
+        if (bufferOp == null || sizeof(SwitchAgercOpArgs) != 104)
+        {
+            Ome.Engine.Hosting.NativeAcceleration.AgercFindClash = null;
+            Ome.Engine.Hosting.NativeAcceleration.AgercPointInPolygons = null;
+            return false;
+        }
+        Ome.Engine.Hosting.NativeAcceleration.AgercFindClash =
+            (int[] wallX, int[] wallY, int[] points, int[] boxes, int[] pointCounts, int[] wallCollides,
+             int count, int fromX, int fromY, ref int toX, ref int toY, int radius, int radiusSq,
+             int startPoly, int startEdge, Span<int> outResult) =>
+            {
+                if (count <= 0 || outResult.Length < 7
+                    || wallX.Length < count * 100 || wallY.Length < count * 100
+                    || points.Length < count * 200 || boxes.Length < count * 4
+                    || pointCounts.Length < count || wallCollides.Length < count)
+                    return -1;
+                fixed (int* wx = wallX, wy = wallY, pts = points, bx = boxes, pc = pointCounts, wc = wallCollides, o = outResult)
+                {
+                    SwitchAgercOpArgs agercArgs = new()
+                    {
+                        WallX = wx, WallY = wy, Points = pts, Boxes = bx,
+                        PointCounts = pc, WallCollides = wc, OutResult = o,
+                        SubOp = SwitchAgercFindClash, Count = count,
+                        FromX = fromX, FromY = fromY, ToX = toX, ToY = toY,
+                        Radius = radius, RadiusSq = radiusSq,
+                        StartPoly = startPoly, StartEdge = startEdge,
+                    };
+                    SwitchBufferOpArgs bufArgs = new()
+                    {
+                        Op = SwitchBufAgercOp,
+                        Arg0 = SwitchAgercFindClash,
+                        Arg64 = unchecked((long)(nuint)(&agercArgs)),
+                    };
+                    int rc = bufferOp(&bufArgs);
+                    if (rc == 1)
+                    {
+                        toX = outResult[4];
+                        toY = outResult[5];
+                    }
+                    return rc;
+                }
+            };
+        Ome.Engine.Hosting.NativeAcceleration.AgercPointInPolygons =
+            (int[] points, int[] boxes, int[] pointCounts, int count, int x, int y) =>
+            {
+                if (count <= 0 || points.Length < count * 200 || boxes.Length < count * 4 || pointCounts.Length < count)
+                    return -2;
+                fixed (int* pts = points, bx = boxes, pc = pointCounts)
+                {
+                    SwitchAgercOpArgs agercArgs = new()
+                    {
+                        Points = pts, Boxes = bx, PointCounts = pc,
+                        SubOp = SwitchAgercPointInPolygons, Count = count,
+                        QueryX = x, QueryY = y,
+                    };
+                    SwitchBufferOpArgs bufArgs = new()
+                    {
+                        Op = SwitchBufAgercOp,
+                        Arg0 = SwitchAgercPointInPolygons,
+                        Arg64 = unchecked((long)(nuint)(&agercArgs)),
+                    };
+                    return bufferOp(&bufArgs);
                 }
             };
         return true;
@@ -1454,6 +1553,16 @@ public static unsafe class NativeExports
                 bufferOp(&args);
             };
 
+            try
+            {
+                TryRegisterSwitchAgerc(bufferOp);
+            }
+            catch
+            {
+                Ome.Engine.Hosting.NativeAcceleration.AgercFindClash = null;
+                Ome.Engine.Hosting.NativeAcceleration.AgercPointInPolygons = null;
+            }
+
             mask |= 0x008;
         }
         else
@@ -1467,6 +1576,8 @@ public static unsafe class NativeExports
             Ome.Engine.Hosting.NativeAcceleration.Crc32Msb = null;
             Ome.Engine.Hosting.NativeAcceleration.Crc32Reflected = null;
             Ome.Engine.Model.SoftwareAffineRasterizer.NativeSetClipRect = null;
+            Ome.Engine.Hosting.NativeAcceleration.AgercFindClash = null;
+            Ome.Engine.Hosting.NativeAcceleration.AgercPointInPolygons = null;
         }
 
         // Bit 4 (0x010): DrawGlyph
@@ -1759,6 +1870,22 @@ public static unsafe class NativeExports
                 }
             };
 
+            Ome.Engine.Hosting.NativeAcceleration.SurfaceCopyRect = (src, srcW, srcH, dst, dstW, dstH, sx, sy, w, h, dx, dy) =>
+            {
+                if (src.Length < (long)srcW * srcH * 4 || dst.Length < (long)dstW * dstH * 4 || w <= 0 || h <= 0)
+                    return false;
+                fixed (byte* s = src, d = dst)
+                {
+                    SwitchSurfaceOpArgs args = new()
+                    {
+                        Dst = d, Src = s, Op = SwitchSurfCopyRect,
+                        DstW = dstW, DstH = dstH, SrcW = srcW, SrcH = srcH,
+                        Sx = sx, Sy = sy, Sw = w, Sh = h, Dx = dx, Dy = dy,
+                    };
+                    return surfaceOp(&args) != 0;
+                }
+            };
+
             mask |= 0x100;
         }
         else
@@ -1774,6 +1901,7 @@ public static unsafe class NativeExports
             Ome.Engine.Hosting.NativeAcceleration.MovieMaskExtract = null;
             Ome.Engine.Hosting.NativeAcceleration.MovieMaskApply = null;
             Ome.Engine.Hosting.NativeAcceleration.MosaicRect = null;
+            Ome.Engine.Hosting.NativeAcceleration.SurfaceCopyRect = null;
         }
 
         // Bit 9 (0x200): ConfigureEngineThread

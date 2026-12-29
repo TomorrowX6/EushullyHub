@@ -34,6 +34,13 @@ enum {
     SWITCH_BUF_CRC32_REFLECTED = 7,
     SWITCH_BUF_REVEAL_RECTS = 8,
     SWITCH_BUF_SET_CLIP_RECT = 9,
+    SWITCH_BUF_AGERC_OP = 10,
+};
+
+// AGERC sub-opcodes for SwitchAgercOpArgs.sub_op (dispatched via SWITCH_BUF_AGERC_OP).
+enum {
+    SWITCH_AGERC_FIND_CLASH = 0,
+    SWITCH_AGERC_POINT_IN_POLYGONS = 1,
 };
 
 // Surface opcodes for SwitchSurfaceOpArgs.op.
@@ -49,6 +56,7 @@ enum {
     SWITCH_SURF_MOVIE_MASK_EXTRACT = 8,
     SWITCH_SURF_MOVIE_MASK_APPLY = 9,
     SWITCH_SURF_MOSAIC_RECT = 10,
+    SWITCH_SURF_COPY_RECT = 11,
 };
 
 // All accel functions take a single pointer argument so Mono-NX's interpreter uses
@@ -250,8 +258,31 @@ typedef struct {
     float pad0;
 } SwitchLeafArgs;
 
+typedef struct {
+    const int32_t *wall_x;
+    const int32_t *wall_y;
+    const int32_t *points;
+    const int32_t *boxes;
+    const int32_t *point_counts;
+    const int32_t *wall_collides;
+    int32_t *out_result;   // FindClash: [poly, edge, contactX, contactY, toX, toY, atEnd] (7 ints)
+    int32_t sub_op;
+    int32_t count;
+    int32_t from_x;
+    int32_t from_y;
+    int32_t to_x;
+    int32_t to_y;
+    int32_t radius;
+    int32_t radius_sq;
+    int32_t start_poly;
+    int32_t start_edge;
+    int32_t query_x;
+    int32_t query_y;
+} SwitchAgercOpArgs;
+
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && (defined(__LP64__) || defined(_WIN64))
 _Static_assert(sizeof(SwitchLeafArgs) == 136, "SwitchLeafArgs size");
+_Static_assert(sizeof(SwitchAgercOpArgs) == 104, "SwitchAgercOpArgs size");
 #endif
 
 typedef struct {
