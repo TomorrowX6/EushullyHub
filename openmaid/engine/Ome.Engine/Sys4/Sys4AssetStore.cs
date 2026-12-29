@@ -139,6 +139,7 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
     private volatile DirectoryIndex[] _looseIndices;
     private readonly ConcurrentDictionary<string, DirectoryIndex> _archiveDirIndices = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, CachedArchive> _archiveHandles = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(int PackId, string Archive), CachedArchive> _archiveHandlesByKey = new();
     private volatile bool _disposed;
 
     public Sys4AssetCatalog Catalog { get; }
@@ -283,9 +284,16 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
 
     private CachedArchive GetArchiveHandle(AssetEntry entry)
     {
+        (int PackId, string Archive) key = (entry.PackId, entry.Archive);
+        if (_archiveHandlesByKey.TryGetValue(key, out CachedArchive? fastExisting))
+            return fastExisting;
+
         string archivePath = ArchivePath(entry);
         if (_archiveHandles.TryGetValue(archivePath, out CachedArchive? existing))
+        {
+            _archiveHandlesByKey.TryAdd(key, existing);
             return existing;
+        }
 
         SafeFileHandle handle = File.OpenHandle(
             archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.RandomAccess);
@@ -311,9 +319,11 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
             if (_archiveHandles.TryGetValue(archivePath, out CachedArchive? raceWinner))
             {
                 created.Dispose();
+                _archiveHandlesByKey[key] = raceWinner;
                 return raceWinner;
             }
             _archiveHandles[archivePath] = created;
+            _archiveHandlesByKey[key] = created;
             return created;
         }
     }
@@ -347,6 +357,7 @@ public sealed class Sys4AssetStore : IAssetStore, IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            _archiveHandlesByKey.Clear();
             foreach (KeyValuePair<string, CachedArchive> pair in _archiveHandles)
             {
                 if (_archiveHandles.TryRemove(pair.Key, out CachedArchive? archive))

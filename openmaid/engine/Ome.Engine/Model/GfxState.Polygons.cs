@@ -132,6 +132,15 @@ public sealed partial class GfxState
     /// keeps <paramref name="stage"/> to those two: native writes at record +0x1c + stage * 4 unchecked.</summary>
     public void SetPolygonTexture(long handle, int stage, int surfaceSlot)
     {
+        if (_scene.Polygons.TryGetValue(handle, out GfxPolygon? existing))
+        {
+            int current = stage == 0 ? existing.TextureSlot0 : existing.TextureSlot1;
+            if (current == surfaceSlot) return;
+            if (stage == 0) existing.TextureSlot0 = surfaceSlot;
+            else existing.TextureSlot1 = surfaceSlot;
+            MarkHandleMutation(handle, animFlagsMayChange: false);
+            return;
+        }
         GfxPolygon polygon = GetOrCreatePolygon(handle);
         if (stage == 0) polygon.TextureSlot0 = surfaceSlot;
         else polygon.TextureSlot1 = surfaceSlot;
@@ -155,6 +164,18 @@ public sealed partial class GfxState
     /// on, now from this colour.</summary>
     public void SetPolygonColor(long handle, int blendMode, uint argb)
     {
+        if (_scene.Polygons.TryGetValue(handle, out GfxPolygon? existing))
+        {
+            if (existing.BlendMode == blendMode
+                && existing.Color == argb
+                && existing.ShownColor == argb)
+                return;
+            existing.BlendMode = blendMode;
+            existing.Color = argb;
+            existing.ShownColor = argb;
+            MarkHandleMutation(handle, animFlagsMayChange: false);
+            return;
+        }
         GfxPolygon polygon = GetOrCreatePolygon(handle);
         polygon.BlendMode = blendMode;
         polygon.Color = argb;

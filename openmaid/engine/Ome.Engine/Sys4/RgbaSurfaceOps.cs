@@ -87,6 +87,10 @@ public static class RgbaSurfaceOps
         long sx = sourceX, sy = sourceY, dx = destinationX, dy = destinationY;
         long w = width, h = height;
         if (w <= 0 || h <= 0) return false;
+        if (Ome.Engine.Hosting.NativeAcceleration.SurfaceCopyRect is { } nativeCopy)
+            return nativeCopy(source.Pixels, source.Width, source.Height,
+                              destination.Pixels, destination.Width, destination.Height,
+                              sourceX, sourceY, width, height, destinationX, destinationY);
 
         if (sx < 0) { long n = -sx; sx = 0; dx += n; w -= n; }
         if (sy < 0) { long n = -sy; sy = 0; dy += n; h -= n; }

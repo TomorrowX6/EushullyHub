@@ -34,35 +34,93 @@ public readonly record struct VmAddress(VmAddressSpace Space, int Address)
 
 public sealed class Frame
 {
-    /// <summary>Number of inline local integer slots [0..31] stored directly without Dictionary hashing.</summary>
-    public const int InlineIntegerCapacity = 32;
+    /// <summary>Number of inline local integer slots [0..127] stored directly without Dictionary hashing.</summary>
+    public const int InlineIntegerCapacity = 128;
+
+    /// <summary>Number of inline local float slots [0..31] stored directly without Dictionary hashing.</summary>
+    public const int InlineFloatCapacity = 32;
+
+    /// <summary>Number of inline local pointer slots [0..31] stored directly without Dictionary hashing.</summary>
+    public const int InlinePointerCapacity = 32;
+
+    /// <summary>Number of inline local float-pointer slots [0..15] stored directly without Dictionary hashing.</summary>
+    public const int InlineFloatPointerCapacity = 16;
 
     private readonly int[] _inlineIntegers = new int[InlineIntegerCapacity];
-    private uint _inlineIntegerPresent;
+    private ulong _inlineIntegerPresent0;
+    private ulong _inlineIntegerPresent1;
     private Dictionary<int, long>? _overflowIntegers;
     private LocalIntegerDictionaryView? _integersView;
-    private Dictionary<int, long>? _floats;
+
+    private long[]? _inlineFloats;
+    private uint _inlineFloatPresent;
+    private Dictionary<int, long>? _overflowFloats;
+    private LocalFloatDictionaryView? _floatsView;
+
     private Dictionary<int, string>? _strings;
-    private Dictionary<int, VmAddress>? _pointers;
+
+    private VmAddress[]? _inlinePointers;
+    private uint _inlinePointerPresent;
+    private Dictionary<int, VmAddress>? _overflowPointers;
+    private LocalAddressDictionaryView? _pointersView;
+
     private Dictionary<int, VmAddress>? _stringPointers;
-    private Dictionary<int, VmAddress>? _floatPointers;
+
+    private VmAddress[]? _inlineFloatPointers;
+    private uint _inlineFloatPointerPresent;
+    private Dictionary<int, VmAddress>? _overflowFloatPointers;
+    private LocalAddressDictionaryView? _floatPointersView;
 
     /// <summary>local-int, each cell in its one form (<see cref="ScriptMemory.IntegerCell"/>); written only through
     /// <see cref="SetInteger"/>.</summary>
     public IReadOnlyDictionary<int, long> I => _integersView ??= new LocalIntegerDictionaryView(this);
-    public Dictionary<int, long> F => _floats ??= new();   // local-float (raw)
+    public IReadOnlyDictionary<int, long> F => _floatsView ??= new LocalFloatDictionaryView(this);   // local-float (raw)
     public Dictionary<int, string> S => _strings ??= new(); // local-string
-    public Dictionary<int, VmAddress> P => _pointers ??= new();  // local-ptr (retains local/global address domain)
+    public IReadOnlyDictionary<int, VmAddress> P => _pointersView ??= new LocalAddressDictionaryView(this, isFloatPointer: false);  // local-ptr (retains local/global address domain)
     public Dictionary<int, VmAddress> SP => _stringPointers ??= new(); // local-string-ptr (same, for the string banks)
-    public Dictionary<int, VmAddress> FP => _floatPointers ??= new(); // local-float-ptr (AGE 4.38D; a float cell of a frame or of the globals)
+    public IReadOnlyDictionary<int, VmAddress> FP => _floatPointersView ??= new LocalAddressDictionaryView(this, isFloatPointer: true); // local-float-ptr (AGE 4.38D; a float cell of a frame or of the globals)
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long GetFloat(int index)
-        => _floats != null && _floats.TryGetValue(index, out long value) ? value : 0L;
+    {
+        if ((uint)index < InlineFloatCapacity)
+            return _inlineFloats != null ? _inlineFloats[index] : 0L;
+        return _overflowFloats != null && _overflowFloats.TryGetValue(index, out long value) ? value : 0L;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetFloat(int index, long bits)
-        => (_floats ??= new())[index] = bits;
+    {
+        if ((uint)index < InlineFloatCapacity)
+        {
+            long[] arr = _inlineFloats ??= new long[InlineFloatCapacity];
+            arr[index] = bits;
+            _inlineFloatPresent |= 1u << index;
+            return;
+        }
+        SetOverflowFloat(index, bits);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetOverflowFloat(int index, long bits)
+        => (_overflowFloats ??= new Dictionary<int, long>())[index] = bits;
+
+    public bool TryGetFloat(int index, out long bits)
+    {
+        if ((uint)index < InlineFloatCapacity)
+        {
+            if ((_inlineFloatPresent & (1u << index)) != 0)
+            {
+                bits = _inlineFloats![index];
+                return true;
+            }
+            bits = 0L;
+            return false;
+        }
+        if (_overflowFloats != null) return _overflowFloats.TryGetValue(index, out bits);
+        bits = 0L;
+        return false;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string GetString(int index)
@@ -74,11 +132,47 @@ public sealed class Frame
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public VmAddress GetPointer(int index)
-        => _pointers != null && _pointers.TryGetValue(index, out VmAddress value) ? value : VmAddress.Global(0);
+    {
+        if ((uint)index < InlinePointerCapacity)
+            return (_inlinePointerPresent & (1u << index)) != 0 ? _inlinePointers![index] : VmAddress.Global(0);
+        return _overflowPointers != null && _overflowPointers.TryGetValue(index, out VmAddress value)
+            ? value
+            : VmAddress.Global(0);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetPointer(int index, VmAddress address)
-        => (_pointers ??= new())[index] = address;
+    {
+        if ((uint)index < InlinePointerCapacity)
+        {
+            VmAddress[] arr = _inlinePointers ??= new VmAddress[InlinePointerCapacity];
+            arr[index] = address;
+            _inlinePointerPresent |= 1u << index;
+            return;
+        }
+        SetOverflowPointer(index, address);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetOverflowPointer(int index, VmAddress address)
+        => (_overflowPointers ??= new Dictionary<int, VmAddress>())[index] = address;
+
+    public bool TryGetPointer(int index, out VmAddress address)
+    {
+        if ((uint)index < InlinePointerCapacity)
+        {
+            if ((_inlinePointerPresent & (1u << index)) != 0)
+            {
+                address = _inlinePointers![index];
+                return true;
+            }
+            address = default;
+            return false;
+        }
+        if (_overflowPointers != null) return _overflowPointers.TryGetValue(index, out address);
+        address = default;
+        return false;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public VmAddress GetStringPointer(int index)
@@ -91,18 +185,47 @@ public sealed class Frame
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetFloatPointer(int index, out VmAddress address)
     {
-        if (_floatPointers != null) return _floatPointers.TryGetValue(index, out address);
+        if ((uint)index < InlineFloatPointerCapacity)
+        {
+            if ((_inlineFloatPointerPresent & (1u << index)) != 0)
+            {
+                address = _inlineFloatPointers![index];
+                return true;
+            }
+            address = default;
+            return false;
+        }
+        if (_overflowFloatPointers != null) return _overflowFloatPointers.TryGetValue(index, out address);
         address = default;
         return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public VmAddress GetFloatPointerOrDefault(int index)
-        => _floatPointers != null && _floatPointers.TryGetValue(index, out VmAddress value) ? value : VmAddress.Global(0);
+    {
+        if ((uint)index < InlineFloatPointerCapacity)
+            return (_inlineFloatPointerPresent & (1u << index)) != 0 ? _inlineFloatPointers![index] : VmAddress.Global(0);
+        return _overflowFloatPointers != null && _overflowFloatPointers.TryGetValue(index, out VmAddress value)
+            ? value
+            : VmAddress.Global(0);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetFloatPointer(int index, VmAddress address)
-        => (_floatPointers ??= new())[index] = address;
+    {
+        if ((uint)index < InlineFloatPointerCapacity)
+        {
+            VmAddress[] arr = _inlineFloatPointers ??= new VmAddress[InlineFloatPointerCapacity];
+            arr[index] = address;
+            _inlineFloatPointerPresent |= 1u << index;
+            return;
+        }
+        SetOverflowFloatPointer(index, address);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SetOverflowFloatPointer(int index, VmAddress address)
+        => (_overflowFloatPointers ??= new Dictionary<int, VmAddress>())[index] = address;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long GetInteger(int index)
@@ -119,7 +242,8 @@ public sealed class Frame
         if ((uint)index < InlineIntegerCapacity)
         {
             _inlineIntegers[index] = cell;
-            _inlineIntegerPresent |= 1u << index;
+            if (index < 64) _inlineIntegerPresent0 |= 1UL << index;
+            else _inlineIntegerPresent1 |= 1UL << (index - 64);
             return;
         }
         SetOverflowInteger(index, cell);
@@ -133,7 +257,10 @@ public sealed class Frame
     {
         if ((uint)index < InlineIntegerCapacity)
         {
-            if ((_inlineIntegerPresent & (1u << index)) != 0)
+            bool present = index < 64
+                ? (_inlineIntegerPresent0 & (1UL << index)) != 0
+                : (_inlineIntegerPresent1 & (1UL << (index - 64))) != 0;
+            if (present)
             {
                 value = _inlineIntegers[index];
                 return true;
@@ -148,10 +275,11 @@ public sealed class Frame
 
     public void ClearIntegers()
     {
-        if (_inlineIntegerPresent != 0)
+        if ((_inlineIntegerPresent0 | _inlineIntegerPresent1) != 0)
         {
             Array.Clear(_inlineIntegers);
-            _inlineIntegerPresent = 0;
+            _inlineIntegerPresent0 = 0;
+            _inlineIntegerPresent1 = 0;
         }
         _overflowIntegers?.Clear();
     }
@@ -206,12 +334,16 @@ public sealed class Frame
 
     private sealed class LocalIntegerDictionaryView(Frame frame) : IReadOnlyDictionary<int, long>
     {
-        public int Count => BitOperations.PopCount(frame._inlineIntegerPresent) + (frame._overflowIntegers?.Count ?? 0);
+        public int Count => BitOperations.PopCount(frame._inlineIntegerPresent0)
+                            + BitOperations.PopCount(frame._inlineIntegerPresent1)
+                            + (frame._overflowIntegers?.Count ?? 0);
 
         public bool ContainsKey(int key)
         {
             if ((uint)key < InlineIntegerCapacity)
-                return (frame._inlineIntegerPresent & (1u << key)) != 0;
+                return key < 64
+                    ? (frame._inlineIntegerPresent0 & (1UL << key)) != 0
+                    : (frame._inlineIntegerPresent1 & (1UL << (key - 64))) != 0;
             return frame._overflowIntegers != null && frame._overflowIntegers.ContainsKey(key);
         }
 
@@ -226,12 +358,19 @@ public sealed class Frame
         {
             get
             {
-                uint bits = frame._inlineIntegerPresent;
-                while (bits != 0)
+                ulong bits0 = frame._inlineIntegerPresent0;
+                while (bits0 != 0)
                 {
-                    int index = BitOperations.TrailingZeroCount(bits);
+                    int index = BitOperations.TrailingZeroCount(bits0);
                     yield return index;
-                    bits &= bits - 1;
+                    bits0 &= bits0 - 1;
+                }
+                ulong bits1 = frame._inlineIntegerPresent1;
+                while (bits1 != 0)
+                {
+                    int index = 64 + BitOperations.TrailingZeroCount(bits1);
+                    yield return index;
+                    bits1 &= bits1 - 1;
                 }
                 if (frame._overflowIntegers != null)
                 {
@@ -244,13 +383,20 @@ public sealed class Frame
         {
             get
             {
-                uint bits = frame._inlineIntegerPresent;
                 int[] values = frame._inlineIntegers;
-                while (bits != 0)
+                ulong bits0 = frame._inlineIntegerPresent0;
+                while (bits0 != 0)
                 {
-                    int index = BitOperations.TrailingZeroCount(bits);
+                    int index = BitOperations.TrailingZeroCount(bits0);
                     yield return values[index];
-                    bits &= bits - 1;
+                    bits0 &= bits0 - 1;
+                }
+                ulong bits1 = frame._inlineIntegerPresent1;
+                while (bits1 != 0)
+                {
+                    int index = 64 + BitOperations.TrailingZeroCount(bits1);
+                    yield return values[index];
+                    bits1 &= bits1 - 1;
                 }
                 if (frame._overflowIntegers != null)
                 {
@@ -261,17 +407,190 @@ public sealed class Frame
 
         public IEnumerator<KeyValuePair<int, long>> GetEnumerator()
         {
-            uint bits = frame._inlineIntegerPresent;
             int[] values = frame._inlineIntegers;
-            while (bits != 0)
+            ulong bits0 = frame._inlineIntegerPresent0;
+            while (bits0 != 0)
             {
-                int index = BitOperations.TrailingZeroCount(bits);
+                int index = BitOperations.TrailingZeroCount(bits0);
                 yield return new KeyValuePair<int, long>(index, values[index]);
-                bits &= bits - 1;
+                bits0 &= bits0 - 1;
+            }
+            ulong bits1 = frame._inlineIntegerPresent1;
+            while (bits1 != 0)
+            {
+                int index = 64 + BitOperations.TrailingZeroCount(bits1);
+                yield return new KeyValuePair<int, long>(index, values[index]);
+                bits1 &= bits1 - 1;
             }
             if (frame._overflowIntegers != null)
             {
                 foreach (KeyValuePair<int, long> kv in frame._overflowIntegers) yield return kv;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class LocalFloatDictionaryView(Frame frame) : IReadOnlyDictionary<int, long>
+    {
+        public int Count => BitOperations.PopCount(frame._inlineFloatPresent) + (frame._overflowFloats?.Count ?? 0);
+
+        public bool ContainsKey(int key)
+        {
+            if ((uint)key < InlineFloatCapacity)
+                return (frame._inlineFloatPresent & (1u << key)) != 0;
+            return frame._overflowFloats != null && frame._overflowFloats.ContainsKey(key);
+        }
+
+        public bool TryGetValue(int key, out long value) => frame.TryGetFloat(key, out value);
+
+        public long this[int key]
+            => frame.TryGetFloat(key, out long value)
+                ? value
+                : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public IEnumerable<int> Keys
+        {
+            get
+            {
+                uint bits = frame._inlineFloatPresent;
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return index;
+                    bits &= bits - 1;
+                }
+                if (frame._overflowFloats != null)
+                {
+                    foreach (int key in frame._overflowFloats.Keys) yield return key;
+                }
+            }
+        }
+
+        public IEnumerable<long> Values
+        {
+            get
+            {
+                uint bits = frame._inlineFloatPresent;
+                long[]? values = frame._inlineFloats;
+                if (values != null)
+                {
+                    while (bits != 0)
+                    {
+                        int index = BitOperations.TrailingZeroCount(bits);
+                        yield return values[index];
+                        bits &= bits - 1;
+                    }
+                }
+                if (frame._overflowFloats != null)
+                {
+                    foreach (long value in frame._overflowFloats.Values) yield return value;
+                }
+            }
+        }
+
+        public IEnumerator<KeyValuePair<int, long>> GetEnumerator()
+        {
+            uint bits = frame._inlineFloatPresent;
+            long[]? values = frame._inlineFloats;
+            if (values != null)
+            {
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return new KeyValuePair<int, long>(index, values[index]);
+                    bits &= bits - 1;
+                }
+            }
+            if (frame._overflowFloats != null)
+            {
+                foreach (KeyValuePair<int, long> kv in frame._overflowFloats) yield return kv;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class LocalAddressDictionaryView(Frame frame, bool isFloatPointer) : IReadOnlyDictionary<int, VmAddress>
+    {
+        private uint InlinePresent => isFloatPointer ? frame._inlineFloatPointerPresent : frame._inlinePointerPresent;
+        private VmAddress[]? InlineValues => isFloatPointer ? frame._inlineFloatPointers : frame._inlinePointers;
+        private int InlineCapacity => isFloatPointer ? InlineFloatPointerCapacity : InlinePointerCapacity;
+        private Dictionary<int, VmAddress>? Overflow => isFloatPointer ? frame._overflowFloatPointers : frame._overflowPointers;
+
+        public int Count => BitOperations.PopCount(InlinePresent) + (Overflow?.Count ?? 0);
+
+        public bool ContainsKey(int key)
+        {
+            if ((uint)key < (uint)InlineCapacity)
+                return (InlinePresent & (1u << key)) != 0;
+            return Overflow != null && Overflow.ContainsKey(key);
+        }
+
+        public bool TryGetValue(int key, out VmAddress value)
+            => isFloatPointer ? frame.TryGetFloatPointer(key, out value) : frame.TryGetPointer(key, out value);
+
+        public VmAddress this[int key]
+            => TryGetValue(key, out VmAddress value)
+                ? value
+                : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+
+        public IEnumerable<int> Keys
+        {
+            get
+            {
+                uint bits = InlinePresent;
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return index;
+                    bits &= bits - 1;
+                }
+                if (Overflow is { } ov)
+                {
+                    foreach (int key in ov.Keys) yield return key;
+                }
+            }
+        }
+
+        public IEnumerable<VmAddress> Values
+        {
+            get
+            {
+                uint bits = InlinePresent;
+                VmAddress[]? values = InlineValues;
+                if (values != null)
+                {
+                    while (bits != 0)
+                    {
+                        int index = BitOperations.TrailingZeroCount(bits);
+                        yield return values[index];
+                        bits &= bits - 1;
+                    }
+                }
+                if (Overflow is { } ov)
+                {
+                    foreach (VmAddress value in ov.Values) yield return value;
+                }
+            }
+        }
+
+        public IEnumerator<KeyValuePair<int, VmAddress>> GetEnumerator()
+        {
+            uint bits = InlinePresent;
+            VmAddress[]? values = InlineValues;
+            if (values != null)
+            {
+                while (bits != 0)
+                {
+                    int index = BitOperations.TrailingZeroCount(bits);
+                    yield return new KeyValuePair<int, VmAddress>(index, values[index]);
+                    bits &= bits - 1;
+                }
+            }
+            if (Overflow is { } ov)
+            {
+                foreach (KeyValuePair<int, VmAddress> kv in ov) yield return kv;
             }
         }
 

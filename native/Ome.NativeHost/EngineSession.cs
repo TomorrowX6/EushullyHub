@@ -65,27 +65,29 @@ internal sealed unsafe class EngineSession : IDisposable
     internal const int ScanModeNextDecreased = 6;
     internal const int ScanModeRefresh = 7;
 #if EUSHULLY_ANDROID || EUSHULLY_IOS
-    private const long GpuDecodedImageBudgetBytes       = 32L << 20;
+    private const long GpuDecodedImageBudgetBytes       = 48L << 20;
     private const long SoftwareDecodedImageBudgetBytes  = 80L << 20;
     private const long SoftwarePreparedPixelBudgetBytes = 32L << 20;
     private const long ColorKeyedImageBudgetBytes       = 8L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 4L << 20;
     private const long Live2DModelCacheBudgetBytes      = 32L << 20;
-    private const long ScriptCacheBudgetBytes           = 16L << 20;
-    private const int  MaxCachedScripts                 = 24;
+    private const long ScriptCacheBudgetBytes           = 32L << 20;
+    private const int  MaxCachedScripts                 = 48;
     private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
+    private const long VoiceCacheBudgetBytes            = ResourceAudioAssets.DefaultVoiceCacheBudgetBytes;
     private const int  GlyphCacheCapacity               = 2048;
     private const long ManagedMemoryCapacityBytes       = 0;
 #elif EUSHULLY_SWITCH
     private const long GpuDecodedImageBudgetBytes       = 32L << 20;
-    private const long SoftwareDecodedImageBudgetBytes  = 128L << 20;
-    private const long SoftwarePreparedPixelBudgetBytes = 48L << 20;
-    private const long ColorKeyedImageBudgetBytes       = 16L << 20;
+    private const long SoftwareDecodedImageBudgetBytes  = 256L << 20;
+    private const long SoftwarePreparedPixelBudgetBytes = 96L << 20;
+    private const long ColorKeyedImageBudgetBytes       = 32L << 20;
     private const long DecodedAlphaMaskBudgetBytes      = 8L << 20;
     private const long Live2DModelCacheBudgetBytes      = 32L << 20;
-    private const long ScriptCacheBudgetBytes           = 24L << 20;
-    private const int  MaxCachedScripts                 = 32;
+    private const long ScriptCacheBudgetBytes           = 48L << 20;
+    private const int  MaxCachedScripts                 = 64;
     private const long SoundEffectCacheBudgetBytes      = 12L << 20;
+    private const long VoiceCacheBudgetBytes            = 8L << 20;
     private const int  GlyphCacheCapacity               = 3072;
     private const long SwitchManagedMemoryCapacityBytes = 1536L << 20;
     private const long ManagedMemoryCapacityBytes       = SwitchManagedMemoryCapacityBytes;
@@ -99,6 +101,7 @@ internal sealed unsafe class EngineSession : IDisposable
     private const long ScriptCacheBudgetBytes           = Sys4ScriptProvider.DefaultCacheBudgetBytes;
     private const int  MaxCachedScripts                 = Sys4ScriptProvider.DefaultMaxCachedScripts;
     private const long SoundEffectCacheBudgetBytes      = ResourceAudioAssets.DefaultSoundEffectCacheBudgetBytes;
+    private const long VoiceCacheBudgetBytes            = ResourceAudioAssets.DefaultVoiceCacheBudgetBytes;
     private const int  GlyphCacheCapacity               = 2048;
     private const long ManagedMemoryCapacityBytes       = 0;
 #endif
@@ -598,7 +601,8 @@ internal sealed unsafe class EngineSession : IDisposable
 
         _audioAssets = new ResourceAudioAssets(
             resources, m => Log(0, m),
-            soundEffectCacheBudgetBytes: SoundEffectCacheBudgetBytes);
+            soundEffectCacheBudgetBytes: SoundEffectCacheBudgetBytes,
+            voiceCacheBudgetBytes: VoiceCacheBudgetBytes);
         _audio = new Audio(_audioDevice, _audioAssets,
                            _clock, skipAndAutoNative, audioMixerSettings, settingsStore,
                            timeline: null, rules: build.Rules.Audio);
@@ -734,6 +738,7 @@ internal sealed unsafe class EngineSession : IDisposable
         // Thread-safe subset callable from the SDL render thread (GpuFrameSubmitter OOM recovery).
         _scripts?.ClearCache();
         _audioAssets?.ClearSoundEffectCache();
+        _audioAssets?.ClearVoiceCache();
         _gpuSubmitter?.ReleaseIdleScratch();
         Interlocked.Exchange(ref _pendingTrimLevel, Math.Max(Volatile.Read(ref _pendingTrimLevel), 2));
     }
@@ -743,6 +748,7 @@ internal sealed unsafe class EngineSession : IDisposable
         // Keep this callback allocation-free so it can never throw OutOfMemoryException before GC.Collect runs.
         scripts?.ClearCache();
         _audioAssets?.ClearSoundEffectCache();
+        _audioAssets?.ClearVoiceCache();
         _text.ClearGlyphCaches();
         _gpuSubmitter?.ReleaseIdleScratch();
         if (_renderer != null)
@@ -1089,6 +1095,7 @@ internal sealed unsafe class EngineSession : IDisposable
         if (_disposed || level <= 0) return;
         _scripts?.ClearCache();
         _audioAssets?.ClearSoundEffectCache();
+        _audioAssets?.ClearVoiceCache();
         _gpuSubmitter?.ReleaseIdleScratch();
         _trimRendererCachePending = true;
         if (level >= 2)

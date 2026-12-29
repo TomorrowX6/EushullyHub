@@ -59,11 +59,20 @@ public sealed class ResourceAudioAssets : IAudioAssets
     /// <summary>Maximum payload size for a sound effect to enter the LRU cache (512 KiB).</summary>
     public const int MaxCachedSoundEffectBytes = 512 << 10;
 
+    /// <summary>Default byte budget for cached short voices (4 MiB).</summary>
+    public const long DefaultVoiceCacheBudgetBytes = 4L << 20;
+
+    /// <summary>Maximum payload size for a voice clip to enter the LRU cache (512 KiB).</summary>
+    public const int MaxCachedVoiceBytes = 512 << 10;
+
     private readonly ResourceMap _resources;
     private readonly Action<string>? _warn;
     private readonly ByteBudgetCache<int, AudioClip> _sfxCache;
+    private readonly ByteBudgetCache<int, AudioClip> _voiceCache;
     private readonly int _maxCachedSoundEffectBytes;
+    private readonly int _maxCachedVoiceBytes;
     private readonly object _sfxCacheLock = new();
+    private readonly object _voiceCacheLock = new();
     private Action? _onMemoryPressure;
 
     public ResourceAudioAssets(
@@ -71,15 +80,21 @@ public sealed class ResourceAudioAssets : IAudioAssets
         Action<string>? warn = null,
         long soundEffectCacheBudgetBytes = DefaultSoundEffectCacheBudgetBytes,
         int maxCachedSoundEffectBytes = MaxCachedSoundEffectBytes,
-        Action? onMemoryPressure = null)
+        Action? onMemoryPressure = null,
+        long voiceCacheBudgetBytes = 0,
+        int maxCachedVoiceBytes = MaxCachedVoiceBytes)
     {
         ArgumentNullException.ThrowIfNull(resources);
         ArgumentOutOfRangeException.ThrowIfNegative(soundEffectCacheBudgetBytes);
         ArgumentOutOfRangeException.ThrowIfNegative(maxCachedSoundEffectBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(voiceCacheBudgetBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxCachedVoiceBytes);
         _resources = resources;
         _warn = warn;
         _sfxCache = new ByteBudgetCache<int, AudioClip>(soundEffectCacheBudgetBytes);
+        _voiceCache = new ByteBudgetCache<int, AudioClip>(voiceCacheBudgetBytes);
         _maxCachedSoundEffectBytes = maxCachedSoundEffectBytes;
+        _maxCachedVoiceBytes = maxCachedVoiceBytes;
         _onMemoryPressure = onMemoryPressure;
     }
 
@@ -96,14 +111,56 @@ public sealed class ResourceAudioAssets : IAudioAssets
         get { lock (_sfxCacheLock) return _sfxCache.Count; }
     }
 
+    public long CachedVoiceBytes
+    {
+        get { lock (_voiceCacheLock) return _voiceCache.Bytes; }
+    }
+
+    public int CachedVoiceCount
+    {
+        get { lock (_voiceCacheLock) return _voiceCache.Count; }
+    }
+
     public void ClearSoundEffectCache()
     {
         lock (_sfxCacheLock) _sfxCache.Clear();
     }
 
+    public void ClearVoiceCache()
+    {
+        lock (_voiceCacheLock) _voiceCache.Clear();
+    }
+
     public AudioClip? Bgm(long trackId) => Read(_resources.ResolveBgm(trackId));
 
-    public AudioClip? Voice(long voiceId) => Read(_resources.ResolveVoice(voiceId));
+    public AudioClip? Voice(long voiceId)
+    {
+        AssetEntry? asset = _resources.ResolveVoice(voiceId);
+        if (asset == null) return null;
+
+        bool cacheEnabled = _voiceCache.BudgetBytes > 0 && _maxCachedVoiceBytes > 0;
+        if (cacheEnabled)
+        {
+            lock (_voiceCacheLock)
+            {
+                if (_voiceCache.TryGet(asset.PackedId, out AudioClip? cached))
+                    return cached;
+            }
+        }
+
+        AudioClip? clip = Read(asset);
+        if (cacheEnabled && clip != null
+            && clip.Bytes.Length <= _maxCachedVoiceBytes
+            && clip.Bytes.LongLength <= _voiceCache.BudgetBytes)
+        {
+            lock (_voiceCacheLock)
+            {
+                _voiceCache.Set(asset.PackedId, clip, clip.Bytes.LongLength);
+                _voiceCache.Trim();
+            }
+        }
+        return clip;
+    }
 
     public AudioAssetStream? TryOpenBgmStream(long trackId) => TryOpenStream(_resources.ResolveBgm(trackId));
 
@@ -112,6 +169,7 @@ public sealed class ResourceAudioAssets : IAudioAssets
     public void RecoverMemoryPressure()
     {
         ClearSoundEffectCache();
+        ClearVoiceCache();
         _onMemoryPressure?.Invoke();
     }
 
@@ -182,6 +240,7 @@ public sealed class ResourceAudioAssets : IAudioAssets
         catch (OutOfMemoryException)
         {
             ClearSoundEffectCache();
+            ClearVoiceCache();
             try { _onMemoryPressure?.Invoke(); }
             catch (OutOfMemoryException) { }
             try

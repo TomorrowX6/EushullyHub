@@ -16,9 +16,10 @@ public static class AgfDecoder
     private const int OuterHeaderSize = 0x18;
     // Small sections use ArrayPool<byte>.Shared; large sections (>256 KiB) must NOT rent power-of-two LOH buckets
     // from ArrayPool.Shared (which can pin 60+ MiB across 2/4/8/16/32 MiB buckets on Android). Instead keep a single
-    // reusable bounded scratch slot per section role (<=6 MiB pixel, <=2 MiB alpha) and let oversized one-offs be GC'd.
+    // reusable bounded scratch slot per section role (<=16 MiB pixel for large scrolling HD maps, <=2 MiB alpha) and
+    // let oversized one-offs be GC'd.
     private const int SmallArrayPoolMaxBytes = 256 * 1024;
-    private const int MaxRetainedPixelScratchBytes = 6 * 1024 * 1024;
+    private const int MaxRetainedPixelScratchBytes = 16 * 1024 * 1024;
     private const int MaxRetainedAlphaScratchBytes = 2 * 1024 * 1024;
     private const int ScratchRoundGranularity = 512 * 1024;
 

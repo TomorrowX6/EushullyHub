@@ -183,6 +183,13 @@ public sealed partial class ScriptMemory
         _scene.Integers.ZeroRange(start, last);
     }
 
+    /// <summary>
+    /// Fast bulk copy of global integer cells <c>[start, start + destination.Length)</c> directly from paged storage,
+    /// avoiding per-cell dispatch in large AGERC table uploads (e.g. Fukan's 100,000-int wall arrays).
+    /// </summary>
+    public void ReadIntegerRange(int start, Span<int> destination)
+        => _scene.Integers.ReadRange(start, destination);
+
     public void SetFloat(int address, long value)
     {
         if (_journal != null)
@@ -817,6 +824,56 @@ public sealed partial class ScriptMemory
             }
 
             return found;
+        }
+
+        public void ReadRange(int start, Span<int> destination)
+        {
+            int count = destination.Length;
+            if (count <= 0) return;
+            int last = checked(start + (count - 1));
+            int pos = 0;
+            int addr = start;
+            if (addr < 0)
+            {
+                long negEnd = last < 0 ? (long)last : -1L;
+                int negCount = (int)(negEnd - (long)addr + 1L);
+                if (_overflow != null)
+                {
+                    for (int i = 0; i < negCount; i++)
+                        destination[pos + i] = _overflow.TryGetValue(addr + i, out long v) ? unchecked((int)v) : 0;
+                }
+                else
+                {
+                    destination.Slice(pos, negCount).Clear();
+                }
+                pos += negCount;
+                addr += negCount;
+            }
+            while (pos < count && (uint)addr < PageCapacity)
+            {
+                int pageIdx = addr >> PageShift;
+                int slot = addr & PageMask;
+                int chunk = Math.Min(PageSize - slot, count - pos);
+                IntegerPage? page = _pages[pageIdx];
+                if (page == null || page.Count == 0)
+                    destination.Slice(pos, chunk).Clear();
+                else
+                    page.Values.AsSpan(slot, chunk).CopyTo(destination.Slice(pos, chunk));
+                pos += chunk;
+                addr += chunk;
+            }
+            if (pos < count)
+            {
+                if (_overflow != null)
+                {
+                    for (; pos < count; pos++, addr++)
+                        destination[pos] = _overflow.TryGetValue(addr, out long v) ? unchecked((int)v) : 0;
+                }
+                else
+                {
+                    destination.Slice(pos).Clear();
+                }
+            }
         }
 
         public int[] ToDenseArray(int fixedCount)

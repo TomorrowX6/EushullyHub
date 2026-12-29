@@ -19,6 +19,13 @@ public sealed partial class GfxState
     /// HasColor so the compositor applies alpha+tint (vs the opaque default).</summary>
     public void SetObjectColor(long handle, long packed)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && existing.HasColor
+            && existing.Color == packed)
+        {
+            CurrentObject = handle;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false); o.Color = packed; o.HasColor = true;
     }
 
@@ -26,6 +33,23 @@ public sealed partial class GfxState
     /// packed color): negative alpha preserves its alpha byte; negative RGB preserves its RGB bytes.</summary>
     public void SetObjectColorResolved(long handle, long alpha, long rgb)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing))
+        {
+            long cur = existing.HasColor ? existing.Color : 0xffffffff;
+            long ra = alpha < 0 ? (cur >> 24) & 0xff : System.Math.Min(alpha, 0xff);
+            long rrgb = rgb < 0 ? cur & 0xffffff : rgb & 0xffffff;
+            long next = PackColor(ra, rrgb);
+            if (existing.HasColor && existing.Color == next)
+            {
+                CurrentObject = handle;
+                return;
+            }
+            CurrentObject = handle;
+            MarkHandleMutation(handle, animFlagsMayChange: false);
+            existing.Color = next;
+            existing.HasColor = true;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false);
         long current = o.HasColor ? o.Color : 0xffffffff;
         long resolvedAlpha = alpha < 0 ? (current >> 24) & 0xff : System.Math.Min(alpha, 0xff);
@@ -56,6 +80,29 @@ public sealed partial class GfxState
 
     public void SetStaticObjectColorResolved(long handle, long mode, long alpha, long rgb)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing))
+        {
+            long cur = existing.HasColor ? existing.Color : 0xffffffff;
+            long ra = alpha < 0 ? (cur >> 24) & 0xff : System.Math.Min(alpha, 0xff);
+            long rrgb = rgb < 0 ? cur & 0xffffff : rgb & 0xffffff;
+            long next = PackColor(ra, rrgb);
+            bool nextPostBind = GfxObject.IsDefaultColorMode(mode) && existing.Visible;
+            if (existing.HasColor
+                && existing.Color == next
+                && existing.StaticColorMode == mode
+                && existing.PostBindStaticColorBlend == nextPostBind)
+            {
+                CurrentObject = handle;
+                return;
+            }
+            CurrentObject = handle;
+            MarkHandleMutation(handle, animFlagsMayChange: false);
+            existing.Color = next;
+            existing.HasColor = true;
+            existing.StaticColorMode = mode;
+            existing.PostBindStaticColorBlend = nextPostBind;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false);
         long current = o.HasColor ? o.Color : 0xffffffff;
         long resolvedAlpha = alpha < 0 ? (current >> 24) & 0xff : System.Math.Min(alpha, 0xff);
@@ -240,35 +287,82 @@ public sealed partial class GfxState
     /// obj+0x6c.</summary>
     public void SetCurrentScale(long handle, (double X, double Y, double Z) percent)
     {
+        (double X, double Y, double Z) scale = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && existing.TransformMarked
+            && Vec3BitsEqual(existing.ScaleCurrent, scale))
+        {
+            CurrentObject = handle;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
-        o.ScaleCurrent = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
+        o.ScaleCurrent = scale;
     }
 
     /// <summary>Op 0x1fe: immediately replace the object's current axis-angle rotation matrix at
     /// obj+0xec. Axis components and angle are retained as native floating-point values.</summary>
     public void SetCurrentRotation(long handle, (double X, double Y, double Z) axis, double angleDegrees)
     {
+        (double X, double Y, double Z, double Angle) rot = (axis.X, axis.Y, axis.Z, angleDegrees);
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && existing.TransformMarked
+            && Vec4BitsEqual(existing.RotationCurrent, rot)
+            && existing.EvaluatedRotationCache is { } cachedRot
+            && Vec4BitsEqual(cachedRot, RotationCache(rot)))
+        {
+            CurrentObject = handle;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
-        o.RotationCurrent = (axis.X, axis.Y, axis.Z, angleDegrees);
-        o.EvaluatedRotationCache = RotationCache(o.RotationCurrent);
+        o.RotationCurrent = rot;
+        o.EvaluatedRotationCache = RotationCache(rot);
     }
 
     /// <summary>Op 0x1ff: immediately replace the object's current translation matrix at obj+0x16c.</summary>
     public void SetCurrentTranslation(long handle, (double X, double Y, double Z) translation)
     {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && existing.TransformMarked
+            && Vec3BitsEqual(existing.V16c, translation)
+            && Vec3BitsEqual(existing.TranslationCurrent, translation))
+        {
+            CurrentObject = handle;
+            return;
+        }
         var o = GetOrCreate(handle, animFlagsMayChange: false);
         o.TransformMarked = true;
         o.V16c = translation;
         o.TranslationCurrent = translation;
     }
 
+    private static bool IsCurrentTransformReset(GfxObject o)
+    {
+        if (o.TransformMarked
+            || !Vec3BitsEqual(o.ScaleCurrent, (1, 1, 1))
+            || BitConverter.DoubleToInt64Bits(o.RotationCurrent.Angle) != 0
+            || !Vec3BitsEqual(o.V16c, (0, 0, 0))
+            || !Vec3BitsEqual(o.TranslationCurrent, (0, 0, 0))
+            || o.EvaluatedRotationCache is not { } cached)
+            return false;
+        return Vec4BitsEqual(cached, RotationCache(o.RotationCurrent));
+    }
+
     /// <summary>Op 0x1fc: clear the object's transform mark (obj+0x68) and set its current scale, rotation and
     /// translation matrices (obj+0x6c, +0xec, +0x16c) to identity. Native leaves the axis and angle floats
     /// (obj+0x1ec..0x204) and the channel targets as they are; the port keeps a rotation as its axis and angle, so it
     /// keeps the axis and sets the angle to 0, which is the identity matrix.</summary>
-    public void ResetCurrentTransform(long handle) => ResetCurrentTransform(GetOrCreate(handle, animFlagsMayChange: false));
+    public void ResetCurrentTransform(long handle)
+    {
+        if (_scene.Objects.TryGetValue(handle, out GfxObject? existing)
+            && IsCurrentTransformReset(existing))
+        {
+            CurrentObject = handle;
+            return;
+        }
+        ResetCurrentTransform(GetOrCreate(handle, animFlagsMayChange: false));
+    }
 
     private static void ResetCurrentTransform(GfxObject o)
     {
@@ -307,36 +401,41 @@ public sealed partial class GfxState
     public void ResetCurrentTransformRange(long first, long count)
     {
         if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        long minMutatedHandle = 0;
         bool mutated = false;
         List<long> ordered = _scene.OrderedObjectHandles;
         for (int i = startIdx; i < endIdx; i++)
         {
-            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            long handle = ordered[i];
+            if (_scene.Objects.TryGetValue(handle, out GfxObject? o) && !IsCurrentTransformReset(o))
             {
                 ResetCurrentTransform(o);
-                mutated = true;
+                if (!mutated) { minMutatedHandle = handle; mutated = true; }
             }
         }
-        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
+        if (mutated) MarkHandleMutation(minMutatedHandle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x254 (AGE 4.38D): op 0x1fd's current scale for every object that exists in the range.</summary>
     public void SetCurrentScaleRange(long first, long count, (double X, double Y, double Z) percent)
     {
         if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        long minMutatedHandle = 0;
         bool mutated = false;
         List<long> ordered = _scene.OrderedObjectHandles;
-        (double sx, double sy, double sz) = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
+        (double X, double Y, double Z) scale = (percent.X / 100.0, percent.Y / 100.0, percent.Z / 100.0);
         for (int i = startIdx; i < endIdx; i++)
         {
-            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            long handle = ordered[i];
+            if (_scene.Objects.TryGetValue(handle, out GfxObject? o)
+                && (!o.TransformMarked || !Vec3BitsEqual(o.ScaleCurrent, scale)))
             {
                 o.TransformMarked = true;
-                o.ScaleCurrent = (sx, sy, sz);
-                mutated = true;
+                o.ScaleCurrent = scale;
+                if (!mutated) { minMutatedHandle = handle; mutated = true; }
             }
         }
-        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
+        if (mutated) MarkHandleMutation(minMutatedHandle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x256 (AGE 4.38D): op 0x1ff's current translation for every object that exists in the range.
@@ -344,19 +443,24 @@ public sealed partial class GfxState
     public void SetCurrentTranslationRange(long first, long count, (double X, double Y, double Z) translation)
     {
         if (!TryGetOrderedHandleRange(first, count, out int startIdx, out int endIdx)) return;
+        long minMutatedHandle = 0;
         bool mutated = false;
         List<long> ordered = _scene.OrderedObjectHandles;
         for (int i = startIdx; i < endIdx; i++)
         {
-            if (_scene.Objects.TryGetValue(ordered[i], out GfxObject? o))
+            long handle = ordered[i];
+            if (_scene.Objects.TryGetValue(handle, out GfxObject? o)
+                && (!o.TransformMarked
+                    || !Vec3BitsEqual(o.V16c, translation)
+                    || !Vec3BitsEqual(o.TranslationCurrent, translation)))
             {
                 o.TransformMarked = true;
                 o.V16c = translation;
                 o.TranslationCurrent = translation;
-                mutated = true;
+                if (!mutated) { minMutatedHandle = handle; mutated = true; }
             }
         }
-        if (mutated) MarkHandleMutation(ordered[startIdx], animFlagsMayChange: false);
+        if (mutated) MarkHandleMutation(minMutatedHandle, animFlagsMayChange: false);
     }
 
     /// <summary>Op 0x21e: normalized scale target (100 = identity), with independent delay/duration.</summary>

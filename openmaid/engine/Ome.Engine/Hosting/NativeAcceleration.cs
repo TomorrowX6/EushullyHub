@@ -32,6 +32,10 @@ public static class NativeAcceleration
     public delegate bool SurfaceFillRectDelegate(
         byte[] dst, int dstW, int dstH, int x, int y, int width, int height, byte alpha, long rgb);
 
+    public delegate bool SurfaceCopyRectDelegate(
+        byte[] src, int srcW, int srcH, byte[] dst, int dstW, int dstH,
+        int sx, int sy, int sw, int sh, int dx, int dy);
+
     public delegate bool SurfaceBlitAlphaKeyDelegate(
         byte[] src, int srcW, int srcH, byte[] dst, int dstW, int dstH,
         int sx, int sy, int sw, int sh, int dx, int dy, long colorKey);
@@ -75,6 +79,14 @@ public static class NativeAcceleration
     public delegate bool RevealRectsDelegate(
         byte[] dst, byte[] src, int width, int height, ReadOnlySpan<FrameRect> rects);
 
+    public delegate int AgercFindClashDelegate(
+        int[] wallX, int[] wallY, int[] wallPoints, int[] wallBoxes, int[] wallPointCounts, int[] wallCollides,
+        int wallCount, int fromX, int fromY, ref int toX, ref int toY, int radius, int radiusSquared,
+        int startPoly, int startEdge, Span<int> outResult);
+
+    public delegate int AgercPointInPolygonsDelegate(
+        int[] points, int[] boxes, int[] pointCounts, int count, int x, int y);
+
     public delegate int LowerLeafDelegate(
         XMeshVertex[] vertices,
         int[] indices,
@@ -113,6 +125,7 @@ public static class NativeAcceleration
     public static PngDecodeDelegate? PngDecode;
     public static DrawGlyphDelegate? DrawGlyph;
     public static SurfaceFillRectDelegate? SurfaceFillRect;
+    public static SurfaceCopyRectDelegate? SurfaceCopyRect;
     public static SurfaceBlitAlphaKeyDelegate? SurfaceBlitAlphaKey;
     public static SurfaceScaleBlitAlphaKeyDelegate? SurfaceScaleBlitAlphaKey;
     public static SurfaceScaleCopyRectDelegate? SurfaceScaleCopyRect;
@@ -123,6 +136,8 @@ public static class NativeAcceleration
     public static MovieMaskExtractDelegate? MovieMaskExtract;
     public static MovieMaskApplyDelegate? MovieMaskApply;
     public static LowerLeafDelegate? LowerLeaf;
+    public static AgercFindClashDelegate? AgercFindClash;
+    public static AgercPointInPolygonsDelegate? AgercPointInPolygons;
     public static Action? ConfigureEngineThread;
 
     /// <summary>True when Switch native C/NEON acceleration hooks are registered (Switch Mono interpreter).</summary>

@@ -197,6 +197,12 @@ public sealed class AgercMap
     /// <summary>The map exports' names, as a script binds them (FIELD.BIN binds all 17).</summary>
     public static IEnumerable<string> MapExportNames => MapExports.Keys;
 
+    /// <summary>Whether <paramref name="export"/> writes back to its input cell buffer. All setter and point-query
+    /// exports only read cells, so <c>OpCallAgercExport</c> can skip diff-buffer allocation and writeback scans.</summary>
+    public static bool ExportModifiesCells(string export)
+        => string.Equals(export, "_FindClash@20", StringComparison.Ordinal)
+           || string.Equals(export, "_CalcSymParams@20", StringComparison.Ordinal);
+
     /// <summary>Call an export with the script's cells, as op 0x14d does: the export reads them and may change them in
     /// place. Native also passes the owner window, the count, a cell's address and a value, which no map function reads.
     /// </summary>
@@ -332,6 +338,13 @@ public sealed class AgercMap
 
     private int GetLandPoint(int x, int y)
     {
+        if (_lands.Count > 0 && _lands.Count <= _lands.PointCounts.Length && _lands.Count <= _landIndices.Length
+            && Hosting.NativeAcceleration.AgercPointInPolygons is { } native)
+        {
+            int idx = native(_lands.Points, _lands.Boxes, _lands.PointCounts, _lands.Count, x, y);
+            if (idx >= 0) return _landIndices[idx];
+            if (idx == -1) return 0;
+        }
         for (int i = 0; i < _lands.Count; i++)
             if (_lands.BoxHolds(i, x, y) && PointInPolygon(_lands, i, x, y)) return _landIndices[i];
         return 0;
@@ -772,6 +785,13 @@ public sealed class AgercMap
     private int GetEvent(Cells cells)
     {
         int x = cells[0], y = cells[1];
+        if (_events.Count > 0 && _events.Count <= _events.PointCounts.Length
+            && Hosting.NativeAcceleration.AgercPointInPolygons is { } native)
+        {
+            int idx = native(_events.Points, _events.Boxes, _events.PointCounts, _events.Count, x, y);
+            if (idx >= 0) return idx;
+            if (idx == -1) return 0;
+        }
         for (int i = 0; i < _events.Count; i++)
             if (_events.BoxHolds(i, x, y) && PointInPolygon(_events, i, x, y)) return i;
         return 0;
@@ -787,9 +807,33 @@ public sealed class AgercMap
     {
         unchecked
         {
+            int startPoly = cells[0];
+            int startEdge = cells[1];
+            if (startPoly >= 0 && startEdge >= 0 && _walls.Count > 0
+                && _walls.Count <= _wallCollides.Length && _walls.Count <= _walls.PointCounts.Length
+                && Hosting.NativeAcceleration.AgercFindClash is { } native)
+            {
+                Span<int> hit = stackalloc int[7];
+                int nativeToX = _toX, nativeToY = _toY;
+                int nativeRes = native(
+                    _walls.X, _walls.Y, _walls.Points, _walls.Boxes, _walls.PointCounts, _wallCollides,
+                    _walls.Count, _fromX, _fromY, ref nativeToX, ref nativeToY, _radius, _radiusSquared,
+                    startPoly, startEdge, hit);
+                if (nativeRes == 0) return 0;
+                if (nativeRes == 1)
+                {
+                    _toX = nativeToX;
+                    _toY = nativeToY;
+                    WriteClash(cells, hit[0], hit[1], hit[2], hit[3], hit[6]);
+                    return 1;
+                }
+                if (nativeRes == -2)
+                    throw new OverflowException("AGERC division fault");
+            }
+
             // The segment test reads the move as the call found it; the arithmetic reads the statics.
             int fromX = _fromX, fromY = _fromY, toX = _toX, toY = _toY;
-            for (int p = cells[0]; p < _walls.Count; p++)
+            for (int p = startPoly; p < _walls.Count; p++)
             {
                 if (_wallCollides[p] != 1) continue;
                 int box = 4 * p;
@@ -800,7 +844,7 @@ public sealed class AgercMap
                       && (_fromY - r <= _walls.Boxes[box + 3] || _toY - r <= _walls.Boxes[box + 3])))
                     continue;
                 int count = _walls.PointCounts[p];
-                for (int k = cells[1]; k < count - 1; k++)
+                for (int k = startEdge; k < count - 1; k++)
                 {
                     int j = (k + 1) % count;
                     int first = PointsPerPolygon * p + k, second = PointsPerPolygon * p + j;
@@ -839,9 +883,22 @@ public sealed class AgercMap
                     }
                     else
                     {
-                        float ratio = SinglePrecision.Divide(along, lengthSquared);
-                        nearX = TruncateToInt(SinglePrecision.Subtract(x1, SinglePrecision.Multiply(dx, ratio)));
-                        nearY = TruncateToInt(SinglePrecision.Subtract(y1, SinglePrecision.Multiply(ratio, dy)));
+                        // along and lengthSquared are already exact IEEE-754 floats, so hardware float division
+                        // produces the exact single-precision x87 quotient with zero double rounding.
+                        // Similarly, integers in [-2^24, 2^24] are exact floats, so float multiply/subtract matches
+                        // SinglePrecision bit-for-bit; fall back to SinglePrecision outside the 24-bit range.
+                        float ratio = along / lengthSquared;
+                        const int ExactFloatBound = 1 << 24;
+                        if ((uint)(x1 + ExactFloatBound) <= (2u * ExactFloatBound)
+                            && (uint)(dx + ExactFloatBound) <= (2u * ExactFloatBound))
+                            nearX = TruncateToInt((float)x1 - (float)dx * ratio);
+                        else
+                            nearX = TruncateToInt(SinglePrecision.Subtract(x1, SinglePrecision.Multiply(dx, ratio)));
+                        if ((uint)(y1 + ExactFloatBound) <= (2u * ExactFloatBound)
+                            && (uint)(dy + ExactFloatBound) <= (2u * ExactFloatBound))
+                            nearY = TruncateToInt((float)y1 - ratio * (float)dy);
+                        else
+                            nearY = TruncateToInt(SinglePrecision.Subtract(y1, SinglePrecision.Multiply(ratio, dy)));
                         atEnd = 0;
                     }
                     int offX = nearX - _toX, offY = nearY - _toY;

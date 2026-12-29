@@ -1274,6 +1274,7 @@ public sealed partial class GfxState
                 int nextTailPolygon = FirstHandleIndexGreaterThan(tailPolygons, prefixMaxHandle);
                 List<long> tailHandles = _scene.OrderedObjectHandles;
                 int tailHi = FirstHandleIndexGreaterThan(tailHandles, prefixMaxHandle);
+                long tailFirstDynamicHandle = long.MaxValue;
                 bool tailHasSrcOneShot = false;
 
                 for (; tailHi < tailHandles.Count; tailHi++)
@@ -1291,6 +1292,8 @@ public sealed partial class GfxState
                         out RenderObject rendered, out bool isDynamic, out bool hasSrcOneShot);
                     if (hasSrcOneShot)
                         tailHasSrcOneShot = true;
+                    if ((isDynamic || hasSrcOneShot) && handle < tailFirstDynamicHandle)
+                        tailFirstDynamicHandle = handle;
                     if (!emitted) continue;
                     if (isDynamic)
                         dynSlots.Add(new DynamicSnapshotSlot(cachedObjects.Count, handle, o, null));
@@ -1298,12 +1301,39 @@ public sealed partial class GfxState
                 }
                 SnapshotTailPolygonsUpTo(long.MaxValue);
 
+                // If >= 16 new static items were added immediately above SnapshotPrefixMaxHandle (e.g. Arterial
+                // revealing new map segments), extend the static prefix so LowerDisplayObjects and
+                // ReferenceRenderer's growing-prefix reuse extend the cached prefix incrementally.
+                int newPrefixCount = dynSlots.Count > 0 ? dynSlots[0].ListIndex : cachedObjects.Count;
+                ReadOnlySpan<RenderObject> cachedSpan2 = CollectionsMarshal.AsSpan(cachedObjects);
+                while (newPrefixCount > prefixCount && cachedSpan2[newPrefixCount - 1].Handle >= tailFirstDynamicHandle)
+                    newPrefixCount--;
+                if (newPrefixCount >= prefixCount + 16)
+                {
+                    for (int i = prefixCount; i < newPrefixCount; i++)
+                    {
+                        ref readonly RenderObject ro = ref cachedSpan2[i];
+                        if (ro.Extras?.Polygon is { } polyState)
+                        {
+                            RecordPrefixSlot(polyState.Texture0.Slot);
+                            RecordPrefixSlot(polyState.Texture1.Slot);
+                        }
+                        else if (ro.SourceSlot is { } slot)
+                        {
+                            RecordPrefixSlot(slot);
+                        }
+                    }
+                    _scene.SnapshotStaticPrefixCount = newPrefixCount;
+                    _scene.SnapshotPrefixMaxHandle = cachedSpan2[newPrefixCount - 1].Handle;
+                    _scene.SnapshotPrefixVersion = System.Threading.Interlocked.Increment(ref s_snapshotPrefixVersionCounter);
+                }
+
                 _scene.SnapshotHasSrcOneShot = tailHasSrcOneShot;
                 _scene.SnapshotCacheGen = _mutationGeneration;
                 _scene.SnapshotDirtyMinHandle = long.MaxValue;
                 int count = cachedObjects.Count;
                 CollectionsMarshal.SetCount(list, count);
-                CollectionsMarshal.AsSpan(cachedObjects).CopyTo(CollectionsMarshal.AsSpan(list));
+                cachedSpan2.CopyTo(CollectionsMarshal.AsSpan(list));
                 return;
 
                 void SnapshotTailPolygonsUpTo(long handle)
@@ -1315,7 +1345,11 @@ public sealed partial class GfxState
                         if (!poly.Made) continue;
                         bool polyDynamic = poly.FadeEnabled;
                         if (polyDynamic)
+                        {
+                            if (polyHandle < tailFirstDynamicHandle)
+                                tailFirstDynamicHandle = polyHandle;
                             dynSlots.Add(new DynamicSnapshotSlot(cachedObjects.Count, polyHandle, null, poly));
+                        }
                         cachedObjects.Add(BuildPolygonRenderObject(polyHandle, poly, nowMs, poolExtras: polyDynamic && usingPool));
                     }
                 }

@@ -532,6 +532,74 @@ public sealed class GraphicsPerformanceTests
         Assert.Equal(2, store.ReadCount("VO001.OGG"));
     }
 
+    [Fact]
+    public void ResourceAudioAssets_OptInVoiceLruCache_HitsEvictsBypassesOversizedAndClearsOnPressure()
+    {
+        var catalog = Sys4AssetCatalog.Parse(SyntheticCatalog.Build([
+            "ID0.WAV", "VO001.OGG", "VO002.OGG", "VO003.OGG", "VOBIG.OGG"
+        ]));
+        Dictionary<string, long> ids = catalog.EnumerateAssets()
+            .ToDictionary(a => a.Asset.Name, a => (long)a.PackedId);
+
+        byte[] v1 = new byte[256]; v1[0] = 11;
+        byte[] v2 = new byte[256]; v2[0] = 22;
+        byte[] v3 = new byte[256]; v3[0] = 33;
+        byte[] vBig = new byte[ResourceAudioAssets.MaxCachedVoiceBytes + 1]; vBig[0] = 44;
+
+        var store = new CountingAssetStore(new Dictionary<string, byte[]>
+        {
+            ["VO001.OGG"] = v1,
+            ["VO002.OGG"] = v2,
+            ["VO003.OGG"] = v3,
+            ["VOBIG.OGG"] = vBig,
+        });
+
+        var assets = new ResourceAudioAssets(
+            new ResourceMap(catalog, store),
+            voiceCacheBudgetBytes: 512,
+            maxCachedVoiceBytes: ResourceAudioAssets.MaxCachedVoiceBytes);
+
+        // Cache hit on repeat lookup avoids redundant archive read.
+        AudioClip c1First = assets.Voice(ids["VO001.OGG"])!;
+        AudioClip c1Second = assets.Voice(ids["VO001.OGG"])!;
+        Assert.Same(c1First, c1Second);
+        Assert.Equal(1, store.ReadCount("VO001.OGG"));
+        Assert.Equal(256, assets.CachedVoiceBytes);
+        Assert.Equal(1, assets.CachedVoiceCount);
+
+        // Load VO002, touch VO001, load VO003 -> VO002 evicted by LRU.
+        AudioClip c2First = assets.Voice(ids["VO002.OGG"])!;
+        Assert.Same(c1First, assets.Voice(ids["VO001.OGG"]));
+        _ = assets.Voice(ids["VO003.OGG"])!;
+        Assert.Equal(512, assets.CachedVoiceBytes);
+        Assert.Equal(2, assets.CachedVoiceCount);
+        Assert.Same(c1First, assets.Voice(ids["VO001.OGG"]));
+        Assert.Equal(1, store.ReadCount("VO001.OGG"));
+
+        // Oversized voice bypasses cache without evicting cached short voices.
+        AudioClip big1 = assets.Voice(ids["VOBIG.OGG"])!;
+        AudioClip big2 = assets.Voice(ids["VOBIG.OGG"])!;
+        Assert.NotSame(big1, big2);
+        Assert.Equal(2, store.ReadCount("VOBIG.OGG"));
+        Assert.Same(c1First, assets.Voice(ids["VO001.OGG"]));
+
+        // VO002 was evicted so requesting it reads from store again.
+        AudioClip c2Second = assets.Voice(ids["VO002.OGG"])!;
+        Assert.NotSame(c2First, c2Second);
+        Assert.Equal(2, store.ReadCount("VO002.OGG"));
+
+        // ClearVoiceCache and RecoverMemoryPressure drop cached voices cleanly.
+        assets.ClearVoiceCache();
+        Assert.Equal(0, assets.CachedVoiceCount);
+        Assert.Equal(0, assets.CachedVoiceBytes);
+
+        _ = assets.Voice(ids["VO001.OGG"])!;
+        Assert.Equal(1, assets.CachedVoiceCount);
+        assets.RecoverMemoryPressure();
+        Assert.Equal(0, assets.CachedVoiceCount);
+        Assert.Equal(0, assets.CachedVoiceBytes);
+    }
+
     // ---- 7. OOM Resilience, Private CreateSurface Reuse, Inter-Frame Eviction & Bounded AGF Scratch ----
 
     [Fact]
